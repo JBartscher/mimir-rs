@@ -289,7 +289,11 @@ pub struct SingleClusterTopicOffsetsReader {
 }
 
 impl SingleClusterTopicOffsetsReader {
-    pub fn new(client: PartitionOffsetClient, topic: impl Into<String>, poll_interval: Duration) -> Self {
+    pub fn new(
+        client: PartitionOffsetClient,
+        topic: impl Into<String>,
+        poll_interval: Duration,
+    ) -> Self {
         let topic = topic.into();
         let t = topic.clone();
         let c = client.clone();
@@ -349,9 +353,7 @@ impl SingleClusterTopicOffsetsReader {
         self.generic.stop().await;
     }
 
-    pub async fn wait_next_fetch_last_produced_offset(
-        &self,
-    ) -> Result<HashMap<i32, i64>, String> {
+    pub async fn wait_next_fetch_last_produced_offset(&self) -> Result<HashMap<i32, i64>, String> {
         self.generic.wait_next_fetch_last_produced_offset().await
     }
 }
@@ -568,7 +570,8 @@ mod tests {
         entered_poll_1.notified().await;
 
         let r_wait = Arc::clone(&reader);
-        let waiter = tokio::spawn(async move { r_wait.wait_next_fetch_last_produced_offset().await });
+        let waiter =
+            tokio::spawn(async move { r_wait.wait_next_fetch_last_produced_offset().await });
         tokio::task::yield_now().await;
 
         tokio::time::timeout(Duration::from_millis(50), reader.stop())

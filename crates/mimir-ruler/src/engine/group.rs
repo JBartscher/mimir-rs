@@ -233,7 +233,10 @@ impl RuleGroup {
         self.last_evaluation_ms = from.last_evaluation_ms;
         let mut rule_map: HashMap<String, Vec<usize>> = HashMap::new();
         for (fi, rule) in from.rules.iter().enumerate() {
-            rule_map.entry(rule_identity(rule.as_ref())).or_default().push(fi);
+            rule_map
+                .entry(rule_identity(rule.as_ref()))
+                .or_default()
+                .push(fi);
         }
         for i in 0..self.rules.len() {
             let id = rule_identity(self.rules[i].as_ref());
@@ -245,7 +248,10 @@ impl RuleGroup {
             }
             let fi = indexes.remove(0);
             self.series_in_previous_eval[i] = from.series_in_previous_eval[fi].clone();
-            if let (Some(to), Some(src)) = (self.rules[i].as_alerting_mut(), from.rules[fi].as_alerting()) {
+            if let (Some(to), Some(src)) = (
+                self.rules[i].as_alerting_mut(),
+                from.rules[fi].as_alerting(),
+            ) {
                 to.copy_active_from(src);
             }
         }
@@ -324,7 +330,12 @@ impl RuleGroup {
                 .with_rule_group(group_origin.clone())
                 .with_rule_detail(crate::query_utils::RuleDetail {
                     name: rule.name().to_string(),
-                    kind: if rule.is_alerting() { "alerting" } else { "recording" }.into(),
+                    kind: if rule.is_alerting() {
+                        "alerting"
+                    } else {
+                        "recording"
+                    }
+                    .into(),
                     no_dependency_rules,
                 });
             let rule_start = std::time::Instant::now();
@@ -339,7 +350,8 @@ impl RuleGroup {
                         .as_alerting()
                         .map(|r| r.vector_string().to_string())
                         .unwrap_or_default();
-                    self.alerts_to_send.extend(result.alerts_to_send.iter().cloned());
+                    self.alerts_to_send
+                        .extend(result.alerts_to_send.iter().cloned());
                     self.notifications.push((expr, result.alerts_to_send));
                 }
                 let returned: HashSet<Labels> =
@@ -401,7 +413,8 @@ impl RuleGroup {
                 .group_last_rule_duration_sum
                 .set(rule_duration_sum.as_secs_f64());
         }
-        self.cleanup_stale_series(pusher, timestamp_ms - query_offset_ms).await;
+        self.cleanup_stale_series(pusher, timestamp_ms - query_offset_ms)
+            .await;
         let elapsed = start.elapsed();
         self.last_evaluation_ms = timestamp_ms;
         self.last_evaluation_duration_ms = elapsed.as_millis() as i64;
@@ -438,7 +451,9 @@ impl RuleGroup {
         };
         match result {
             Ok(()) => self.stale_series.clear(),
-            Err(err) => tracing::warn!(%err, "Stale sample appending for previous configuration failed"),
+            Err(err) => {
+                tracing::warn!(%err, "Stale sample appending for previous configuration failed")
+            }
         }
     }
 
@@ -455,12 +470,20 @@ impl RuleGroup {
             if alerting.restored() {
                 continue;
             }
-            let query = format!("{}[{}ms]", alerting.for_state_selector(), tolerance_ms.max(1));
-            let restore_ctx = crate::query_utils::rule_query_consistency::apply_read_consistency_for_selector(
-                &crate::query_utils::QueryContext::default(),
-                &query,
+            let query = format!(
+                "{}[{}ms]",
+                alerting.for_state_selector(),
+                tolerance_ms.max(1)
             );
-            match queryable.select_series_with_context(&restore_ctx, &query, ts_ms).await {
+            let restore_ctx =
+                crate::query_utils::rule_query_consistency::apply_read_consistency_for_selector(
+                    &crate::query_utils::QueryContext::default(),
+                    &query,
+                );
+            match queryable
+                .select_series_with_context(&restore_ctx, &query, ts_ms)
+                .await
+            {
                 Ok(series) => alerting.restore_for_state(&series, ts_ms, grace),
                 Err(err) => {
                     tracing::error!(%err, alertname = alerting.name(), stage = "Select", "Failed to restore 'for' state");
@@ -509,7 +532,9 @@ pub fn classify_eval_failure(
     err: &str,
     client_error: bool,
 ) -> &'static str {
-    if err.contains(ERR_DUPLICATE_ALERT_LABEL_SET) || err.contains(ERR_DUPLICATE_RECORDING_LABEL_SET) {
+    if err.contains(ERR_DUPLICATE_ALERT_LABEL_SET)
+        || err.contains(ERR_DUPLICATE_RECORDING_LABEL_SET)
+    {
         return "user";
     }
     let http_code = crate::query_utils::remote_querier::error_status_code(err);

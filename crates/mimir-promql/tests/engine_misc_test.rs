@@ -603,7 +603,12 @@ fn test_quantile_aggregation_ignores_histogram_samples() {
 "#,
     );
     let engine = engine();
-    let value = instant(&engine, queryable, "quantile by (group) (0.5, data)", 60_000);
+    let value = instant(
+        &engine,
+        queryable,
+        "quantile by (group) (0.5, data)",
+        60_000,
+    );
     let got: Vec<(String, f64)> = as_vector(value)
         .into_iter()
         .map(|sample| (sample.metric.to_string(), sample.f))

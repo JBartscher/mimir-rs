@@ -9,29 +9,28 @@ use std::fmt;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
+use chrono::{DateTime, Utc};
 use mimir_common::errors::{
     GlobalErrorId, EXEMPLAR_SERIES_MISSING, EXEMPLAR_TOO_FAR_IN_FUTURE, EXEMPLAR_TOO_FAR_IN_PAST,
     INGESTER_MAX_INFLIGHT_PUSH_REQUESTS, INGESTER_MAX_INFLIGHT_PUSH_REQUESTS_BYTES,
     INGESTER_MAX_INGESTION_RATE, INGESTER_MAX_IN_MEMORY_SERIES, INGESTER_MAX_TENANTS,
-    MAX_METADATA_PER_METRIC, MAX_METADATA_PER_USER,
+    MAX_LABEL_NAMES_PER_SERIES, MAX_METADATA_PER_METRIC, MAX_METADATA_PER_USER,
     MAX_NATIVE_HISTOGRAM_BUCKETS, MAX_SERIES_PER_METRIC, MAX_SERIES_PER_USER,
     NATIVE_HISTOGRAM_COUNT_MISMATCH, NATIVE_HISTOGRAM_COUNT_NOT_BIG_ENOUGH,
     NATIVE_HISTOGRAM_CUSTOM_BUCKETS_INFINITE, NATIVE_HISTOGRAM_CUSTOM_BUCKETS_INVALID,
-    NATIVE_HISTOGRAM_CUSTOM_BUCKETS_MISMATCH,
-    NATIVE_HISTOGRAM_NEGATIVE_BUCKET_COUNT, NATIVE_HISTOGRAM_SPANS_BUCKETS_MISMATCH,
-    NATIVE_HISTOGRAM_SPAN_NEGATIVE_OFFSET,
+    NATIVE_HISTOGRAM_CUSTOM_BUCKETS_MISMATCH, NATIVE_HISTOGRAM_NEGATIVE_BUCKET_COUNT,
+    NATIVE_HISTOGRAM_SPANS_BUCKETS_MISMATCH, NATIVE_HISTOGRAM_SPAN_NEGATIVE_OFFSET,
     SAMPLE_DUPLICATE_TIMESTAMP, SAMPLE_OUT_OF_ORDER, SAMPLE_TIMESTAMP_TOO_OLD,
     SAMPLE_TOO_FAR_IN_FUTURE, SAMPLE_TOO_FAR_IN_PAST, SERIES_INVALID_LABEL,
     SERIES_INVALID_LABEL_VALUE, SERIES_LABELS_NOT_SORTED, SERIES_LABEL_NAME_TOO_LONG,
-    SERIES_LABEL_VALUE_TOO_LONG, MAX_LABEL_NAMES_PER_SERIES,
+    SERIES_LABEL_VALUE_TOO_LONG,
 };
-use chrono::{DateTime, Utc};
 use mimir_common::logging::format_rfc3339_nano_utc;
-use mimir_ring::kv::memberlist::gofmt::format_go_time_string;
 use mimir_common::services::State;
 use mimir_proto::cortexpb;
 use mimir_proto::grpcutilpb;
 use mimir_proto::httpgrpcpb;
+use mimir_ring::kv::memberlist::gofmt::format_go_time_string;
 use mimir_tsdb::chunkenc::HistogramErrorKind;
 
 pub const INGESTER_TOO_BUSY_MSG: &str =
@@ -275,7 +274,8 @@ impl IngesterError {
         series: String,
         ooo_window: Duration,
     ) -> Self {
-        let dur_str = mimir_config::ModelDuration::from_nanos(ooo_window.as_nanos() as i64).to_string();
+        let dur_str =
+            mimir_config::ModelDuration::from_nanos(ooo_window.as_nanos() as i64).to_string();
         Self::Sample {
             err_id: SAMPLE_TIMESTAMP_TOO_OLD,
             err_msg: format!(
@@ -422,7 +422,10 @@ impl IngesterError {
         Self::Validation {
             err_id: SERIES_LABEL_VALUE_TOO_LONG,
             message: SERIES_LABEL_VALUE_TOO_LONG.message_with_per_tenant_limit_config(
-                &format!("label value too long (len: {}, limit: {max_len}): {value:?}", value.len()),
+                &format!(
+                    "label value too long (len: {}, limit: {max_len}): {value:?}",
+                    value.len()
+                ),
                 MAX_LENGTH_LABEL_VALUE_FLAG,
                 &[],
             ),
@@ -507,7 +510,9 @@ impl IngesterError {
 
     pub fn tsdb_forced_compaction() -> Self {
         Self::TsdbUnavailable {
-            message: "TSDB Head forced compaction in progress and no write request is currently allowed".to_string(),
+            message:
+                "TSDB Head forced compaction in progress and no write request is currently allowed"
+                    .to_string(),
         }
     }
 
@@ -631,7 +636,9 @@ impl IngesterError {
             Self::ReactiveLimiterExceeded { .. } => cortexpb::ErrorCause::RequestRateLimited,
             Self::BadRequest { .. } => cortexpb::ErrorCause::BadData,
             Self::Internal { .. } | Self::DeadlineExceeded { .. } => cortexpb::ErrorCause::Unknown,
-            Self::WrappedUser { inner, .. } | Self::Sampled { inner, .. } | Self::DoNotLog { inner } => inner.error_cause(),
+            Self::WrappedUser { inner, .. }
+            | Self::Sampled { inner, .. }
+            | Self::DoNotLog { inner } => inner.error_cause(),
         }
     }
 
@@ -639,13 +646,12 @@ impl IngesterError {
         !matches!(
             self,
             Self::Internal { .. } | Self::BadRequest { .. } | Self::DeadlineExceeded { .. }
-        )
-            && match self {
-                Self::WrappedUser { inner, .. } | Self::Sampled { inner, .. } | Self::DoNotLog { inner } => {
-                    inner.has_ingester_error_details()
-                }
-                _ => true,
-            }
+        ) && match self {
+            Self::WrappedUser { inner, .. }
+            | Self::Sampled { inner, .. }
+            | Self::DoNotLog { inner } => inner.has_ingester_error_details(),
+            _ => true,
+        }
     }
 
     pub fn is_soft(&self) -> bool {
@@ -660,7 +666,9 @@ impl IngesterError {
             | Self::LabelsNotSorted { .. }
             | Self::Validation { .. }
             | Self::NativeHistogramValidation { .. } => true,
-            Self::WrappedUser { inner, .. } | Self::Sampled { inner, .. } | Self::DoNotLog { inner } => inner.is_soft(),
+            Self::WrappedUser { inner, .. }
+            | Self::Sampled { inner, .. }
+            | Self::DoNotLog { inner } => inner.is_soft(),
             _ => false,
         }
     }
@@ -720,9 +728,7 @@ impl IngesterError {
             tonic::Code::Internal
         };
         match self.error_details() {
-            Some(details) => {
-                grpcutilpb::status_with_cortex_error_details(code, message, &details)
-            }
+            Some(details) => grpcutilpb::status_with_cortex_error_details(code, message, &details),
             None => tonic::Status::new(code, message),
         }
     }
@@ -731,9 +737,9 @@ impl IngesterError {
     pub fn is_deadline_exceeded(&self) -> bool {
         match self {
             Self::DeadlineExceeded { .. } => true,
-            Self::WrappedUser { inner, .. } | Self::Sampled { inner, .. } | Self::DoNotLog { inner } => {
-                inner.is_deadline_exceeded()
-            }
+            Self::WrappedUser { inner, .. }
+            | Self::Sampled { inner, .. }
+            | Self::DoNotLog { inner } => inner.is_deadline_exceeded(),
             _ => false,
         }
     }
@@ -751,8 +757,9 @@ impl IngesterError {
         }
         let code = match self.error_cause() {
             cortexpb::ErrorCause::TooBusy => tonic::Code::ResourceExhausted,
-            cortexpb::ErrorCause::ServiceUnavailable
-            | cortexpb::ErrorCause::CircuitBreakerOpen => tonic::Code::Unavailable,
+            cortexpb::ErrorCause::ServiceUnavailable | cortexpb::ErrorCause::CircuitBreakerOpen => {
+                tonic::Code::Unavailable
+            }
             cortexpb::ErrorCause::MethodNotAllowed => tonic::Code::Unimplemented,
             _ => tonic::Code::Internal,
         };
@@ -841,20 +848,20 @@ impl fmt::Display for IngesterError {
                 series_labels,
                 exemplar_labels
             ),
-            Self::PerUserSeriesLimitReached { limit } => f.write_str(
-                &MAX_SERIES_PER_USER.message_with_per_tenant_limit_config(
+            Self::PerUserSeriesLimitReached { limit } => {
+                f.write_str(&MAX_SERIES_PER_USER.message_with_per_tenant_limit_config(
                     &format!("per-user series limit of {limit} exceeded"),
                     MAX_SERIES_PER_USER_FLAG,
                     &[],
-                ),
-            ),
-            Self::PerUserMetadataLimitReached { limit } => f.write_str(
-                &MAX_METADATA_PER_USER.message_with_per_tenant_limit_config(
+                ))
+            }
+            Self::PerUserMetadataLimitReached { limit } => {
+                f.write_str(&MAX_METADATA_PER_USER.message_with_per_tenant_limit_config(
                     &format!("per-user metric metadata limit of {limit} exceeded"),
                     MAX_METADATA_PER_USER_FLAG,
                     &[],
-                ),
-            ),
+                ))
+            }
             Self::PerMetricSeriesLimitReached { limit, series } => write!(
                 f,
                 "{} This is for series {}",

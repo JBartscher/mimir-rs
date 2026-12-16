@@ -7,7 +7,8 @@ use mimir_tsdb::matcher::LabelMatcher;
 
 use crate::types::annotations::Annotations;
 use crate::types::data::{
-    InstantVectorSeriesData, QueryTimeRange, RangeVectorStepData, RangeVectorStepView, ScalarData, SeriesMetadata,
+    InstantVectorSeriesData, QueryTimeRange, RangeVectorStepData, RangeVectorStepView, ScalarData,
+    SeriesMetadata,
 };
 pub use crate::types::stats::OperatorEvaluationStats;
 
@@ -110,16 +111,21 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Eos => f.write_str("operator stream exhausted"),
-            Error::NotSupported(s) if s.starts_with(crate::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE) => {
+            Error::NotSupported(s)
+                if s.starts_with(crate::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE) =>
+            {
                 f.write_str(s)
             }
             Error::NotSupported(s) => {
-                write!(f, "{}: {s}", crate::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE)
+                write!(
+                    f,
+                    "{}: {s}",
+                    crate::compat::NOT_SUPPORTED_BY_STREAMING_ENGINE
+                )
             }
-            Error::Message(s)
-            | Error::Limit(s)
-            | Error::Timeout(s)
-            | Error::Canceled(s) => f.write_str(s),
+            Error::Message(s) | Error::Limit(s) | Error::Timeout(s) | Error::Canceled(s) => {
+                f.write_str(s)
+            }
         }
     }
 }

@@ -54,7 +54,11 @@ fn html_escape(s: &str) -> String {
 }
 
 /// Renders the compartments index page HTML (`compartments.NewIndexPageHandler`).
-pub fn index_page_html(page_title: &str, link_path_format: &str, num_compartments: usize) -> String {
+pub fn index_page_html(
+    page_title: &str,
+    link_path_format: &str,
+    num_compartments: usize,
+) -> String {
     let title = html_escape(page_title);
     let mut out = format!(
         "<!DOCTYPE html>\n<html>\n<head>\n    <meta charset=\"UTF-8\">\n    <title>{title}</title>\n</head>\n<body>\n    <h1>{title}</h1>\n    <ul>\n    "
@@ -120,7 +124,10 @@ impl Router {
 
         for m in matchers {
             match m {
-                CompartmentMatcher::Equal { name: "__name__", value } => {
+                CompartmentMatcher::Equal {
+                    name: "__name__",
+                    value,
+                } => {
                     if exact_name.is_none() {
                         exact_name = Some(value);
                     }
@@ -128,9 +135,7 @@ impl Router {
                 CompartmentMatcher::Regexp {
                     name: "__name__",
                     set_matches: Some(sm),
-                } if !sm.is_empty()
-                    && set_matches.is_none_or(|prev| sm.len() < prev.len()) =>
-                {
+                } if !sm.is_empty() && set_matches.is_none_or(|prev| sm.len() < prev.len()) => {
                     set_matches = Some(sm);
                 }
                 _ => {}

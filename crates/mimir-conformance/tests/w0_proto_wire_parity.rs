@@ -1050,7 +1050,10 @@ fn w0_go_timestamp_zero_value_wire_parity() {
         "message": "rulerpb.AlertStateDesc",
         "bytes_b64": b64_encode(&nanos_only.encode_to_vec()),
     }));
-    assert_eq!(b64_decode(&response.unmarshal_b64), nanos_only.encode_to_vec());
+    assert_eq!(
+        b64_decode(&response.unmarshal_b64),
+        nanos_only.encode_to_vec()
+    );
 
     let go_zero = alert(GoTimestamp::GO_ZERO);
     // The oracle builds an actual zero Go time.Time for the missing field.
@@ -1373,7 +1376,11 @@ fn w0_streamingpromqlpb_selector_timestamp_presence_parity() {
             })),
         }));
         let go_built = b64_decode(&response.marshal_b64);
-        assert_eq!(go_built, vector.encode_to_vec(), "vector selector {nanos:?}");
+        assert_eq!(
+            go_built,
+            vector.encode_to_vec(),
+            "vector selector {nanos:?}"
+        );
         let decoded = VectorSelectorDetails::decode(go_built.as_slice()).unwrap();
         assert_eq!(decoded.timestamp, timestamp, "vector selector {nanos:?}");
         check("streamingpromqlpb.core.VectorSelectorDetails", &vector);
@@ -1396,7 +1403,11 @@ fn w0_streamingpromqlpb_selector_timestamp_presence_parity() {
             })),
         }));
         let go_built = b64_decode(&response.marshal_b64);
-        assert_eq!(go_built, matrix.encode_to_vec(), "matrix selector {nanos:?}");
+        assert_eq!(
+            go_built,
+            matrix.encode_to_vec(),
+            "matrix selector {nanos:?}"
+        );
         let decoded = MatrixSelectorDetails::decode(go_built.as_slice()).unwrap();
         assert_eq!(decoded.timestamp, timestamp, "matrix selector {nanos:?}");
         check("streamingpromqlpb.core.MatrixSelectorDetails", &matrix);

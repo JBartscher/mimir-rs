@@ -364,8 +364,9 @@ impl MemPostings {
         let _gate = self.add_gate.read();
 
         let ordered = self.ordered.load(AtomicOrdering::Acquire);
-        let mut scratches: Vec<PostingsBatchScratch> =
-            (0..batches.len()).map(|_| PostingsBatchScratch::new()).collect();
+        let mut scratches: Vec<PostingsBatchScratch> = (0..batches.len())
+            .map(|_| PostingsBatchScratch::new())
+            .collect();
 
         // Phase 1: bucket each batch's `(ref_id, nid, vid)` into 64 stripe buckets in parallel.
         struct MutScratchPtr(*mut PostingsBatchScratch);
@@ -738,7 +739,10 @@ impl MemPostings {
     }
 
     /// Returns total byte length of distinct label values (longer than `LABEL_VALUE_BYTES_MIN_LENGTH`) per label name.
-    pub fn label_values_bytes(&self, symbols: &SymbolTable) -> std::collections::HashMap<String, u64> {
+    pub fn label_values_bytes(
+        &self,
+        symbols: &SymbolTable,
+    ) -> std::collections::HashMap<String, u64> {
         let mut out = std::collections::HashMap::new();
         for s_rw in &self.stripes {
             let stripe = s_rw.read();
@@ -1205,7 +1209,11 @@ impl MemPostings {
         Ok(acc.into_u64_vec())
     }
 
-    fn resolve_single_matcher_term(&self, symbols: &SymbolTable, m: &LabelMatcher) -> Option<MemTerm> {
+    fn resolve_single_matcher_term(
+        &self,
+        symbols: &SymbolTable,
+        m: &LabelMatcher,
+    ) -> Option<MemTerm> {
         if m.match_type == MatchType::Equal {
             return self.resolve_single_value_term(symbols, &m.name, &m.value);
         }
@@ -1438,7 +1446,12 @@ impl MemPostings {
         }
         let mut resolved: Vec<(String, String)> = pairs
             .into_iter()
-            .map(|(nid, vid)| (symbols.resolve(nid).to_string(), symbols.resolve(vid).to_string()))
+            .map(|(nid, vid)| {
+                (
+                    symbols.resolve(nid).to_string(),
+                    symbols.resolve(vid).to_string(),
+                )
+            })
             .collect();
         resolved.sort_unstable();
         resolved
@@ -1774,7 +1787,10 @@ impl MemPostings {
             find_non_contained_postings(postings, &mut candidates)?
         };
         indexes.sort_unstable();
-        let mut out: Vec<String> = indexes.into_iter().map(|i| std::mem::take(&mut vals[i])).collect();
+        let mut out: Vec<String> = indexes
+            .into_iter()
+            .map(|i| std::mem::take(&mut vals[i]))
+            .collect();
         out.sort_unstable();
         Ok(out)
     }
@@ -1800,7 +1816,9 @@ fn append_random_sample_from_slices(list: &[u32], ov: &[u64], limit: usize, out:
     };
     let mut seed = (total_len as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ first_val;
     for _ in 0..limit {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let idx = ((seed >> 33) as usize) % total_len;
         if idx < list.len() {
             out.push(list[idx] as u64);
@@ -1875,7 +1893,12 @@ impl PostingsStripe {
     }
 
     /// Returns `true` if the value bucket became empty and was removed.
-    fn delete_pair(&mut self, deleted: &HashSet<u64>, name_id: SymbolId, value_id: SymbolId) -> bool {
+    fn delete_pair(
+        &mut self,
+        deleted: &HashSet<u64>,
+        name_id: SymbolId,
+        value_id: SymbolId,
+    ) -> bool {
         let Some(vm) = self.m.get_mut(&name_id) else {
             return false;
         };
@@ -2184,8 +2207,7 @@ impl PostingsAcc {
             } => {
                 let stripe = postings.stripes[MemPostings::stripe_idx(*name_id)].read();
                 if !self.small.is_empty() {
-                    if let Some(other_small) =
-                        stripe.m.get(name_id).and_then(|vm| vm.get(value_id))
+                    if let Some(other_small) = stripe.m.get(name_id).and_then(|vm| vm.get(value_id))
                     {
                         without_u32_in_place(&mut self.small, other_small);
                     }
@@ -2916,8 +2938,8 @@ impl<'a> DenseRefFilter<'a> {
             return Self::Empty;
         };
         let span = max.saturating_sub(min);
-        let dense_enough = eligible.len() >= 64
-            || span <= (eligible.len() as u64).saturating_mul(64);
+        let dense_enough =
+            eligible.len() >= 64 || span <= (eligible.len() as u64).saturating_mul(64);
         if span <= Self::MAX_BITSET_SPAN && dense_enough {
             let num_words = (span as usize / 64) + 1;
             let mut words = vec![0u64; num_words];
@@ -3024,10 +3046,7 @@ impl PostingsSource for MemPostingsView<'_> {
                 None => Vec::new(),
             });
         }
-        let value_ids: Vec<SymbolId> = values
-            .iter()
-            .filter_map(|v| self.symbols.get(v))
-            .collect();
+        let value_ids: Vec<SymbolId> = values.iter().filter_map(|v| self.symbols.get(v)).collect();
         Ok(self.postings.postings_for_ids(name_id, &value_ids))
     }
 
@@ -3904,7 +3923,10 @@ impl RemovedPostings {
     }
 }
 
-pub fn without_iters(full: Box<dyn PostingsIter>, drop: Box<dyn PostingsIter>) -> Box<dyn PostingsIter> {
+pub fn without_iters(
+    full: Box<dyn PostingsIter>,
+    drop: Box<dyn PostingsIter>,
+) -> Box<dyn PostingsIter> {
     if full.is_empty_sentinel() {
         return Box::new(EmptyPostingsIter);
     }
@@ -4390,7 +4412,10 @@ mod tests {
 
         // Regex set optimization: job=~"api|db" -> all 3
         let m_set = LabelMatcher::new(MatchType::RegexMatch, "job", "api|db").unwrap();
-        assert_eq!(postings_for_matchers(&src, &[m_set]).unwrap(), vec![1, 2, 3]);
+        assert_eq!(
+            postings_for_matchers(&src, &[m_set]).unwrap(),
+            vec![1, 2, 3]
+        );
 
         // Delete s2
         let mut del = HashSet::new();
@@ -4479,21 +4504,39 @@ mod tests {
             1
         );
         assert!(!intersect_sorted_u32_u64_any(&[1, 2, 3], &[4, 5, 6]));
-        assert_eq!(intersect_sorted_u32_u64_count(&[1, 5, 9], &[2, 5, 9, 10]), 2);
+        assert_eq!(
+            intersect_sorted_u32_u64_count(&[1, 5, 9], &[2, 5, 9, 10]),
+            2
+        );
 
         // Large eligible vs tiny small (exercises small*16 < eligible branch)
         let huge_len = if cfg!(miri) { 400u64 } else { 5000u64 };
         let huge_elig: Vec<u64> = (1..=huge_len).collect();
         assert_eq!(
-            intersect_sorted_u32_u64_count(&[10, 100, (huge_len - 1) as u32, (huge_len + 1000) as u32], &huge_elig),
+            intersect_sorted_u32_u64_count(
+                &[10, 100, (huge_len - 1) as u32, (huge_len + 1000) as u32],
+                &huge_elig
+            ),
             3
         );
-        assert!(intersect_sorted_u32_u64_any(&[(huge_len - 1) as u32], &huge_elig));
+        assert!(intersect_sorted_u32_u64_any(
+            &[(huge_len - 1) as u32],
+            &huge_elig
+        ));
         // Tiny eligible vs large small (exercises eligible*16 < small branch)
         let huge_small: Vec<u32> = (1..=huge_len as u32).collect();
-        assert_eq!(intersect_sorted_u32_u64_count(&huge_small, &[42, huge_len - 1, huge_len + 4999]), 2);
-        assert!(intersect_sorted_u32_u64_any(&huge_small, &[huge_len - 1, huge_len + 4999]));
-        assert!(!intersect_sorted_u32_u64_any(&huge_small, &[huge_len + 1000, huge_len + 2000]));
+        assert_eq!(
+            intersect_sorted_u32_u64_count(&huge_small, &[42, huge_len - 1, huge_len + 4999]),
+            2
+        );
+        assert!(intersect_sorted_u32_u64_any(
+            &huge_small,
+            &[huge_len - 1, huge_len + 4999]
+        ));
+        assert!(!intersect_sorted_u32_u64_any(
+            &huge_small,
+            &[huge_len + 1000, huge_len + 2000]
+        ));
     }
 
     #[test]
@@ -4506,12 +4549,30 @@ mod tests {
         let n = if cfg!(miri) { 60u64 } else { 600u64 };
         for i in 1..=n {
             let mut pairs = vec![
-                ("__name__", if i % 5 == 0 { "err_total" } else { "req_total" }),
-                ("job", if i % 3 == 0 { "db" } else if i % 3 == 1 { "api" } else { "web" }),
+                (
+                    "__name__",
+                    if i % 5 == 0 { "err_total" } else { "req_total" },
+                ),
+                (
+                    "job",
+                    if i % 3 == 0 {
+                        "db"
+                    } else if i % 3 == 1 {
+                        "api"
+                    } else {
+                        "web"
+                    },
+                ),
             ];
             let shard_val = format!("s-{}", i % 25);
             pairs.push(("shard", &shard_val));
-            let env_val = if i % 7 == 0 { "" } else if i % 2 == 0 { "prod" } else { "dev" };
+            let env_val = if i % 7 == 0 {
+                ""
+            } else if i % 2 == 0 {
+                "prod"
+            } else {
+                "dev"
+            };
             if !env_val.is_empty() {
                 pairs.push(("env", env_val));
             }
@@ -4521,7 +4582,12 @@ mod tests {
         // Add u64 overflow refs too
         let lbl_ov1 = SymbolLabels::from_pairs(
             &mut syms,
-            [("__name__", "req_total"), ("job", "api"), ("shard", "s-0"), ("env", "prod")],
+            [
+                ("__name__", "req_total"),
+                ("job", "api"),
+                ("shard", "s-0"),
+                ("env", "prod"),
+            ],
         );
         let lbl_ov2 = SymbolLabels::from_pairs(
             &mut syms,
@@ -4563,9 +4629,7 @@ mod tests {
                 m(MatchType::RegexNotMatch, "job", ".*"),
                 m(MatchType::Equal, "__name__", "req_total"),
             ],
-            vec![
-                m(MatchType::RegexNotMatch, "env", ".+"),
-            ],
+            vec![m(MatchType::RegexNotMatch, "env", ".+")],
             vec![
                 m(MatchType::Equal, "__name__", "missing"),
                 m(MatchType::Equal, "job", "api"),
@@ -4639,7 +4703,8 @@ mod tests {
         use std::time::Duration;
 
         let mut syms = SymbolTable::new();
-        let lbls = SymbolLabels::from_pairs(&mut syms, [("__name__", "gate_reentry"), ("job", "a")]);
+        let lbls =
+            SymbolLabels::from_pairs(&mut syms, [("__name__", "gate_reentry"), ("job", "a")]);
         let batches: Arc<Vec<Vec<(u64, SymbolLabels)>>> = Arc::new(vec![vec![(1, lbls)]]);
         let p = Arc::new(MemPostings::new_unordered());
         let iterations = if cfg!(miri) { 50usize } else { 20_000usize };

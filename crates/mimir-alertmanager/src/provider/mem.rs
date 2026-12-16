@@ -185,10 +185,7 @@ mod tests {
     async fn invalid_batch_is_rejected_before_any_mutation() {
         let p = MemAlerts::new();
         let mut rx = p.subscribe();
-        let err = p
-            .put(vec![alert("a"), Alert::default()])
-            .await
-            .unwrap_err();
+        let err = p.put(vec![alert("a"), Alert::default()]).await.unwrap_err();
         assert!(matches!(err, Error::Invalid(_)));
         assert!(p.list().await.unwrap().is_empty());
         assert!(rx.try_recv().is_err());

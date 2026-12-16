@@ -15,13 +15,17 @@ use mimir_frontend::querymiddleware::astmapper::subquery_spin_off::SubquerySpinO
 use mimir_frontend::querymiddleware::astmapper::subquery_spin_off_stats::SubquerySpinOffMapperStats;
 use mimir_frontend::querymiddleware::astmapper::subquery_spin_off_wrapper::SelectorSubquerySpinOffWrapper;
 use mimir_frontend::querymiddleware::limits::MockLimits;
-use mimir_frontend::querymiddleware::mqe_sharding::{CardinalityEstimator, ShardingOptimizationPass};
+use mimir_frontend::querymiddleware::mqe_sharding::{
+    CardinalityEstimator, ShardingOptimizationPass,
+};
 use mimir_frontend::querymiddleware::querysharding::QuerySharder;
 use mimir_frontend::querymiddleware::roundtrip::Context;
 use mimir_frontend::v2::frontend::{context_with_user, RequestContext};
 use mimir_frontend::v2::remoteexec::RemoteExecutionQueryContext;
 use mimir_streamingpromql::engine::QueryPlanner;
-use mimir_streamingpromql::optimize::plan::remoteexec::{OptimizationPass, RemoteExecutionConsumer};
+use mimir_streamingpromql::optimize::plan::remoteexec::{
+    OptimizationPass, RemoteExecutionConsumer,
+};
 use mimir_streamingpromql::planning::core::{BinaryExpression, FunctionCall};
 use mimir_streamingpromql::planning::{
     children_iter, minimum_required_plan_version, Node, QueryContext, QueryPlanVersion,
@@ -108,8 +112,12 @@ fn rewrite_for_subquery_spinoff(expr: &str) -> String {
     let ast = mimir_frontend::querymiddleware::parse_query(expr).unwrap();
     let stats = SubquerySpinOffMapperStats::new();
     let step = |_: i64| 1000;
-    let mut mapper =
-        SubquerySpinOffMapper::new(&SelectorSubquerySpinOffWrapper, Some(&step), stats.clone(), false);
+    let mut mapper = SubquerySpinOffMapper::new(
+        &SelectorSubquerySpinOffWrapper,
+        Some(&step),
+        stats.clone(),
+        false,
+    );
     let rewritten = mapper.map_with_ctx(&MapContext::background(), ast).unwrap();
     if stats.spun_off_subqueries() == 0 {
         return expr.to_string();
@@ -140,34 +148,75 @@ const SHARDED_SUM: &str = r#"
 
 fn cases() -> Vec<Case> {
     vec![
-        Case { name: "string expression", expr: r#""the string""#, instant: true, expected: r#"
+        Case {
+            name: "string expression",
+            expr: r#""the string""#,
+            instant: true,
+            expected: r#"
 			- StringLiteral: "the string"
-		"#, expected_middleware: None },
-        Case { name: "scalar expression without selectors", expr: "123", instant: false, expected: "
+		"#,
+            expected_middleware: None,
+        },
+        Case {
+            name: "scalar expression without selectors",
+            expr: "123",
+            instant: false,
+            expected: "
 			- NumberLiteral: 123
-		", expected_middleware: None },
-        Case { name: "scalar expression with selector", expr: "scalar(my_metric)", instant: false, expected: r#"
+		",
+            expected_middleware: None,
+        },
+        Case {
+            name: "scalar expression with selector",
+            expr: "scalar(my_metric)",
+            instant: false,
+            expected: r#"
 			- RemoteExecutionConsumer: node 0
 				- RemoteExecutionGroup
 					- node 0: FunctionCall: scalar(...)
 						- VectorSelector: {__name__="my_metric"}
-		"#, expected_middleware: None },
-        Case { name: "range vector expression", expr: "my_metric[5m]", instant: true, expected: r#"
+		"#,
+            expected_middleware: None,
+        },
+        Case {
+            name: "range vector expression",
+            expr: "my_metric[5m]",
+            instant: true,
+            expected: r#"
 			- RemoteExecutionConsumer: node 0
 				- RemoteExecutionGroup
 					- node 0: MatrixSelector: {__name__="my_metric"}[5m0s]
-		"#, expected_middleware: None },
-        Case { name: "unshardable instant vector expression run as range query", expr: "my_metric", instant: false, expected: r#"
+		"#,
+            expected_middleware: None,
+        },
+        Case {
+            name: "unshardable instant vector expression run as range query",
+            expr: "my_metric",
+            instant: false,
+            expected: r#"
 			- RemoteExecutionConsumer: node 0
 				- RemoteExecutionGroup
 					- node 0: VectorSelector: {__name__="my_metric"}
-		"#, expected_middleware: None },
-        Case { name: "unshardable instant vector expression run as instant query", expr: "my_metric", instant: true, expected: r#"
+		"#,
+            expected_middleware: None,
+        },
+        Case {
+            name: "unshardable instant vector expression run as instant query",
+            expr: "my_metric",
+            instant: true,
+            expected: r#"
 			- RemoteExecutionConsumer: node 0
 				- RemoteExecutionGroup
 					- node 0: VectorSelector: {__name__="my_metric"}
-		"#, expected_middleware: None },
-        Case { name: "unshardable instant vector expression with a function call with multiple arguments", expr: "clamp(my_metric, 0, 1)", instant: false, expected: r#"
+		"#,
+            expected_middleware: None,
+        },
+        Case {
+            name:
+                "unshardable instant vector expression with a function call with multiple arguments",
+            expr: "clamp(my_metric, 0, 1)",
+            instant: false,
+            expected: r#"
 			- RemoteExecutionConsumer: node 0
 				- RemoteExecutionGroup
 					- node 0: DeduplicateAndMerge
@@ -175,19 +224,40 @@ fn cases() -> Vec<Case> {
 							- param 0: VectorSelector: {__name__="my_metric"}
 							- param 1: NumberLiteral: 0
 							- param 2: NumberLiteral: 1
-		"#, expected_middleware: None },
-        Case { name: "unshardable instant vector expression with an aggregation with multiple arguments", expr: "quantile(0.5, my_metric)", instant: false, expected: r#"
+		"#,
+            expected_middleware: None,
+        },
+        Case {
+            name:
+                "unshardable instant vector expression with an aggregation with multiple arguments",
+            expr: "quantile(0.5, my_metric)",
+            instant: false,
+            expected: r#"
 			- RemoteExecutionConsumer: node 0
 				- RemoteExecutionGroup
 					- node 0: AggregateExpression: quantile
 						- expression: VectorSelector: {__name__="my_metric"}
 						- parameter: NumberLiteral: 0.5
-		"#, expected_middleware: None },
-        Case { name: "shardable instant vector expression", expr: "sum(my_metric)", instant: false, expected: SHARDED_SUM, expected_middleware: Some(r#"
+		"#,
+            expected_middleware: None,
+        },
+        Case {
+            name: "shardable instant vector expression",
+            expr: "sum(my_metric)",
+            instant: false,
+            expected: SHARDED_SUM,
+            expected_middleware: Some(
+                r#"
 			- AggregateExpression: sum
 				- VectorSelector: {__name__="__embedded_queries__", __queries__="{\"Concat\":[{\"Expr\":\"sum(my_metric{__query_shard__=\\\"1_of_2\\\"})\"},{\"Expr\":\"sum(my_metric{__query_shard__=\\\"2_of_2\\\"})\"}]}"}
-		"#) },
-        Case { name: "multiple shardable expressions", expr: "sum(my_metric) + count(my_other_metric)", instant: false, expected: r#"
+		"#,
+            ),
+        },
+        Case {
+            name: "multiple shardable expressions",
+            expr: "sum(my_metric) + count(my_other_metric)",
+            instant: false,
+            expected: r#"
 			- BinaryExpression: LHS + RHS
 				- LHS: AggregateExpression: sum
 					- FunctionCall: __sharded_concat__(...)
@@ -209,23 +279,39 @@ fn cases() -> Vec<Case> {
 							- RemoteExecutionGroup: eager load
 								- node 0: AggregateExpression: count
 									- VectorSelector: {__query_shard__="2_of_2", __name__="my_other_metric"}
-		"#, expected_middleware: Some(r#"
+		"#,
+            expected_middleware: Some(
+                r#"
 			- BinaryExpression: LHS + RHS
 				- LHS: AggregateExpression: sum
 					- VectorSelector: {__name__="__embedded_queries__", __queries__="{\"Concat\":[{\"Expr\":\"sum(my_metric{__query_shard__=\\\"1_of_2\\\"})\"},{\"Expr\":\"sum(my_metric{__query_shard__=\\\"2_of_2\\\"})\"}]}"}
 				- RHS: AggregateExpression: sum
 					- VectorSelector: {__name__="__embedded_queries__", __queries__="{\"Concat\":[{\"Expr\":\"count(my_other_metric{__query_shard__=\\\"1_of_2\\\"})\"},{\"Expr\":\"count(my_other_metric{__query_shard__=\\\"2_of_2\\\"})\"}]}"}
-		"#) },
-        Case { name: "subquery with spin-off", expr: "sum_over_time(sum(my_metric)[6h:5m])", instant: false, expected: r#"
+		"#,
+            ),
+        },
+        Case {
+            name: "subquery with spin-off",
+            expr: "sum_over_time(sum(my_metric)[6h:5m])",
+            instant: false,
+            expected: r#"
 			- DeduplicateAndMerge
 				- FunctionCall: sum_over_time(...)
 					- MatrixSelector: {__name__="__subquery_spinoff__", __query__="sum(my_metric)", __range__="6h0m0s", __step__="5m0s"}[6h0m0s]
-		"#, expected_middleware: None },
-        Case { name: "instant vector expression not eligible for caching", expr: "my_metric offset -5m", instant: false, expected: r#"
+		"#,
+            expected_middleware: None,
+        },
+        Case {
+            name: "instant vector expression not eligible for caching",
+            expr: "my_metric offset -5m",
+            instant: false,
+            expected: r#"
 			- RemoteExecutionConsumer: node 0
 				- RemoteExecutionGroup
 					- node 0: VectorSelector: {__name__="my_metric"} offset -5m0s
-		"#, expected_middleware: None },
+		"#,
+            expected_middleware: None,
+        },
     ]
 }
 
@@ -236,16 +322,34 @@ fn test_optimization_pass() {
         let time_range = if case.instant { instant() } else { range() };
         let expected = trim_indent(case.expected);
         for (variant, version) in [
-            ("MQE sharding: multi-node remote execution not supported by querier", QUERY_PLAN_V2),
-            ("MQE sharding: multi-node remote execution supported by querier", QUERY_PLAN_V3),
+            (
+                "MQE sharding: multi-node remote execution not supported by querier",
+                QUERY_PLAN_V2,
+            ),
+            (
+                "MQE sharding: multi-node remote execution supported by querier",
+                QUERY_PLAN_V3,
+            ),
         ] {
             let expr = rewrite_for_subquery_spinoff(case.expr);
-            assert_eq!(plan(&planner(version, true), &expr, time_range), expected, "{} / {variant}", case.name);
+            assert_eq!(
+                plan(&planner(version, true), &expr, time_range),
+                expected,
+                "{} / {variant}",
+                case.name
+            );
         }
         let expr = rewrite_for_subquery_spinoff(&rewrite_for_query_sharding(case.expr));
-        let expected = case.expected_middleware.map(trim_indent).unwrap_or_else(|| expected.clone());
+        let expected = case
+            .expected_middleware
+            .map(trim_indent)
+            .unwrap_or_else(|| expected.clone());
         assert_eq!(
-            plan(&planner(MAXIMUM_SUPPORTED_QUERY_PLAN_VERSION, false), &expr, time_range),
+            plan(
+                &planner(MAXIMUM_SUPPORTED_QUERY_PLAN_VERSION, false),
+                &expr,
+                time_range
+            ),
             expected,
             "{} / middleware sharding",
             case.name
@@ -595,18 +699,41 @@ fn test_optimization_pass_common_subexpressions() {
     for case in cse_cases() {
         let time_range = if case.instant { instant() } else { range() };
         let expected = trim_indent(case.expected);
-        let expected_multi_node = case.expected_multi_node.map(trim_indent).unwrap_or_else(|| expected.clone());
+        let expected_multi_node = case
+            .expected_multi_node
+            .map(trim_indent)
+            .unwrap_or_else(|| expected.clone());
         for (variant, version, expected) in [
-            ("MQE sharding: multi-node remote execution not supported by querier", QUERY_PLAN_V2, &expected),
-            ("MQE sharding: multi-node remote execution supported by querier", QUERY_PLAN_V3, &expected_multi_node),
+            (
+                "MQE sharding: multi-node remote execution not supported by querier",
+                QUERY_PLAN_V2,
+                &expected,
+            ),
+            (
+                "MQE sharding: multi-node remote execution supported by querier",
+                QUERY_PLAN_V3,
+                &expected_multi_node,
+            ),
         ] {
             let expr = rewrite_for_subquery_spinoff(case.expr);
-            assert_eq!(&plan(&planner(version, true), &expr, time_range), expected, "{} / {variant}", case.name);
+            assert_eq!(
+                &plan(&planner(version, true), &expr, time_range),
+                expected,
+                "{} / {variant}",
+                case.name
+            );
         }
         let expr = rewrite_for_subquery_spinoff(&rewrite_for_query_sharding(case.expr));
-        let expected = case.expected_middleware.map(trim_indent).unwrap_or_else(|| expected.clone());
+        let expected = case
+            .expected_middleware
+            .map(trim_indent)
+            .unwrap_or_else(|| expected.clone());
         assert_eq!(
-            plan(&planner(MAXIMUM_SUPPORTED_QUERY_PLAN_VERSION, false), &expr, time_range),
+            plan(
+                &planner(MAXIMUM_SUPPORTED_QUERY_PLAN_VERSION, false),
+                &expr,
+                time_range
+            ),
             expected,
             "{} / middleware sharding",
             case.name
@@ -618,7 +745,10 @@ fn test_optimization_pass_common_subexpressions() {
 #[test]
 fn test_optimization_pass_keeps_unsupported_nodes_local() {
     for (name, version, expected) in [
-        ("V19 queriers", QUERY_PLAN_V19, r#"
+        (
+            "V19 queriers",
+            QUERY_PLAN_V19,
+            r#"
 			- BinaryExpression: LHS + fill_right (0) RHS
 				- LHS: RemoteExecutionConsumer: node 0
 					- RemoteExecutionGroup
@@ -626,17 +756,26 @@ fn test_optimization_pass_keeps_unsupported_nodes_local() {
 				- RHS: RemoteExecutionConsumer: node 0
 					- RemoteExecutionGroup
 						- node 0: VectorSelector: {__name__="right_metric"}
-		"#),
-        ("V20 queriers", QUERY_PLAN_V20, r#"
+		"#,
+        ),
+        (
+            "V20 queriers",
+            QUERY_PLAN_V20,
+            r#"
 			- RemoteExecutionConsumer: node 0
 				- RemoteExecutionGroup
 					- node 0: BinaryExpression: LHS + fill_right (0) RHS
 						- LHS: VectorSelector: {__name__="left_metric"}
 						- RHS: VectorSelector: {__name__="right_metric"}
-		"#),
+		"#,
+        ),
     ] {
         assert_eq!(
-            plan(&planner(version, false), "left_metric + fill_right(0) right_metric", instant()),
+            plan(
+                &planner(version, false),
+                "left_metric + fill_right(0) right_metric",
+                instant()
+            ),
             trim_indent(expected),
             "{name}"
         );
@@ -662,17 +801,28 @@ fn test_optimization_pass_eager_loads_compatible_descendants_in_unsupported_shar
         enable_reduce_matchers: false,
         ..EngineOptions::default()
     });
-    sharding_planner.set_query_plan_version_provider(Arc::new(StaticQueryPlanVersionProvider(QUERY_PLAN_V19)));
+    sharding_planner
+        .set_query_plan_version_provider(Arc::new(StaticQueryPlanVersionProvider(QUERY_PLAN_V19)));
     sharding_planner.register_ast_optimization_pass(Arc::new(ShardingOptimizationPass::new(
         QuerySharder::new(
-            Arc::new(MockLimits { total_shards: 2, ..MockLimits::default() }),
+            Arc::new(MockLimits {
+                total_shards: 2,
+                ..MockLimits::default()
+            }),
             0,
             Default::default(),
         ),
         CardinalityEstimator::None,
     )));
     let mut plan = sharding_planner
-        .new_query_plan_with_context("sum(source_metric)", instant(), 5 * 60_000, false, Vec::new(), Some(&ctx))
+        .new_query_plan_with_context(
+            "sum(source_metric)",
+            instant(),
+            5 * 60_000,
+            false,
+            Vec::new(),
+            Some(&ctx),
+        )
         .unwrap();
     let fill_planner = QueryPlanner::new(EngineOptions {
         enable_eliminate_deduplicate_and_merge: false,
@@ -687,12 +837,22 @@ fn test_optimization_pass_eager_loads_compatible_descendants_in_unsupported_shar
         let is_concat = node
             .as_any()
             .downcast_ref::<FunctionCall>()
-            .is_some_and(|c| c.details.function == mimir_proto::streamingpromqlpb::functions::Function::FUNCTION_SHARDING_CONCAT as i32);
+            .is_some_and(|c| {
+                c.details.function
+                    == mimir_proto::streamingpromqlpb::functions::Function::FUNCTION_SHARDING_CONCAT
+                        as i32
+            });
         if is_concat {
             for idx in 0..node.child_count() {
                 let leg = node.child(idx).unwrap().clone_box();
                 let fill = fill_planner
-                    .new_query_plan("left_metric + fill_right(0) right_metric", instant(), 5 * 60_000, false, Vec::new())
+                    .new_query_plan(
+                        "left_metric + fill_right(0) right_metric",
+                        instant(),
+                        5 * 60_000,
+                        false,
+                        Vec::new(),
+                    )
                     .unwrap();
                 let mut binary = fill.root.unwrap();
                 binary.replace_child(0, leg).unwrap();
@@ -712,7 +872,9 @@ fn test_optimization_pass_eager_loads_compatible_descendants_in_unsupported_shar
     let mut root = plan.root.take().unwrap();
     assert!(rewrite(root.as_mut(), &fill_planner));
     plan.root = Some(root);
-    plan = OptimizationPass::new().apply_to_plan(plan, QUERY_PLAN_V19).unwrap();
+    plan = OptimizationPass::new()
+        .apply_to_plan(plan, QUERY_PLAN_V19)
+        .unwrap();
 
     let time_range = plan.parameters.as_ref().unwrap().time_range;
     let mut remote_consumers = 0;
@@ -727,7 +889,12 @@ fn test_optimization_pass_eager_loads_compatible_descendants_in_unsupported_shar
             return false;
         }
         if let Some(binary) = node.as_any().downcast_ref::<BinaryExpression>() {
-            if binary.details.vector_matching.as_ref().is_some_and(|m| m.fill_values.rhs_set) {
+            if binary
+                .details
+                .vector_matching
+                .as_ref()
+                .is_some_and(|m| m.fill_values.rhs_set)
+            {
                 local_fill_expressions += 1;
             }
         }

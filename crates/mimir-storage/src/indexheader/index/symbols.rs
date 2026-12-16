@@ -692,7 +692,8 @@ mod tests {
         let path = dir.path().join("symbols.bin");
         std::fs::write(&path, &buf).unwrap();
         let factory = Arc::new(FilePoolDecbufFactory::from_path(&path, 4));
-        let sparse = sparse_values_from_symbols_table(factory.as_ref(), symbols_start, true).unwrap();
+        let sparse =
+            sparse_values_from_symbols_table(factory.as_ref(), symbols_start, true).unwrap();
         let table =
             new_symbols_table_reader(INDEX_FORMAT_V2, factory.clone(), symbols_start, sparse)
                 .unwrap();
@@ -793,9 +794,9 @@ mod tests {
         let long_sym = "L".repeat(200);
         for i in 0..num_symbols {
             let raw: Vec<u8> = match i {
-                0 => Vec::new(),                         // empty symbol
-                5 => long_sym.as_bytes().to_vec(),       // 2-byte varint length
-                11 => b"bad\xff\xfe_utf8".to_vec(),      // lossy UTF-8 conversion
+                0 => Vec::new(),                    // empty symbol
+                5 => long_sym.as_bytes().to_vec(),  // 2-byte varint length
+                11 => b"bad\xff\xfe_utf8".to_vec(), // lossy UTF-8 conversion
                 _ => format!("sym_{i:04}_payload").into_bytes(),
             };
             push_uvarint(raw.len() as u64, &mut buf);
@@ -822,12 +823,24 @@ mod tests {
         }
         ref_r.close().unwrap();
 
-        for &c in &[0u32, 3, 11, SYMBOL_FACTOR, SYMBOL_FACTOR + 2, SYMBOL_FACTOR * 2 + 5] {
+        for &c in &[
+            0u32,
+            3,
+            11,
+            SYMBOL_FACTOR,
+            SYMBOL_FACTOR + 2,
+            SYMBOL_FACTOR * 2 + 5,
+        ] {
             cached.insert(c, all_expected[c as usize].clone());
         }
 
         let batch1: Vec<u32> = vec![
-            0, 1, 3, 5, 11, 12,
+            0,
+            1,
+            3,
+            5,
+            11,
+            12,
             SYMBOL_FACTOR - 1,
             SYMBOL_FACTOR,
             SYMBOL_FACTOR + 1,
@@ -850,7 +863,11 @@ mod tests {
             .unwrap();
         assert_eq!(bounds.len(), batch1.len() + 1);
         for (i, &o) in batch1.iter().enumerate() {
-            assert_eq!(&data[bounds[i]..bounds[i + 1]], all_expected[o as usize], "batch1 off {o}");
+            assert_eq!(
+                &data[bounds[i]..bounds[i + 1]],
+                all_expected[o as usize],
+                "batch1 off {o}"
+            );
         }
 
         // Consecutive batch on the same reader must continue from exact cursor position.
@@ -858,13 +875,19 @@ mod tests {
             .unwrap();
         assert_eq!(bounds.len(), batch2.len() + 1);
         for (i, &o) in batch2.iter().enumerate() {
-            assert_eq!(&data[bounds[i]..bounds[i + 1]], all_expected[o as usize], "batch2 off {o}");
+            assert_eq!(
+                &data[bounds[i]..bounds[i + 1]],
+                all_expected[o as usize],
+                "batch2 off {o}"
+            );
         }
 
         // Following scalar read on the same reader must also land on the exact symbol.
-        assert_eq!(r.read(follow_scalar).unwrap(), all_expected[follow_scalar as usize]);
+        assert_eq!(
+            r.read(follow_scalar).unwrap(),
+            all_expected[follow_scalar as usize]
+        );
         r.close().unwrap();
         factory.close().unwrap();
     }
-
 }

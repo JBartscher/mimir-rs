@@ -16,7 +16,9 @@ use mimir_tsdb::labels::{Labels, SymbolLabels};
 use mimir_tsdb::matcher::{FastRegexMatcher, LabelMatcher, MatchType};
 use mimir_tsdb::postings::{MemPostings, PostingsError};
 use mimir_tsdb::querier::{BlockSelectStatsSink, TsdbQuerier};
-use mimir_tsdb::record::{decode_labels, RecordEncoder, RecordType, RefSample, RefSeries, Tombstone};
+use mimir_tsdb::record::{
+    decode_labels, RecordEncoder, RecordType, RefSample, RefSeries, Tombstone,
+};
 use mimir_tsdb::search::SearchHints;
 use mimir_tsdb::symbols::SymbolTable;
 use mimir_tsdb::wlog::{CompressionType, WlogWriter};
@@ -155,7 +157,10 @@ fn w19_dtm_02_decode_labels_non_utf8_wal_and_checkpoint_replay() {
             ("\u{FFFD}".to_string(), "1".to_string()),
         ]
     );
-    assert_eq!(decoded, Labels::from_pairs([("\u{FFFD}", "1"), ("\u{0800}", "2")]));
+    assert_eq!(
+        decoded,
+        Labels::from_pairs([("\u{FFFD}", "1"), ("\u{0800}", "2")])
+    );
 
     // 1c. Distinct raw names collapsing onto the same replaced name keep one label (last wins).
     let mut collide = Encbuf::new();
@@ -181,8 +186,11 @@ fn w19_dtm_02_decode_labels_non_utf8_wal_and_checkpoint_replay() {
         let mut w = WlogWriter::open(&wal_dir, CompressionType::None).unwrap();
         let enc = RecordEncoder::new(false);
 
-        w.log(&[&encode_raw_series_record(1, &[(b"__name__", b"first_m"), (b"job", b"api")])])
-            .unwrap();
+        w.log(&[&encode_raw_series_record(
+            1,
+            &[(b"__name__", b"first_m"), (b"job", b"api")],
+        )])
+        .unwrap();
         // Exemplar with invalid UTF-8 bytes in trace_id value.
         let ex_rec = encode_raw_exemplar_record(1, 1_000, 1.0, &[(b"trace_id", b"bad\xff\xfeid")]);
         w.log(&[&ex_rec]).unwrap();
@@ -237,8 +245,11 @@ fn w19_dtm_02_decode_labels_non_utf8_wal_and_checkpoint_replay() {
         let wal_dir = dir.path().join("wal");
         let ckpt_dir = wal_dir.join("checkpoint.000000");
         let mut cw = WlogWriter::open(&ckpt_dir, CompressionType::None).unwrap();
-        cw.log(&[&encode_raw_series_record(1, &[(b"__name__", b"ckpt_m"), (b"job", b"api")])])
-            .unwrap();
+        cw.log(&[&encode_raw_series_record(
+            1,
+            &[(b"__name__", b"ckpt_m"), (b"job", b"api")],
+        )])
+        .unwrap();
         cw.log(&[&encode_raw_exemplar_record(
             1,
             1_000,
@@ -286,8 +297,8 @@ fn w19_dtm_03_fast_regex_matcher_compile_limits_and_large_alternation() {
 
     // 2. >250 nested groups (up to 1000, matching Go maxHeight = 1000).
     let deep = format!("{}a{}", "(".repeat(300), ")".repeat(300));
-    let deep_matcher = FastRegexMatcher::new(&deep)
-        .expect("300 nested groups must compile with nest_limit(1000)");
+    let deep_matcher =
+        FastRegexMatcher::new(&deep).expect("300 nested groups must compile with nest_limit(1000)");
     assert!(deep_matcher.is_match("a"));
     assert!(!deep_matcher.is_match("b"));
 
@@ -491,7 +502,9 @@ fn w19_rpc_04_empty_label_with_all_postings_and_other_matcher_errors() {
     // [{}, {job="api"}] for name="" must fail with UnexpectedAllPostings!
     let err = head
         .label_values("", &[all_m.clone(), job_m.clone()])
-        .expect_err("empty label name with [{}] + {job=\"api\"} must fail with UnexpectedAllPostings");
+        .expect_err(
+            "empty label name with [{}] + {job=\"api\"} must fail with UnexpectedAllPostings",
+        );
     assert!(
         matches!(
             err,

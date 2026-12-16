@@ -122,10 +122,7 @@ pub mod http_client {
             Self { inner }
         }
 
-        pub fn with_interceptor<F>(
-            inner: T,
-            interceptor: F,
-        ) -> HttpClient<InterceptedService<T, F>>
+        pub fn with_interceptor<F>(inner: T, interceptor: F) -> HttpClient<InterceptedService<T, F>>
         where
             F: tonic::service::Interceptor,
             T::ResponseBody: Default,

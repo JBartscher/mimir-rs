@@ -17,7 +17,10 @@ use mimir_config::ingester::ConsulConfig;
 use mimir_ring::kv::consul::ConsulKv;
 use mimir_ring::kv::{KvClient, StringCodec};
 
-async fn handler(State(seen): State<Arc<Mutex<Vec<String>>>>, headers: HeaderMap) -> impl IntoResponse {
+async fn handler(
+    State(seen): State<Arc<Mutex<Vec<String>>>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
     let ae = headers
         .get("accept-encoding")
         .and_then(|v| v.to_str().ok())
@@ -93,7 +96,11 @@ mod bounded {
         let b = Response::builder()
             .status(r.status)
             .header("X-Consul-Index", "1");
-        let b = if r.gzip { b.header("Content-Encoding", "gzip") } else { b };
+        let b = if r.gzip {
+            b.header("Content-Encoding", "gzip")
+        } else {
+            b
+        };
         if r.stream {
             use futures::StreamExt;
             let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
@@ -117,7 +124,13 @@ mod bounded {
     }
 
     fn ok_gz(body: &[u8]) -> Reply {
-        Reply { status: 200, gzip: true, stream: false, hold_open: false, body: gz(body) }
+        Reply {
+            status: 200,
+            gzip: true,
+            stream: false,
+            hold_open: false,
+            body: gz(body),
+        }
     }
 
     fn pairs_json() -> String {
@@ -175,7 +188,10 @@ mod bounded {
     #[tokio::test]
     async fn gzip_error_bodies_are_inflated() {
         let kv = kv_for(
-            Reply { status: 500, ..ok_gz(b"kaboom from consul") },
+            Reply {
+                status: 500,
+                ..ok_gz(b"kaboom from consul")
+            },
             None,
         )
         .await;
@@ -196,23 +212,43 @@ mod bounded {
         let mut body = gz(a);
         body.extend(gz(b));
         let kv = kv_for(Reply { body, ..ok_gz(b"") }, None).await;
-        assert_eq!(vec!["some/key".to_string()], kv.list("some/").await.unwrap());
+        assert_eq!(
+            vec!["some/key".to_string()],
+            kv.list("some/").await.unwrap()
+        );
     }
 
     #[tokio::test]
     async fn truncated_and_invalid_gzip_are_errors() {
         let mut truncated = gz(pairs_json().as_bytes());
         truncated.truncate(truncated.len() - 6);
-        let kv = kv_for(Reply { body: truncated, ..ok_gz(b"") }, None).await;
+        let kv = kv_for(
+            Reply {
+                body: truncated,
+                ..ok_gz(b"")
+            },
+            None,
+        )
+        .await;
         assert!(err_text(kv.list("some/").await).contains("gzip"));
 
-        let kv = kv_for(Reply { body: b"not gzip at all".to_vec(), ..ok_gz(b"") }, None).await;
+        let kv = kv_for(
+            Reply {
+                body: b"not gzip at all".to_vec(),
+                ..ok_gz(b"")
+            },
+            None,
+        )
+        .await;
         assert!(err_text(kv.list("some/").await).contains("gzip"));
     }
 
     #[tokio::test]
     async fn decoded_size_is_bounded_at_the_limit() {
-        let limits = ConsulBodyLimits { wire_bytes: 1 << 20, decoded_bytes: 64 << 10 };
+        let limits = ConsulBodyLimits {
+            wire_bytes: 1 << 20,
+            decoded_bytes: 64 << 10,
+        };
         let at_limit = vec![b'a'; 64 << 10];
         let kv = kv_for(ok_gz(&at_limit), Some(limits)).await;
         kv.delete("some/key").await.unwrap();
@@ -227,7 +263,10 @@ mod bounded {
         let mut over_then_garbage = gz(&over);
         over_then_garbage.extend_from_slice(b"\x1f\x8b\x08not a gzip member");
         let kv = kv_for(
-            Reply { body: over_then_garbage, ..ok_gz(b"") },
+            Reply {
+                body: over_then_garbage,
+                ..ok_gz(b"")
+            },
             Some(limits),
         )
         .await;
@@ -236,27 +275,46 @@ mod bounded {
 
         let bomb = gz(&vec![0u8; 8 << 20]);
         assert!(bomb.len() < limits.wire_bytes);
-        let kv = kv_for(Reply { body: bomb, ..ok_gz(b"") }, Some(limits)).await;
+        let kv = kv_for(
+            Reply {
+                body: bomb,
+                ..ok_gz(b"")
+            },
+            Some(limits),
+        )
+        .await;
         let e = err_text(kv.get("some/key").await);
         assert!(e.contains("decoded response exceeds"), "{e}");
     }
 
     #[tokio::test]
     async fn decoded_bound_applies_to_error_bodies() {
-        let limits = ConsulBodyLimits { wire_bytes: 1 << 20, decoded_bytes: 64 << 10 };
+        let limits = ConsulBodyLimits {
+            wire_bytes: 1 << 20,
+            decoded_bytes: 64 << 10,
+        };
         let kv = kv_for(
-            Reply { status: 500, ..ok_gz(&vec![b'e'; 1 << 20]) },
+            Reply {
+                status: 500,
+                ..ok_gz(&vec![b'e'; 1 << 20])
+            },
             Some(limits),
         )
         .await;
         let e = err_text(kv.delete("some/key").await);
         assert!(e.contains("Unexpected response code: 500"), "{e}");
-        assert!(e.len() < 1 << 10, "error text must not carry the oversized body");
+        assert!(
+            e.len() < 1 << 10,
+            "error text must not carry the oversized body"
+        );
     }
 
     #[tokio::test]
     async fn wire_limit_rejects_before_the_stream_ends() {
-        let limits = ConsulBodyLimits { wire_bytes: 64 << 10, decoded_bytes: 1 << 20 };
+        let limits = ConsulBodyLimits {
+            wire_bytes: 64 << 10,
+            decoded_bytes: 1 << 20,
+        };
         let kv = kv_for(
             Reply {
                 status: 200,
@@ -268,19 +326,19 @@ mod bounded {
             Some(limits),
         )
         .await;
-        let res = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            kv.delete("some/key"),
-        )
-        .await
-        .expect("the oversized body must be rejected without waiting for the stream to end");
+        let res = tokio::time::timeout(std::time::Duration::from_secs(5), kv.delete("some/key"))
+            .await
+            .expect("the oversized body must be rejected without waiting for the stream to end");
         let e = err_text(res);
         assert!(e.contains("response body exceeds"), "{e}");
     }
 
     #[tokio::test]
     async fn wire_size_is_bounded_with_and_without_content_length() {
-        let limits = ConsulBodyLimits { wire_bytes: 64 << 10, decoded_bytes: 1 << 20 };
+        let limits = ConsulBodyLimits {
+            wire_bytes: 64 << 10,
+            decoded_bytes: 1 << 20,
+        };
         for stream in [false, true] {
             let plain = |n: usize| Reply {
                 status: 200,
@@ -296,7 +354,14 @@ mod bounded {
             let e = err_text(kv.delete("some/key").await);
             assert!(e.contains("response body exceeds"), "stream={stream}: {e}");
 
-            let kv = kv_for(Reply { gzip: true, ..plain((64 << 10) + 1) }, Some(limits)).await;
+            let kv = kv_for(
+                Reply {
+                    gzip: true,
+                    ..plain((64 << 10) + 1)
+                },
+                Some(limits),
+            )
+            .await;
             let e = err_text(kv.delete("some/key").await);
             assert!(e.contains("response body exceeds"), "stream={stream}: {e}");
         }

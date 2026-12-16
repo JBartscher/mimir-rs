@@ -7,8 +7,8 @@ use mimir_tsdb::chunkenc::{CounterResetHint, FloatHistogram};
 
 use crate::types::{FPoint, HPoint};
 
-use crate::types::Error;
 use super::storage::{StorageSample, StorageSeries, StorageSeriesIterator};
+use crate::types::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValueType {
@@ -171,11 +171,13 @@ impl SeriesIterator {
 
     pub fn at(&self) -> (i64, f64) {
         match &self.source {
-            SeriesIteratorSource::Slice { series, index } => match Self::slice_sample(series, *index) {
-                Some(StorageSample::Float(FPoint { t, f })) => (*t, *f),
-                Some(StorageSample::Histogram(HPoint { t, .. })) => (*t, 0.0),
-                None => (i64::MIN, 0.0),
-            },
+            SeriesIteratorSource::Slice { series, index } => {
+                match Self::slice_sample(series, *index) {
+                    Some(StorageSample::Float(FPoint { t, f })) => (*t, *f),
+                    Some(StorageSample::Histogram(HPoint { t, .. })) => (*t, 0.0),
+                    None => (i64::MIN, 0.0),
+                }
+            }
             SeriesIteratorSource::Lazy(iter) => iter.at(),
         }
     }
@@ -183,7 +185,8 @@ impl SeriesIterator {
     pub fn at_float_histogram(&mut self) -> (i64, Option<Arc<FloatHistogram>>) {
         let (t, source) = match &mut self.source {
             SeriesIteratorSource::Slice { series, index } => {
-                let Some(StorageSample::Histogram(point)) = Self::slice_sample(series, *index) else {
+                let Some(StorageSample::Histogram(point)) = Self::slice_sample(series, *index)
+                else {
                     return (self.at_t(), None);
                 };
                 (point.t, point.h.clone())
@@ -252,11 +255,13 @@ impl SeriesIterator {
 
     pub fn current_type(&self) -> ValueType {
         match &self.source {
-            SeriesIteratorSource::Slice { series, index } => match Self::slice_sample(series, *index) {
-                None => ValueType::None,
-                Some(StorageSample::Float(_)) => ValueType::Float,
-                Some(StorageSample::Histogram(_)) => ValueType::FloatHistogram,
-            },
+            SeriesIteratorSource::Slice { series, index } => {
+                match Self::slice_sample(series, *index) {
+                    None => ValueType::None,
+                    Some(StorageSample::Float(_)) => ValueType::Float,
+                    Some(StorageSample::Histogram(_)) => ValueType::FloatHistogram,
+                }
+            }
             SeriesIteratorSource::Lazy(iter) => iter.current_type(),
         }
     }

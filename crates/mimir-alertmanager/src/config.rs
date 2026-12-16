@@ -322,8 +322,8 @@ pub mod duration {
 /// Pushover's `duration` implements `UnmarshalText`: a number is handed to
 /// `ParseDuration` as text, so only a unit-carrying string or "0" loads.
 pub mod text_duration {
-    use super::*;
     pub use super::duration::serialize;
+    use super::*;
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<GoDuration, D::Error> {
         match serde_yaml::Value::deserialize(d)? {
             serde_yaml::Value::String(s) => duration::parse(&s).map_err(serde::de::Error::custom),
@@ -769,7 +769,11 @@ impl PartialEq for LabelMatcher {
 }
 impl Eq for LabelMatcher {}
 fn is_reserved_matcher_char(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '{' | '}' | '!' | '=' | '~' | ',' | '\\' | '"' | '\'' | '`')
+    c.is_whitespace()
+        || matches!(
+            c,
+            '{' | '}' | '!' | '=' | '~' | ',' | '\\' | '"' | '\'' | '`'
+        )
 }
 
 fn open_metrics_escape(s: &str) -> String {
@@ -798,7 +802,7 @@ impl std::fmt::Display for LabelMatcher {
         } else {
             write!(
                 f,
-                "{}{}\"{}\"" ,
+                "{}{}\"{}\"",
                 self.name,
                 self.match_type.as_str(),
                 open_metrics_escape(&self.value)
@@ -907,8 +911,12 @@ fn go_unquote_double(inner: &str) -> Result<String, String> {
             '\\' => out.push(b'\\'),
             '"' => out.push(b'"'),
             'x' => {
-                let h1 = chars.next().ok_or_else(|| "invalid \\x escape".to_string())?;
-                let h2 = chars.next().ok_or_else(|| "invalid \\x escape".to_string())?;
+                let h1 = chars
+                    .next()
+                    .ok_or_else(|| "invalid \\x escape".to_string())?;
+                let h2 = chars
+                    .next()
+                    .ok_or_else(|| "invalid \\x escape".to_string())?;
                 let hex = format!("{h1}{h2}");
                 let byte = u8::from_str_radix(&hex, 16)
                     .map_err(|_| format!("invalid \\x escape: {hex}"))?;
@@ -918,7 +926,11 @@ fn go_unquote_double(inner: &str) -> Result<String, String> {
                 let count = if esc == 'u' { 4 } else { 8 };
                 let mut hex = String::with_capacity(count);
                 for _ in 0..count {
-                    hex.push(chars.next().ok_or_else(|| format!("invalid \\{esc} escape"))?);
+                    hex.push(
+                        chars
+                            .next()
+                            .ok_or_else(|| format!("invalid \\{esc} escape"))?,
+                    );
                 }
                 let code = u32::from_str_radix(&hex, 16)
                     .map_err(|_| format!("invalid \\{esc} escape: {hex}"))?;
@@ -928,8 +940,12 @@ fn go_unquote_double(inner: &str) -> Result<String, String> {
                 out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
             }
             '0'..='7' => {
-                let o2 = chars.next().ok_or_else(|| "invalid octal escape".to_string())?;
-                let o3 = chars.next().ok_or_else(|| "invalid octal escape".to_string())?;
+                let o2 = chars
+                    .next()
+                    .ok_or_else(|| "invalid octal escape".to_string())?;
+                let o3 = chars
+                    .next()
+                    .ok_or_else(|| "invalid octal escape".to_string())?;
                 if !matches!(o2, '0'..='7') || !matches!(o3, '0'..='7') {
                     return Err("invalid octal escape".into());
                 }
@@ -1313,7 +1329,12 @@ impl TlsConfig {
                 return Err(format!("unknown TLS version: {version}"));
             }
         }
-        if non_zero_count(&[!self.ca.is_empty(), !self.ca_file.is_empty(), !self.ca_ref.is_empty()]) > 1 {
+        if non_zero_count(&[
+            !self.ca.is_empty(),
+            !self.ca_file.is_empty(),
+            !self.ca_ref.is_empty(),
+        ]) > 1
+        {
             return Err("at most one of ca, ca_file & ca_ref must be configured".into());
         }
         if non_zero_count(&[
@@ -1577,7 +1598,9 @@ impl HttpConfig {
     pub fn validate(&self) -> Result<(), String> {
         let has_bearer = !self.bearer_token.is_empty() || !self.bearer_token_file.is_empty();
         if !self.bearer_token.is_empty() && !self.bearer_token_file.is_empty() {
-            return Err("at most one of bearer_token & bearer_token_file must be configured".into());
+            return Err(
+                "at most one of bearer_token & bearer_token_file must be configured".into(),
+            );
         }
         if (self.basic_auth.is_some() || self.oauth2.is_some()) && has_bearer {
             return Err(
@@ -3330,10 +3353,10 @@ fn requote_line(line: &str) -> String {
 /// string.
 fn yaml_resolves_non_string(s: &str) -> bool {
     const SPECIAL: &[&str] = &[
-        "", "~", "null", "Null", "NULL", "y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No",
-        "NO", "true", "True", "TRUE", "false", "False", "FALSE", "on", "On", "ON", "off", "Off",
-        "OFF", ".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF", "-.inf", "-.Inf", "-.INF",
-        ".nan", ".NaN", ".NAN", "<<",
+        "", "~", "null", "Null", "NULL", "y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No", "NO",
+        "true", "True", "TRUE", "false", "False", "FALSE", "on", "On", "ON", "off", "Off", "OFF",
+        ".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF", "-.inf", "-.Inf", "-.INF", ".nan",
+        ".NaN", ".NAN", "<<",
     ];
     if SPECIAL.contains(&s) || is_base60_float(s) {
         return true;
@@ -3347,7 +3370,10 @@ fn yaml_resolves_non_string(s: &str) -> bool {
         return !bin.is_empty() && bin.chars().all(|c| c == '0' || c == '1');
     }
     !digits.is_empty()
-        && digits.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.')
+        && digits
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit() || c == '.')
         && plain.parse::<f64>().is_ok()
 }
 
@@ -3529,7 +3555,9 @@ fn normalize_receiver(r: &mut Receiver, g: &GlobalConfig) -> Result<(), String> 
         }
         if s.app_token.is_empty()
             && s.app_token_file.is_empty()
-            && s.http_config.as_ref().is_none_or(|h| h.authorization.is_none())
+            && s.http_config
+                .as_ref()
+                .is_none_or(|h| h.authorization.is_none())
             && s.api_url.is_none()
         {
             s.app_token = g.slack_app_token.clone();
@@ -3596,7 +3624,10 @@ fn normalize_receiver(r: &mut Receiver, g: &GlobalConfig) -> Result<(), String> 
                 })?;
             }
             if !templated
-                && !matches!(ty.as_str(), "team" | "teams" | "user" | "escalation" | "schedule")
+                && !matches!(
+                    ty.as_str(),
+                    "team" | "teams" | "user" | "escalation" | "schedule"
+                )
             {
                 return Err(format!(
                     "opsGenieConfig responder {shown} type does not match valid options ^(team|teams|user|escalation|schedule)$"
@@ -3754,9 +3785,7 @@ fn normalize_receiver(r: &mut Receiver, g: &GlobalConfig) -> Result<(), String> 
             return Err("missing room_id on webex_config".into());
         }
         if w.http_config.as_ref().is_none_or(|h| {
-            h.authorization.is_none()
-                && h.bearer_token.is_empty()
-                && h.bearer_token_file.is_empty()
+            h.authorization.is_none() && h.bearer_token.is_empty() && h.bearer_token_file.is_empty()
         }) {
             return Err("missing webex_configs.http_config.authorization".into());
         }
@@ -3924,16 +3953,18 @@ fn normalize_email_headers(e: &mut EmailConfig) -> Result<(), String> {
 
 /// Go `textproto.CanonicalMIMEHeaderKey`.
 fn canonical_mime_header_key(s: &str) -> String {
-    let token = |c: u8| {
-        c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c)
-    };
+    let token = |c: u8| c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c);
     if s.is_empty() || !s.bytes().all(token) {
         return s.to_string();
     }
     let mut upper = true;
     s.chars()
         .map(|c| {
-            let out = if upper { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() };
+            let out = if upper {
+                c.to_ascii_uppercase()
+            } else {
+                c.to_ascii_lowercase()
+            };
             upper = c == '-';
             out
         })
@@ -4446,7 +4477,10 @@ receivers:
             "      basic_auth:\n        username: u\n        password: p\n      proxy_url: http://proxy:3128\n      proxy_connect_header:\n        X-Proxy:\n          - secret\n      http_headers:\n        X-Custom:\n          values: [a, b]\n          secrets: [s]\n          files: [/tmp/f]\n",
         )
         .unwrap();
-        let h = c.receivers[0].webhook_configs[0].http_config.as_ref().unwrap();
+        let h = c.receivers[0].webhook_configs[0]
+            .http_config
+            .as_ref()
+            .unwrap();
         let basic = h.basic_auth.as_ref().unwrap();
         assert_eq!(basic.username, "u");
         assert_eq!(basic.password.expose(), "p");
@@ -4476,12 +4510,24 @@ receivers:
             "global:\n  http_config:\n    basic_auth:\n      username: u\n      password_file: /secrets/p\n    proxy_url: http://proxy:3128\n    proxy_connect_header:\n      X-P:\n        - v\n    http_headers:\n      X-G:\n        values: [g]\nroute:\n  receiver: r\nreceivers:\n- name: r\n  webhook_configs:\n  - url: http://localhost\n  - url: http://localhost\n    http_config:\n      bearer_token: own\n",
         )
         .unwrap();
-        let inherited = c.receivers[0].webhook_configs[0].http_config.as_ref().unwrap();
+        let inherited = c.receivers[0].webhook_configs[0]
+            .http_config
+            .as_ref()
+            .unwrap();
         assert_eq!(inherited.basic_auth.as_ref().unwrap().username, "u");
-        assert_eq!(inherited.basic_auth.as_ref().unwrap().password_file, "/secrets/p");
+        assert_eq!(
+            inherited.basic_auth.as_ref().unwrap().password_file,
+            "/secrets/p"
+        );
         assert_eq!(inherited.proxy_connect_header["X-P"][0].expose(), "v");
-        assert_eq!(inherited.http_headers.as_ref().unwrap()["X-G"].values, ["g"]);
-        let own = c.receivers[0].webhook_configs[1].http_config.as_ref().unwrap();
+        assert_eq!(
+            inherited.http_headers.as_ref().unwrap()["X-G"].values,
+            ["g"]
+        );
+        let own = c.receivers[0].webhook_configs[1]
+            .http_config
+            .as_ref()
+            .unwrap();
         assert!(own.basic_auth.is_none());
         assert_eq!(own.bearer_token.expose(), "own");
     }
@@ -4611,11 +4657,25 @@ receivers:
     fn slack_app_token_becomes_bearer_authorization() {
         let cfg = slack_config("  slack_app_token: xoxb-global\n", "").unwrap();
         let slack = &cfg.receivers[0].slack_configs[0];
-        let auth = slack.http_config.as_ref().unwrap().authorization.as_ref().unwrap();
+        let auth = slack
+            .http_config
+            .as_ref()
+            .unwrap()
+            .authorization
+            .as_ref()
+            .unwrap();
         assert_eq!(auth.r#type, "Bearer");
         assert_eq!(auth.credentials.expose(), "xoxb-global");
         assert_eq!(
-            slack.api_url.as_ref().unwrap().0.as_ref().unwrap().0.as_str(),
+            slack
+                .api_url
+                .as_ref()
+                .unwrap()
+                .0
+                .as_ref()
+                .unwrap()
+                .0
+                .as_str(),
             "https://slack.example/app"
         );
 
@@ -4652,7 +4712,10 @@ receivers:
             "    app_token: xoxb\n    http_config:\n      authorization:\n        credentials: other\n",
         )
         .unwrap_err();
-        assert_eq!(err, "http authorization can't be set when using Slack App tokens");
+        assert_eq!(
+            err,
+            "http authorization can't be set when using Slack App tokens"
+        );
         let cfg = slack_config(
             "  slack_app_token: xoxb-global\n",
             "    http_config:\n      authorization:\n        credentials: own\n    api_url: https://hooks.example/x\n",
@@ -4674,7 +4737,10 @@ receivers:
             "global:\n  http_config:\n    bearer_token: a\n    bearer_token_file: /f\nroute:\n  receiver: r\nreceivers:\n- name: r\n",
         )
         .unwrap_err();
-        assert_eq!(err, "at most one of bearer_token & bearer_token_file must be configured");
+        assert_eq!(
+            err,
+            "at most one of bearer_token & bearer_token_file must be configured"
+        );
     }
 
     fn receiver_cfg(receiver_yaml: &str) -> String {
@@ -4727,7 +4793,10 @@ receivers:
         assert!(load("{{ if .CommonLabels.x }}team{{ else }}user{{ end }}").is_ok());
         assert!(load("TEAMS").is_ok());
         let err = load("{{").unwrap_err();
-        assert!(err.contains("type contains invalid template syntax"), "{err}");
+        assert!(
+            err.contains("type contains invalid template syntax"),
+            "{err}"
+        );
         assert!(load("{{ if .X }}").is_err());
         assert!(load("bogus").is_err());
     }
@@ -4775,7 +4844,8 @@ receivers:
             "threading.thread_by_date must be either 'none' or 'daily'"
         );
         assert_eq!(
-            load("    threading:\n      enabled: true\n      thread_by_date: weekly\n").unwrap_err(),
+            load("    threading:\n      enabled: true\n      thread_by_date: weekly\n")
+                .unwrap_err(),
             "threading.thread_by_date must be either 'none' or 'daily'"
         );
         assert!(load("    threading:\n      enabled: true\n      thread_by_date: daily\n").is_ok());
@@ -4823,7 +4893,11 @@ receivers:
 
     #[test]
     fn durations_follow_go_model_and_time_parsers() {
-        let route = |wait: &str| Config::load(&cfg(&format!("  receiver: default\n  group_wait: {wait}\n")));
+        let route = |wait: &str| {
+            Config::load(&cfg(&format!(
+                "  receiver: default\n  group_wait: {wait}\n"
+            )))
+        };
         assert!(route("1.5s").is_err());
         assert!(route("30").is_err());
         assert!(route("1d12h").is_ok());
@@ -4903,11 +4977,22 @@ receivers:
             ("1.000000001s", 1_000_000_001, "1.000000001s"),
         ] {
             let cfg = webhook(input);
-            assert_eq!(cfg.receivers[0].webhook_configs[0].timeout, GoDuration(nanos), "{input}");
+            assert_eq!(
+                cfg.receivers[0].webhook_configs[0].timeout,
+                GoDuration(nanos),
+                "{input}"
+            );
             let yaml = cfg.go_yaml();
-            assert!(yaml.contains(&format!("timeout: {shown}")), "{input}: {yaml}");
+            assert!(
+                yaml.contains(&format!("timeout: {shown}")),
+                "{input}: {yaml}"
+            );
             let again = Config::load(&yaml).unwrap();
-            assert_eq!(again.receivers[0].webhook_configs[0].timeout, GoDuration(nanos), "{input}");
+            assert_eq!(
+                again.receivers[0].webhook_configs[0].timeout,
+                GoDuration(nanos),
+                "{input}"
+            );
         }
         let cfg = load(
             "  pushover_configs:\n  - user_key: u\n    token: t\n    retry: -1s\n    expire: -90s\n    ttl: -2s\n",
@@ -4918,9 +5003,15 @@ receivers:
         assert_eq!(duration::go_seconds(p.ttl), -2);
         assert_eq!(duration::deadline(p.ttl), None);
         assert_eq!(duration::go_seconds(GoDuration(1_999_999_999)), 1);
-        assert_eq!(duration::deadline(GoDuration(30)), Some(Duration::from_nanos(30)));
+        assert_eq!(
+            duration::deadline(GoDuration(30)),
+            Some(Duration::from_nanos(30))
+        );
         let yaml = cfg.go_yaml();
-        assert!(yaml.contains("retry: -1s") && yaml.contains("expire: -1m30s"), "{yaml}");
+        assert!(
+            yaml.contains("retry: -1s") && yaml.contains("expire: -1m30s"),
+            "{yaml}"
+        );
     }
 
     #[test]
@@ -4949,5 +5040,4 @@ receivers:
         assert_eq!(c.route.unwrap().routes[0].matchers.len(), 3);
         assert_eq!(c.inhibit_rules.len(), 1);
     }
-
 }

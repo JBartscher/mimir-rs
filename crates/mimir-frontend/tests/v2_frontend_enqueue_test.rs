@@ -126,10 +126,19 @@ async fn test_protobuf_reading_response_after_all_messages_received() {
         )
         .await
         .expect("do protobuf");
-    assert_eq!(first_string(&stream.next_message(&ctx).expect("one")), "one");
-    assert_eq!(first_string(&stream.next_message(&ctx).expect("two")), "two");
+    assert_eq!(
+        first_string(&stream.next_message(&ctx).expect("one")),
+        "one"
+    );
+    assert_eq!(
+        first_string(&stream.next_message(&ctx).expect("two")),
+        "two"
+    );
     wait_for(|| stream.stream_context().is_cancelled()).await;
-    assert_eq!(first_string(&stream.next_message(&ctx).expect("three")), "three");
+    assert_eq!(
+        first_string(&stream.next_message(&ctx).expect("three")),
+        "three"
+    );
     assert_eq!(
         stream.next_message(&ctx).expect_err("end"),
         FrontendError::EndOfStream
@@ -490,7 +499,9 @@ async fn test_protobuf_reading_response_with_canceled_context() {
     cancelled.cancel(FrontendError::Canceled("context canceled".into()));
     let started = Instant::now();
     assert_eq!(
-        stream.next_message(&cancelled).expect_err("cancelled call context"),
+        stream
+            .next_message(&cancelled)
+            .expect_err("cancelled call context"),
         FrontendError::Canceled("context canceled".into())
     );
     assert!(started.elapsed() < Duration::from_secs(1));
@@ -522,7 +533,9 @@ async fn test_protobuf_reading_cancelled_request_before_response_received() {
         .expect("do protobuf");
     let uncancelled = request_ctx();
     assert_eq!(
-        stream.next_message(&uncancelled).expect_err("request cancelled"),
+        stream
+            .next_message(&uncancelled)
+            .expect_err("request cancelled"),
         FrontendError::message("the request has been canceled")
     );
 }
@@ -630,7 +643,9 @@ async fn test_protobuf_cancel_while_waiting_for_parallelism_permit_drains_inflig
         "queued worker must remain inflight while waiting on held permit"
     );
 
-    caller.cancel(FrontendError::message("caller canceled while waiting for permit"));
+    caller.cancel(FrontendError::message(
+        "caller canceled while waiting for permit",
+    ));
 
     // In-flight count MUST drain to 0 WHILE held_permit is STILL held.
     wait_for(|| tf.frontend.inflight_request_count().get() == 0.0).await;
@@ -640,7 +655,8 @@ async fn test_protobuf_cancel_while_waiting_for_parallelism_permit_drains_inflig
         .next_message(&request_ctx())
         .expect_err("canceled permit waiter must surface error");
     assert!(
-        err.to_string().contains("caller canceled while waiting for permit"),
+        err.to_string()
+            .contains("caller canceled while waiting for permit"),
         "expected cancellation cause on stream, got: {err:?}"
     );
 

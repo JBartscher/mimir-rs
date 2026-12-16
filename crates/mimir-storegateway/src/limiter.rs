@@ -38,7 +38,11 @@ pub struct LimiterError {
 /// Go `httpgrpc.Error(422, msg).Error()`.
 impl fmt::Display for LimiterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "rpc error: code = Code({}) desc = {}", self.http_status, self.message)
+        write!(
+            f,
+            "rpc error: code = Code({}) desc = {}",
+            self.http_status, self.message
+        )
     }
 }
 

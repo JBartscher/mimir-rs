@@ -131,11 +131,7 @@ impl IngesterRl {
             prioritized: Some((Arc::clone(&prioritizer), priority)),
         });
         let weak = Arc::downgrade(&rl);
-        prioritizer.register(move || {
-            weak.upgrade()
-                .map(|l| l.queue_stats())
-                .unwrap_or_default()
-        });
+        prioritizer.register(move || weak.upgrade().map(|l| l.queue_stats()).unwrap_or_default());
         Ok(rl)
     }
 
@@ -324,8 +320,7 @@ impl IngesterReactiveLimiter {
     ) {
         tokio::pin!(stop);
         let interval = interval.max(Duration::from_millis(1));
-        let mut ticker =
-            tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
         loop {
             tokio::select! {
                 _ = &mut stop => break,
@@ -398,7 +393,10 @@ mod tests {
         assert_eq!(p.registered_policies(), 2);
         assert_eq!(l.calibration_interval, Duration::from_secs(1));
         assert_eq!(gauge(&reg, "cortex_ingester_rejection_rate"), Some(0.0));
-        assert_eq!(gauge(&reg, "cortex_ingester_rejection_threshold"), Some(0.0));
+        assert_eq!(
+            gauge(&reg, "cortex_ingester_rejection_threshold"),
+            Some(0.0)
+        );
         assert!(l.push.as_ref().unwrap().can_acquire_permit());
         assert!(l.read.as_ref().unwrap().can_acquire_permit());
     }
@@ -409,8 +407,8 @@ mod tests {
         cfg.min_limit = 1;
         cfg.initial_limit = 1;
         cfg.max_limit = 1;
-        let l = IngesterReactiveLimiter::new(&PrioritizerConfig::default(), &cfg, &cfg, None)
-            .unwrap();
+        let l =
+            IngesterReactiveLimiter::new(&PrioritizerConfig::default(), &cfg, &cfg, None).unwrap();
         let p = l.prioritizer.clone().unwrap();
         let push = l.push.clone().unwrap();
         let read = l.read.clone().unwrap();

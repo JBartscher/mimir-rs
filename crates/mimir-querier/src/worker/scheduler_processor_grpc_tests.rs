@@ -177,7 +177,12 @@ async fn querier_loop_reports_connection_errors_from_the_call() {
     let channel = tonic::transport::Endpoint::from_shared("http://127.0.0.1:1")
         .unwrap()
         .connect_lazy();
-    let conn = Connection::new(GrpcCompressionChannel::new(channel, "", 100 << 20, 100 << 20));
+    let conn = Connection::new(GrpcCompressionChannel::new(
+        channel,
+        "",
+        100 << 20,
+        100 << 20,
+    ));
     let client = TonicSchedulerClient::new(&conn);
     let err = tokio::time::timeout(
         Duration::from_secs(10),
@@ -232,7 +237,9 @@ impl FrontendForQuerier for TenantCheckingFrontend {
                 Some(Data::Body(body)) => body.chunk.len(),
                 _ => 0,
             };
-            self.received.lock().push((tenant.clone(), msg.query_id, size));
+            self.received
+                .lock()
+                .push((tenant.clone(), msg.query_id, size));
         }
         Ok(tonic::Response::new(QueryResultResponse {}))
     }
@@ -277,7 +284,8 @@ async fn protobuf_result_stream_carries_the_request_tenant_and_compression() {
         let addr = serve_frontend(Arc::clone(&received), Arc::clone(&seen)).await;
         let pool: Arc<dyn FrontendClientPool> =
             Arc::new(RealFrontendPool::new(frontend_client_config(compression)));
-        let writer = GrpcStreamWriter::new(7, addr, pool, nop_logger()).with_org_id(Some("tenant-a"));
+        let writer =
+            GrpcStreamWriter::new(7, addr, pool, nop_logger()).with_org_id(Some("tenant-a"));
         let handler_ctx = WorkerContext::background();
         for _ in 0..2 {
             writer
@@ -403,7 +411,10 @@ impl FrontendForQuerier for StallingFrontend {
 async fn serve_stalling_frontend(
     query_result_delay: Duration,
     behavior: StreamBehavior,
-) -> (crate::worker::stream_writer::TonicFrontendClient, Arc<StallStats>) {
+) -> (
+    crate::worker::stream_writer::TonicFrontendClient,
+    Arc<StallStats>,
+) {
     let stats = Arc::new(StallStats::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -462,10 +473,17 @@ async fn concurrent_query_results_are_not_serialized_behind_a_client_lock() {
         call.await.unwrap().unwrap();
     }
     assert!(
-        stats.max_in_flight.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+        stats
+            .max_in_flight
+            .load(std::sync::atomic::Ordering::SeqCst)
+            >= 2,
         "calls were serialized"
     );
-    assert!(started.elapsed() < Duration::from_millis(1100), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_millis(1100),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test]
@@ -485,7 +503,11 @@ async fn stalled_frontend_stream_fails_sends_instead_of_hanging() {
     .await
     .expect("a stalled frontend must not block the writer forever");
     let err = outcome.expect_err("the stream must fail once the frontend stops reading");
-    assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
     assert!(!err.to_string().is_empty());
     tokio::time::timeout(Duration::from_secs(5), stream.close_and_recv())
         .await
@@ -508,7 +530,11 @@ async fn frontend_that_never_acknowledges_the_stream_does_not_hang_close() {
         .await
         .expect("close_and_recv hung on a frontend that never replies");
     assert!(result.is_err());
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
     wait_for_ended(&stats, 1).await;
 }
 
@@ -520,14 +546,23 @@ async fn dropping_the_result_stream_aborts_the_background_call() {
     let stream = client.query_result_stream(&ctx).await.unwrap();
     stream.send(body_message(16)).await.unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(0, stats.streams_ended.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(
+        0,
+        stats
+            .streams_ended
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
     drop(stream);
     wait_for_ended(&stats, 1).await;
 }
 
 async fn wait_for_ended(stats: &StallStats, want: usize) {
     let wait = async {
-        while stats.streams_ended.load(std::sync::atomic::Ordering::SeqCst) < want {
+        while stats
+            .streams_ended
+            .load(std::sync::atomic::Ordering::SeqCst)
+            < want
+        {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };

@@ -9,7 +9,9 @@ use crate::env_var::EnvVarNames;
 use crate::kingpin::Context;
 use crate::rules::compare::{compare_namespaces, NamespaceChange, NamespaceState};
 use crate::rules::parser::RuleNamespace;
-use crate::rules::rules::{aggregate_by_with, check_recording_rules_with_logger, lint_expressions_with};
+use crate::rules::rules::{
+    aggregate_by_with, check_recording_rules_with_logger, lint_expressions_with,
+};
 
 const MAX_SYNC_CONCURRENCY: i64 = 32;
 const DEFAULT_PREPARE_AGGREGATION_LABEL: &str = "cluster";
@@ -220,7 +222,10 @@ fn walk_rule_path(
 
 fn parse_rule_args(ctx: &Context, operation: &str) -> Result<BTreeMap<String, RuleNamespace>> {
     let files = rule_files(ctx).map_err(|err| {
-        anyhow!("{} operation unsuccessful, invalid arguments: {err}", setup_operation(operation))
+        anyhow!(
+            "{} operation unsuccessful, invalid arguments: {err}",
+            setup_operation(operation)
+        )
     })?;
     parse_rule_files(ctx, operation, &files)
 }
@@ -288,7 +293,8 @@ fn client(ctx: &Context, env: &EnvVarNames) -> Result<crate::client::client::Mim
         },
     };
     let _ = env;
-    crate::client::client::MimirClient::new_with_logger(config, logger(ctx)).map_err(|err| anyhow!(err))
+    crate::client::client::MimirClient::new_with_logger(config, logger(ctx))
+        .map_err(|err| anyhow!(err))
 }
 
 fn namespace_filter(ctx: &Context) -> Result<NamespaceFilter> {
@@ -306,9 +312,7 @@ fn namespace_filter(ctx: &Context) -> Result<NamespaceFilter> {
     {
         return Err(anyhow!("only one namespace option can be specified"));
     }
-    let compile = |value: &str| {
-        Regex::new(value).map_err(|err| anyhow!("{err}"))
-    };
+    let compile = |value: &str| Regex::new(value).map_err(|err| anyhow!("{err}"));
     let mut filter = NamespaceFilter::default();
     if allow_set {
         filter.allowed = namespaces
@@ -451,12 +455,8 @@ fn save_namespace_rule_group(
         "saving namespace group rules to file",
         &[("file", file.to_string_lossy().into_owned())],
     );
-    crate::client::rules::save_namespace_rule_group(
-        namespace,
-        groups,
-        &base_dir.to_string_lossy(),
-    )
-    .map_err(|err| anyhow!(err))
+    crate::client::rules::save_namespace_rule_group(namespace, groups, &base_dir.to_string_lossy())
+        .map_err(|err| anyhow!(err))
 }
 
 fn absolute(path: &str) -> Result<std::path::PathBuf> {
@@ -558,7 +558,8 @@ fn lint(ctx: &Context) -> Result<()> {
     let mut count = 0;
     let mut modified = 0;
     for namespace in namespaces.values_mut() {
-        let (c, m) = lint_expressions_with(namespace, &parser, &logger).map_err(|err| anyhow!(err))?;
+        let (c, m) =
+            lint_expressions_with(namespace, &parser, &logger).map_err(|err| anyhow!(err))?;
         count += c;
         modified += m;
     }
@@ -593,7 +594,8 @@ fn prepare(ctx: &Context) -> Result<()> {
     let mut namespaces = parse_rule_args(ctx, "prepare")?;
     let parser = experimental_parser(ctx);
     let logger = logger(ctx);
-    let apply_to = |group: &crate::rules::rwrulefmt::RuleGroup, _: &crate::rules::rwrulefmt::Rule| {
+    let apply_to = |group: &crate::rules::rwrulefmt::RuleGroup,
+                    _: &crate::rules::rwrulefmt::Rule| {
         !excluded.contains(&group.name)
     };
     let mut count = 0;
@@ -632,7 +634,7 @@ fn diff(ctx: &Context, env: &EnvVarNames) -> Result<()> {
     let changes = changes_for(&namespaces, current, &filter);
     printer(ctx)
         .print_comparison_result(&changes, ctx.bool("verbose"))
-    .map_err(|err| anyhow!(err))
+        .map_err(|err| anyhow!(err))
 }
 
 fn sync(ctx: &Context, env: &EnvVarNames) -> Result<()> {
@@ -736,8 +738,9 @@ fn list(ctx: &Context, env: &EnvVarNames) -> Result<()> {
     };
     let format = ctx.flag("format");
     let format = if format.is_empty() { "table" } else { format };
-    printer(ctx).print_rule_set(&rules, format, &mut std::io::stdout())
-    .map_err(|err| anyhow!(err))
+    printer(ctx)
+        .print_rule_set(&rules, format, &mut std::io::stdout())
+        .map_err(|err| anyhow!(err))
 }
 
 fn print(ctx: &Context, env: &EnvVarNames) -> Result<()> {
@@ -760,8 +763,9 @@ fn print(ctx: &Context, env: &EnvVarNames) -> Result<()> {
     if ctx.has("output-dir") {
         return print_rules_to_dir(ctx, &rules, &logger(ctx));
     }
-    printer(ctx).print_rule_groups(&rules)
-    .map_err(|err| anyhow!(err))
+    printer(ctx)
+        .print_rule_groups(&rules)
+        .map_err(|err| anyhow!(err))
 }
 
 fn get(ctx: &Context, env: &EnvVarNames) -> Result<()> {
@@ -799,8 +803,9 @@ fn get(ctx: &Context, env: &EnvVarNames) -> Result<()> {
             &logger(ctx),
         );
     }
-    printer(ctx).print_rule_group(&group)
-    .map_err(|err| anyhow!(err))
+    printer(ctx)
+        .print_rule_group(&group)
+        .map_err(|err| anyhow!(err))
 }
 
 fn delete(ctx: &Context, env: &EnvVarNames) -> Result<()> {
@@ -930,7 +935,8 @@ mod tests {
 
     #[test]
     fn empty_namespace_regex_counts_as_set() {
-        let ctx = Context::new(vec!["rules".into(), "diff".into()]).with_flag("namespaces-regex", "");
+        let ctx =
+            Context::new(vec!["rules".into(), "diff".into()]).with_flag("namespaces-regex", "");
         let filter = namespace_filter(&ctx).unwrap();
         assert!(filter.should_check("anything"));
         let ctx = Context::new(vec!["rules".into(), "diff".into()])
@@ -940,7 +946,8 @@ mod tests {
             namespace_filter(&ctx).err().map(|err| err.to_string()),
             Some("only one namespace option can be specified".to_string())
         );
-        let ctx = Context::new(vec!["rules".into(), "diff".into()]).with_flag("ignored-namespaces-regex", "");
+        let ctx = Context::new(vec!["rules".into(), "diff".into()])
+            .with_flag("ignored-namespaces-regex", "");
         assert!(!namespace_filter(&ctx).unwrap().should_check("anything"));
     }
 

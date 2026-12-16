@@ -5,12 +5,12 @@
 
 use std::collections::BTreeMap;
 
+use crate::engine::parse_alert_template_test;
 use mimir_config::{format_model_duration, parse_model_duration};
 use mimir_promql::labels::{Labels, LabelsBuilder, ValidationScheme};
 use mimir_promql::promqlext::parse_expr;
 use mimir_promql::Expr;
 use mimir_proto::compat::{from_labels_to_label_adapters, PromLabel};
-use crate::engine::parse_alert_template_test;
 use mimir_proto::rulespb::{FormattedRule, FormattedRuleGroup, RuleGroupDesc};
 use serde_yaml::{Mapping, Value};
 
@@ -70,7 +70,11 @@ fn get<'a>(map: &'a Mapping, name: &str) -> Option<&'a Value> {
     map.get(key(name))
 }
 
-fn string_field(map: &Mapping, name: &str, default: &mut String) -> Result<(), RuleGroupValidationError> {
+fn string_field(
+    map: &Mapping,
+    name: &str,
+    default: &mut String,
+) -> Result<(), RuleGroupValidationError> {
     if let Some(v) = get(map, name) {
         *default = scalar_string(v)?;
     }
@@ -126,7 +130,11 @@ fn labels_field(map: &Mapping, name: &str) -> Result<Vec<PromLabel>, RuleGroupVa
                 });
             }
         }
-        Some(_) => return Err(err(format!("cannot unmarshal {name} into map[string]string"))),
+        Some(_) => {
+            return Err(err(format!(
+                "cannot unmarshal {name} into map[string]string"
+            )))
+        }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
@@ -287,8 +295,21 @@ fn resolves_to_non_string(s: &str) -> bool {
     }
     if matches!(
         s,
-        "y" | "Y" | "yes" | "Yes" | "YES" | "n" | "N" | "no" | "No" | "NO" | "on" | "On" | "ON"
-            | "off" | "Off" | "OFF"
+        "y" | "Y"
+            | "yes"
+            | "Yes"
+            | "YES"
+            | "n"
+            | "N"
+            | "no"
+            | "No"
+            | "NO"
+            | "on"
+            | "On"
+            | "ON"
+            | "off"
+            | "Off"
+            | "OFF"
     ) {
         return true;
     }
@@ -409,7 +430,12 @@ fn is_yaml_timestamp(s: &str) -> bool {
     if b.len() < 10 || !b[..4].iter().all(u8::is_ascii_digit) || b[4] != b'-' {
         return false;
     }
-    for fmt in ["%Y-%m-%dT%H:%M:%S%.fZ", "%Y-%m-%dT%H:%M:%S%.f%:z", "%Y-%m-%d %H:%M:%S%.f%:z", "%Y-%m-%dt%H:%M:%S%.f%:z"] {
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.fZ",
+        "%Y-%m-%dT%H:%M:%S%.f%:z",
+        "%Y-%m-%d %H:%M:%S%.f%:z",
+        "%Y-%m-%dt%H:%M:%S%.f%:z",
+    ] {
         if chrono::DateTime::parse_from_str(s, fmt).is_ok() {
             return true;
         }
@@ -436,7 +462,8 @@ fn plain_allowed(s: &str) -> (bool, bool) {
     let mut leading_space = false;
     let mut trailing_space = false;
     let mut line_break = false;
-    let is_blank = |c: Option<&char>| matches!(c, None | Some(' ') | Some('\t') | Some('\n') | Some('\r'));
+    let is_blank =
+        |c: Option<&char>| matches!(c, None | Some(' ') | Some('\t') | Some('\n') | Some('\r'));
     for (i, &c) in chars.iter().enumerate() {
         let next = chars.get(i + 1);
         if i == 0 {
@@ -566,7 +593,13 @@ fn literal_header(s: &str) -> Option<String> {
     Some(header)
 }
 
-fn emit_map(out: &mut String, entries: &[(String, YamlNode)], col: usize, recorded: usize, first_inline: bool) {
+fn emit_map(
+    out: &mut String,
+    entries: &[(String, YamlNode)],
+    col: usize,
+    recorded: usize,
+    first_inline: bool,
+) {
     for (idx, (key, value)) in entries.iter().enumerate() {
         if !(first_inline && idx == 0) {
             out.push_str(&" ".repeat(col));
@@ -661,10 +694,16 @@ fn rule_node(rule: &FormattedRule) -> YamlNode {
     }
     m.push(("expr".to_string(), YamlNode::Str(rule.expr.clone())));
     if rule.for_nanos != 0 {
-        m.push(("for".to_string(), YamlNode::Raw(format_model_duration(rule.for_nanos))));
+        m.push((
+            "for".to_string(),
+            YamlNode::Raw(format_model_duration(rule.for_nanos)),
+        ));
     }
     if rule.keep_firing_for_nanos != 0 {
-        m.push(("keep_firing_for".to_string(), YamlNode::Raw(format_model_duration(rule.keep_firing_for_nanos))));
+        m.push((
+            "keep_firing_for".to_string(),
+            YamlNode::Raw(format_model_duration(rule.keep_firing_for_nanos)),
+        ));
     }
     if !rule.labels.is_empty() {
         m.push(("labels".to_string(), labels_node(&rule.labels)));
@@ -679,29 +718,50 @@ fn rule_node(rule: &FormattedRule) -> YamlNode {
 pub fn rule_group_node(group: &FormattedRuleGroup) -> YamlNode {
     let mut m = vec![("name".to_string(), YamlNode::Str(group.name.clone()))];
     if group.interval_nanos != 0 {
-        m.push(("interval".to_string(), YamlNode::Raw(format_model_duration(group.interval_nanos))));
+        m.push((
+            "interval".to_string(),
+            YamlNode::Raw(format_model_duration(group.interval_nanos)),
+        ));
     }
     if group.evaluation_delay_nanos != 0 {
-        m.push(("evaluation_delay".to_string(), YamlNode::Raw(format_model_duration(group.evaluation_delay_nanos))));
+        m.push((
+            "evaluation_delay".to_string(),
+            YamlNode::Raw(format_model_duration(group.evaluation_delay_nanos)),
+        ));
     }
     if group.query_offset_nanos != 0 {
-        m.push(("query_offset".to_string(), YamlNode::Raw(format_model_duration(group.query_offset_nanos))));
+        m.push((
+            "query_offset".to_string(),
+            YamlNode::Raw(format_model_duration(group.query_offset_nanos)),
+        ));
     }
     if group.limit != 0 {
         m.push(("limit".to_string(), YamlNode::Raw(group.limit.to_string())));
     }
-    m.push(("rules".to_string(), YamlNode::Seq(group.rules.iter().map(rule_node).collect())));
+    m.push((
+        "rules".to_string(),
+        YamlNode::Seq(group.rules.iter().map(rule_node).collect()),
+    ));
     if !group.labels.is_empty() {
         m.push(("labels".to_string(), labels_node(&group.labels)));
     }
     if !group.source_tenants.is_empty() {
         m.push((
             "source_tenants".to_string(),
-            YamlNode::Seq(group.source_tenants.iter().map(|t| YamlNode::Str(t.clone())).collect()),
+            YamlNode::Seq(
+                group
+                    .source_tenants
+                    .iter()
+                    .map(|t| YamlNode::Str(t.clone()))
+                    .collect(),
+            ),
         ));
     }
     if group.align_evaluation_time_on_interval {
-        m.push(("align_evaluation_time_on_interval".to_string(), YamlNode::Raw("true".into())));
+        m.push((
+            "align_evaluation_time_on_interval".to_string(),
+            YamlNode::Raw("true".into()),
+        ));
     }
     YamlNode::Map(m)
 }
@@ -722,7 +782,12 @@ pub fn format_rule_groups(groups: &[FormattedRuleGroup]) -> String {
 pub fn namespaces_node(by_namespace: &BTreeMap<String, Vec<FormattedRuleGroup>>) -> YamlNode {
     let mut entries: Vec<(String, YamlNode)> = by_namespace
         .iter()
-        .map(|(ns, groups)| (ns.clone(), YamlNode::Seq(groups.iter().map(rule_group_node).collect())))
+        .map(|(ns, groups)| {
+            (
+                ns.clone(),
+                YamlNode::Seq(groups.iter().map(rule_group_node).collect()),
+            )
+        })
         .collect();
     sort_yaml_keys(&mut entries);
     YamlNode::Map(entries)

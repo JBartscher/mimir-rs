@@ -190,7 +190,11 @@ impl NonOverlappingIterator {
         }
     }
 
-    fn next_float_batch(&mut self, dst: &mut [(i64, f64)], stop_after_t: i64) -> (usize, ValueType) {
+    fn next_float_batch(
+        &mut self,
+        dst: &mut [(i64, f64)],
+        stop_after_t: i64,
+    ) -> (usize, ValueType) {
         let mut n = 0;
         while n < dst.len() {
             if self.err.is_none() && self.cur_type == ValueType::Float {
@@ -283,7 +287,11 @@ impl NonOverlappingIterator {
     fn at_float_histogram(&self) -> (i64, mimir_proto::compat::PromFloatHistogram) {
         match self.cur_type {
             ValueType::FloatHistogram => {
-                if let Some((t, h)) = self.cur_iter.as_ref().and_then(|it| it.at_float_histogram_ref()) {
+                if let Some((t, h)) = self
+                    .cur_iter
+                    .as_ref()
+                    .and_then(|it| it.at_float_histogram_ref())
+                {
                     return (t, super::block::float_histogram_to_prom_for_batch(h));
                 }
                 if let Some((t, h)) = &self.fallback_fhist {
@@ -293,10 +301,16 @@ impl NonOverlappingIterator {
             }
             ValueType::Histogram => {
                 if let Some((t, h)) = self.cur_iter.as_ref().and_then(|it| it.at_histogram_ref()) {
-                    return (t, super::block::float_histogram_to_prom_for_batch(&h.to_float()));
+                    return (
+                        t,
+                        super::block::float_histogram_to_prom_for_batch(&h.to_float()),
+                    );
                 }
                 if let Some((t, h)) = &self.fallback_hist {
-                    return (*t, super::block::float_histogram_to_prom_for_batch(&h.to_float()));
+                    return (
+                        *t,
+                        super::block::float_histogram_to_prom_for_batch(&h.to_float()),
+                    );
                 }
                 (0, Default::default())
             }
@@ -307,7 +321,11 @@ impl NonOverlappingIterator {
     fn at_tsdb_float_histogram(&self) -> (i64, mimir_tsdb::chunkenc::FloatHistogram) {
         match self.cur_type {
             ValueType::FloatHistogram => {
-                if let Some((t, h)) = self.cur_iter.as_ref().and_then(|it| it.at_float_histogram_ref()) {
+                if let Some((t, h)) = self
+                    .cur_iter
+                    .as_ref()
+                    .and_then(|it| it.at_float_histogram_ref())
+                {
                     return (t, h.clone());
                 }
                 if let Some((t, h)) = &self.fallback_fhist {
@@ -441,7 +459,9 @@ impl BatchIterator {
             }
             BatchInner::NonOverlapping(NonOverlappingIterator::new(chunks))
         } else {
-            BatchInner::Merged(Box::new(GoMergeAdapter::new(partition_chunks_owned(chunks))))
+            BatchInner::Merged(Box::new(GoMergeAdapter::new(partition_chunks_owned(
+                chunks,
+            ))))
         };
         Self { inner }
     }
@@ -454,7 +474,11 @@ impl SeriesIterator for BatchIterator {
             BatchInner::Merged(it) => it.next(),
         }
     }
-    fn next_float_batch(&mut self, dst: &mut [(i64, f64)], stop_after_t: i64) -> (usize, ValueType) {
+    fn next_float_batch(
+        &mut self,
+        dst: &mut [(i64, f64)],
+        stop_after_t: i64,
+    ) -> (usize, ValueType) {
         match &mut self.inner {
             BatchInner::NonOverlapping(it) => it.next_float_batch(dst, stop_after_t),
             BatchInner::Merged(_) => {
@@ -721,8 +745,16 @@ mod next_float_batch_tests {
     fn next_float_batch_matches_next_at() {
         let layouts: Vec<Vec<ChunkSlice>> = vec![
             vec![float_chunk(0, 100)],
-            vec![float_chunk(0, 100), float_chunk(100_000, 7), float_chunk(107_000, 130)],
-            vec![float_chunk(0, 30), histogram_chunk(30_000, 20), float_chunk(50_000, 30)],
+            vec![
+                float_chunk(0, 100),
+                float_chunk(100_000, 7),
+                float_chunk(107_000, 130),
+            ],
+            vec![
+                float_chunk(0, 30),
+                histogram_chunk(30_000, 20),
+                float_chunk(50_000, 30),
+            ],
             vec![histogram_chunk(0, 5)],
             vec![float_chunk(0, 100), float_chunk(50_000, 100)],
         ];
@@ -739,9 +771,9 @@ mod next_float_batch_tests {
 
     #[test]
     fn batch_iterators_handoff_and_reuse_boxed_iterators_for_non_overlapping_and_merge() {
+        use mimir_storage::chunk::ChunkError;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
-        use mimir_storage::chunk::ChunkError;
 
         #[derive(Debug)]
         struct TrackingResetIter {
@@ -769,7 +801,9 @@ mod next_float_batch_tests {
             fn at_histogram_ref(&self) -> Option<(i64, &mimir_tsdb::chunkenc::Histogram)> {
                 self.inner.at_histogram_ref()
             }
-            fn at_float_histogram_ref(&self) -> Option<(i64, &mimir_tsdb::chunkenc::FloatHistogram)> {
+            fn at_float_histogram_ref(
+                &self,
+            ) -> Option<(i64, &mimir_tsdb::chunkenc::FloatHistogram)> {
                 self.inner.at_float_histogram_ref()
             }
             fn timestamp(&self) -> i64 {
@@ -814,7 +848,10 @@ mod next_float_batch_tests {
         }
 
         impl EncodedChunk for RecordingEncodedChunk {
-            fn add(&mut self, sample: SamplePair) -> Result<Option<Box<dyn EncodedChunk>>, ChunkError> {
+            fn add(
+                &mut self,
+                sample: SamplePair,
+            ) -> Result<Option<Box<dyn EncodedChunk>>, ChunkError> {
                 self.inner.add(sample)
             }
             fn add_histogram(
@@ -831,10 +868,15 @@ mod next_float_batch_tests {
             ) -> Result<Option<Box<dyn EncodedChunk>>, ChunkError> {
                 self.inner.add_float_histogram(timestamp, histogram)
             }
-            fn new_iterator(&self, reuse: Option<Box<dyn ChunkIterator>>) -> Box<dyn ChunkIterator> {
+            fn new_iterator(
+                &self,
+                reuse: Option<Box<dyn ChunkIterator>>,
+            ) -> Box<dyn ChunkIterator> {
                 self.counters.total_calls.fetch_add(1, Ordering::Relaxed);
                 let prev_addr = reuse.as_ref().map(|it| {
-                    self.counters.some_reuse_calls.fetch_add(1, Ordering::Relaxed);
+                    self.counters
+                        .some_reuse_calls
+                        .fetch_add(1, Ordering::Relaxed);
                     &**it as *const dyn ChunkIterator as *const () as usize
                 });
                 let accepted_before = self.counters.reset_accepted.load(Ordering::Relaxed);
@@ -844,7 +886,9 @@ mod next_float_batch_tests {
                     if accepted_after > accepted_before {
                         let next_addr = &*out as *const dyn ChunkIterator as *const () as usize;
                         if next_addr == prev {
-                            self.counters.same_box_reused.fetch_add(1, Ordering::Relaxed);
+                            self.counters
+                                .same_box_reused
+                                .fetch_add(1, Ordering::Relaxed);
                         }
                         return out;
                     }
@@ -989,7 +1033,10 @@ mod next_float_batch_tests {
             assert!(it.err().is_none());
             assert_eq!(
                 ts,
-                vec![0, 1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 10_000, 11_000, 12_000, 13_000, 14_000]
+                vec![
+                    0, 1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 10_000, 11_000, 12_000, 13_000,
+                    14_000
+                ]
             );
             assert_eq!(counters.total_calls.load(Ordering::Relaxed), 3);
             assert_eq!(counters.some_reuse_calls.load(Ordering::Relaxed), 1);
@@ -1003,8 +1050,8 @@ mod next_float_batch_tests {
     fn merge_chunk_iterator_matches_go_merge_test_different_values_at_same_timestamp() {
         // Exact port of .ref/mimir/pkg/querier/batch/merge_test.go:162-189
         // ("different values at same timestamp") for both integer and float histograms.
-        use mimir_storage::chunk::{new_for_encoding, Encoding};
         use mimir_proto::compat::CounterResetHint as ProtoHint;
+        use mimir_storage::chunk::{new_for_encoding, Encoding};
         use mimir_tsdb::chunkenc::{CounterResetHint, FloatHistogram, Histogram, HistogramSpan};
 
         let make_int_chunk = |points: &[(i64, u64)]| -> ChunkSlice {
@@ -1102,7 +1149,8 @@ mod go_merge_tests {
     }
 
     fn histogram_chunk(points: &[(i64, u64)]) -> ChunkSlice {
-        let mut data = new_for_encoding(Encoding::PrometheusHistogramChunk).expect("histogram chunk");
+        let mut data =
+            new_for_encoding(Encoding::PrometheusHistogramChunk).expect("histogram chunk");
         for &(timestamp, count) in points {
             let h = mimir_tsdb::chunkenc::Histogram {
                 counter_reset_hint: CounterResetHint::UnknownCounterReset,
@@ -1171,7 +1219,10 @@ mod go_merge_tests {
         let mut mixed = BatchIterator::from_chunks(Labels::default(), mixed_chunks);
         assert!(matches!(mixed.inner, BatchInner::Merged(_)));
         assert_eq!(mixed.seek(4), ValueType::Float);
-        assert_eq!((mixed.at_t(), mixed.at().1.to_bits()), (4, stale_nan().to_bits()));
+        assert_eq!(
+            (mixed.at_t(), mixed.at().1.to_bits()),
+            (4, stale_nan().to_bits())
+        );
         assert_eq!(mixed.next(), ValueType::Histogram);
         assert_eq!(mixed.at_t(), 8);
         assert_eq!(mixed.next(), ValueType::None);
@@ -1200,14 +1251,25 @@ mod go_merge_tests {
         let mut it = BatchIterator::from_chunks(Labels::default(), vec![a, b]);
         assert_eq!(it.next(), ValueType::Histogram);
         let (t, h) = it.at_histogram();
-        assert_eq!((t, h.count, h.counter_reset_hint), (0, 5, CounterResetHint::UnknownCounterReset as i32));
+        assert_eq!(
+            (t, h.count, h.counter_reset_hint),
+            (0, 5, CounterResetHint::UnknownCounterReset as i32)
+        );
         assert_eq!(it.next(), ValueType::Histogram);
         let (t, h) = it.at_histogram();
-        assert_eq!((t, h.count, h.counter_reset_hint), (10, 10, CounterResetHint::UnknownCounterReset as i32));
+        assert_eq!(
+            (t, h.count, h.counter_reset_hint),
+            (10, 10, CounterResetHint::UnknownCounterReset as i32)
+        );
         assert_eq!(it.next(), ValueType::None);
     }
 
-    fn truncated_xor_chunk(from: i64, count: usize, step: i64, cut: usize) -> (ChunkSlice, Vec<i64>) {
+    fn truncated_xor_chunk(
+        from: i64,
+        count: usize,
+        step: i64,
+        cut: usize,
+    ) -> (ChunkSlice, Vec<i64>) {
         let samples: Vec<(i64, f64)> = (0..count)
             .map(|i| (from + i as i64 * step, (i * i) as f64 * 1.37 + 0.5))
             .collect();
@@ -1258,15 +1320,25 @@ mod go_merge_tests {
                 break;
             }
             let (t, v) = it.at();
-            assert!(it.err().is_none(), "no error may be visible beside the float at {t}");
-            assert_eq!(it.seek(t), ValueType::Float, "seek(current_t) must keep {t}");
+            assert!(
+                it.err().is_none(),
+                "no error may be visible beside the float at {t}"
+            );
+            assert_eq!(
+                it.seek(t),
+                ValueType::Float,
+                "seek(current_t) must keep {t}"
+            );
             let (kept_t, kept_v) = it.at();
             assert_eq!((kept_t, kept_v.to_bits()), (t, v.to_bits()));
             assert!(it.err().is_none());
             got.push(t);
         }
         assert_eq!(got, expected_ts);
-        assert!(it.err().is_some(), "terminal error must surface on the next advance");
+        assert!(
+            it.err().is_some(),
+            "terminal error must surface on the next advance"
+        );
         assert_eq!(it.seek(i64::MAX), ValueType::None);
     }
 

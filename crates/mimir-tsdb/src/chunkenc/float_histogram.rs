@@ -218,7 +218,10 @@ impl FloatHistogramChunk {
         fh: &FloatHistogram,
     ) -> Result<AppendFloatHistogramOutcome, ChunkError> {
         let app = match state.take() {
-            Some(s) => FloatHistogramAppender { chunk: self, state: s },
+            Some(s) => FloatHistogramAppender {
+                chunk: self,
+                state: s,
+            },
             None => self.appender()?,
         };
         let (out, next_state) = app.append_float_histogram_with_state(prev, st, t, fh, false)?;
@@ -282,7 +285,14 @@ impl FloatHistogramAppenderState {
     pub fn appendable(
         &self,
         h: &FloatHistogram,
-    ) -> (Vec<Insert>, Vec<Insert>, Vec<Insert>, Vec<Insert>, bool, bool) {
+    ) -> (
+        Vec<Insert>,
+        Vec<Insert>,
+        Vec<Insert>,
+        Vec<Insert>,
+        bool,
+        bool,
+    ) {
         if self.num_samples > 0 && self.counter_reset_header == CounterResetHeader::GaugeType {
             return (Vec::new(), Vec::new(), Vec::new(), Vec::new(), false, false);
         }
@@ -352,10 +362,8 @@ impl FloatHistogramAppenderState {
         {
             return AppendableGauge::default();
         }
-        let (p_fwd, p_bwd, p_merged) =
-            expand_spans_both_ways(&self.p_spans, &h.positive_spans);
-        let (n_fwd, n_bwd, n_merged) =
-            expand_spans_both_ways(&self.n_spans, &h.negative_spans);
+        let (p_fwd, p_bwd, p_merged) = expand_spans_both_ways(&self.p_spans, &h.positive_spans);
+        let (n_fwd, n_bwd, n_merged) = expand_spans_both_ways(&self.n_spans, &h.negative_spans);
         AppendableGauge {
             p_fwd,
             n_fwd,
@@ -395,7 +403,14 @@ impl<'a> FloatHistogramAppender<'a> {
     pub fn appendable(
         &self,
         h: &FloatHistogram,
-    ) -> (Vec<Insert>, Vec<Insert>, Vec<Insert>, Vec<Insert>, bool, bool) {
+    ) -> (
+        Vec<Insert>,
+        Vec<Insert>,
+        Vec<Insert>,
+        Vec<Insert>,
+        bool,
+        bool,
+    ) {
         self.state.appendable(h)
     }
 
@@ -412,7 +427,12 @@ impl<'a> FloatHistogramAppender<'a> {
         positive_spans: &[HistogramSpan],
         negative_spans: &[HistogramSpan],
     ) -> Result<(), ChunkError> {
-        self.recode_in_place(positive_inserts, negative_inserts, positive_spans, negative_spans)
+        self.recode_in_place(
+            positive_inserts,
+            negative_inserts,
+            positive_spans,
+            negative_spans,
+        )
     }
 
     #[inline]
@@ -608,7 +628,8 @@ impl<'a> FloatHistogramAppender<'a> {
         h: &FloatHistogram,
         append_only: bool,
     ) -> Result<(AppendFloatHistogramOutcome, FloatHistogramAppenderState), ChunkError> {
-        let (out, next_state) = self.append_float_histogram_inner(prev, st, t, h, append_only, true)?;
+        let (out, next_state) =
+            self.append_float_histogram_inner(prev, st, t, h, append_only, true)?;
         let st_out = next_state.unwrap_or(self.state);
         Ok((out, st_out))
     }
@@ -621,7 +642,13 @@ impl<'a> FloatHistogramAppender<'a> {
         h: &FloatHistogram,
         append_only: bool,
         return_new_state: bool,
-    ) -> Result<(AppendFloatHistogramOutcome, Option<FloatHistogramAppenderState>), ChunkError> {
+    ) -> Result<
+        (
+            AppendFloatHistogramOutcome,
+            Option<FloatHistogramAppenderState>,
+        ),
+        ChunkError,
+    > {
         let num_samples = self.chunk.num_samples();
         if num_samples == u16::MAX as usize {
             return Err(ChunkError::CapacityExceeded);
@@ -632,7 +659,10 @@ impl<'a> FloatHistogramAppender<'a> {
             self.set_num_samples(n);
             if h.counter_reset_hint == CounterResetHint::GaugeType {
                 self.set_counter_reset_header(CounterResetHeader::GaugeType);
-                return Ok((AppendFloatHistogramOutcome::Appended { recoded: false }, None));
+                return Ok((
+                    AppendFloatHistogramOutcome::Appended { recoded: false },
+                    None,
+                ));
             }
             if h.counter_reset_hint == CounterResetHint::CounterReset {
                 self.set_counter_reset_header(CounterResetHeader::CounterReset);
@@ -644,7 +674,10 @@ impl<'a> FloatHistogramAppender<'a> {
                     self.set_counter_reset_header(CounterResetHeader::NotCounterReset);
                 }
             }
-            return Ok((AppendFloatHistogramOutcome::Appended { recoded: false }, None));
+            return Ok((
+                AppendFloatHistogramOutcome::Appended { recoded: false },
+                None,
+            ));
         }
 
         let mut h_owned;
@@ -680,10 +713,8 @@ impl<'a> FloatHistogramAppender<'a> {
                     h_owned.positive_spans = self.state.p_spans.clone();
                     h_owned.negative_spans = self.state.n_spans.clone();
                 } else {
-                    h_owned.positive_spans =
-                        adjust_for_inserts(&h_owned.positive_spans, &p_bwd);
-                    h_owned.negative_spans =
-                        adjust_for_inserts(&h_owned.negative_spans, &n_bwd);
+                    h_owned.positive_spans = adjust_for_inserts(&h_owned.positive_spans, &p_bwd);
+                    h_owned.negative_spans = adjust_for_inserts(&h_owned.negative_spans, &n_bwd);
                 }
                 Self::recode_histogram(&mut h_owned, &p_bwd, &n_bwd);
                 h_ref = &h_owned;
@@ -698,12 +729,18 @@ impl<'a> FloatHistogramAppender<'a> {
                 self.recode_in_place(&p_fwd, &n_fwd, &h_ref.positive_spans, &h_ref.negative_spans)?;
                 let n = self.append_raw(self.chunk.num_samples(), t, h_ref)?;
                 self.set_num_samples(n);
-                return Ok((AppendFloatHistogramOutcome::Appended { recoded: true }, None));
+                return Ok((
+                    AppendFloatHistogramOutcome::Appended { recoded: true },
+                    None,
+                ));
             }
 
             let n = self.append_raw(num_samples, t, h_ref)?;
             self.set_num_samples(n);
-            return Ok((AppendFloatHistogramOutcome::Appended { recoded: false }, None));
+            return Ok((
+                AppendFloatHistogramOutcome::Appended { recoded: false },
+                None,
+            ));
         }
 
         // Gauge float histogram
@@ -751,12 +788,18 @@ impl<'a> FloatHistogramAppender<'a> {
             self.recode_in_place(&p_fwd, &n_fwd, &h_ref.positive_spans, &h_ref.negative_spans)?;
             let n = self.append_raw(self.chunk.num_samples(), t, h_ref)?;
             self.set_num_samples(n);
-            return Ok((AppendFloatHistogramOutcome::Appended { recoded: true }, None));
+            return Ok((
+                AppendFloatHistogramOutcome::Appended { recoded: true },
+                None,
+            ));
         }
 
         let n = self.append_raw(num_samples, t, h_ref)?;
         self.set_num_samples(n);
-        Ok((AppendFloatHistogramOutcome::Appended { recoded: false }, None))
+        Ok((
+            AppendFloatHistogramOutcome::Appended { recoded: false },
+            None,
+        ))
     }
 }
 
@@ -1219,7 +1262,11 @@ fn reduce_float_side(
             return Err(ChunkError::InvalidChunk);
         };
         let shifted = if shift >= 64 {
-            if orig_idx <= 0 { -1 } else { 0 }
+            if orig_idx <= 0 {
+                -1
+            } else {
+                0
+            }
         } else {
             (orig_idx - 1) >> shift
         };
@@ -1229,7 +1276,13 @@ fn reduce_float_side(
                 acc_count += val;
             }
             Some(idx) => {
-                flush_float_bucket(idx, acc_count, &mut prev_new_idx, &mut new_spans, &mut new_counts);
+                flush_float_bucket(
+                    idx,
+                    acc_count,
+                    &mut prev_new_idx,
+                    &mut new_spans,
+                    &mut new_counts,
+                );
                 acc_idx = Some(target_idx);
                 acc_count = val;
             }
@@ -1240,7 +1293,13 @@ fn reduce_float_side(
         }
     }
     if let Some(idx) = acc_idx {
-        flush_float_bucket(idx, acc_count, &mut prev_new_idx, &mut new_spans, &mut new_counts);
+        flush_float_bucket(
+            idx,
+            acc_count,
+            &mut prev_new_idx,
+            &mut new_spans,
+            &mut new_counts,
+        );
     }
     Ok((new_spans, new_counts))
 }
@@ -1318,7 +1377,10 @@ mod tests {
             schema: 0,
             count: 2.0,
             sum: 3.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![2.0],
             ..Default::default()
         };
@@ -1326,7 +1388,10 @@ mod tests {
             schema: 0,
             count: 5.0,
             sum: 7.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![5.0],
             ..Default::default()
         };
@@ -1334,14 +1399,16 @@ mod tests {
         let mut chunk = FloatHistogramChunk::new();
         {
             let mut app = chunk.appender().unwrap();
-            app.append_float_histogram(None, 0, 1_000, &fh1, false).unwrap();
+            app.append_float_histogram(None, 0, 1_000, &fh1, false)
+                .unwrap();
         }
         let mut bytes = chunk.as_bytes().to_vec();
         bytes.extend_from_slice(&[0xff, 0xaa, 0x55]);
         let mut padded = FloatHistogramChunk::from_bytes(bytes);
         {
             let mut app = padded.appender().unwrap();
-            app.append_float_histogram(None, 0, 2_000, &fh2, false).unwrap();
+            app.append_float_histogram(None, 0, 2_000, &fh2, false)
+                .unwrap();
         }
         let mut it = padded.iter();
         assert_eq!(it.next_float_histogram().unwrap().unwrap().1.count, 2.0);
@@ -1352,7 +1419,10 @@ mod tests {
         let mut bs = BitStream::with_header(HISTOGRAM_HEADER_SIZE, 32);
         let mut st = FloatHistogramAppenderState::empty();
         let corrupt_huge = FloatHistogram {
-            positive_spans: vec![HistogramSpan { offset: 0, length: u32::MAX }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: u32::MAX,
+            }],
             positive_buckets: vec![],
             ..Default::default()
         };
@@ -1361,12 +1431,21 @@ mod tests {
             Err(ChunkError::InvalidChunk)
         ));
         let corrupt_mismatch = FloatHistogram {
-            positive_spans: vec![HistogramSpan { offset: 0, length: 5 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 5,
+            }],
             positive_buckets: vec![1.0, 2.0],
             ..Default::default()
         };
         assert!(matches!(
-            FloatHistogramAppender::append_raw_to_stream(&mut bs, &mut st, 0, 100, &corrupt_mismatch),
+            FloatHistogramAppender::append_raw_to_stream(
+                &mut bs,
+                &mut st,
+                0,
+                100,
+                &corrupt_mismatch
+            ),
             Err(ChunkError::InvalidChunk)
         ));
 

@@ -8,11 +8,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use mimir_frontend::v2::frontend::{ApiError, ApiErrorKind, Config, FrontendError, RequestContext};
-use mimir_frontend::v2::queue_reservation::{context_with_reservation_scope, QueueReservationScope};
+use mimir_frontend::v2::queue_reservation::{
+    context_with_reservation_scope, QueueReservationScope,
+};
 use mimir_frontend::v2::remoteexec::{
     decode_evaluation_completed_message, BufferedMessage, EagerLoadingResponseStream,
-    ProtobufFrontend, RemoteExecutionGroupEvaluator, RemoteExecutionQueryContext,
-    ResponseStream, ResponseStreamBuffer, ERR_REQUEST_ALREADY_SENT,
+    ProtobufFrontend, RemoteExecutionGroupEvaluator, RemoteExecutionQueryContext, ResponseStream,
+    ResponseStreamBuffer, ERR_REQUEST_ALREADY_SENT,
 };
 use mimir_proto::client::streaming::{MemoryConsumptionSource, MemoryConsumptionTracker};
 use mimir_proto::compat::LabelAdapter;
@@ -178,23 +180,27 @@ fn eval_response(message: Message) -> QueryResultStreamRequest {
 }
 
 fn new_scalar_value(samples: &[(i64, f64)]) -> QueryResultStreamRequest {
-    eval_response(Message::ScalarValue(querierpb::EvaluateQueryResponseScalarValue {
-        node_index: 0,
-        values: samples
-            .iter()
-            .map(|(t, v)| FloatSample {
-                timestamp_ms: *t,
-                value: *v,
-            })
-            .collect(),
-    }))
+    eval_response(Message::ScalarValue(
+        querierpb::EvaluateQueryResponseScalarValue {
+            node_index: 0,
+            values: samples
+                .iter()
+                .map(|(t, v)| FloatSample {
+                    timestamp_ms: *t,
+                    value: *v,
+                })
+                .collect(),
+        },
+    ))
 }
 
 fn new_string_message(value: &str) -> QueryResultStreamRequest {
-    eval_response(Message::StringValue(querierpb::EvaluateQueryResponseStringValue {
-        node_index: 0,
-        value: value.to_string(),
-    }))
+    eval_response(Message::StringValue(
+        querierpb::EvaluateQueryResponseStringValue {
+            node_index: 0,
+            value: value.to_string(),
+        },
+    ))
 }
 
 fn label_adapters(pairs: &[(&str, &str)]) -> Vec<LabelAdapter> {
@@ -228,7 +234,11 @@ fn new_series_metadata_batch(
     ))
 }
 
-fn new_series_metadata(node_index: i64, drop_name: bool, series: &[&str]) -> QueryResultStreamRequest {
+fn new_series_metadata(
+    node_index: i64,
+    drop_name: bool,
+    series: &[&str],
+) -> QueryResultStreamRequest {
     new_series_metadata_batch(node_index, drop_name, 0, series)
 }
 
@@ -323,8 +333,18 @@ fn new_evaluation_completed_full(
     ))
 }
 
-fn new_evaluation_completed(total_samples: u64, warnings: &[&str], infos: &[&str]) -> QueryResultStreamRequest {
-    new_evaluation_completed_full(total_samples, warnings, infos, HashMap::new(), HashMap::new())
+fn new_evaluation_completed(
+    total_samples: u64,
+    warnings: &[&str],
+    infos: &[&str],
+) -> QueryResultStreamRequest {
+    new_evaluation_completed_full(
+        total_samples,
+        warnings,
+        infos,
+        HashMap::new(),
+        HashMap::new(),
+    )
 }
 
 fn generate_fpoints(base_t: i64, count: usize, offset: f64) -> Vec<FPoint> {
@@ -369,7 +389,9 @@ fn put_data(
     mimir_streamingpromql::types::pool::put_hpoint_slice(&mut data.histograms, tracker);
 }
 
-fn annotation_strings(annotations: &mimir_streamingpromql::types::Annotations) -> (Vec<String>, Vec<String>) {
+fn annotation_strings(
+    annotations: &mimir_streamingpromql::types::Annotations,
+) -> (Vec<String>, Vec<String>) {
     let (mut warnings, mut infos) = annotations.as_strings("", 0, 0);
     warnings.sort();
     infos.sort();
@@ -386,14 +408,24 @@ fn test_scalar_execution_response() {
         (3000, 3.01),
     ]))]);
     let group = f.group(frontend_with(&stream), Config::default(), true, None);
-    let mut response = group.create_scalar_execution(dummy_node(), instant()).unwrap();
+    let mut response = group
+        .create_scalar_execution(dummy_node(), instant())
+        .unwrap();
     response.start().unwrap();
     let mut d = response.get_values().unwrap();
     assert_eq!(
         d.samples,
-        vec![FPoint::new(1000, 1.01), FPoint::new(2000, 2.01), FPoint::new(3000, 3.01)]
+        vec![
+            FPoint::new(1000, 1.01),
+            FPoint::new(2000, 2.01),
+            FPoint::new(3000, 3.01)
+        ]
     );
-    assert_eq!(d.samples.capacity(), 4, "should expand slice capacity to nearest power of two");
+    assert_eq!(
+        d.samples.capacity(),
+        4,
+        "should expand slice capacity to nearest power of two"
+    );
     assert_ne!(f.current(), 0);
     mimir_streamingpromql::types::pool::put_fpoint_slice(&mut d.samples, &f.tracker);
     assert_eq!(f.current(), 0);
@@ -421,20 +453,44 @@ fn test_instant_vector_execution_response() {
     let f = Fixture::new();
     let stream = MockResponseStream::new(vec![
         Ok(new_series_metadata(0, false, &["1", "2"])),
-        Ok(new_instant_vector_series_data(0, &generate_fpoints(1000, 2, 0.0), &generate_hpoints(3000, 2, 0.0))),
-        Ok(new_instant_vector_series_data(0, &generate_fpoints(1000, 2, 1.0), &generate_hpoints(3000, 2, 1.0))),
+        Ok(new_instant_vector_series_data(
+            0,
+            &generate_fpoints(1000, 2, 0.0),
+            &generate_hpoints(3000, 2, 0.0),
+        )),
+        Ok(new_instant_vector_series_data(
+            0,
+            &generate_fpoints(1000, 2, 1.0),
+            &generate_hpoints(3000, 2, 1.0),
+        )),
     ]);
     let group = f.group(frontend_with(&stream), Config::default(), true, None);
-    let mut response = group.create_instant_vector_execution(dummy_node(), instant()).unwrap();
+    let mut response = group
+        .create_instant_vector_execution(dummy_node(), instant())
+        .unwrap();
     response.start().unwrap();
     let metadata = response.get_series_metadata().unwrap();
     assert_eq!(metadata, series(&["1", "2"], false));
     put_series(metadata, &f.tracker);
-    check_instant_series(&mut response, &f, generate_fpoints(1000, 2, 0.0), generate_hpoints(3000, 2, 0.0));
-    check_instant_series(&mut response, &f, generate_fpoints(1000, 2, 1.0), generate_hpoints(3000, 2, 1.0));
+    check_instant_series(
+        &mut response,
+        &f,
+        generate_fpoints(1000, 2, 0.0),
+        generate_hpoints(3000, 2, 0.0),
+    );
+    check_instant_series(
+        &mut response,
+        &f,
+        generate_fpoints(1000, 2, 1.0),
+        generate_hpoints(3000, 2, 1.0),
+    );
     response.close();
     assert!(stream.closed.load(Ordering::Acquire));
-    assert_eq!(f.current(), 0, "buffers should be released when closing response");
+    assert_eq!(
+        f.current(),
+        0,
+        "buffers should be released when closing response"
+    );
 }
 
 // Upstream: pkg/frontend/v2/remoteexec_test.go::TestInstantVectorExecutionResponse_Batching
@@ -443,23 +499,42 @@ fn test_instant_vector_execution_response_batching() {
     let f = Fixture::new();
     let stream = MockResponseStream::new(vec![
         Ok(new_series_metadata(0, false, &["1", "2"])),
-        Ok(new_batched_instant_vector_series_data(0, vec![
-            series_data(&generate_fpoints(1000, 2, 0.0), &generate_hpoints(3000, 2, 0.0)),
-            series_data(&generate_fpoints(1000, 2, 1.0), &generate_hpoints(3000, 2, 1.0)),
-        ])),
-        Ok(new_batched_instant_vector_series_data(0, vec![series_data(
-            &generate_fpoints(1000, 2, 2.0),
-            &generate_hpoints(3000, 2, 2.0),
-        )])),
+        Ok(new_batched_instant_vector_series_data(
+            0,
+            vec![
+                series_data(
+                    &generate_fpoints(1000, 2, 0.0),
+                    &generate_hpoints(3000, 2, 0.0),
+                ),
+                series_data(
+                    &generate_fpoints(1000, 2, 1.0),
+                    &generate_hpoints(3000, 2, 1.0),
+                ),
+            ],
+        )),
+        Ok(new_batched_instant_vector_series_data(
+            0,
+            vec![series_data(
+                &generate_fpoints(1000, 2, 2.0),
+                &generate_hpoints(3000, 2, 2.0),
+            )],
+        )),
     ]);
     let group = f.group(frontend_with(&stream), Config::default(), true, None);
-    let mut response = group.create_instant_vector_execution(dummy_node(), instant()).unwrap();
+    let mut response = group
+        .create_instant_vector_execution(dummy_node(), instant())
+        .unwrap();
     response.start().unwrap();
     let metadata = response.get_series_metadata().unwrap();
     assert_eq!(metadata, series(&["1", "2"], false));
     put_series(metadata, &f.tracker);
     for offset in [0.0, 1.0, 2.0] {
-        check_instant_series(&mut response, &f, generate_fpoints(1000, 2, offset), generate_hpoints(3000, 2, offset));
+        check_instant_series(
+            &mut response,
+            &f,
+            generate_fpoints(1000, 2, offset),
+            generate_hpoints(3000, 2, offset),
+        );
     }
     response.close();
     assert!(stream.closed.load(Ordering::Acquire));
@@ -476,7 +551,9 @@ fn test_instant_vector_execution_response_batched_series_metadata() {
         Ok(new_series_metadata_batch(0, false, 4, &["4"])),
     ]);
     let group = f.group(frontend_with(&stream), Config::default(), true, None);
-    let mut response = group.create_instant_vector_execution(dummy_node(), instant()).unwrap();
+    let mut response = group
+        .create_instant_vector_execution(dummy_node(), instant())
+        .unwrap();
     response.start().unwrap();
     let metadata = response.get_series_metadata().unwrap();
     assert_eq!(metadata, series(&["1", "2", "3", "4"], false));
@@ -495,7 +572,9 @@ fn test_range_vector_execution_response_batched_series_metadata() {
         Ok(new_series_metadata_batch(0, false, 2, &["2"])),
     ]);
     let group = f.group(frontend_with(&stream), Config::default(), true, None);
-    let mut response = group.create_range_vector_execution(dummy_node(), instant()).unwrap();
+    let mut response = group
+        .create_range_vector_execution(dummy_node(), instant())
+        .unwrap();
     response.start().unwrap();
     let metadata = response.get_series_metadata().unwrap();
     assert_eq!(metadata, series(&["1", "2"], false));
@@ -511,7 +590,9 @@ fn test_instant_vector_execution_response_delayed_name_removal() {
     let f = Fixture::new();
     let stream = MockResponseStream::new(vec![Ok(new_series_metadata(0, true, &["1", "2"]))]);
     let group = f.group(frontend_with(&stream), Config::default(), true, None);
-    let mut response = group.create_instant_vector_execution(dummy_node(), instant()).unwrap();
+    let mut response = group
+        .create_instant_vector_execution(dummy_node(), instant())
+        .unwrap();
     response.start().unwrap();
     let metadata = response.get_series_metadata().unwrap();
     assert_eq!(metadata, series(&["1", "2"], true));
@@ -526,7 +607,9 @@ fn test_range_vector_execution_response_delayed_name_removal() {
     let f = Fixture::new();
     let stream = MockResponseStream::new(vec![Ok(new_series_metadata(0, true, &["1", "2"]))]);
     let group = f.group(frontend_with(&stream), Config::default(), true, None);
-    let mut response = group.create_range_vector_execution(dummy_node(), instant()).unwrap();
+    let mut response = group
+        .create_range_vector_execution(dummy_node(), instant())
+        .unwrap();
     response.start().unwrap();
     let metadata = response.get_series_metadata().unwrap();
     assert_eq!(metadata, series(&["1", "2"], true));
@@ -541,14 +624,29 @@ fn test_instant_vector_execution_response_point_slice_length_not_a_power_of_two(
     let f = Fixture::new();
     let stream = MockResponseStream::new(vec![
         Ok(new_series_metadata(0, false, &["1"])),
-        Ok(new_instant_vector_series_data(0, &generate_fpoints(1000, 3, 0.0), &generate_hpoints(4000, 9, 0.0))),
+        Ok(new_instant_vector_series_data(
+            0,
+            &generate_fpoints(1000, 3, 0.0),
+            &generate_hpoints(4000, 9, 0.0),
+        )),
     ]);
     let group = f.group(frontend_with(&stream), Config::default(), true, None);
-    let mut response = group.create_instant_vector_execution(dummy_node(), instant()).unwrap();
+    let mut response = group
+        .create_instant_vector_execution(dummy_node(), instant())
+        .unwrap();
     response.start().unwrap();
     put_series(response.get_series_metadata().unwrap(), &f.tracker);
-    let caps = check_instant_series(&mut response, &f, generate_fpoints(1000, 3, 0.0), generate_hpoints(4000, 9, 0.0));
-    assert_eq!(caps, (4, 16), "should expand slice capacity to nearest power of two");
+    let caps = check_instant_series(
+        &mut response,
+        &f,
+        generate_fpoints(1000, 3, 0.0),
+        generate_hpoints(4000, 9, 0.0),
+    );
+    assert_eq!(
+        caps,
+        (4, 16),
+        "should expand slice capacity to nearest power of two"
+    );
     response.close();
     assert!(stream.closed.load(Ordering::Acquire));
     assert_eq!(f.current(), 0);
@@ -565,12 +663,20 @@ fn check_step(
     let fv = data.floats.as_ref().unwrap();
     assert_eq!(fv.count(), floats.len());
     for (i, point) in floats.iter().enumerate() {
-        assert_eq!(fv.point_at(i), *point, "expected points at index {i} to be equal");
+        assert_eq!(
+            fv.point_at(i),
+            *point,
+            "expected points at index {i} to be equal"
+        );
     }
     let hv = data.histograms.as_ref().unwrap();
     assert_eq!(hv.count(), histograms.len());
     for (i, point) in histograms.iter().enumerate() {
-        assert_eq!(hv.point_at(i), *point, "expected points at index {i} to be equal");
+        assert_eq!(
+            hv.point_at(i),
+            *point,
+            "expected points at index {i} to be equal"
+        );
     }
 }
 
@@ -580,26 +686,80 @@ fn test_range_vector_execution_response() {
     let f = Fixture::new();
     let stream = MockResponseStream::new(vec![
         Ok(new_series_metadata(0, false, &["1", "2"])),
-        Ok(new_range_vector_step_data(0, 1000, 500, 4000, &generate_fpoints(1000, 2, 0.0), &generate_hpoints(3000, 2, 0.0))),
-        Ok(new_range_vector_step_data(0, 2000, 1500, 5000, &generate_fpoints(1000, 2, 1.0), &generate_hpoints(3000, 2, 1.0))),
-        Ok(new_range_vector_step_data(1, 1000, 500, 4000, &generate_fpoints(1000, 2, 2.0), &generate_hpoints(3000, 2, 2.0))),
-        Ok(new_range_vector_step_data(1, 2000, 1500, 5000, &generate_fpoints(1000, 2, 3.0), &generate_hpoints(3000, 2, 3.0))),
+        Ok(new_range_vector_step_data(
+            0,
+            1000,
+            500,
+            4000,
+            &generate_fpoints(1000, 2, 0.0),
+            &generate_hpoints(3000, 2, 0.0),
+        )),
+        Ok(new_range_vector_step_data(
+            0,
+            2000,
+            1500,
+            5000,
+            &generate_fpoints(1000, 2, 1.0),
+            &generate_hpoints(3000, 2, 1.0),
+        )),
+        Ok(new_range_vector_step_data(
+            1,
+            1000,
+            500,
+            4000,
+            &generate_fpoints(1000, 2, 2.0),
+            &generate_hpoints(3000, 2, 2.0),
+        )),
+        Ok(new_range_vector_step_data(
+            1,
+            2000,
+            1500,
+            5000,
+            &generate_fpoints(1000, 2, 3.0),
+            &generate_hpoints(3000, 2, 3.0),
+        )),
     ]);
     let group = f.group(frontend_with(&stream), Config::default(), true, None);
-    let mut response = group.create_range_vector_execution(dummy_node(), instant()).unwrap();
+    let mut response = group
+        .create_range_vector_execution(dummy_node(), instant())
+        .unwrap();
     response.start().unwrap();
     let metadata = response.get_series_metadata().unwrap();
     assert_eq!(metadata, series(&["1", "2"], false));
     put_series(metadata, &f.tracker);
     response.advance_to_next_series().unwrap();
-    check_step(&mut response, (1000, 500, 4000), generate_fpoints(1000, 2, 0.0), generate_hpoints(3000, 2, 0.0));
-    check_step(&mut response, (2000, 1500, 5000), generate_fpoints(1000, 2, 1.0), generate_hpoints(3000, 2, 1.0));
+    check_step(
+        &mut response,
+        (1000, 500, 4000),
+        generate_fpoints(1000, 2, 0.0),
+        generate_hpoints(3000, 2, 0.0),
+    );
+    check_step(
+        &mut response,
+        (2000, 1500, 5000),
+        generate_fpoints(1000, 2, 1.0),
+        generate_hpoints(3000, 2, 1.0),
+    );
     response.advance_to_next_series().unwrap();
-    check_step(&mut response, (1000, 500, 4000), generate_fpoints(1000, 2, 2.0), generate_hpoints(3000, 2, 2.0));
-    check_step(&mut response, (2000, 1500, 5000), generate_fpoints(1000, 2, 3.0), generate_hpoints(3000, 2, 3.0));
+    check_step(
+        &mut response,
+        (1000, 500, 4000),
+        generate_fpoints(1000, 2, 2.0),
+        generate_hpoints(3000, 2, 2.0),
+    );
+    check_step(
+        &mut response,
+        (2000, 1500, 5000),
+        generate_fpoints(1000, 2, 3.0),
+        generate_hpoints(3000, 2, 3.0),
+    );
     response.close();
     assert!(stream.closed.load(Ordering::Acquire));
-    assert_eq!(f.current(), 0, "buffers should be released when closing response");
+    assert_eq!(
+        f.current(),
+        0,
+        "buffers should be released when closing response"
+    );
 }
 
 // Upstream: pkg/frontend/v2/remoteexec_test.go::TestRangeVectorExecutionResponse_ExpectedSeriesMismatch
@@ -608,19 +768,43 @@ fn test_range_vector_execution_response_expected_series_mismatch() {
     let f = Fixture::new();
     let stream = MockResponseStream::new(vec![
         Ok(new_series_metadata(0, false, &["1", "2"])),
-        Ok(new_range_vector_step_data(0, 1000, 500, 4000, &generate_fpoints(1000, 2, 0.0), &generate_hpoints(3000, 2, 0.0))),
-        Ok(new_range_vector_step_data(0, 2000, 1500, 5000, &generate_fpoints(1000, 2, 1.0), &generate_hpoints(3000, 2, 1.0))),
+        Ok(new_range_vector_step_data(
+            0,
+            1000,
+            500,
+            4000,
+            &generate_fpoints(1000, 2, 0.0),
+            &generate_hpoints(3000, 2, 0.0),
+        )),
+        Ok(new_range_vector_step_data(
+            0,
+            2000,
+            1500,
+            5000,
+            &generate_fpoints(1000, 2, 1.0),
+            &generate_hpoints(3000, 2, 1.0),
+        )),
     ]);
     let group = f.group(frontend_with(&stream), Config::default(), true, None);
-    let mut response = group.create_range_vector_execution(dummy_node(), instant()).unwrap();
+    let mut response = group
+        .create_range_vector_execution(dummy_node(), instant())
+        .unwrap();
     response.start().unwrap();
     put_series(response.get_series_metadata().unwrap(), &f.tracker);
     response.advance_to_next_series().unwrap();
-    check_step(&mut response, (1000, 500, 4000), generate_fpoints(1000, 2, 0.0), generate_hpoints(3000, 2, 0.0));
+    check_step(
+        &mut response,
+        (1000, 500, 4000),
+        generate_fpoints(1000, 2, 0.0),
+        generate_hpoints(3000, 2, 0.0),
+    );
     // Advancing early fails reading the next step.
     response.advance_to_next_series().unwrap();
     let err = response.get_next_step_samples().unwrap_err();
-    assert_eq!(err.to_string(), "expected data for series index 1, but got data for series index 0");
+    assert_eq!(
+        err.to_string(),
+        "expected data for series index 1, but got data for series index 0"
+    );
     response.close();
     assert!(stream.closed.load(Ordering::Acquire));
     assert_eq!(f.current(), 0);
@@ -632,14 +816,28 @@ fn test_range_vector_execution_response_point_slice_length_not_a_power_of_two() 
     let f = Fixture::new();
     let stream = MockResponseStream::new(vec![
         Ok(new_series_metadata(0, false, &["1"])),
-        Ok(new_range_vector_step_data(0, 1000, 500, 6000, &generate_fpoints(1000, 3, 0.0), &generate_hpoints(4000, 3, 0.0))),
+        Ok(new_range_vector_step_data(
+            0,
+            1000,
+            500,
+            6000,
+            &generate_fpoints(1000, 3, 0.0),
+            &generate_hpoints(4000, 3, 0.0),
+        )),
     ]);
     let group = f.group(frontend_with(&stream), Config::default(), true, None);
-    let mut response = group.create_range_vector_execution(dummy_node(), instant()).unwrap();
+    let mut response = group
+        .create_range_vector_execution(dummy_node(), instant())
+        .unwrap();
     response.start().unwrap();
     put_series(response.get_series_metadata().unwrap(), &f.tracker);
     response.advance_to_next_series().unwrap();
-    check_step(&mut response, (1000, 500, 6000), generate_fpoints(1000, 3, 0.0), generate_hpoints(4000, 3, 0.0));
+    check_step(
+        &mut response,
+        (1000, 500, 6000),
+        generate_fpoints(1000, 3, 0.0),
+        generate_hpoints(4000, 3, 0.0),
+    );
     response.close();
     assert!(stream.closed.load(Ordering::Acquire));
     assert_eq!(f.current(), 0);
@@ -649,7 +847,10 @@ fn test_range_vector_execution_response_point_slice_length_not_a_power_of_two() 
 #[test]
 fn test_execution_responses_finished_reading_and_finalize() {
     let time_range = instant();
-    let expected_error = FrontendError::Api(ApiError::new(ApiErrorKind::Unavailable, "something went wrong"));
+    let expected_error = FrontendError::Api(ApiError::new(
+        ApiErrorKind::Unavailable,
+        "something went wrong",
+    ));
     let warnings = ["warning #1", "warning #2"];
     let infos = ["info #1", "info #2"];
     let node_stats: HashMap<i64, EncodedOperatorEvaluationStats> = HashMap::from([(
@@ -667,11 +868,52 @@ fn test_execution_responses_finished_reading_and_finalize() {
     )]);
     let scalar = || new_scalar_value(&[(1000, 2.0)]);
     let scenarios: Vec<(&str, bool, bool, Vec<MockResponse>)> = vec![
-        ("next message is an error", false, false, vec![Err(expected_error.clone())]),
-        ("EvaluationCompleted with per-node stats", true, true, vec![Ok(new_evaluation_completed_full(1234, &warnings, &infos, node_stats.clone(), HashMap::new()))]),
-        ("EvaluationCompleted without per-node stats", true, false, vec![Ok(new_evaluation_completed(1234, &warnings, &infos))]),
-        ("eventually EvaluationCompleted with per-node stats", true, true, vec![Ok(scalar()), Ok(scalar()), Ok(new_evaluation_completed_full(1234, &warnings, &infos, node_stats.clone(), HashMap::new()))]),
-        ("eventually an error", false, false, vec![Ok(scalar()), Ok(scalar()), Err(expected_error.clone())]),
+        (
+            "next message is an error",
+            false,
+            false,
+            vec![Err(expected_error.clone())],
+        ),
+        (
+            "EvaluationCompleted with per-node stats",
+            true,
+            true,
+            vec![Ok(new_evaluation_completed_full(
+                1234,
+                &warnings,
+                &infos,
+                node_stats.clone(),
+                HashMap::new(),
+            ))],
+        ),
+        (
+            "EvaluationCompleted without per-node stats",
+            true,
+            false,
+            vec![Ok(new_evaluation_completed(1234, &warnings, &infos))],
+        ),
+        (
+            "eventually EvaluationCompleted with per-node stats",
+            true,
+            true,
+            vec![
+                Ok(scalar()),
+                Ok(scalar()),
+                Ok(new_evaluation_completed_full(
+                    1234,
+                    &warnings,
+                    &infos,
+                    node_stats.clone(),
+                    HashMap::new(),
+                )),
+            ],
+        ),
+        (
+            "eventually an error",
+            false,
+            false,
+            vec![Ok(scalar()), Ok(scalar()), Err(expected_error.clone())],
+        ),
     ];
     for (name, expect_success, expect_per_node_stats, responses) in scenarios {
         for kind in ["scalar", "instant vector", "range vector"] {
@@ -679,20 +921,44 @@ fn test_execution_responses_finished_reading_and_finalize() {
             let stream = MockResponseStream::new(responses.clone());
             let group = f.group(frontend_with(&stream), Config::default(), true, None);
             let mut response: Box<dyn RemoteExecutionResponse> = match kind {
-                "scalar" => Box::new(ScalarBox(group.create_scalar_execution(dummy_node(), time_range).unwrap())),
-                "instant vector" => Box::new(InstantBox(group.create_instant_vector_execution(dummy_node(), time_range).unwrap())),
-                _ => Box::new(RangeBox(group.create_range_vector_execution(dummy_node(), time_range).unwrap())),
+                "scalar" => Box::new(ScalarBox(
+                    group
+                        .create_scalar_execution(dummy_node(), time_range)
+                        .unwrap(),
+                )),
+                "instant vector" => Box::new(InstantBox(
+                    group
+                        .create_instant_vector_execution(dummy_node(), time_range)
+                        .unwrap(),
+                )),
+                _ => Box::new(RangeBox(
+                    group
+                        .create_range_vector_execution(dummy_node(), time_range)
+                        .unwrap(),
+                )),
             };
             response.start().unwrap();
             let overall = response.finished_reading();
             if !expect_success {
-                assert_eq!(overall.unwrap_err().to_string(), expected_error.to_string(), "{name}/{kind}");
+                assert_eq!(
+                    overall.unwrap_err().to_string(),
+                    expected_error.to_string(),
+                    "{name}/{kind}"
+                );
                 continue;
             }
             assert_eq!(overall.unwrap().samples_processed, 1234, "{name}/{kind}");
-            let mut expected = OperatorEvaluationStats::new_with_tracker(time_range, Arc::clone(&f.tracker), SafeStats::default(), 0).unwrap();
+            let mut expected = OperatorEvaluationStats::new_with_tracker(
+                time_range,
+                Arc::clone(&f.tracker),
+                SafeStats::default(),
+                0,
+            )
+            .unwrap();
             if expect_per_node_stats {
-                expected.track_sample_for_instant_vector_selector(time_range.start_t, 123, &[], 0).unwrap();
+                expected
+                    .track_sample_for_instant_vector_selector(time_range.start_t, 123, &[], 0)
+                    .unwrap();
             }
             let (stats, annotations) = response.finalize().unwrap();
             assert_eq!(stats.encode(), expected.encode(), "{name}/{kind}");
@@ -718,7 +984,13 @@ macro_rules! delegate_response {
             }
             fn finalize(
                 &mut self,
-            ) -> Result<(OperatorEvaluationStats, mimir_streamingpromql::types::Annotations), mimir_streamingpromql::types::Error> {
+            ) -> Result<
+                (
+                    OperatorEvaluationStats,
+                    mimir_streamingpromql::types::Annotations,
+                ),
+                mimir_streamingpromql::types::Error,
+            > {
                 self.0.finalize()
             }
             fn close(&mut self) {
@@ -742,8 +1014,15 @@ fn test_remote_execution_group_evaluator_translates_not_acceptable_error_to_inte
         let f = Fixture::new();
         let stream = MockResponseStream::new(vec![Err(not_acceptable.clone())]);
         let request = RequestContext::background();
-        let group = f.group(frontend_with(&stream), Config::default(), false, Some(request));
-        let mut response = group.create_scalar_execution(dummy_node(), instant()).unwrap();
+        let group = f.group(
+            frontend_with(&stream),
+            Config::default(),
+            false,
+            Some(request),
+        );
+        let mut response = group
+            .create_scalar_execution(dummy_node(), instant())
+            .unwrap();
         response.start().unwrap();
         let err = if while_finishing {
             response.finished_reading().unwrap_err()
@@ -795,8 +1074,20 @@ fn test_decode_evaluation_completed_message() {
     assert_eq!(per_node_stats, msg.per_node_stats);
     let decoded = mimir_frontend::v2::remoteexec::decode_annotations(&combined.unwrap());
     let (w, i) = annotation_strings(&decoded);
-    assert_eq!(w, ["warning: something else isn't quite right", "warning: something isn't quite right"]);
-    assert_eq!(i, ["info: you should know about this", "info: you should know about this too"]);
+    assert_eq!(
+        w,
+        [
+            "warning: something else isn't quite right",
+            "warning: something isn't quite right"
+        ]
+    );
+    assert_eq!(
+        i,
+        [
+            "info: you should know about this",
+            "info: you should know about this too"
+        ]
+    );
     assert!(per_node_annotations.is_empty());
 }
 
@@ -812,8 +1103,12 @@ fn two_instant_nodes(f: &Fixture, responses: Vec<MockResponse>) -> TwoInstantNod
     let stream = MockResponseStream::new(responses);
     let frontend = frontend_with(&stream);
     let group = f.group(Arc::clone(&frontend), Config::default(), false, None);
-    let resp1 = group.create_instant_vector_execution(dummy_node(), instant()).unwrap();
-    let resp2 = group.create_instant_vector_execution(dummy_node(), instant()).unwrap();
+    let resp1 = group
+        .create_instant_vector_execution(dummy_node(), instant())
+        .unwrap();
+    let resp2 = group
+        .create_instant_vector_execution(dummy_node(), instant())
+        .unwrap();
     (frontend, stream, group, resp1, resp2)
 }
 
@@ -834,7 +1129,11 @@ fn floats(points: &[(i64, f64)]) -> Vec<FPoint> {
 
 fn assert_no_buffered(group: &RemoteExecutionGroupEvaluator) {
     for idx in 0..group.node_stream_count() {
-        assert_eq!(group.node_stream_buffer_len(idx), 0, "expected node at index {idx} to have nothing buffered");
+        assert_eq!(
+            group.node_stream_buffer_len(idx),
+            0,
+            "expected node at index {idx} to have nothing buffered"
+        );
     }
 }
 
@@ -842,14 +1141,34 @@ fn standard_two_node_messages() -> Vec<MockResponse> {
     vec![
         Ok(new_series_metadata(0, false, &["1"])),
         Ok(new_series_metadata(1, false, &["2", "3"])),
-        Ok(new_instant_vector_series_data(0, &floats(&[(1000, 11.0), (2000, 12.0)]), &[])),
-        Ok(new_instant_vector_series_data(1, &floats(&[(1000, 21.0), (2000, 22.0)]), &[])),
-        Ok(new_instant_vector_series_data(1, &floats(&[(1000, 31.0), (2000, 32.0)]), &[])),
-        Ok(new_evaluation_completed(1234, &["a warning annotation"], &["an info annotation"])),
+        Ok(new_instant_vector_series_data(
+            0,
+            &floats(&[(1000, 11.0), (2000, 12.0)]),
+            &[],
+        )),
+        Ok(new_instant_vector_series_data(
+            1,
+            &floats(&[(1000, 21.0), (2000, 22.0)]),
+            &[],
+        )),
+        Ok(new_instant_vector_series_data(
+            1,
+            &floats(&[(1000, 31.0), (2000, 32.0)]),
+            &[],
+        )),
+        Ok(new_evaluation_completed(
+            1234,
+            &["a warning annotation"],
+            &["an info annotation"],
+        )),
     ]
 }
 
-fn assert_group_annotations(annotations: &mimir_streamingpromql::types::Annotations, warning: &str, info: &str) {
+fn assert_group_annotations(
+    annotations: &mimir_streamingpromql::types::Annotations,
+    warning: &str,
+    info: &str,
+) {
     let (w, i) = annotation_strings(annotations);
     assert_eq!(w, [warning]);
     assert_eq!(i, [info]);
@@ -859,63 +1178,129 @@ fn assert_group_annotations(annotations: &mimir_streamingpromql::types::Annotati
 #[test]
 fn test_remote_execution_group_evaluator_reading_messages_in_returned_order() {
     let f = Fixture::new();
-    let (frontend, stream, group, mut resp1, mut resp2) = two_instant_nodes(&f, vec![
-        Ok(new_series_metadata(0, false, &["1"])),
-        Ok(new_instant_vector_series_data(0, &floats(&[(1000, 11.0), (2000, 12.0)]), &[])),
-        Ok(new_series_metadata(1, false, &["2"])),
-        Ok(new_instant_vector_series_data(1, &floats(&[(1000, 21.0), (2000, 22.0)]), &[])),
-        Ok(new_evaluation_completed(1234, &["a warning annotation"], &["an info annotation"])),
-    ]);
+    let (frontend, stream, group, mut resp1, mut resp2) = two_instant_nodes(
+        &f,
+        vec![
+            Ok(new_series_metadata(0, false, &["1"])),
+            Ok(new_instant_vector_series_data(
+                0,
+                &floats(&[(1000, 11.0), (2000, 12.0)]),
+                &[],
+            )),
+            Ok(new_series_metadata(1, false, &["2"])),
+            Ok(new_instant_vector_series_data(
+                1,
+                &floats(&[(1000, 21.0), (2000, 22.0)]),
+                &[],
+            )),
+            Ok(new_evaluation_completed(
+                1234,
+                &["a warning annotation"],
+                &["an info annotation"],
+            )),
+        ],
+    );
     start_both(&frontend, &mut resp1, &mut resp2);
     assert_eq!(resp1.get_series_metadata().unwrap(), series(&["1"], false));
     assert_no_buffered(&group);
-    assert_eq!(resp1.get_next_series().unwrap().floats, floats(&[(1000, 11.0), (2000, 12.0)]));
+    assert_eq!(
+        resp1.get_next_series().unwrap().floats,
+        floats(&[(1000, 11.0), (2000, 12.0)])
+    );
     assert_no_buffered(&group);
-    assert_eq!(resp1.finished_reading().unwrap(), Stats::default(), "should not return statistics for first node");
+    assert_eq!(
+        resp1.finished_reading().unwrap(),
+        Stats::default(),
+        "should not return statistics for first node"
+    );
     assert_no_buffered(&group);
     assert_eq!(
         resp1.get_next_series().unwrap_err().to_string(),
         "can't read next message for node stream at index 0, as it is already finished"
     );
     assert_eq!(resp2.get_series_metadata().unwrap(), series(&["2"], false));
-    assert_eq!(resp2.get_next_series().unwrap().floats, floats(&[(1000, 21.0), (2000, 22.0)]));
+    assert_eq!(
+        resp2.get_next_series().unwrap().floats,
+        floats(&[(1000, 21.0), (2000, 22.0)])
+    );
     assert_no_buffered(&group);
     assert_eq!(resp2.finished_reading().unwrap().samples_processed, 1234);
     assert_no_buffered(&group);
     let (_, annotations) = resp1.finalize().unwrap();
     assert_group_annotations(&annotations, "a warning annotation", "an info annotation");
     let (_, annotations) = resp2.finalize().unwrap();
-    assert!(annotations.is_empty(), "annotations are returned to the first node that calls Finalize");
+    assert!(
+        annotations.is_empty(),
+        "annotations are returned to the first node that calls Finalize"
+    );
     assert_eq!(
         resp2.get_next_series().unwrap_err().to_string(),
         "can't read next message for node stream at index 1, as it is already finished"
     );
-    assert!(stream.closed.load(Ordering::Acquire), "stream should be closed after FinishedReading on last node");
+    assert!(
+        stream.closed.load(Ordering::Acquire),
+        "stream should be closed after FinishedReading on last node"
+    );
 }
 
 // Upstream: pkg/frontend/v2/remoteexec_test.go::TestRemoteExecutionGroupEvaluator_ReadingMessagesOutOfOrder
 #[test]
 fn test_remote_execution_group_evaluator_reading_messages_out_of_order() {
     let f = Fixture::new();
-    let (frontend, stream, group, mut resp1, mut resp2) = two_instant_nodes(&f, vec![
-        Ok(new_series_metadata(0, false, &["1", "2"])),
-        Ok(new_series_metadata(1, false, &["3", "4"])),
-        Ok(new_instant_vector_series_data(1, &floats(&[(1000, 31.0), (2000, 32.0)]), &[])),
-        Ok(new_instant_vector_series_data(0, &floats(&[(1000, 11.0), (2000, 12.0)]), &[])),
-        Ok(new_instant_vector_series_data(0, &floats(&[(1000, 21.0), (2000, 22.0)]), &[])),
-        Ok(new_instant_vector_series_data(1, &floats(&[(1000, 41.0), (2000, 42.0)]), &[])),
-        Ok(new_evaluation_completed(1234, &["a warning annotation"], &["an info annotation"])),
-    ]);
+    let (frontend, stream, group, mut resp1, mut resp2) = two_instant_nodes(
+        &f,
+        vec![
+            Ok(new_series_metadata(0, false, &["1", "2"])),
+            Ok(new_series_metadata(1, false, &["3", "4"])),
+            Ok(new_instant_vector_series_data(
+                1,
+                &floats(&[(1000, 31.0), (2000, 32.0)]),
+                &[],
+            )),
+            Ok(new_instant_vector_series_data(
+                0,
+                &floats(&[(1000, 11.0), (2000, 12.0)]),
+                &[],
+            )),
+            Ok(new_instant_vector_series_data(
+                0,
+                &floats(&[(1000, 21.0), (2000, 22.0)]),
+                &[],
+            )),
+            Ok(new_instant_vector_series_data(
+                1,
+                &floats(&[(1000, 41.0), (2000, 42.0)]),
+                &[],
+            )),
+            Ok(new_evaluation_completed(
+                1234,
+                &["a warning annotation"],
+                &["an info annotation"],
+            )),
+        ],
+    );
     start_both(&frontend, &mut resp1, &mut resp2);
-    assert_eq!(resp2.get_series_metadata().unwrap(), series(&["3", "4"], false));
+    assert_eq!(
+        resp2.get_series_metadata().unwrap(),
+        series(&["3", "4"], false)
+    );
     assert_eq!(group.node_stream_buffer_len(0), 1);
     assert_eq!(group.node_stream_buffer_len(1), 0);
-    assert_eq!(resp2.get_next_series().unwrap().floats, floats(&[(1000, 31.0), (2000, 32.0)]));
+    assert_eq!(
+        resp2.get_next_series().unwrap().floats,
+        floats(&[(1000, 31.0), (2000, 32.0)])
+    );
     assert_eq!(group.node_stream_buffer_len(0), 1);
     assert_eq!(group.node_stream_buffer_len(1), 0);
-    assert_eq!(resp1.get_series_metadata().unwrap(), series(&["1", "2"], false));
+    assert_eq!(
+        resp1.get_series_metadata().unwrap(),
+        series(&["1", "2"], false)
+    );
     assert_no_buffered(&group);
-    assert_eq!(resp1.get_next_series().unwrap().floats, floats(&[(1000, 11.0), (2000, 12.0)]));
+    assert_eq!(
+        resp1.get_next_series().unwrap().floats,
+        floats(&[(1000, 11.0), (2000, 12.0)])
+    );
     assert_no_buffered(&group);
     assert_eq!(resp1.finished_reading().unwrap(), Stats::default());
     assert_no_buffered(&group);
@@ -932,20 +1317,35 @@ fn test_remote_execution_group_evaluator_reading_messages_out_of_order() {
 fn test_remote_execution_group_evaluator_per_step_annotations() {
     let f = Fixture::new();
     let per_node = HashMap::from([
-        (0, querierpb::Annotations {
-            infos: vec!["an info annotation for node index 0".into()],
-            warnings: vec!["a warning annotation for node index 0".into()],
-        }),
-        (1, querierpb::Annotations {
-            infos: vec!["an info annotation for node index 1".into()],
-            warnings: vec!["a warning annotation for node index 1".into()],
-        }),
+        (
+            0,
+            querierpb::Annotations {
+                infos: vec!["an info annotation for node index 0".into()],
+                warnings: vec!["a warning annotation for node index 0".into()],
+            },
+        ),
+        (
+            1,
+            querierpb::Annotations {
+                infos: vec!["an info annotation for node index 1".into()],
+                warnings: vec!["a warning annotation for node index 1".into()],
+            },
+        ),
     ]);
-    let (frontend, stream, group, mut resp1, mut resp2) = two_instant_nodes(&f, vec![
-        Ok(new_series_metadata(0, false, &[])),
-        Ok(new_series_metadata(1, false, &[])),
-        Ok(new_evaluation_completed_full(1234, &[], &[], HashMap::new(), per_node)),
-    ]);
+    let (frontend, stream, group, mut resp1, mut resp2) = two_instant_nodes(
+        &f,
+        vec![
+            Ok(new_series_metadata(0, false, &[])),
+            Ok(new_series_metadata(1, false, &[])),
+            Ok(new_evaluation_completed_full(
+                1234,
+                &[],
+                &[],
+                HashMap::new(),
+                per_node,
+            )),
+        ],
+    );
     start_both(&frontend, &mut resp1, &mut resp2);
     assert!(resp1.get_series_metadata().unwrap().is_empty());
     assert!(resp2.get_series_metadata().unwrap().is_empty());
@@ -954,9 +1354,17 @@ fn test_remote_execution_group_evaluator_per_step_annotations() {
     assert_eq!(resp2.finished_reading().unwrap().samples_processed, 1234);
     assert!(stream.closed.load(Ordering::Acquire));
     let (_, annotations) = resp1.finalize().unwrap();
-    assert_group_annotations(&annotations, "a warning annotation for node index 0", "an info annotation for node index 0");
+    assert_group_annotations(
+        &annotations,
+        "a warning annotation for node index 0",
+        "an info annotation for node index 0",
+    );
     let (_, annotations) = resp2.finalize().unwrap();
-    assert_group_annotations(&annotations, "a warning annotation for node index 1", "an info annotation for node index 1");
+    assert_group_annotations(
+        &annotations,
+        "a warning annotation for node index 1",
+        "an info annotation for node index 1",
+    );
 }
 
 // Upstream: pkg/frontend/v2/remoteexec_test.go::TestRemoteExecutionGroupEvaluator_ReceiveMessageForUnexpectedNode
@@ -965,11 +1373,17 @@ fn test_remote_execution_group_evaluator_receive_message_for_unexpected_node() {
     let f = Fixture::new();
     let stream = MockResponseStream::new(vec![
         Ok(new_series_metadata(10, false, &["1", "2"])),
-        Ok(new_evaluation_completed(1234, &["a warning annotation"], &["an info annotation"])),
+        Ok(new_evaluation_completed(
+            1234,
+            &["a warning annotation"],
+            &["an info annotation"],
+        )),
     ]);
     let frontend = frontend_with(&stream);
     let group = f.group(Arc::clone(&frontend), Config::default(), false, None);
-    let mut resp = group.create_instant_vector_execution(dummy_node(), instant()).unwrap();
+    let mut resp = group
+        .create_instant_vector_execution(dummy_node(), instant())
+        .unwrap();
     resp.start().unwrap();
     assert_eq!(frontend.request_count.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -982,10 +1396,16 @@ fn test_remote_execution_group_evaluator_receive_message_for_unexpected_node() {
 #[test]
 fn test_remote_execution_group_evaluator_receive_unexpected_message_without_node_index() {
     let f = Fixture::new();
-    let stream = MockResponseStream::new(vec![Ok(new_evaluation_completed(1234, &["a warning annotation"], &["an info annotation"]))]);
+    let stream = MockResponseStream::new(vec![Ok(new_evaluation_completed(
+        1234,
+        &["a warning annotation"],
+        &["an info annotation"],
+    ))]);
     let frontend = frontend_with(&stream);
     let group = f.group(Arc::clone(&frontend), Config::default(), false, None);
-    let mut resp = group.create_instant_vector_execution(dummy_node(), instant()).unwrap();
+    let mut resp = group
+        .create_instant_vector_execution(dummy_node(), instant())
+        .unwrap();
     resp.start().unwrap();
     assert_eq!(
         resp.get_series_metadata().unwrap_err().to_string(),
@@ -997,14 +1417,21 @@ fn test_remote_execution_group_evaluator_receive_unexpected_message_without_node
 #[test]
 fn test_remote_execution_group_evaluator_buffering_behaviour_with_finished_reading() {
     let f = Fixture::new();
-    let (frontend, stream, group, mut resp1, mut resp2) = two_instant_nodes(&f, standard_two_node_messages());
+    let (frontend, stream, group, mut resp1, mut resp2) =
+        two_instant_nodes(&f, standard_two_node_messages());
     start_both(&frontend, &mut resp1, &mut resp2);
-    assert_eq!(resp2.get_series_metadata().unwrap(), series(&["2", "3"], false));
+    assert_eq!(
+        resp2.get_series_metadata().unwrap(),
+        series(&["2", "3"], false)
+    );
     assert_eq!(group.node_stream_buffer_len(0), 1);
     assert_eq!(group.node_stream_buffer_len(1), 0);
     assert_eq!(resp1.finished_reading().unwrap(), Stats::default());
     assert_no_buffered(&group);
-    assert_eq!(resp2.get_next_series().unwrap().floats, floats(&[(1000, 21.0), (2000, 22.0)]));
+    assert_eq!(
+        resp2.get_next_series().unwrap().floats,
+        floats(&[(1000, 21.0), (2000, 22.0)])
+    );
     assert_no_buffered(&group);
     assert_eq!(resp2.finished_reading().unwrap().samples_processed, 1234);
     assert_no_buffered(&group);
@@ -1018,13 +1445,20 @@ fn test_remote_execution_group_evaluator_buffering_behaviour_with_finished_readi
 #[test]
 fn test_remote_execution_group_evaluator_buffering_behaviour_with_early_close_of_one_node() {
     let f = Fixture::new();
-    let (frontend, stream, group, mut resp1, mut resp2) = two_instant_nodes(&f, standard_two_node_messages());
+    let (frontend, stream, group, mut resp1, mut resp2) =
+        two_instant_nodes(&f, standard_two_node_messages());
     start_both(&frontend, &mut resp1, &mut resp2);
-    assert_eq!(resp2.get_series_metadata().unwrap(), series(&["2", "3"], false));
+    assert_eq!(
+        resp2.get_series_metadata().unwrap(),
+        series(&["2", "3"], false)
+    );
     assert_eq!(group.node_stream_buffer_len(0), 1);
     resp1.close();
     assert_no_buffered(&group);
-    assert_eq!(resp2.get_next_series().unwrap().floats, floats(&[(1000, 21.0), (2000, 22.0)]));
+    assert_eq!(
+        resp2.get_next_series().unwrap().floats,
+        floats(&[(1000, 21.0), (2000, 22.0)])
+    );
     assert_no_buffered(&group);
     assert_eq!(resp2.finished_reading().unwrap().samples_processed, 1234);
     assert_no_buffered(&group);
@@ -1037,18 +1471,28 @@ fn test_remote_execution_group_evaluator_buffering_behaviour_with_early_close_of
 #[test]
 fn test_remote_execution_group_evaluator_buffering_behaviour_with_close_calls() {
     let f = Fixture::new();
-    let (frontend, stream, group, mut resp1, mut resp2) = two_instant_nodes(&f, standard_two_node_messages());
+    let (frontend, stream, group, mut resp1, mut resp2) =
+        two_instant_nodes(&f, standard_two_node_messages());
     start_both(&frontend, &mut resp1, &mut resp2);
-    assert_eq!(resp2.get_series_metadata().unwrap(), series(&["2", "3"], false));
+    assert_eq!(
+        resp2.get_series_metadata().unwrap(),
+        series(&["2", "3"], false)
+    );
     assert_eq!(group.node_stream_buffer_len(0), 1);
     resp1.close();
     assert_no_buffered(&group);
     resp1.close();
-    assert_eq!(resp2.get_next_series().unwrap().floats, floats(&[(1000, 21.0), (2000, 22.0)]));
+    assert_eq!(
+        resp2.get_next_series().unwrap().floats,
+        floats(&[(1000, 21.0), (2000, 22.0)])
+    );
     assert_no_buffered(&group);
     resp2.close();
     assert_no_buffered(&group);
-    assert!(stream.closed.load(Ordering::Acquire), "stream should be closed after closing last node");
+    assert!(
+        stream.closed.load(Ordering::Acquire),
+        "stream should be closed after closing last node"
+    );
     resp2.close();
 }
 
@@ -1056,13 +1500,16 @@ fn test_remote_execution_group_evaluator_buffering_behaviour_with_close_calls() 
 #[test]
 fn test_remote_execution_group_evaluator_all_nodes_closed_before_request_sent() {
     let f = Fixture::new();
-    let (frontend, _stream, _group, mut resp1, mut resp2) = two_instant_nodes(&f, vec![Ok(QueryResultStreamRequest {
-        query_id: 0,
-        data: Some(Data::Error(querierpb::Error {
-            r#type: mimir_proto::cortexpb::QueryErrorType::Internal as i32,
-            message: "this should never be read".into(),
-        })),
-    })]);
+    let (frontend, _stream, _group, mut resp1, mut resp2) = two_instant_nodes(
+        &f,
+        vec![Ok(QueryResultStreamRequest {
+            query_id: 0,
+            data: Some(Data::Error(querierpb::Error {
+                r#type: mimir_proto::cortexpb::QueryErrorType::Internal as i32,
+                message: "this should never be read".into(),
+            })),
+        })],
+    );
     resp1.close();
     resp2.close();
     resp1.start().unwrap();
@@ -1074,12 +1521,16 @@ fn test_remote_execution_group_evaluator_all_nodes_closed_before_request_sent() 
 #[test]
 fn test_remote_execution_group_evaluator_some_nodes_closed_before_request_sent() {
     let f = Fixture::new();
-    let (frontend, stream, group, mut resp1, mut resp2) = two_instant_nodes(&f, standard_two_node_messages());
+    let (frontend, stream, group, mut resp1, mut resp2) =
+        two_instant_nodes(&f, standard_two_node_messages());
     resp1.close();
     assert_eq!(frontend.request_count.load(Ordering::SeqCst), 0);
     resp2.start().unwrap();
     assert_eq!(frontend.request_count.load(Ordering::SeqCst), 1);
-    assert_eq!(resp2.get_series_metadata().unwrap(), series(&["2", "3"], false));
+    assert_eq!(
+        resp2.get_series_metadata().unwrap(),
+        series(&["2", "3"], false)
+    );
     assert_no_buffered(&group);
     resp2.close();
     assert_no_buffered(&group);
@@ -1093,20 +1544,46 @@ fn test_remote_execution_group_evaluator_adding_nodes_after_request_sent() {
     let f = Fixture::new();
     let frontend = Arc::new(MockFrontend::default());
     let group = f.group(Arc::clone(&frontend), Config::default(), false, None);
-    let mut resp1 = group.create_scalar_execution(dummy_node(), instant()).unwrap();
-    let mut resp2 = group.create_instant_vector_execution(dummy_node(), instant()).unwrap();
+    let mut resp1 = group
+        .create_scalar_execution(dummy_node(), instant())
+        .unwrap();
+    let mut resp2 = group
+        .create_instant_vector_execution(dummy_node(), instant())
+        .unwrap();
     resp1.start().unwrap();
     assert_eq!(frontend.request_count.load(Ordering::SeqCst), 1);
     resp2.start().unwrap();
     assert_eq!(frontend.request_count.load(Ordering::SeqCst), 1);
-    assert_eq!(group.create_scalar_execution(dummy_node(), instant()).err().unwrap().to_string(), ERR_REQUEST_ALREADY_SENT);
-    assert_eq!(group.create_instant_vector_execution(dummy_node(), instant()).err().unwrap().to_string(), ERR_REQUEST_ALREADY_SENT);
-    assert_eq!(group.create_range_vector_execution(dummy_node(), instant()).err().unwrap().to_string(), ERR_REQUEST_ALREADY_SENT);
+    assert_eq!(
+        group
+            .create_scalar_execution(dummy_node(), instant())
+            .err()
+            .unwrap()
+            .to_string(),
+        ERR_REQUEST_ALREADY_SENT
+    );
+    assert_eq!(
+        group
+            .create_instant_vector_execution(dummy_node(), instant())
+            .err()
+            .unwrap()
+            .to_string(),
+        ERR_REQUEST_ALREADY_SENT
+    );
+    assert_eq!(
+        group
+            .create_range_vector_execution(dummy_node(), instant())
+            .err()
+            .unwrap()
+            .to_string(),
+        ERR_REQUEST_ALREADY_SENT
+    );
 }
 
 // Upstream: pkg/frontend/v2/remoteexec_test.go::TestRemoteExecutionGroupEvaluator_CorrectlyPassesQueriedTimeRangeAndUpdatesQueryStats
 #[test]
-fn test_remote_execution_group_evaluator_correctly_passes_queried_time_range_and_updates_query_stats() {
+fn test_remote_execution_group_evaluator_correctly_passes_queried_time_range_and_updates_query_stats(
+) {
     let f = Fixture::new();
     let frontend = Arc::new(MockFrontend::default());
     let cfg = Config {
@@ -1121,12 +1598,19 @@ fn test_remote_execution_group_evaluator_correctly_passes_queried_time_range_and
     let start_t = end_t - 3_600_000;
     let time_range1 = QueryTimeRange::new_range(start_t, start_t + 5 * 60_000, 60_000);
     let time_range2 = QueryTimeRange::new_range(end_t - 10 * 60_000, end_t, 60_000);
-    group.create_instant_vector_execution(Box::new(VectorSelector::default()), time_range1).unwrap();
-    let mut resp = group.create_instant_vector_execution(Box::new(VectorSelector::default()), time_range2).unwrap();
+    group
+        .create_instant_vector_execution(Box::new(VectorSelector::default()), time_range1)
+        .unwrap();
+    let mut resp = group
+        .create_instant_vector_execution(Box::new(VectorSelector::default()), time_range2)
+        .unwrap();
     resp.start().unwrap();
     let (min_t, max_t) = frontend.min_max_t.lock().unwrap();
     let ms = |t: SystemTime| t.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
-    assert_eq!(ms(min_t), start_t - cfg.look_back_delta.as_millis() as i64 + 1);
+    assert_eq!(
+        ms(min_t),
+        start_t - cfg.look_back_delta.as_millis() as i64 + 1
+    );
     assert_eq!(ms(max_t), end_t);
     assert_eq!(stats.load_remote_execution_request_count(), 13);
 }
@@ -1170,13 +1654,21 @@ impl Node for NodeWithOverriddenVersion {
     fn result_type(&self) -> Result<ValueType, String> {
         Err("not supported".into())
     }
-    fn queried_time_range(&self, query_time_range: QueryTimeRange, lookback_delta: Duration) -> Result<QueriedTimeRange, String> {
-        self.child.queried_time_range(query_time_range, lookback_delta)
+    fn queried_time_range(
+        &self,
+        query_time_range: QueryTimeRange,
+        lookback_delta: Duration,
+    ) -> Result<QueriedTimeRange, String> {
+        self.child
+            .queried_time_range(query_time_range, lookback_delta)
     }
     fn expression_position(&self) -> Result<mimir_promql::PositionRange, String> {
         Err("not supported".into())
     }
-    fn minimum_required_plan_version(&self, _time_range: QueryTimeRange) -> Result<QueryPlanVersion, String> {
+    fn minimum_required_plan_version(
+        &self,
+        _time_range: QueryTimeRange,
+    ) -> Result<QueryPlanVersion, String> {
         Ok(QueryPlanVersion(self.version))
     }
     fn get_node_id(&self) -> i64 {
@@ -1218,13 +1710,32 @@ fn test_remote_execution_group_evaluator_sends_query_plan_version() {
         n.details.value = 1234.0;
         Box::new(n) as Box<dyn Node>
     };
-    let node1 = NodeWithOverriddenVersion { version: 44, child: Box::new(NodeWithOverriddenVersion { version: 55, child: literal() }) };
-    let node2 = NodeWithOverriddenVersion { version: 43, child: Box::new(NodeWithOverriddenVersion { version: 56, child: literal() }) };
-    group.create_instant_vector_execution(Box::new(node1), instant()).unwrap();
-    let mut resp = group.create_instant_vector_execution(Box::new(node2), instant()).unwrap();
+    let node1 = NodeWithOverriddenVersion {
+        version: 44,
+        child: Box::new(NodeWithOverriddenVersion {
+            version: 55,
+            child: literal(),
+        }),
+    };
+    let node2 = NodeWithOverriddenVersion {
+        version: 43,
+        child: Box::new(NodeWithOverriddenVersion {
+            version: 56,
+            child: literal(),
+        }),
+    };
+    group
+        .create_instant_vector_execution(Box::new(node1), instant())
+        .unwrap();
+    let mut resp = group
+        .create_instant_vector_execution(Box::new(node2), instant())
+        .unwrap();
     resp.start().unwrap();
     let request = frontend.request.lock().clone().unwrap();
-    assert_eq!(request.plan.version, 56, "should match the highest version required by all nodes and their children");
+    assert_eq!(
+        request.plan.version, 56,
+        "should match the highest version required by all nodes and their children"
+    );
 }
 
 // Upstream: pkg/frontend/v2/remoteexec_test.go::TestRemoteExecutionGroupEvaluator_RegisterAfterSealFails
@@ -1244,25 +1755,43 @@ fn test_remote_execution_group_evaluator_register_after_seal_fails() {
         true,
         Some(ctx),
     );
-    let err = group.create_scalar_execution(dummy_node(), instant()).err().unwrap();
-    assert_eq!(err.to_string(), "remote execution group registered after the reservation scope was sealed");
+    let err = group
+        .create_scalar_execution(dummy_node(), instant())
+        .err()
+        .unwrap();
+    assert_eq!(
+        err.to_string(),
+        "remote execution group registered after the reservation scope was sealed"
+    );
     scope.close(false);
 }
 
 fn eager(f: &Fixture, inner: Arc<dyn ResponseStream>) -> EagerLoadingResponseStream {
-    EagerLoadingResponseStream::new(RequestContext::background(), inner, Arc::clone(&f.tracker), f.runtime.handle())
+    EagerLoadingResponseStream::new(
+        RequestContext::background(),
+        inner,
+        Arc::clone(&f.tracker),
+        f.runtime.handle(),
+    )
 }
 
 // Upstream: pkg/frontend/v2/remoteexec_test.go::TestEagerLoadingResponseStream_ShouldBufferAllMessagesEvenIfNoNextCallWaiting
 #[test]
 fn test_eager_loading_response_stream_should_buffer_all_messages_even_if_no_next_call_waiting() {
     let f = Fixture::new();
-    let msgs = [new_string_message("first message"), new_string_message("second message"), new_string_message("third message")];
+    let msgs = [
+        new_string_message("first message"),
+        new_string_message("second message"),
+        new_string_message("third message"),
+    ];
     let inner = MockResponseStream::new(msgs.iter().cloned().map(Ok).collect());
     let stream = eager(&f, inner);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while stream.buffer_len() < 3 {
-        assert!(std::time::Instant::now() < deadline, "buffer should be populated even if no Next() call waiting");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "buffer should be populated even if no Next() call waiting"
+        );
         std::thread::sleep(Duration::from_millis(1));
     }
     let ctx = RequestContext::background();
@@ -1275,7 +1804,11 @@ fn test_eager_loading_response_stream_should_buffer_all_messages_even_if_no_next
 #[test]
 fn test_eager_loading_response_stream_should_wait_for_data_if_buffer_empty() {
     let f = Fixture::new();
-    let msgs = [new_string_message("first message"), new_string_message("second message"), new_string_message("third message")];
+    let msgs = [
+        new_string_message("first message"),
+        new_string_message("second message"),
+        new_string_message("third message"),
+    ];
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     let inner = Arc::new(MockResponseStream {
         release: Some(Arc::clone(&release)),
@@ -1301,9 +1834,18 @@ fn test_eager_loading_response_stream_error_returned_by_inner_stream() {
     let inner = MockResponseStream::new(vec![Err(FrontendError::message("something went wrong"))]);
     let stream = eager(&f, inner);
     let ctx = RequestContext::background();
-    assert_eq!(f.runtime.block_on(stream.next(&ctx)).unwrap_err().to_string(), "something went wrong");
     assert_eq!(
-        f.runtime.block_on(stream.next(&ctx)).unwrap_err().to_string(),
+        f.runtime
+            .block_on(stream.next(&ctx))
+            .unwrap_err()
+            .to_string(),
+        "something went wrong"
+    );
+    assert_eq!(
+        f.runtime
+            .block_on(stream.next(&ctx))
+            .unwrap_err()
+            .to_string(),
         "something went wrong",
         "error should be returned on subsequent Next() calls"
     );
@@ -1354,7 +1896,13 @@ fn test_eager_loading_response_stream_aborts_next_call_on_context_cancellation()
         tokio::time::sleep(Duration::from_millis(20)).await;
         canceller.cancel(FrontendError::Canceled("something has timed out".into()));
     });
-    assert_eq!(f.runtime.block_on(stream.next(&ctx)).unwrap_err().to_string(), "something has timed out");
+    assert_eq!(
+        f.runtime
+            .block_on(stream.next(&ctx))
+            .unwrap_err()
+            .to_string(),
+        "something has timed out"
+    );
     inner.close();
 }
 
@@ -1377,7 +1925,10 @@ fn test_eager_loading_response_stream_closed_while_buffering() {
     let stream = eager(&f, inner);
     f.runtime.block_on(next_called.notified());
     stream.close();
-    let err = f.runtime.block_on(stream.next(&RequestContext::background())).unwrap_err();
+    let err = f
+        .runtime
+        .block_on(stream.next(&RequestContext::background()))
+        .unwrap_err();
     assert!(err.to_string().contains("stream closed"), "{err}");
 }
 
@@ -1385,12 +1936,26 @@ fn test_eager_loading_response_stream_closed_while_buffering() {
 #[test]
 fn test_response_stream_buffer() {
     let tracker = Arc::new(MemoryConsumptionTracker::unlimited());
-    let buffered = || tracker.current_estimated_memory_consumption_bytes_by_source(MemoryConsumptionSource::BufferedQuerierResponses);
+    let buffered = || {
+        tracker.current_estimated_memory_consumption_bytes_by_source(
+            MemoryConsumptionSource::BufferedQuerierResponses,
+        )
+    };
     let mut buf = ResponseStreamBuffer::new(Arc::clone(&tracker));
     assert!(!buf.any());
-    let msg = |s: &str| BufferedMessage { payload: Some(new_string_message(s)), err: None };
+    let msg = |s: &str| BufferedMessage {
+        payload: Some(new_string_message(s)),
+        err: None,
+    };
     let size = |m: &BufferedMessage| m.payload.as_ref().unwrap().encoded_len() as u64;
-    let (m1, m2, m3, m4, m5, m6) = (msg("first message"), msg("second message"), msg("third message"), msg("fourth message"), msg("fifth message"), msg("sixth message"));
+    let (m1, m2, m3, m4, m5, m6) = (
+        msg("first message"),
+        msg("second message"),
+        msg("third message"),
+        msg("fourth message"),
+        msg("fifth message"),
+        msg("sixth message"),
+    );
     buf.push(m1.clone()).unwrap();
     assert!(buf.any());
     assert_eq!(buffered(), size(&m1));
@@ -1416,12 +1981,27 @@ fn test_response_stream_buffer() {
     assert_eq!(buf.pop().payload, m1.payload);
     assert_eq!(buffered(), size(&m2) + size(&m3) + size(&m4));
     buf.push(m5.clone()).unwrap();
-    assert_eq!(buf.capacity(), 4, "buffer should have wrapped around inside slice");
-    assert_eq!(buf.start_index(), 1, "buffer should not have shifted elements in slice");
+    assert_eq!(
+        buf.capacity(),
+        4,
+        "buffer should have wrapped around inside slice"
+    );
+    assert_eq!(
+        buf.start_index(),
+        1,
+        "buffer should not have shifted elements in slice"
+    );
     buf.push(m6.clone()).unwrap();
     assert_eq!(buf.capacity(), 8, "slice should have been expanded");
-    assert_eq!(buf.start_index(), 0, "buffer should have shifted elements in slice");
-    assert_eq!(buffered(), size(&m2) + size(&m3) + size(&m4) + size(&m5) + size(&m6));
+    assert_eq!(
+        buf.start_index(),
+        0,
+        "buffer should have shifted elements in slice"
+    );
+    assert_eq!(
+        buffered(),
+        size(&m2) + size(&m3) + size(&m4) + size(&m5) + size(&m6)
+    );
     for m in [&m2, &m3, &m4, &m5, &m6] {
         assert_eq!(buf.pop().payload, m.payload);
     }

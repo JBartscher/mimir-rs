@@ -905,7 +905,10 @@ mod tests {
             "expected a freelist beyond one page, got {count}"
         );
         let (listed, ids_at) = if count == 0xFFFF {
-            (le_u64(&file, list_at + PAGE_HEADER_SIZE) as usize, list_at + PAGE_HEADER_SIZE + 8)
+            (
+                le_u64(&file, list_at + PAGE_HEADER_SIZE) as usize,
+                list_at + PAGE_HEADER_SIZE + 8,
+            )
         } else {
             (count, list_at + PAGE_HEADER_SIZE)
         };
@@ -913,7 +916,10 @@ mod tests {
         let live_complement: Vec<u64> = (2..reloaded.meta.pgid)
             .filter(|id| !reloaded.used[*id as usize])
             .collect();
-        assert_eq!(serialized, live_complement, "freelist must list exactly the pages outside the live tree");
+        assert_eq!(
+            serialized, live_complement,
+            "freelist must list exactly the pages outside the live tree"
+        );
 
         let back = plan_commit(page_size, &reloaded.meta, &reloaded.used, &big);
         apply(&mut file, &back, page_size, true);

@@ -21,8 +21,8 @@ use mimir_config::server::{
 use mimir_config::GoDuration;
 use mimir_proto::memberlistpb::{BeaconDesc, KeyValuePair, PropagationDelayTrackerDesc};
 use mimir_proto::ringpb::{Desc as RingDesc, InstanceDesc, InstanceState};
-use mimir_ring::kv::memberlist::kv_init_service::KvInitService;
 use mimir_ring::kv::memberlist::gofmt::GoJson;
+use mimir_ring::kv::memberlist::kv_init_service::KvInitService;
 use mimir_ring::kv::memberlist::mergeable::Mergeable;
 use mimir_ring::kv::memberlist::node_meta::{
     encode_node_metadata, EncodedNodeMetadata, NodeRole, MAX_ZONE_NAME_LENGTH,
@@ -52,12 +52,50 @@ use prometheus::Registry;
 fn test_invalidates() {
     const KEY: &str = "ring";
     let msgs: HashMap<&str, RingBroadcast> = [
-        ("b1", RingBroadcast::new(KEY.into(), vec!["A".into(), "B".into(), "C".into()], 1, vec![])),
-        ("b2", RingBroadcast::new(KEY.into(), vec!["A".into(), "B".into(), "C".into()], 2, vec![])),
-        ("b3", RingBroadcast::new(KEY.into(), vec!["A".into()], 3, vec![])),
-        ("b4", RingBroadcast::new(KEY.into(), vec!["A".into(), "B".into()], 4, vec![])),
-        ("b5", RingBroadcast::new(KEY.into(), vec!["A".into(), "B".into(), "D".into()], 5, vec![])),
-        ("b6", RingBroadcast::new(KEY.into(), vec!["A".into(), "B".into(), "C".into(), "D".into()], 6, vec![])),
+        (
+            "b1",
+            RingBroadcast::new(
+                KEY.into(),
+                vec!["A".into(), "B".into(), "C".into()],
+                1,
+                vec![],
+            ),
+        ),
+        (
+            "b2",
+            RingBroadcast::new(
+                KEY.into(),
+                vec!["A".into(), "B".into(), "C".into()],
+                2,
+                vec![],
+            ),
+        ),
+        (
+            "b3",
+            RingBroadcast::new(KEY.into(), vec!["A".into()], 3, vec![]),
+        ),
+        (
+            "b4",
+            RingBroadcast::new(KEY.into(), vec!["A".into(), "B".into()], 4, vec![]),
+        ),
+        (
+            "b5",
+            RingBroadcast::new(
+                KEY.into(),
+                vec!["A".into(), "B".into(), "D".into()],
+                5,
+                vec![],
+            ),
+        ),
+        (
+            "b6",
+            RingBroadcast::new(
+                KEY.into(),
+                vec!["A".into(), "B".into(), "C".into(), "D".into()],
+                6,
+                vec![],
+            ),
+        ),
     ]
     .into_iter()
     .collect();
@@ -65,8 +103,16 @@ fn test_invalidates() {
     let check = |k1: &str, k2: &str, first_inv_second: bool, second_inv_first: bool| {
         let b1 = &msgs[k1];
         let b2 = &msgs[k2];
-        assert_eq!(first_inv_second, b1.invalidates(b2), "{k1}.invalidates({k2})");
-        assert_eq!(second_inv_first, b2.invalidates(b1), "{k2}.invalidates({k1})");
+        assert_eq!(
+            first_inv_second,
+            b1.invalidates(b2),
+            "{k1}.invalidates({k2})"
+        );
+        assert_eq!(
+            second_inv_first,
+            b2.invalidates(b1),
+            "{k2}.invalidates({k1})"
+        );
     };
 
     check("b2", "b1", true, false);
@@ -110,7 +156,9 @@ async fn test_final_advertise_addr() {
         bind_port: 0,
         ..Default::default()
     };
-    let (transport, _pkt_rx, _stream_rx) = TcpTransport::new(&cfg, "", Some(&Registry::new())).await.unwrap();
+    let (transport, _pkt_rx, _stream_rx) = TcpTransport::new(&cfg, "", Some(&Registry::new()))
+        .await
+        .unwrap();
     let (ip, port) = transport.final_advertise_addr("127.0.0.1", 0).unwrap();
     assert_eq!(IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)), ip);
     assert_eq!(0, port);
@@ -128,7 +176,11 @@ fn test_encoded_node_metadata_role_and_zone() {
         ("member with zone", NodeRole::Member, "us-east-1a"),
         ("bridge with zone", NodeRole::Bridge, "eu-west-1b"),
         ("member with empty zone", NodeRole::Member, ""),
-        ("member with max length zone", NodeRole::Member, "0123456789abcdef"),
+        (
+            "member with max length zone",
+            NodeRole::Member,
+            "0123456789abcdef",
+        ),
     ];
 
     for (name, role, zone) in cases {
@@ -171,7 +223,12 @@ fn test_encoded_node_metadata_invalid_data() {
         ("empty data", &[], NodeRole::Member, ""),
         ("too short", &[1, 0], NodeRole::Member, ""),
         ("unknown version", &[99, 0, 0], NodeRole::Member, ""),
-        ("truncated zone data", &[1, 2, 5, b'a', b'b'], NodeRole::Bridge, ""),
+        (
+            "truncated zone data",
+            &[1, 2, 5, b'a', b'b'],
+            NodeRole::Bridge,
+            "",
+        ),
     ];
     for (name, data, exp_role, exp_zone) in cases {
         let meta = EncodedNodeMetadata(data);
@@ -304,10 +361,30 @@ fn test_zone_aware_node_selection_delegate_select_nodes() {
         let reg = Registry::new();
         let delegate = new_joined(NodeRole::Member, "zone-a", &reg);
         let nodes = vec![
-            make_node_state("member-zone-a", NodeRole::Member, "zone-a", NodeStateType::Alive),
-            make_node_state("bridge-zone-a", NodeRole::Bridge, "zone-a", NodeStateType::Alive),
-            make_node_state("member-zone-b", NodeRole::Member, "zone-b", NodeStateType::Alive),
-            make_node_state("bridge-zone-b", NodeRole::Bridge, "zone-b", NodeStateType::Alive),
+            make_node_state(
+                "member-zone-a",
+                NodeRole::Member,
+                "zone-a",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "bridge-zone-a",
+                NodeRole::Bridge,
+                "zone-a",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "member-zone-b",
+                NodeRole::Member,
+                "zone-b",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "bridge-zone-b",
+                NodeRole::Bridge,
+                "zone-b",
+                NodeStateType::Alive,
+            ),
             make_node_state("member-no-zone", NodeRole::Member, "", NodeStateType::Alive),
         ];
         let refs: Vec<&NodeState> = nodes.iter().collect();
@@ -327,11 +404,36 @@ fn test_zone_aware_node_selection_delegate_select_nodes() {
         let reg = Registry::new();
         let delegate = new_joined(NodeRole::Bridge, "zone-a", &reg);
         let nodes = vec![
-            make_node_state("member-zone-a", NodeRole::Member, "zone-a", NodeStateType::Alive),
-            make_node_state("bridge-zone-a", NodeRole::Bridge, "zone-a", NodeStateType::Alive),
-            make_node_state("member-zone-b", NodeRole::Member, "zone-b", NodeStateType::Alive),
-            make_node_state("bridge-zone-b", NodeRole::Bridge, "zone-b", NodeStateType::Alive),
-            make_node_state("bridge-zone-c", NodeRole::Bridge, "zone-c", NodeStateType::Alive),
+            make_node_state(
+                "member-zone-a",
+                NodeRole::Member,
+                "zone-a",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "bridge-zone-a",
+                NodeRole::Bridge,
+                "zone-a",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "member-zone-b",
+                NodeRole::Member,
+                "zone-b",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "bridge-zone-b",
+                NodeRole::Bridge,
+                "zone-b",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "bridge-zone-c",
+                NodeRole::Bridge,
+                "zone-c",
+                NodeStateType::Alive,
+            ),
             make_node_state("member-no-zone", NodeRole::Member, "", NodeStateType::Alive),
         ];
         let refs: Vec<&NodeState> = nodes.iter().collect();
@@ -355,8 +457,18 @@ fn test_zone_aware_node_selection_delegate_select_nodes() {
         let reg = Registry::new();
         let delegate = new_joined(NodeRole::Member, "", &reg);
         let nodes = [
-            make_node_state("member-zone-a", NodeRole::Member, "zone-a", NodeStateType::Alive),
-            make_node_state("bridge-zone-b", NodeRole::Bridge, "zone-b", NodeStateType::Alive),
+            make_node_state(
+                "member-zone-a",
+                NodeRole::Member,
+                "zone-a",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "bridge-zone-b",
+                NodeRole::Bridge,
+                "zone-b",
+                NodeStateType::Alive,
+            ),
         ];
         let refs: Vec<&NodeState> = nodes.iter().collect();
         let (sel, pref) = delegate.select_nodes(&refs);
@@ -385,7 +497,12 @@ fn test_zone_aware_node_selection_delegate_select_nodes() {
     {
         let reg = Registry::new();
         let delegate = new_joined(NodeRole::Member, "zone-a", &reg);
-        let mut n = make_node_state("node-invalid-meta", NodeRole::Member, "", NodeStateType::Alive);
+        let mut n = make_node_state(
+            "node-invalid-meta",
+            NodeRole::Member,
+            "",
+            NodeStateType::Alive,
+        );
         n.meta = Some(vec![1, 2]);
         let nodes = vec![n];
         let refs: Vec<&NodeState> = nodes.iter().collect();
@@ -417,12 +534,32 @@ fn test_zone_aware_node_selection_delegate_select_nodes() {
         let reg = Registry::new();
         let delegate = new_joined(NodeRole::Member, "zone-a", &reg);
         let mut nodes = vec![
-            make_node_state("member-zone-a", NodeRole::Member, "zone-a", NodeStateType::Alive),
-            make_node_state("bridge-zone-a", NodeRole::Bridge, "zone-a", NodeStateType::Alive),
-            make_node_state("member-zone-b", NodeRole::Member, "zone-b", NodeStateType::Alive),
+            make_node_state(
+                "member-zone-a",
+                NodeRole::Member,
+                "zone-a",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "bridge-zone-a",
+                NodeRole::Bridge,
+                "zone-a",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "member-zone-b",
+                NodeRole::Member,
+                "zone-b",
+                NodeStateType::Alive,
+            ),
         ];
         if let Some(st) = b_state {
-            nodes.push(make_node_state("bridge-zone-b", NodeRole::Bridge, "zone-b", st));
+            nodes.push(make_node_state(
+                "bridge-zone-b",
+                NodeRole::Bridge,
+                "zone-b",
+                st,
+            ));
         }
         let refs: Vec<&NodeState> = nodes.iter().collect();
         let (sel, pref) = delegate.select_nodes(&refs);
@@ -437,9 +574,24 @@ fn test_zone_aware_node_selection_delegate_select_nodes() {
         let reg = Registry::new();
         let delegate = ZoneAwareNodeSelection::new(NodeRole::Member, "zone-a", Some(&reg));
         let nodes = [
-            make_node_state("member-zone-a", NodeRole::Member, "zone-a", NodeStateType::Alive),
-            make_node_state("bridge-zone-a", NodeRole::Bridge, "zone-a", NodeStateType::Alive),
-            make_node_state("member-zone-b", NodeRole::Member, "zone-b", NodeStateType::Alive),
+            make_node_state(
+                "member-zone-a",
+                NodeRole::Member,
+                "zone-a",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "bridge-zone-a",
+                NodeRole::Bridge,
+                "zone-a",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "member-zone-b",
+                NodeRole::Member,
+                "zone-b",
+                NodeStateType::Alive,
+            ),
         ];
         let refs: Vec<&NodeState> = nodes.iter().collect();
         let (sel, pref) = delegate.select_nodes(&refs);
@@ -459,10 +611,30 @@ fn test_zone_aware_node_selection_delegate_select_nodes() {
         let reg = Registry::new();
         let delegate = new_joined(NodeRole::Member, "us-east-1", &reg);
         let nodes = vec![
-            make_node_state("member-us-east-1", NodeRole::Member, "us-east-1", NodeStateType::Alive),
-            make_node_state("bridge-us-east-1", NodeRole::Bridge, "us-east-1", NodeStateType::Alive),
-            make_node_state("member-us-east-2", NodeRole::Member, "us-east-2", NodeStateType::Alive),
-            make_node_state("bridge-us-east-2", NodeRole::Bridge, "us-east-2", NodeStateType::Alive),
+            make_node_state(
+                "member-us-east-1",
+                NodeRole::Member,
+                "us-east-1",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "bridge-us-east-1",
+                NodeRole::Bridge,
+                "us-east-1",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "member-us-east-2",
+                NodeRole::Member,
+                "us-east-2",
+                NodeStateType::Alive,
+            ),
+            make_node_state(
+                "bridge-us-east-2",
+                NodeRole::Bridge,
+                "us-east-2",
+                NodeStateType::Alive,
+            ),
         ];
         let refs: Vec<&NodeState> = nodes.iter().collect();
         let (sel, pref) = delegate.select_nodes(&refs);
@@ -574,11 +746,20 @@ async fn test_zone_aware_routing_end_to_end() {
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            assert!(ok, "{name}: node {} only saw {} members", node.node_name(), node.num_members());
+            assert!(
+                ok,
+                "{name}: node {} only saw {} members",
+                node.node_name(),
+                node.num_members()
+            );
         }
 
-        let client_a1 = MemberlistKvClient::new(Arc::clone(&member_a1), Arc::clone(&codec)).unwrap();
-        let now_s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let client_a1 =
+            MemberlistKvClient::new(Arc::clone(&member_a1), Arc::clone(&codec)).unwrap();
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         client_a1
             .cas(
                 "test-key",
@@ -604,14 +785,21 @@ async fn test_zone_aware_routing_end_to_end() {
             let mut synced = false;
             for _ in 0..200 {
                 if let Some(d) = get_typed::<RingDesc>(&c, "test-key").await.unwrap() {
-                    if d.ingesters.get("test-member").is_some_and(|m| m.state == InstanceState::Active as i32) {
+                    if d.ingesters
+                        .get("test-member")
+                        .is_some_and(|m| m.state == InstanceState::Active as i32)
+                    {
                         synced = true;
                         break;
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            assert!(synced, "{name}: node {} did not receive update", node.node_name());
+            assert!(
+                synced,
+                "{name}: node {} did not receive update",
+                node.node_name()
+            );
         }
 
         for node in all_nodes {
@@ -672,7 +860,11 @@ fn test_propagation_delay_tracker_desc_merge_add_beacon() {
             let mut inc = incoming.clone();
             let ch = l.merge(&mut inc, local_cas).unwrap();
             assert_eq!(exp_local, l, "{name} localCAS={local_cas}");
-            let got_ch = ch.map(|b| *b.into_any().downcast::<PropagationDelayTrackerDesc>().unwrap());
+            let got_ch = ch.map(|b| {
+                *b.into_any()
+                    .downcast::<PropagationDelayTrackerDesc>()
+                    .unwrap()
+            });
             assert_eq!(exp_change, got_ch, "{name} localCAS={local_cas}");
         }
     }
@@ -711,7 +903,11 @@ fn test_propagation_delay_tracker_desc_merge_update_beacon() {
             let mut inc = incoming.clone();
             let ch = l.merge(&mut inc, local_cas).unwrap();
             assert_eq!(exp_local, l, "{name} localCAS={local_cas}");
-            let got_ch = ch.map(|b| *b.into_any().downcast::<PropagationDelayTrackerDesc>().unwrap());
+            let got_ch = ch.map(|b| {
+                *b.into_any()
+                    .downcast::<PropagationDelayTrackerDesc>()
+                    .unwrap()
+            });
             assert_eq!(exp_change, got_ch, "{name} localCAS={local_cas}");
         }
     }
@@ -807,7 +1003,11 @@ fn test_propagation_delay_tracker_desc_merge_delete_beacon() {
 
 struct DummyMergeable;
 impl Mergeable for DummyMergeable {
-    fn merge(&mut self, _: &mut dyn Mergeable, _: bool) -> Result<Option<Box<dyn Mergeable>>, String> {
+    fn merge(
+        &mut self,
+        _: &mut dyn Mergeable,
+        _: bool,
+    ) -> Result<Option<Box<dyn Mergeable>>, String> {
         Ok(None)
     }
     fn merge_content(&self) -> Vec<String> {
@@ -844,8 +1044,14 @@ impl Mergeable for DummyMergeable {
 fn test_propagation_delay_tracker_desc_merge_edge_cases() {
     let mut local = mk_pt(&[]);
     let mut wrong = DummyMergeable;
-    let err = match local.merge(&mut wrong, false) { Err(e) => e, Ok(_) => panic!("expected merge error") };
-    assert!(err.contains("expected *PropagationDelayTrackerDesc"), "got: {err}");
+    let err = match local.merge(&mut wrong, false) {
+        Err(e) => e,
+        Ok(_) => panic!("expected merge error"),
+    };
+    assert!(
+        err.contains("expected *PropagationDelayTrackerDesc"),
+        "got: {err}"
+    );
 
     let mut local2 = mk_pt(&[(1, 10, 0)]);
     let mut empty = mk_pt(&[]);
@@ -870,12 +1076,20 @@ fn test_propagation_delay_tracker_desc_merge_content() {
 fn test_propagation_delay_tracker_desc_remove_tombstones() {
     let now = SystemTime::now();
     let now_ms = now.duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
-    let old_ms = (now - Duration::from_secs(600)).duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+    let old_ms = (now - Duration::from_secs(600))
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
     let limit = now - Duration::from_secs(300);
 
     // zero limit removes all tombstones
     {
-        let mut d = mk_pt(&[(1, now_ms, 0), (2, old_ms, 0), (3, now_ms, now_ms), (4, now_ms, old_ms)]);
+        let mut d = mk_pt(&[
+            (1, now_ms, 0),
+            (2, old_ms, 0),
+            (3, now_ms, now_ms),
+            (4, now_ms, old_ms),
+        ]);
         let (total, removed) = d.remove_tombstones(None);
         assert_eq!((0, 2), (total, removed));
         assert_eq!(mk_pt(&[(1, now_ms, 0), (2, old_ms, 0)]), d);
@@ -883,10 +1097,18 @@ fn test_propagation_delay_tracker_desc_remove_tombstones() {
 
     // non-zero limit removes old tombstones only
     {
-        let mut d = mk_pt(&[(1, now_ms, 0), (2, old_ms, 0), (3, now_ms, now_ms), (4, now_ms, old_ms)]);
+        let mut d = mk_pt(&[
+            (1, now_ms, 0),
+            (2, old_ms, 0),
+            (3, now_ms, now_ms),
+            (4, now_ms, old_ms),
+        ]);
         let (total, removed) = d.remove_tombstones(Some(limit));
         assert_eq!((1, 1), (total, removed));
-        assert_eq!(mk_pt(&[(1, now_ms, 0), (2, old_ms, 0), (3, now_ms, now_ms)]), d);
+        assert_eq!(
+            mk_pt(&[(1, now_ms, 0), (2, old_ms, 0), (3, now_ms, now_ms)]),
+            d
+        );
     }
 
     // no tombstones
@@ -910,7 +1132,13 @@ fn test_propagation_delay_tracker_desc_clone() {
     assert_eq!(d.beacons.len(), cloned.beacons.len());
     assert_eq!(d.beacons[&1000], cloned.beacons[&1000]);
     assert_eq!(d.beacons[&2000], cloned.beacons[&2000]);
-    d.beacons.insert(1000, BeaconDesc { published_at: 9999, ..Default::default() });
+    d.beacons.insert(
+        1000,
+        BeaconDesc {
+            published_at: 9999,
+            ..Default::default()
+        },
+    );
     assert_ne!(d.beacons[&1000], cloned.beacons[&1000]);
     assert_eq!(1000, cloned.beacons[&1000].published_at);
 }
@@ -922,7 +1150,13 @@ fn test_get_or_create_propagation_delay_tracker_desc() {
     assert!(desc.beacons.is_empty());
 
     let mut existing = PropagationDelayTrackerDesc::default();
-    existing.beacons.insert(1000, BeaconDesc { published_at: 1000, ..Default::default() });
+    existing.beacons.insert(
+        1000,
+        BeaconDesc {
+            published_at: 1000,
+            ..Default::default()
+        },
+    );
     let desc2 = get_or_create_propagation_delay_tracker_desc(Some(&existing));
     assert_eq!(1, desc2.beacons.len());
     assert_eq!(1000, desc2.beacons[&1000].published_at);
@@ -945,8 +1179,13 @@ fn test_get_propagation_delay_tracker_codec() {
     );
     let encoded = codec.encode(&original).unwrap();
     let decoded = codec.decode(&encoded).unwrap();
-    let decoded_desc = decoded.downcast_ref::<PropagationDelayTrackerDesc>().unwrap();
-    assert_eq!(original.beacons[&1234567890], decoded_desc.beacons[&1234567890]);
+    let decoded_desc = decoded
+        .downcast_ref::<PropagationDelayTrackerDesc>()
+        .unwrap();
+    assert_eq!(
+        original.beacons[&1234567890],
+        decoded_desc.beacons[&1234567890]
+    );
 }
 
 // ============================================================================
@@ -992,14 +1231,26 @@ async fn test_propagation_delay_tracker_tracks_propagation_delay() {
         log_beacons_latency_longer_than: GoDuration::ZERO,
     };
 
-    let t1 = PropagationDelayTracker::new(Arc::downgrade(&kv), cfg.clone(), "test-node-1".into(), Some(&reg1));
-    let t2 = PropagationDelayTracker::new(Arc::downgrade(&kv), cfg, "test-node-2".into(), Some(&reg2));
-    start_and_await_running(ServiceContext::background(), &*t1.service()).await.unwrap();
-    start_and_await_running(ServiceContext::background(), &*t2.service()).await.unwrap();
+    let t1 = PropagationDelayTracker::new(
+        Arc::downgrade(&kv),
+        cfg.clone(),
+        "test-node-1".into(),
+        Some(&reg1),
+    );
+    let t2 =
+        PropagationDelayTracker::new(Arc::downgrade(&kv), cfg, "test-node-2".into(), Some(&reg2));
+    start_and_await_running(ServiceContext::background(), &*t1.service())
+        .await
+        .unwrap();
+    start_and_await_running(ServiceContext::background(), &*t2.service())
+        .await
+        .unwrap();
 
     let mut passed = false;
     for _ in 0..200 {
-        if let (Some((c1, s1)), Some((c2, s2))) = (find_delay_histogram(&reg1), find_delay_histogram(&reg2)) {
+        if let (Some((c1, s1)), Some((c2, s2))) =
+            (find_delay_histogram(&reg1), find_delay_histogram(&reg2))
+        {
             if c1 > 0 && c2 > 0 {
                 assert!(s1 / (c1 as f64) < 5.0);
                 assert!(s2 / (c2 as f64) < 5.0);
@@ -1009,10 +1260,19 @@ async fn test_propagation_delay_tracker_tracks_propagation_delay() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(passed, "both trackers should receive beacons from each other: reg1={:?} reg2={:?}", find_delay_histogram(&reg1), find_delay_histogram(&reg2));
+    assert!(
+        passed,
+        "both trackers should receive beacons from each other: reg1={:?} reg2={:?}",
+        find_delay_histogram(&reg1),
+        find_delay_histogram(&reg2)
+    );
 
-    stop_and_await_terminated(ServiceContext::background(), &*t1.service()).await.unwrap();
-    stop_and_await_terminated(ServiceContext::background(), &*t2.service()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), &*t1.service())
+        .await
+        .unwrap();
+    stop_and_await_terminated(ServiceContext::background(), &*t2.service())
+        .await
+        .unwrap();
     kv.shutdown().await;
 }
 
@@ -1030,12 +1290,23 @@ async fn test_propagation_delay_tracker_skips_tracking_on_initial_sync() {
         log_beacons_latency_longer_than: GoDuration::ZERO,
     };
 
-    let publisher = PropagationDelayTracker::new(Arc::downgrade(&kv), cfg.clone(), "publisher-node".into(), None);
-    start_and_await_running(ServiceContext::background(), &*publisher.service()).await.unwrap();
+    let publisher = PropagationDelayTracker::new(
+        Arc::downgrade(&kv),
+        cfg.clone(),
+        "publisher-node".into(),
+        None,
+    );
+    start_and_await_running(ServiceContext::background(), &*publisher.service())
+        .await
+        .unwrap();
 
     let mut pre_existing = 0usize;
     for _ in 0..100 {
-        if let Some(d) = get_typed::<PropagationDelayTrackerDesc>(&client, PROPAGATION_DELAY_TRACKER_KEY).await.unwrap() {
+        if let Some(d) =
+            get_typed::<PropagationDelayTrackerDesc>(&client, PROPAGATION_DELAY_TRACKER_KEY)
+                .await
+                .unwrap()
+        {
             if d.beacons.len() >= 2 {
                 pre_existing = d.beacons.len();
                 break;
@@ -1044,15 +1315,24 @@ async fn test_propagation_delay_tracker_skips_tracking_on_initial_sync() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(pre_existing >= 2);
-    stop_and_await_terminated(ServiceContext::background(), &*publisher.service()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), &*publisher.service())
+        .await
+        .unwrap();
 
     let reg = Registry::new();
-    let tracker = PropagationDelayTracker::new(Arc::downgrade(&kv), cfg, "test-node".into(), Some(&reg));
-    start_and_await_running(ServiceContext::background(), &*tracker.service()).await.unwrap();
+    let tracker =
+        PropagationDelayTracker::new(Arc::downgrade(&kv), cfg, "test-node".into(), Some(&reg));
+    start_and_await_running(ServiceContext::background(), &*tracker.service())
+        .await
+        .unwrap();
 
     let mut published_more = false;
     for _ in 0..100 {
-        if let Some(d) = get_typed::<PropagationDelayTrackerDesc>(&client, PROPAGATION_DELAY_TRACKER_KEY).await.unwrap() {
+        if let Some(d) =
+            get_typed::<PropagationDelayTrackerDesc>(&client, PROPAGATION_DELAY_TRACKER_KEY)
+                .await
+                .unwrap()
+        {
             if d.beacons.len() > pre_existing {
                 published_more = true;
                 break;
@@ -1063,9 +1343,14 @@ async fn test_propagation_delay_tracker_skips_tracking_on_initial_sync() {
     assert!(published_more);
 
     let (count, _) = find_delay_histogram(&reg).unwrap_or((0, 0.0));
-    assert_eq!(0, count, "pre-existing and own beacons must not record delay");
+    assert_eq!(
+        0, count,
+        "pre-existing and own beacons must not record delay"
+    );
 
-    stop_and_await_terminated(ServiceContext::background(), &*tracker.service()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), &*tracker.service())
+        .await
+        .unwrap();
     kv.shutdown().await;
 }
 
@@ -1075,7 +1360,12 @@ async fn test_propagation_delay_tracker_publishes_first_beacon() {
     let kv = create_pt_test_kv(None).await;
     let codec = propagation_delay_tracker_codec();
     let client = MemberlistKvClient::new(Arc::clone(&kv), Arc::clone(&codec)).unwrap();
-    assert!(get_typed::<PropagationDelayTrackerDesc>(&client, PROPAGATION_DELAY_TRACKER_KEY).await.unwrap().is_none());
+    assert!(
+        get_typed::<PropagationDelayTrackerDesc>(&client, PROPAGATION_DELAY_TRACKER_KEY)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let cfg = PropagationDelayTrackerConfig {
         enabled: true,
@@ -1084,11 +1374,17 @@ async fn test_propagation_delay_tracker_publishes_first_beacon() {
         log_beacons_latency_longer_than: GoDuration::ZERO,
     };
     let tracker = PropagationDelayTracker::new(Arc::downgrade(&kv), cfg, "test-node".into(), None);
-    start_and_await_running(ServiceContext::background(), &*tracker.service()).await.unwrap();
+    start_and_await_running(ServiceContext::background(), &*tracker.service())
+        .await
+        .unwrap();
 
     let mut found = None;
     for _ in 0..100 {
-        if let Some(d) = get_typed::<PropagationDelayTrackerDesc>(&client, PROPAGATION_DELAY_TRACKER_KEY).await.unwrap() {
+        if let Some(d) =
+            get_typed::<PropagationDelayTrackerDesc>(&client, PROPAGATION_DELAY_TRACKER_KEY)
+                .await
+                .unwrap()
+        {
             if !d.beacons.is_empty() {
                 found = Some(d);
                 break;
@@ -1097,12 +1393,17 @@ async fn test_propagation_delay_tracker_publishes_first_beacon() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let desc = found.expect("expected beacon to be published");
-    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
     for b in desc.beacons.values() {
         assert!((now_ms - b.published_at).abs() < 10_000);
     }
 
-    stop_and_await_terminated(ServiceContext::background(), &*tracker.service()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), &*tracker.service())
+        .await
+        .unwrap();
     kv.shutdown().await;
 }
 
@@ -1122,14 +1423,19 @@ async fn test_propagation_delay_tracker_one_beacon_per_interval_per_cluster() {
             beacon_lifetime: GoDuration::from_secs(3600),
             log_beacons_latency_longer_than: GoDuration::ZERO,
         };
-        let t = PropagationDelayTracker::new(Arc::downgrade(&kv), cfg, format!("test-node-{i}"), None);
-        start_and_await_running(ServiceContext::background(), &*t.service()).await.unwrap();
+        let t =
+            PropagationDelayTracker::new(Arc::downgrade(&kv), cfg, format!("test-node-{i}"), None);
+        start_and_await_running(ServiceContext::background(), &*t.service())
+            .await
+            .unwrap();
         trackers.push(t);
     }
 
     tokio::time::sleep(beacon_interval * 10).await;
     for t in &trackers {
-        stop_and_await_terminated(ServiceContext::background(), &*t.service()).await.unwrap();
+        stop_and_await_terminated(ServiceContext::background(), &*t.service())
+            .await
+            .unwrap();
     }
 
     let desc = get_typed::<PropagationDelayTrackerDesc>(&client, PROPAGATION_DELAY_TRACKER_KEY)
@@ -1166,11 +1472,17 @@ async fn test_propagation_delay_tracker_beacon_lifetime_garbage_collection() {
         log_beacons_latency_longer_than: GoDuration::ZERO,
     };
     let tracker = PropagationDelayTracker::new(Arc::downgrade(&kv), cfg, "test-node".into(), None);
-    start_and_await_running(ServiceContext::background(), &*tracker.service()).await.unwrap();
+    start_and_await_running(ServiceContext::background(), &*tracker.service())
+        .await
+        .unwrap();
 
     let mut initial_id = None;
     for _ in 0..200 {
-        if let Some(d) = get_typed::<PropagationDelayTrackerDesc>(&client, PROPAGATION_DELAY_TRACKER_KEY).await.unwrap() {
+        if let Some(d) =
+            get_typed::<PropagationDelayTrackerDesc>(&client, PROPAGATION_DELAY_TRACKER_KEY)
+                .await
+                .unwrap()
+        {
             if let Some((&id, _)) = d.beacons.iter().find(|(_, b)| b.deleted_at == 0) {
                 initial_id = Some(id);
                 break;
@@ -1182,7 +1494,11 @@ async fn test_propagation_delay_tracker_beacon_lifetime_garbage_collection() {
 
     let mut gc_done = false;
     for _ in 0..500 {
-        if let Some(d) = get_typed::<PropagationDelayTrackerDesc>(&client, PROPAGATION_DELAY_TRACKER_KEY).await.unwrap() {
+        if let Some(d) =
+            get_typed::<PropagationDelayTrackerDesc>(&client, PROPAGATION_DELAY_TRACKER_KEY)
+                .await
+                .unwrap()
+        {
             if !d.beacons.contains_key(&initial_id) {
                 gc_done = true;
                 break;
@@ -1192,7 +1508,9 @@ async fn test_propagation_delay_tracker_beacon_lifetime_garbage_collection() {
     }
     assert!(gc_done, "beacon {initial_id} should be garbage collected");
 
-    stop_and_await_terminated(ServiceContext::background(), &*tracker.service()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), &*tracker.service())
+        .await
+        .unwrap();
     kv.shutdown().await;
 }
 
@@ -1210,8 +1528,11 @@ async fn test_propagation_delay_tracker_skips_negative_delay() {
         beacon_lifetime: GoDuration::from_secs(3600),
         log_beacons_latency_longer_than: GoDuration::ZERO,
     };
-    let tracker = PropagationDelayTracker::new(Arc::downgrade(&kv), cfg, "test-node".into(), Some(&reg));
-    start_and_await_running(ServiceContext::background(), &*tracker.service()).await.unwrap();
+    let tracker =
+        PropagationDelayTracker::new(Arc::downgrade(&kv), cfg, "test-node".into(), Some(&reg));
+    start_and_await_running(ServiceContext::background(), &*tracker.service())
+        .await
+        .unwrap();
 
     const FUTURE_ID: u64 = 1;
     let mut seen = false;
@@ -1246,7 +1567,9 @@ async fn test_propagation_delay_tracker_skips_negative_delay() {
     let (count, _) = find_delay_histogram(&reg).unwrap_or((0, 0.0));
     assert_eq!(0, count, "negative delay must not be recorded");
 
-    stop_and_await_terminated(ServiceContext::background(), &*tracker.service()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), &*tracker.service())
+        .await
+        .unwrap();
     kv.shutdown().await;
 }
 
@@ -1297,7 +1620,9 @@ async fn test_propagation_delay_tracker_logs_high_latency_beacons() {
         log_beacons_latency_longer_than: GoDuration::from_millis(1),
     };
     let tracker = PropagationDelayTracker::new(Arc::downgrade(&kv), cfg, "test-node".into(), None);
-    start_and_await_running(ServiceContext::background(), &*tracker.service()).await.unwrap();
+    start_and_await_running(ServiceContext::background(), &*tracker.service())
+        .await
+        .unwrap();
 
     tokio::time::sleep(Duration::from_millis(20)).await;
 
@@ -1326,7 +1651,12 @@ async fn test_propagation_delay_tracker_logs_high_latency_beacons() {
             )
             .await;
         if tracker.already_seen(HIGH_LATENCY_ID)
-            && logs.0.lock().unwrap().iter().any(|l| l.contains("high latency beacon detected"))
+            && logs
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains("high latency beacon detected"))
         {
             logged = true;
             break;
@@ -1341,7 +1671,9 @@ async fn test_propagation_delay_tracker_logs_high_latency_beacons() {
     assert!(joined.contains("published_by=other-node"));
     assert!(joined.contains("delay="));
 
-    stop_and_await_terminated(ServiceContext::background(), &*tracker.service()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), &*tracker.service())
+        .await
+        .unwrap();
     kv.shutdown().await;
 }
 
@@ -1420,7 +1752,9 @@ const LSC_KEY: &str = "test";
 
 async fn cas_ring_lsc<F>(client: &MemberlistKvClient, key: &str, mut f: F) -> Result<(), KvError>
 where
-    F: FnMut(Option<&RingDesc>) -> Result<Option<(RingDesc, bool)>, mimir_ring::kv::CasCallbackError>
+    F: FnMut(
+            Option<&RingDesc>,
+        ) -> Result<Option<(RingDesc, bool)>, mimir_ring::kv::CasCallbackError>
         + Send
         + 'static,
 {
@@ -1492,14 +1826,28 @@ async fn test_local_state_cache_serves_unchanged_entries_from_cache() {
 
     cas_ring_lsc(&client, "ring-a", |_| {
         let mut r = RingDesc::default();
-        r.ingesters.insert("a".into(), InstanceDesc { timestamp: 1, state: InstanceState::Joining as i32, ..Default::default() });
+        r.ingesters.insert(
+            "a".into(),
+            InstanceDesc {
+                timestamp: 1,
+                state: InstanceState::Joining as i32,
+                ..Default::default()
+            },
+        );
         Ok(Some((r, true)))
     })
     .await
     .unwrap();
     cas_ring_lsc(&client, "ring-b", |_| {
         let mut r = RingDesc::default();
-        r.ingesters.insert("b".into(), InstanceDesc { timestamp: 1, state: InstanceState::Joining as i32, ..Default::default() });
+        r.ingesters.insert(
+            "b".into(),
+            InstanceDesc {
+                timestamp: 1,
+                state: InstanceState::Joining as i32,
+                ..Default::default()
+            },
+        );
         Ok(Some((r, true)))
     })
     .await
@@ -1514,11 +1862,21 @@ async fn test_local_state_cache_serves_unchanged_entries_from_cache() {
     for k in ["ring-a", "ring-b"] {
         assert_eq!((1.0, 1.0), kv.local_state_cache_counts(k));
     }
-    assert_eq!(parse_local_state(&first, codec.as_ref()), parse_local_state(&second, codec.as_ref()));
+    assert_eq!(
+        parse_local_state(&first, codec.as_ref()),
+        parse_local_state(&second, codec.as_ref())
+    );
 
     cas_ring_lsc(&client, "ring-a", |_| {
         let mut r = RingDesc::default();
-        r.ingesters.insert("a".into(), InstanceDesc { timestamp: 2, state: InstanceState::Active as i32, ..Default::default() });
+        r.ingesters.insert(
+            "a".into(),
+            InstanceDesc {
+                timestamp: 2,
+                state: InstanceState::Active as i32,
+                ..Default::default()
+            },
+        );
         Ok(Some((r, true)))
     })
     .await
@@ -1538,18 +1896,35 @@ async fn test_local_state_cache_invalidated_on_in_place_merge() {
     let client = MemberlistKvClient::new(Arc::clone(&kv), Arc::clone(&codec)).unwrap();
     cas_ring_lsc(&client, LSC_KEY, |_| {
         let mut r = RingDesc::default();
-        r.ingesters.insert("a".into(), InstanceDesc { timestamp: 1, state: InstanceState::Active as i32, ..Default::default() });
+        r.ingesters.insert(
+            "a".into(),
+            InstanceDesc {
+                timestamp: 1,
+                state: InstanceState::Active as i32,
+                ..Default::default()
+            },
+        );
         Ok(Some((r, true)))
     })
     .await
     .unwrap();
-    assert_eq!(vec!["a".to_string()], parse_local_state(&kv.local_state(false), codec.as_ref())[LSC_KEY]);
+    assert_eq!(
+        vec!["a".to_string()],
+        parse_local_state(&kv.local_state(false), codec.as_ref())[LSC_KEY]
+    );
 
     let peer = new_kv_for_local_state_cache(None, None).await;
     let peer_client = MemberlistKvClient::new(Arc::clone(&peer), Arc::clone(&codec)).unwrap();
     cas_ring_lsc(&peer_client, LSC_KEY, |_| {
         let mut r = RingDesc::default();
-        r.ingesters.insert("c".into(), InstanceDesc { timestamp: 5, state: InstanceState::Active as i32, ..Default::default() });
+        r.ingesters.insert(
+            "c".into(),
+            InstanceDesc {
+                timestamp: 5,
+                state: InstanceState::Active as i32,
+                ..Default::default()
+            },
+        );
         Ok(Some((r, true)))
     })
     .await
@@ -1576,9 +1951,30 @@ async fn test_local_state_cache_invalidated_on_tombstone_removal() {
         .as_secs() as i64;
 
     let mut seeded = RingDesc::default();
-    seeded.ingesters.insert("a".into(), InstanceDesc { timestamp: expired, state: InstanceState::Active as i32, ..Default::default() });
-    seeded.ingesters.insert("left".into(), InstanceDesc { timestamp: expired, state: InstanceState::Left as i32, ..Default::default() });
-    kv.store_insert_for_test(LSC_KEY, Box::new(seeded), 1, codec.codec_id(), false, Some(SystemTime::now()));
+    seeded.ingesters.insert(
+        "a".into(),
+        InstanceDesc {
+            timestamp: expired,
+            state: InstanceState::Active as i32,
+            ..Default::default()
+        },
+    );
+    seeded.ingesters.insert(
+        "left".into(),
+        InstanceDesc {
+            timestamp: expired,
+            state: InstanceState::Left as i32,
+            ..Default::default()
+        },
+    );
+    kv.store_insert_for_test(
+        LSC_KEY,
+        Box::new(seeded),
+        1,
+        codec.codec_id(),
+        false,
+        Some(SystemTime::now()),
+    );
 
     assert_eq!(
         vec!["a".to_string(), "left".to_string()],
@@ -1586,7 +1982,14 @@ async fn test_local_state_cache_invalidated_on_tombstone_removal() {
     );
 
     let mut incoming = RingDesc::default();
-    incoming.ingesters.insert("left".into(), InstanceDesc { timestamp: expired + 1, state: InstanceState::Left as i32, ..Default::default() });
+    incoming.ingesters.insert(
+        "left".into(),
+        InstanceDesc {
+            timestamp: expired + 1,
+            state: InstanceState::Left as i32,
+            ..Default::default()
+        },
+    );
     let mut m: Box<dyn Mergeable> = Box::new(incoming);
     let ver = kv
         .merge_value_for_key_for_test(LSC_KEY, m.as_mut(), 0, codec.codec_id(), false, None)
@@ -1608,13 +2011,23 @@ async fn test_local_state_cache_evicted_with_obsolete_entries() {
     let client = MemberlistKvClient::new(Arc::clone(&kv), Arc::clone(&codec)).unwrap();
     cas_ring_lsc(&client, LSC_KEY, |_| {
         let mut r = RingDesc::default();
-        r.ingesters.insert("a".into(), InstanceDesc { timestamp: 1, state: InstanceState::Active as i32, ..Default::default() });
+        r.ingesters.insert(
+            "a".into(),
+            InstanceDesc {
+                timestamp: 1,
+                state: InstanceState::Active as i32,
+                ..Default::default()
+            },
+        );
         Ok(Some((r, true)))
     })
     .await
     .unwrap();
 
-    assert_eq!(1, parse_local_state(&kv.local_state(false), codec.as_ref()).len());
+    assert_eq!(
+        1,
+        parse_local_state(&kv.local_state(false), codec.as_ref()).len()
+    );
     assert!(kv.local_state_cache_contains(LSC_KEY));
 
     kv.delete_key(LSC_KEY).await.unwrap();
@@ -1638,7 +2051,14 @@ async fn test_local_state_cache_message_history() {
     let client = MemberlistKvClient::new(Arc::clone(&kv), Arc::clone(&codec)).unwrap();
     cas_ring_lsc(&client, LSC_KEY, |_| {
         let mut r = RingDesc::default();
-        r.ingesters.insert("a".into(), InstanceDesc { timestamp: 1, state: InstanceState::Active as i32, ..Default::default() });
+        r.ingesters.insert(
+            "a".into(),
+            InstanceDesc {
+                timestamp: 1,
+                state: InstanceState::Active as i32,
+                ..Default::default()
+            },
+        );
         Ok(Some((r, true)))
     })
     .await
@@ -1662,4 +2082,3 @@ async fn test_local_state_cache_message_history() {
 
     kv.shutdown().await;
 }
-

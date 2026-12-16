@@ -20,7 +20,6 @@ use std::time::{Duration, UNIX_EPOCH};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use mimir_distributor::distributor::{PartitionWriteRequestOwned, PartitionWriter};
-use mimir_distributor::partition_writer::KafkaPartitionWriter;
 use mimir_distributor::distributor_test_support::{
     make_write_request, prepare, prepare_default_limits, prepare_with_partition, PrepConfig,
 };
@@ -29,6 +28,7 @@ use mimir_distributor::otel::{
     self, influx_handler, otlp_handler, InfluxHandlerConfig, NameValidationScheme,
     OtlpHandlerConfig, OtlpLimits, OtlpPushRequest, RetryConfig, TranslationStrategy,
 };
+use mimir_distributor::partition_writer::KafkaPartitionWriter;
 use mimir_distributor::query::{QueryContext, QueryError};
 use mimir_proto::cortexpb;
 use mimir_proto::zerocopy::from_write_request_to_rw2;
@@ -315,8 +315,7 @@ fn otlp_gauge_strips_exemplars_while_sum_keeps_them() {
         .iter()
         .find(|ts| {
             ts.labels.iter().any(|l| {
-                l.name_str() == Ok("__name__")
-                    && l.value_str() == Ok("wt2_otlp_gauge_milliseconds")
+                l.name_str() == Ok("__name__") && l.value_str() == Ok("wt2_otlp_gauge_milliseconds")
             })
         })
         .expect("gauge series");
@@ -370,9 +369,11 @@ async fn otlp_label_value_too_long_rewrites_to_otel_400_on_partial_and_full_batc
                 },
                 move |req: &mut OtlpPushRequest| {
                     let wr = req.write_request();
-                    tokio::task::block_in_place(|| h.block_on(d.push_request("tenant-otlp-val", wr)))
-                        .map(|_| ())
-                        .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
+                    tokio::task::block_in_place(|| {
+                        h.block_on(d.push_request("tenant-otlp-val", wr))
+                    })
+                    .map(|_| ())
+                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
                 },
             );
 
@@ -455,7 +456,11 @@ async fn otlp_label_value_too_long_rewrites_to_otel_400_on_partial_and_full_batc
 
             let stored = ingester.timeseries.read().unwrap();
             if is_mixed {
-                assert_eq!(stored.len(), 1, "valid series must be ingested in mixed batch");
+                assert_eq!(
+                    stored.len(),
+                    1,
+                    "valid series must be ingested in mixed batch"
+                );
                 let ts = stored.values().next().unwrap();
                 assert!(ts
                     .labels
@@ -515,7 +520,10 @@ fn otlp_json_partial_success_matches_go_encoding_json_schema() {
         }),
     };
     let (bytes, _) = otel::marshal_export_response(Some(otel::JSON_CONTENT_TYPE), &some_empty);
-    assert_eq!(String::from_utf8(bytes).unwrap(), r#"{"partial_success":{}}"#);
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"partial_success":{}}"#
+    );
 
     let none_resp = otel::otlp::ExportMetricsServiceResponse {
         partial_success: None,
@@ -549,7 +557,11 @@ fn influx_line_protocol_sets_write_request_source_to_api_on_valid_and_malformed_
             .unwrap(),
     );
     assert_eq!(resp.status(), 204);
-    let wr = captured.lock().unwrap().take().expect("captured influx push");
+    let wr = captured
+        .lock()
+        .unwrap()
+        .take()
+        .expect("captured influx push");
     assert_eq!(wr.source, cortexpb::write_request::SourceEnum::Api as i32);
 
     let bad_resp = handler(
@@ -668,108 +680,113 @@ async fn negative_zero_admission_matches_go_limit_on_borrowed_and_owned_paths_an
         );
 
         for use_borrowed in [true, false] {
-            for (caching, expected_limit) in [(false, exact_go_limit), (true, neg_zero_raw.len() as i64)] {
-            for (limit, expect_ok) in [(expected_limit, true), (expected_limit - 1, false)] {
-                let prep_cfg = PrepConfig {
-                    limits: prepare_default_limits(),
-                    configure: Some(Box::new(move |cfg| {
-                        cfg.default_limits.max_inflight_push_requests_bytes = limit;
-                        cfg.timeseries_unmarshal_caching_optimization_enabled = Some(caching);
-                    })),
-                    ..Default::default()
-                };
-                let mut prepared = prepare_with_partition(prep_cfg, 4, 1, true).remove(0);
-                prepared.distributor.cfg.ingest_storage_send_to_ingesters = false;
-                prepared.distributor.now =
-                    Arc::new(|| UNIX_EPOCH + Duration::from_millis(FIXED_NOW_MS as u64));
-                let records = Arc::new(Mutex::new(Vec::new()));
-                let producer =
-                    KafkaProducer::new(Arc::new(CapturingBroker(Arc::clone(&records))), 0, None);
-                let kafka_cfg = mimir_config::KafkaConfig {
-                    address: mimir_config::StringSliceCSV(vec!["127.0.0.1:9".into()]),
-                    topic: "ingest".into(),
-                    producer_record_version: version.as_u32() as i64,
-                    ..Default::default()
-                };
-                let writer = Writer::new(kafka_cfg, None, WriterOptions::default())
-                    .unwrap()
-                    .with_producer(producer);
-                let kafka = KafkaPartitionWriter::new(Arc::new(writer));
-                prepared.distributor.partition_writer = Some(if use_borrowed {
-                    Arc::new(kafka)
-                } else {
-                    Arc::new(OwnedOnlyWriter(kafka))
-                });
-                assert_eq!(
-                    prepared.distributor.can_use_borrowed_kafka_fast_path(),
-                    use_borrowed
-                );
-
-                let handler = HttpPushHandler {
-                    distributor: Arc::new(prepared.distributor.clone()),
-                    metrics: Arc::new(prepared.distributor.push_metrics.clone()),
-                    retry: mimir_distributor::push::RetryConfig::default(),
-                    max_request_size: 1024 * 1024,
-                    allow_skip_label_name_validation: false,
-                    allow_skip_label_count_validation: false,
-                };
-                // Send without Content-Length on the admitted borrowed case to also verify chunked
-                // borrowed transfer omits compression_ratio (F31/F32).
-                let mut req_builder = Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/push")
-                    .header("x-scope-orgid", "tenant-nz")
-                    .header("content-type", "application/x-protobuf");
-                if !(use_borrowed && expect_ok) {
-                    req_builder =
-                        req_builder.header("content-length", compressed.len().to_string());
-                }
-                let http_req = req_builder.body(Body::from(compressed.clone())).unwrap();
-                let resp = router(handler).oneshot(http_req).await.unwrap();
-                if expect_ok {
+            for (caching, expected_limit) in
+                [(false, exact_go_limit), (true, neg_zero_raw.len() as i64)]
+            {
+                for (limit, expect_ok) in [(expected_limit, true), (expected_limit - 1, false)] {
+                    let prep_cfg = PrepConfig {
+                        limits: prepare_default_limits(),
+                        configure: Some(Box::new(move |cfg| {
+                            cfg.default_limits.max_inflight_push_requests_bytes = limit;
+                            cfg.timeseries_unmarshal_caching_optimization_enabled = Some(caching);
+                        })),
+                        ..Default::default()
+                    };
+                    let mut prepared = prepare_with_partition(prep_cfg, 4, 1, true).remove(0);
+                    prepared.distributor.cfg.ingest_storage_send_to_ingesters = false;
+                    prepared.distributor.now =
+                        Arc::new(|| UNIX_EPOCH + Duration::from_millis(FIXED_NOW_MS as u64));
+                    let records = Arc::new(Mutex::new(Vec::new()));
+                    let producer = KafkaProducer::new(
+                        Arc::new(CapturingBroker(Arc::clone(&records))),
+                        0,
+                        None,
+                    );
+                    let kafka_cfg = mimir_config::KafkaConfig {
+                        address: mimir_config::StringSliceCSV(vec!["127.0.0.1:9".into()]),
+                        topic: "ingest".into(),
+                        producer_record_version: version.as_u32() as i64,
+                        ..Default::default()
+                    };
+                    let writer = Writer::new(kafka_cfg, None, WriterOptions::default())
+                        .unwrap()
+                        .with_producer(producer);
+                    let kafka = KafkaPartitionWriter::new(Arc::new(writer));
+                    prepared.distributor.partition_writer = Some(if use_borrowed {
+                        Arc::new(kafka)
+                    } else {
+                        Arc::new(OwnedOnlyWriter(kafka))
+                    });
                     assert_eq!(
+                        prepared.distributor.can_use_borrowed_kafka_fast_path(),
+                        use_borrowed
+                    );
+
+                    let handler = HttpPushHandler {
+                        distributor: Arc::new(prepared.distributor.clone()),
+                        metrics: Arc::new(prepared.distributor.push_metrics.clone()),
+                        retry: mimir_distributor::push::RetryConfig::default(),
+                        max_request_size: 1024 * 1024,
+                        allow_skip_label_name_validation: false,
+                        allow_skip_label_count_validation: false,
+                    };
+                    // Send without Content-Length on the admitted borrowed case to also verify chunked
+                    // borrowed transfer omits compression_ratio (F31/F32).
+                    let mut req_builder = Request::builder()
+                        .method("POST")
+                        .uri("/api/v1/push")
+                        .header("x-scope-orgid", "tenant-nz")
+                        .header("content-type", "application/x-protobuf");
+                    if !(use_borrowed && expect_ok) {
+                        req_builder =
+                            req_builder.header("content-length", compressed.len().to_string());
+                    }
+                    let http_req = req_builder.body(Body::from(compressed.clone())).unwrap();
+                    let resp = router(handler).oneshot(http_req).await.unwrap();
+                    if expect_ok {
+                        assert_eq!(
                         resp.status(),
                         StatusCode::OK,
                         "version={version:?} borrowed={use_borrowed} caching={caching} must admit -0.0 at exact Go byte limit {expected_limit}"
                     );
-                    let captured_recs = records.lock().unwrap().clone();
-                    assert_eq!(
+                        let captured_recs = records.lock().unwrap().clone();
+                        assert_eq!(
                         captured_recs.len(),
                         1,
                         "version={version:?} borrowed={use_borrowed} must emit exactly 1 Kafka record"
                     );
-                    let rec = &captured_recs[0];
-                    // Verify actual emitted Kafka record version header and exact payload bytes
-                    // from BOTH borrowed and owned push paths (F7/F34/F50).
-                    let hdr_ver = parse_record_version(
-                        rec.headers.iter().map(|(k, v)| (k.as_str(), v.as_ref())),
-                    );
-                    assert_eq!(
+                        let rec = &captured_recs[0];
+                        // Verify actual emitted Kafka record version header and exact payload bytes
+                        // from BOTH borrowed and owned push paths (F7/F34/F50).
+                        let hdr_ver = parse_record_version(
+                            rec.headers.iter().map(|(k, v)| (k.as_str(), v.as_ref())),
+                        );
+                        assert_eq!(
                         hdr_ver,
                         version.as_u32() as i32,
                         "captured record version header mismatch for borrowed={use_borrowed} {version:?}"
                     );
-                    assert_eq!(
+                        assert_eq!(
                         rec.value, expected_payload,
                         "captured Kafka record bytes on borrowed={use_borrowed} {version:?} must match Go/pinned wire bytes (numeric zero omitted)"
                     );
-                    assert!(
+                        assert!(
                         !rec.value
                             .windows(explicit_neg_zero_field.len())
                             .any(|w| w == explicit_neg_zero_field.as_slice()),
                         "captured record must not leak explicit -0.0 field bytes on borrowed={use_borrowed} {version:?}"
                     );
-                    let mut scratch = mimir_proto::zerocopy::WriteRequestScratch::new();
-                    let decoded = deserialize_record_content(&rec.value, hdr_ver, &mut scratch)
-                        .unwrap()
-                        .to_owned_write_request();
-                    assert_eq!(decoded.timeseries.len(), 1);
-                    assert_eq!(decoded.timeseries[0].samples.len(), 1);
-                    assert_eq!(decoded.timeseries[0].samples[0].timestamp_ms, FIXED_NOW_MS);
-                    assert_eq!(decoded.timeseries[0].samples[0].value, 0.0);
+                        let mut scratch = mimir_proto::zerocopy::WriteRequestScratch::new();
+                        let decoded = deserialize_record_content(&rec.value, hdr_ver, &mut scratch)
+                            .unwrap()
+                            .to_owned_write_request();
+                        assert_eq!(decoded.timeseries.len(), 1);
+                        assert_eq!(decoded.timeseries[0].samples.len(), 1);
+                        assert_eq!(decoded.timeseries[0].samples[0].timestamp_ms, FIXED_NOW_MS);
+                        assert_eq!(decoded.timeseries[0].samples[0].value, 0.0);
 
-                    if use_borrowed {
-                        assert_eq!(
+                        if use_borrowed {
+                            assert_eq!(
                             histogram_count_and_sum(
                                 &prepared.registry,
                                 "cortex_distributor_request_body_compression_ratio",
@@ -778,15 +795,15 @@ async fn negative_zero_admission_matches_go_limit_on_borrowed_and_owned_paths_an
                             None,
                             "chunked borrowed push without Content-Length must not record compression_ratio"
                         );
-                        assert_eq!(
-                            histogram_count_and_sum(
-                                &prepared.registry,
-                                "cortex_distributor_uncompressed_request_body_size_bytes",
-                                &[("user", "tenant-nz"), ("handler", "push")],
-                            ),
-                            Some((1, neg_zero_raw.len() as f64))
-                        );
-                        assert_eq!(
+                            assert_eq!(
+                                histogram_count_and_sum(
+                                    &prepared.registry,
+                                    "cortex_distributor_uncompressed_request_body_size_bytes",
+                                    &[("user", "tenant-nz"), ("handler", "push")],
+                                ),
+                                Some((1, neg_zero_raw.len() as f64))
+                            );
+                            assert_eq!(
                             counter_value(
                                 &prepared.registry,
                                 "cortex_distributor_received_bytes_total",
@@ -795,27 +812,28 @@ async fn negative_zero_admission_matches_go_limit_on_borrowed_and_owned_paths_an
                             Some(neg_zero_raw.len() as f64),
                             "borrowed push must record HTTP uncompressed body size in received_bytes_total (F33)"
                         );
-                    }
-                } else {
-                    assert_eq!(
+                        }
+                    } else {
+                        assert_eq!(
                         resp.status(),
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "version={version:?} borrowed={use_borrowed} must reject at exact Go byte limit - 1 with 500"
                     );
-                    let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-                        .await
-                        .unwrap();
-                    let body_str = String::from_utf8_lossy(&body);
-                    assert!(
-                        body_str.contains("allowed total size in bytes of inflight push requests"),
-                        "expected exact inflight-bytes limit diagnostic, got: {body_str}"
-                    );
-                    assert!(
+                        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                            .await
+                            .unwrap();
+                        let body_str = String::from_utf8_lossy(&body);
+                        assert!(
+                            body_str
+                                .contains("allowed total size in bytes of inflight push requests"),
+                            "expected exact inflight-bytes limit diagnostic, got: {body_str}"
+                        );
+                        assert!(
                         records.lock().unwrap().is_empty(),
                         "rejected push must emit 0 Kafka records for borrowed={use_borrowed} caching={caching} {version:?}"
                     );
+                    }
                 }
-            }
             }
         }
     }
@@ -838,7 +856,10 @@ async fn distributor_metrics_exact_deltas_for_rw1_rw2_chunked_otlp_influx_and_re
         "cortex_discarded_exemplars_total{",
         "cortex_discarded_metadata_total{",
     ] {
-        assert!(!before.contains(forbidden), "unexpected {forbidden} before push:\n{before}");
+        assert!(
+            !before.contains(forbidden),
+            "unexpected {forbidden} before push:\n{before}"
+        );
     }
 
     let dist = Arc::new(prepared.distributor.clone());
@@ -900,7 +921,11 @@ async fn distributor_metrics_exact_deltas_for_rw1_rw2_chunked_otlp_influx_and_re
     let rw2_src = make_write_request(FIXED_NOW_MS, 4, 0, false, false, "metric_rw2");
     let rw2_msg = from_write_request_to_rw2(&rw2_src, 0, None).unwrap();
     let rw2_raw = rw2_msg.encode_to_vec();
-    assert_ne!(rw2_raw.len(), rw2_src.encoded_len(), "RW2 wire size must differ from RW1 size");
+    assert_ne!(
+        rw2_raw.len(),
+        rw2_src.encoded_len(),
+        "RW2 wire size must differ from RW1 size"
+    );
     let rw2_comp = snap::raw::Encoder::new().compress_vec(&rw2_raw).unwrap();
     let resp_rw2 = router(make_http())
         .oneshot(
@@ -986,7 +1011,10 @@ async fn distributor_metrics_exact_deltas_for_rw1_rw2_chunked_otlp_influx_and_re
             }]
         }]
     });
-    let padded_otlp_body = format!("{}   \n\t   ", serde_json::to_string_pretty(&otlp_json).unwrap());
+    let padded_otlp_body = format!(
+        "{}   \n\t   ",
+        serde_json::to_string_pretty(&otlp_json).unwrap()
+    );
     let rt = tokio::runtime::Handle::current();
     let d_otlp = Arc::clone(&dist);
     let h_otlp = rt.clone();
@@ -997,9 +1025,11 @@ async fn distributor_metrics_exact_deltas_for_rw1_rw2_chunked_otlp_influx_and_re
         },
         move |req: &mut OtlpPushRequest| {
             let wr = req.write_request();
-            tokio::task::block_in_place(|| h_otlp.block_on(d_otlp.push_request("tenant-otlp-bytes", wr)))
-                .map(|_| ())
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
+            tokio::task::block_in_place(|| {
+                h_otlp.block_on(d_otlp.push_request("tenant-otlp-bytes", wr))
+            })
+            .map(|_| ())
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
         },
     );
     let otlp_resp = otlp_h(
@@ -1032,9 +1062,11 @@ async fn distributor_metrics_exact_deltas_for_rw1_rw2_chunked_otlp_influx_and_re
         },
         move |req: &mut OtlpPushRequest| {
             let wr = req.write_request();
-            tokio::task::block_in_place(|| h_inf.block_on(d_inf.push_request("tenant-influx-bytes", wr)))
-                .map(|_| ())
-                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
+            tokio::task::block_in_place(|| {
+                h_inf.block_on(d_inf.push_request("tenant-influx-bytes", wr))
+            })
+            .map(|_| ())
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
         },
     );
     let inf_resp = inf_h(
@@ -1065,14 +1097,20 @@ async fn distributor_metrics_exact_deltas_for_rw1_rw2_chunked_otlp_influx_and_re
     let (push_cnt, _) = histogram_count_and_sum(
         reg,
         "cortex_ingester_client_request_duration_seconds",
-        &[("operation", "/cortex.Ingester/Push"), ("status_code", "OK")],
+        &[
+            ("operation", "/cortex.Ingester/Push"),
+            ("status_code", "OK"),
+        ],
     )
     .expect("Push duration histogram");
     assert_eq!(push_cnt, 5);
     let (ln_cnt, _) = histogram_count_and_sum(
         reg,
         "cortex_ingester_client_request_duration_seconds",
-        &[("operation", "/cortex.Ingester/LabelNames"), ("status_code", "OK")],
+        &[
+            ("operation", "/cortex.Ingester/LabelNames"),
+            ("status_code", "OK"),
+        ],
     )
     .expect("LabelNames duration histogram");
     assert_eq!(ln_cnt, 1);
@@ -1248,7 +1286,8 @@ fn influx_handler_wires_metrics_and_skips_push_on_parse_error() {
     );
 
     let good_line = b"cpu,host=a val=1 1700000000000000000
-".to_vec();
+"
+    .to_vec();
     let good_len = good_line.len();
     for _ in 0..2 {
         let req = http::Request::builder()
@@ -1321,8 +1360,14 @@ async fn samples_per_request_histogram_excludes_native_histograms() {
             cortexpb::TimeSeries {
                 labels: vec![cortexpb::LabelPair::from_static("__name__", "float_metric")],
                 samples: vec![
-                    cortexpb::Sample { value: 1.0, timestamp_ms: now_ms },
-                    cortexpb::Sample { value: 2.0, timestamp_ms: now_ms + 1000 },
+                    cortexpb::Sample {
+                        value: 1.0,
+                        timestamp_ms: now_ms,
+                    },
+                    cortexpb::Sample {
+                        value: 2.0,
+                        timestamp_ms: now_ms + 1000,
+                    },
                 ],
                 ..Default::default()
             },
@@ -1334,7 +1379,10 @@ async fn samples_per_request_histogram_excludes_native_histograms() {
                     schema: 0,
                     zero_threshold: 0.001,
                     zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(1)),
-                    positive_spans: vec![cortexpb::BucketSpan { offset: 0, length: 1 }],
+                    positive_spans: vec![cortexpb::BucketSpan {
+                        offset: 0,
+                        length: 1,
+                    }],
                     positive_deltas: vec![4],
                     timestamp: now_ms,
                     ..Default::default()
@@ -1347,7 +1395,11 @@ async fn samples_per_request_histogram_excludes_native_histograms() {
     dist.push_request("tenant-nh-sum", req).await.unwrap();
 
     assert_eq!(
-        counter_value(reg, "cortex_distributor_samples_in_total", &[("user", "tenant-nh-sum")]),
+        counter_value(
+            reg,
+            "cortex_distributor_samples_in_total",
+            &[("user", "tenant-nh-sum")]
+        ),
         Some(3.0),
         "samples_in_total includes float + native histogram samples"
     );
@@ -1405,7 +1457,8 @@ async fn samples_per_request_histogram_excludes_native_histograms() {
     let writer = Writer::new(kafka_cfg, None, WriterOptions::default())
         .unwrap()
         .with_producer(producer);
-    b_prep.distributor.partition_writer = Some(Arc::new(KafkaPartitionWriter::new(Arc::new(writer))));
+    b_prep.distributor.partition_writer =
+        Some(Arc::new(KafkaPartitionWriter::new(Arc::new(writer))));
     assert!(b_prep.distributor.can_use_borrowed_kafka_fast_path());
 
     let raw_req = cortexpb::WriteRequest {
@@ -1413,8 +1466,14 @@ async fn samples_per_request_histogram_excludes_native_histograms() {
             cortexpb::TimeSeries {
                 labels: vec![cortexpb::LabelPair::from_static("__name__", "float_metric")],
                 samples: vec![
-                    cortexpb::Sample { value: 1.0, timestamp_ms: now_ms },
-                    cortexpb::Sample { value: 2.0, timestamp_ms: now_ms + 1000 },
+                    cortexpb::Sample {
+                        value: 1.0,
+                        timestamp_ms: now_ms,
+                    },
+                    cortexpb::Sample {
+                        value: 2.0,
+                        timestamp_ms: now_ms + 1000,
+                    },
                 ],
                 ..Default::default()
             },
@@ -1426,7 +1485,10 @@ async fn samples_per_request_histogram_excludes_native_histograms() {
                     schema: 0,
                     zero_threshold: 0.001,
                     zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(1)),
-                    positive_spans: vec![cortexpb::BucketSpan { offset: 0, length: 1 }],
+                    positive_spans: vec![cortexpb::BucketSpan {
+                        offset: 0,
+                        length: 1,
+                    }],
                     positive_deltas: vec![4],
                     timestamp: now_ms,
                     ..Default::default()
@@ -1471,7 +1533,9 @@ async fn samples_per_request_histogram_excludes_native_histograms() {
     );
     let b_text = render_metrics(&b_prep.registry);
     assert!(
-        b_text.contains(r#"cortex_distributor_samples_per_request_count{user="tenant-nh-borrowed"} 1"#),
+        b_text.contains(
+            r#"cortex_distributor_samples_per_request_count{user="tenant-nh-borrowed"} 1"#
+        ),
         "borrowed path expected samples_per_request_count=1:\n{b_text}"
     );
     assert!(
@@ -1481,13 +1545,10 @@ async fn samples_per_request_histogram_excludes_native_histograms() {
 }
 
 #[tokio::test]
-async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and_dual_write_kafka_v0() {
-    use mimir_distributor::distributor::{
-        IngesterPushClient, IngesterPushPool, SharedPushRequest,
-    };
-    use mimir_distributor::distributor_middleware::{
-        stable_hash_for_labels, UsageTracker,
-    };
+async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and_dual_write_kafka_v0(
+) {
+    use mimir_distributor::distributor::{IngesterPushClient, IngesterPushPool, SharedPushRequest};
+    use mimir_distributor::distributor_middleware::{stable_hash_for_labels, UsageTracker};
     use mimir_distributor::errors::ReplicasDidNotMatchError;
     use mimir_distributor::ha_tracker::{HaTracker, HaTrackerError};
     use mimir_proto::compat::LabelAdapter;
@@ -1548,7 +1609,8 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
         fn get_client_for_instance<'a>(
             &'a self,
             _instance: &'a mimir_proto::ringpb::InstanceDesc,
-        ) -> futures::future::BoxFuture<'a, Result<Arc<dyn IngesterPushClient>, BoxDynError>> {
+        ) -> futures::future::BoxFuture<'a, Result<Arc<dyn IngesterPushClient>, BoxDynError>>
+        {
             let c = Arc::clone(&self.0);
             Box::pin(async move { Ok(c) })
         }
@@ -1570,10 +1632,12 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
                 Ok(())
             } else {
                 let _ = cluster;
-                Err(HaTrackerError::ReplicasDidNotMatch(ReplicasDidNotMatchError {
-                    elected: "r1".to_string(),
-                    replica: replica.to_string(),
-                }))
+                Err(HaTrackerError::ReplicasDidNotMatch(
+                    ReplicasDidNotMatchError {
+                        elected: "r1".to_string(),
+                        replica: replica.to_string(),
+                    },
+                ))
             }
         }
         fn max_label_value_length(&self, _user: &str) -> i64 {
@@ -1598,8 +1662,9 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
         ..PrepConfig::default()
     })
     .remove(0);
-    ha_prep.distributor.ingester_pool =
-        Arc::new(SinglePool(Arc::new(WireCapturingIngester(Arc::clone(&ha_wires)))));
+    ha_prep.distributor.ingester_pool = Arc::new(SinglePool(Arc::new(WireCapturingIngester(
+        Arc::clone(&ha_wires),
+    ))));
     ha_prep.distributor.now = Arc::new(|| UNIX_EPOCH + Duration::from_millis(FIXED_NOW_MS as u64));
 
     // 1a. Per-sample HA dedupe: place rejected replica FIRST to force sort_by_accepted_with_raw
@@ -1640,18 +1705,26 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
     assert_eq!(ha_resp.status(), StatusCode::ACCEPTED);
     let wire = ha_wires.lock().unwrap().pop().expect("ingester wire");
     let decoded = cortexpb::WriteRequest::decode(wire.as_slice()).unwrap();
-    assert_eq!(decoded.timeseries.len(), 2, "deduped series must be dropped");
+    assert_eq!(
+        decoded.timeseries.len(),
+        2,
+        "deduped series must be dropped"
+    );
     assert!(
-        !decoded
-            .timeseries
+        !decoded.timeseries.iter().any(|ts| ts
+            .labels
             .iter()
-            .any(|ts| ts.labels.iter().any(|l| l.value.as_ref() == b"ha_secondary_deduped")),
+            .any(|l| l.value.as_ref() == b"ha_secondary_deduped")),
         "rejected HA replica must be dropped"
     );
     let non_ha = decoded
         .timeseries
         .iter()
-        .find(|ts| ts.labels.iter().any(|l| l.value.as_ref() == b"non_ha_untouched"))
+        .find(|ts| {
+            ts.labels
+                .iter()
+                .any(|l| l.value.as_ref() == b"non_ha_untouched")
+        })
         .expect("non_ha_untouched present");
     assert_eq!(
         non_ha.samples[0].value.to_bits(),
@@ -1695,9 +1768,11 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
         ..PrepConfig::default()
     })
     .remove(0);
-    ha_req_prep.distributor.ingester_pool =
-        Arc::new(SinglePool(Arc::new(WireCapturingIngester(Arc::clone(&ha_req_wires)))));
-    ha_req_prep.distributor.now = Arc::new(|| UNIX_EPOCH + Duration::from_millis(FIXED_NOW_MS as u64));
+    ha_req_prep.distributor.ingester_pool = Arc::new(SinglePool(Arc::new(WireCapturingIngester(
+        Arc::clone(&ha_req_wires),
+    ))));
+    ha_req_prep.distributor.now =
+        Arc::new(|| UNIX_EPOCH + Duration::from_millis(FIXED_NOW_MS as u64));
 
     let make_ha_req_router = || {
         router(HttpPushHandler {
@@ -1733,7 +1808,10 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
     let decoded = cortexpb::WriteRequest::decode(wire.as_slice()).unwrap();
     assert_eq!(decoded.timeseries.len(), 1);
     let ts = &decoded.timeseries[0];
-    assert!(ts.labels.iter().any(|l| l.value.as_ref() == b"ha_req_primary"));
+    assert!(ts
+        .labels
+        .iter()
+        .any(|l| l.value.as_ref() == b"ha_req_primary"));
     assert!(!ts.labels.iter().any(|l| l.name.as_ref() == b"__replica__"));
     assert_eq!(
         ts.samples[0].value.to_bits(),
@@ -1763,7 +1841,10 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
     let decoded = cortexpb::WriteRequest::decode(wire.as_slice()).unwrap();
     assert_eq!(decoded.timeseries.len(), 1);
     let ts = &decoded.timeseries[0];
-    assert!(ts.labels.iter().any(|l| l.value.as_ref() == b"non_ha_req_untouched"));
+    assert!(ts
+        .labels
+        .iter()
+        .any(|l| l.value.as_ref() == b"non_ha_req_untouched"));
     assert_eq!(
         ts.samples[0].value.to_bits(),
         (-0.0_f64).to_bits(),
@@ -1805,11 +1886,7 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
             false
         }
         fn track_series(&self, _user_id: &str, series: &[u64]) -> Result<Vec<u64>, String> {
-            Ok(series
-                .iter()
-                .copied()
-                .filter(|h| *h == self.0)
-                .collect())
+            Ok(series.iter().copied().filter(|h| *h == self.0).collect())
         }
         fn track_series_multi(
             &self,
@@ -1817,13 +1894,7 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
         ) -> Result<Vec<Vec<u64>>, String> {
             Ok(users
                 .iter()
-                .map(|u| {
-                    u.series
-                        .iter()
-                        .copied()
-                        .filter(|h| *h == self.0)
-                        .collect()
-                })
+                .map(|u| u.series.iter().copied().filter(|h| *h == self.0).collect())
                 .collect())
         }
         fn track_series_async(&self, _user_id: &str, _series: &[u64]) -> Result<(), String> {
@@ -1843,8 +1914,9 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
         ..PrepConfig::default()
     })
     .remove(0);
-    ms_prep.distributor.ingester_pool =
-        Arc::new(SinglePool(Arc::new(WireCapturingIngester(Arc::clone(&ms_wires)))));
+    ms_prep.distributor.ingester_pool = Arc::new(SinglePool(Arc::new(WireCapturingIngester(
+        Arc::clone(&ms_wires),
+    ))));
     ms_prep.distributor.usage_tracker = Some(Arc::new(PartialRejectTracker(rejected_hash)));
     ms_prep.distributor.now = Arc::new(|| UNIX_EPOCH + Duration::from_millis(FIXED_NOW_MS as u64));
 
@@ -1873,7 +1945,11 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
         .await
         .unwrap();
     assert_eq!(ms_resp.status(), StatusCode::TOO_MANY_REQUESTS);
-    let ms_wire = ms_wires.lock().unwrap().pop().expect("surviving series pushed");
+    let ms_wire = ms_wires
+        .lock()
+        .unwrap()
+        .pop()
+        .expect("surviving series pushed");
     let ms_decoded = cortexpb::WriteRequest::decode(ms_wire.as_slice()).unwrap();
     assert_eq!(ms_decoded.timeseries.len(), 1);
     assert_eq!(
@@ -1932,12 +2008,16 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
         .remove(0);
         dw_prep.distributor.cfg.ingest_storage_enabled = true;
         dw_prep.distributor.cfg.ingest_storage_send_to_ingesters = true;
-        dw_prep.distributor.ingester_pool =
-            Arc::new(SinglePool(Arc::new(WireCapturingIngester(Arc::clone(&dw_ing_wires)))));
+        dw_prep.distributor.ingester_pool = Arc::new(SinglePool(Arc::new(WireCapturingIngester(
+            Arc::clone(&dw_ing_wires),
+        ))));
         dw_prep.distributor.now =
             Arc::new(|| UNIX_EPOCH + Duration::from_millis(FIXED_NOW_MS as u64));
-        let producer =
-            KafkaProducer::new(Arc::new(CapturingBroker(Arc::clone(&dw_kafka_recs))), 0, None);
+        let producer = KafkaProducer::new(
+            Arc::new(CapturingBroker(Arc::clone(&dw_kafka_recs))),
+            0,
+            None,
+        );
         let kafka_cfg = mimir_config::KafkaConfig {
             address: mimir_config::StringSliceCSV(vec!["127.0.0.1:9".into()]),
             topic: "ingest".into(),
@@ -1950,7 +2030,8 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
         dw_prep.distributor.partition_writer =
             Some(Arc::new(KafkaPartitionWriter::new(Arc::new(writer))));
 
-        let dw_body = encode_rw1_snappy(&[encode_neg_zero_series(&[("__name__", "dual_write_nz")])]);
+        let dw_body =
+            encode_rw1_snappy(&[encode_neg_zero_series(&[("__name__", "dual_write_nz")])]);
         let dw_handler = HttpPushHandler {
             distributor: Arc::new(dw_prep.distributor.clone()),
             metrics: Arc::new(dw_prep.distributor.push_metrics.clone()),
@@ -1974,7 +2055,11 @@ async fn prealloc_raw_rw1_survives_ha_dedupe_partial_active_series_rejection_and
         assert_eq!(dw_resp.status(), StatusCode::OK);
 
         let ing_wire = dw_ing_wires.lock().unwrap().pop().expect("ingester push");
-        let kafka_rec = dw_kafka_recs.lock().unwrap().pop().expect("kafka v0 record");
+        let kafka_rec = dw_kafka_recs
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("kafka v0 record");
         assert_eq!(
             ing_wire
                 .windows(neg_zero_pattern.len())

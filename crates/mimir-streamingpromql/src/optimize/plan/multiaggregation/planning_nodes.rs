@@ -23,8 +23,8 @@ use crate::optimize::plan::commonsubexpressionelimination::planning_nodes::{
 use crate::optimize::plan::remoteexec::go_type_name;
 use crate::planning::core::{aggregation_operation_describe, format_matchers};
 use crate::planning::{
-    next_graph_id, Node, NodeFactory, NodeType, QueriedTimeRange, QueryPlanVersion,
-    QUERY_PLAN_V15, QUERY_PLAN_V5, QUERY_PLAN_V8,
+    next_graph_id, Node, NodeFactory, NodeType, QueriedTimeRange, QueryPlanVersion, QUERY_PLAN_V15,
+    QUERY_PLAN_V5, QUERY_PLAN_V8,
 };
 use crate::types::{
     Annotations, Error, InstantVectorOperator, InstantVectorSeriesData, Matcher, Operator,
@@ -32,10 +32,9 @@ use crate::types::{
 };
 
 pub fn node_factories() -> Vec<NodeFactory> {
-    vec![
-        || Box::new(MultiAggregationGroup::default()),
-        || Box::new(MultiAggregationInstance::default()),
-    ]
+    vec![|| Box::new(MultiAggregationGroup::default()), || {
+        Box::new(MultiAggregationInstance::default())
+    }]
 }
 
 pub struct MultiAggregationGroup {
@@ -466,7 +465,9 @@ impl MultiAggregationInstanceFactory {
 
 impl OperatorFactory for MultiAggregationInstanceFactory {
     fn produce(&self) -> Result<MaterializedOperator, Error> {
-        Ok(MaterializedOperator::Instant(Box::new(self.add_instance()?)))
+        Ok(MaterializedOperator::Instant(Box::new(
+            self.add_instance()?,
+        )))
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

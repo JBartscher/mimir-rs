@@ -304,7 +304,9 @@ impl Silences {
         let result = self.query_inner(q);
         if let Some(m) = self.metrics() {
             m.silences.queries_total.inc();
-            m.silences.query_duration.observe(started.elapsed().as_secs_f64());
+            m.silences
+                .query_duration
+                .observe(started.elapsed().as_secs_f64());
         }
         result
     }
@@ -350,7 +352,9 @@ impl Silences {
         let started = std::time::Instant::now();
         let result = self.gc_at(Utc::now());
         if let Some(m) = self.metrics() {
-            m.silences.gc_duration.observe(started.elapsed().as_secs_f64());
+            m.silences
+                .gc_duration
+                .observe(started.elapsed().as_secs_f64());
         }
         result
     }
@@ -366,7 +370,9 @@ impl Silences {
         let started = std::time::Instant::now();
         let result = self.write_state(w);
         if let Some(m) = self.metrics() {
-            m.silences.snapshot_duration.observe(started.elapsed().as_secs_f64());
+            m.silences
+                .snapshot_duration
+                .observe(started.elapsed().as_secs_f64());
         }
         result
     }
@@ -659,14 +665,14 @@ fn validate_matcher(m: &Matcher, utf8_strict: bool) -> std::result::Result<(), S
         // Go model.LabelValue.IsValid accepts every valid UTF-8 value,
         // including the empty string.
         MatcherType::Equal | MatcherType::NotEqual => Ok(()),
-        MatcherType::Regexp | MatcherType::NotRegexp => Regex::new(&m.pattern)
-            .map(|_| ())
-            .map_err(|e| {
+        MatcherType::Regexp | MatcherType::NotRegexp => {
+            Regex::new(&m.pattern).map(|_| ()).map_err(|e| {
                 format!(
                     "invalid regular expression {}: {e}",
                     crate::util::go_quote(&m.pattern)
                 )
-            }),
+            })
+        }
     }
 }
 fn matcher_matches_empty(m: &Matcher) -> bool {
@@ -802,8 +808,7 @@ impl Silencer {
         const LIVE: [SilenceState; 2] = [SilenceState::Active, SilenceState::Pending];
         let fp = crate::provider::Fingerprint::of(labels).0;
         let mut cache = self.cache.lock();
-        let (cached_version, cached_ids) =
-            cache.get(&fp).cloned().unwrap_or((0, BTreeSet::new()));
+        let (cached_version, cached_ids) = cache.get(&fp).cloned().unwrap_or((0, BTreeSet::new()));
         let up_to_date = cached_version == self.silences.version();
         if up_to_date && cached_ids.is_empty() {
             return Vec::new();
@@ -1002,7 +1007,9 @@ mod tests {
             expires_at: Some(ts(now + chrono::Duration::hours(2))),
         };
         let mut raw_legacy = Vec::new();
-        legacy_mesh.encode_length_delimited(&mut raw_legacy).unwrap();
+        legacy_mesh
+            .encode_length_delimited(&mut raw_legacy)
+            .unwrap();
 
         let s_snap = Silences::new(Duration::from_secs(3600));
         s_snap.load_snapshot(raw_legacy.as_slice()).unwrap();
@@ -1010,7 +1017,10 @@ mod tests {
         assert_eq!(snap_sils.len(), 1);
         assert_eq!(snap_sils[0].matcher_sets.len(), 1);
         assert_eq!(snap_sils[0].matcher_sets[0].matchers[0].name, "env");
-        assert_eq!(snap_sils[0].matcher_sets[0].matchers[0].pattern, "legacy-prod");
+        assert_eq!(
+            snap_sils[0].matcher_sets[0].matchers[0].pattern,
+            "legacy-prod"
+        );
         assert!(snap_sils[0].matchers.is_empty());
         assert_eq!(snap_sils[0].created_by, "legacy-author");
         assert_eq!(snap_sils[0].comment, "legacy-comment");
@@ -1102,7 +1112,9 @@ mod tests {
         }];
         let err = validate_with_mode(&x, false).unwrap_err().to_string();
         assert!(
-            err.starts_with("invalid silence: invalid label matcher 0 in set 0: invalid regular expression"),
+            err.starts_with(
+                "invalid silence: invalid label matcher 0 in set 0: invalid regular expression"
+            ),
             "{err}"
         );
         assert!(err.contains(r#""[""#), "{err}");

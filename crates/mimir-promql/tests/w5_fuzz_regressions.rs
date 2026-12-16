@@ -21,10 +21,20 @@ fn labels(name: &str, extra: &[(&str, &str)]) -> Labels {
     b.labels()
 }
 
-fn series(name: &str, extra: &[(&str, &str)], samples: &[(i64, f64)]) -> Box<dyn StorageSeriesTrait> {
+fn series(
+    name: &str,
+    extra: &[(&str, &str)],
+    samples: &[(i64, f64)],
+) -> Box<dyn StorageSeriesTrait> {
     let pts = samples
         .iter()
-        .map(|&(t, f)| StorageSample { t, st: 0, f, h: None, fh: None })
+        .map(|&(t, f)| StorageSample {
+            t,
+            st: 0,
+            f,
+            h: None,
+            fh: None,
+        })
         .collect();
     Box::new(StorageSeries::new(labels(name, extra), pts))
 }
@@ -36,14 +46,28 @@ fn hist(count: f64, hint: CounterResetHint, buckets: Vec<f64>) -> FloatHistogram
         zero_threshold: 0.001,
         count,
         sum: count,
-        positive_spans: vec![HistogramSpan { offset: 0, length: buckets.len() as u32 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: buckets.len() as u32,
+        }],
         positive_buckets: buckets,
         ..FloatHistogram::default()
     }
 }
 
-fn hist_series(name: &str, extra: &[(&str, &str)], h: FloatHistogram, t: i64) -> Box<dyn StorageSeriesTrait> {
-    let pts = vec![StorageSample { t, st: 0, f: 0.0, h: None, fh: Some(h) }];
+fn hist_series(
+    name: &str,
+    extra: &[(&str, &str)],
+    h: FloatHistogram,
+    t: i64,
+) -> Box<dyn StorageSeriesTrait> {
+    let pts = vec![StorageSample {
+        t,
+        st: 0,
+        f: 0.0,
+        h: None,
+        fh: Some(h),
+    }];
     Box::new(StorageSeries::new(labels(name, extra), pts))
 }
 
@@ -55,7 +79,11 @@ fn engine() -> Engine {
     })
 }
 
-fn instant(series: Vec<Box<dyn StorageSeriesTrait>>, expr: &str, t: i64) -> mimir_promql::engine::value::QueryResult {
+fn instant(
+    series: Vec<Box<dyn StorageSeriesTrait>>,
+    expr: &str,
+    t: i64,
+) -> mimir_promql::engine::value::QueryResult {
     let q = Arc::new(StaticSeries::new(series));
     let result = engine().new_instant_query(q, None, expr, t).unwrap().exec();
     assert!(result.error.is_none(), "{expr}: {:?}", result.error);
@@ -76,7 +104,9 @@ fn incompatible_binop_info_quotes_the_operator_like_go() {
     let (_, infos) = res.warnings.as_strings("h - 2", 0, 0);
     assert_eq!(
         infos,
-        vec![r#"PromQL info: incompatible sample types encountered for binary operator "-": histogram - float (1:1)"#]
+        vec![
+            r#"PromQL info: incompatible sample types encountered for binary operator "-": histogram - float (1:1)"#
+        ]
     );
 }
 
@@ -85,7 +115,10 @@ fn limitk_zero_still_evaluates_its_input_and_keeps_the_annotations() {
     let s = vec![series("c", &[], &[(0, 1.0), (60_000, 5.0)])];
     let mut res = instant(s, "limitk(0, rate(c[5m]))", 60_000);
     let (_, infos) = res.warnings.as_strings("", 0, 0);
-    assert!(infos.iter().any(|i| i.contains("might not be a counter")), "{infos:?}");
+    assert!(
+        infos.iter().any(|i| i.contains("might not be a counter")),
+        "{infos:?}"
+    );
 }
 
 #[test]
@@ -94,7 +127,11 @@ fn count_values_value_label_is_stripped_by_a_matching_without_clause() {
         series("m", &[("job", "a")], &[(60_000, 7.0)]),
         series("m", &[("job", "b")], &[(60_000, 7.0)]),
     ];
-    let v = vector(instant(s, r#"count_values without (job) ("job", m)"#, 60_000));
+    let v = vector(instant(
+        s,
+        r#"count_values without (job) ("job", m)"#,
+        60_000,
+    ));
     assert_eq!(v, vec![("{}".to_string(), 2.0)]);
 }
 
@@ -112,9 +149,15 @@ fn absent_labels_follow_go_label_builder_semantics() {
 fn clamp_min_and_max_use_go_math_min_max_semantics() {
     let s = || vec![series("m", &[], &[(60_000, f64::NEG_INFINITY)])];
     // math.Min(NaN, -Inf) is -Inf in Go: the infinity wins over NaN.
-    assert_eq!(vector(instant(s(), "clamp_max(m, NaN)", 60_000))[0].1, f64::NEG_INFINITY);
+    assert_eq!(
+        vector(instant(s(), "clamp_max(m, NaN)", 60_000))[0].1,
+        f64::NEG_INFINITY
+    );
     let s = vec![series("m", &[], &[(60_000, f64::INFINITY)])];
-    assert_eq!(vector(instant(s, "clamp_min(m, NaN)", 60_000))[0].1, f64::INFINITY);
+    assert_eq!(
+        vector(instant(s, "clamp_min(m, NaN)", 60_000))[0].1,
+        f64::INFINITY
+    );
 }
 
 #[test]
@@ -129,24 +172,43 @@ fn limitk_returns_heap_order_and_topk_breaks_ties_like_go() {
     };
     // container/heap: pushing 18 above 21 sifts it to the root.
     let v = vector(instant(s(), "limitk(2, c)", 60_000));
-    assert_eq!(v.iter().map(|(_, f)| *f).collect::<Vec<_>>(), vec![18.0, 21.0]);
+    assert_eq!(
+        v.iter().map(|(_, f)| *f).collect::<Vec<_>>(),
+        vec![18.0, 21.0]
+    );
     // topk(3): the heap root (the first 18) is the one evicted by 30, so the later tie survives.
     let v = vector(instant(s(), "topk(3, c)", 60_000));
-    assert_eq!(v.iter().map(|(_, f)| *f).collect::<Vec<_>>(), vec![30.0, 21.0, 18.0]);
+    assert_eq!(
+        v.iter().map(|(_, f)| *f).collect::<Vec<_>>(),
+        vec![30.0, 21.0, 18.0]
+    );
     assert!(v[2].0.contains(r#"i="3""#), "{v:?}");
 }
 
 #[test]
 fn histogram_sum_adopts_the_gauge_hint_of_any_operand() {
     let s = vec![
-        hist_series("h", &[("j", "a")], hist(4.0, CounterResetHint::UnknownCounterReset, vec![1.0, 3.0]), 60_000),
-        hist_series("h", &[("j", "b")], hist(6.0, CounterResetHint::GaugeType, vec![2.0, 4.0]), 60_000),
+        hist_series(
+            "h",
+            &[("j", "a")],
+            hist(4.0, CounterResetHint::UnknownCounterReset, vec![1.0, 3.0]),
+            60_000,
+        ),
+        hist_series(
+            "h",
+            &[("j", "b")],
+            hist(6.0, CounterResetHint::GaugeType, vec![2.0, 4.0]),
+            60_000,
+        ),
     ];
     let res = instant(s, "sum(h)", 60_000);
     match res.value.unwrap() {
         Value::Vector(v) => {
             assert_eq!(v.len(), 1);
-            assert_eq!(v[0].h.as_ref().unwrap().counter_reset_hint, CounterResetHint::GaugeType);
+            assert_eq!(
+                v[0].h.as_ref().unwrap().counter_reset_hint,
+                CounterResetHint::GaugeType
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -154,7 +216,11 @@ fn histogram_sum_adopts_the_gauge_hint_of_any_operand() {
 
 #[test]
 fn histogram_scaling_compacts_empty_buckets() {
-    let h = hist(4.0, CounterResetHint::UnknownCounterReset, vec![0.0, 4.0, 0.0]);
+    let h = hist(
+        4.0,
+        CounterResetHint::UnknownCounterReset,
+        vec![0.0, 4.0, 0.0],
+    );
     let res = instant(vec![hist_series("h", &[], h, 60_000)], "h * 2", 60_000);
     match res.value.unwrap() {
         Value::Vector(v) => assert_eq!(v[0].h.as_ref().unwrap().positive_buckets, vec![8.0]),

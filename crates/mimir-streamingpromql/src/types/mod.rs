@@ -12,9 +12,9 @@ pub mod stats;
 
 pub use annotations::{Annotation, Annotations};
 pub use data::{
-    append_hpoint_copies, append_series_metadata, has_duplicate_series, FPoint, HPoint,
-    InstantVectorSeriesData, InstantVectorSeriesDataIterator, NextSample, QueryTimeRange,
-    FSlices, HSlices, RangeVectorStepData, RangeVectorStepView, ScalarData, SeriesMetadata,
+    append_hpoint_copies, append_series_metadata, has_duplicate_series, FPoint, FSlices, HPoint,
+    HSlices, InstantVectorSeriesData, InstantVectorSeriesDataIterator, NextSample, QueryTimeRange,
+    RangeVectorStepData, RangeVectorStepView, ScalarData, SeriesMetadata,
 };
 pub use functions::{AnnotationGenerator, EmitAnnotationFunc};
 pub use operator::{

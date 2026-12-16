@@ -164,10 +164,7 @@ impl std::error::Error for ArcError {
 
 /// Adds `extra` rejected samples to a soft ingester error already converted to
 /// `ErrorWithStatus`. Returns `None` for any other error kind.
-pub fn merge_status_rejected_samples(
-    err: &ErrorWithStatus,
-    extra: i64,
-) -> Option<ErrorWithStatus> {
+pub fn merge_status_rejected_samples(err: &ErrorWithStatus, extra: i64) -> Option<ErrorWithStatus> {
     merge_status_rejected_samples_inner(err, extra, false)
 }
 
@@ -963,9 +960,7 @@ pub fn common_to_cortexpb_error_details(details: ErrorDetails) -> cortexpb::Erro
     }
 }
 
-fn clone_distributor_error_chain(
-    err: &(dyn std::error::Error + 'static),
-) -> Option<PushError> {
+fn clone_distributor_error_chain(err: &(dyn std::error::Error + 'static)) -> Option<PushError> {
     let mut cur = Some(err);
     while let Some(e) = cur {
         if let Some(v) = e.downcast_ref::<ValidationError>() {

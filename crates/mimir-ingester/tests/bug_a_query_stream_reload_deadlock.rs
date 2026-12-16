@@ -21,7 +21,12 @@ use common::{
 
 const USER: &str = "bug-a-tenant";
 
-fn make_write_req(prefix: &str, count: usize, start_idx: usize, ts_ms: i64) -> cortexpb::WriteRequest {
+fn make_write_req(
+    prefix: &str,
+    count: usize,
+    start_idx: usize,
+    ts_ms: i64,
+) -> cortexpb::WriteRequest {
     let mut timeseries = Vec::with_capacity(count);
     for i in start_idx..start_idx + count {
         timeseries.push(cortexpb::TimeSeries {
@@ -137,10 +142,9 @@ async fn paused_query_stream_does_not_deadlock_reload_metrics_or_new_series() {
         ing_c.push_to_storage(USER, &make_write_req("bug_a_new", 32, 10_000, 10_000_000))
     });
 
-    let (r_res, m_res, p_res) = tokio::time::timeout(
-        Duration::from_secs(2),
-        async { tokio::join!(reload_fut, metrics_fut, push_fut) },
-    )
+    let (r_res, m_res, p_res) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(reload_fut, metrics_fut, push_fut)
+    })
     .await
     .expect("concurrent reload_blocks + metrics + new series must complete in <2s");
     r_res.unwrap().unwrap();
@@ -203,9 +207,10 @@ async fn paused_query_stream_does_not_deadlock_reload_metrics_or_new_series() {
     let p2 = tokio::task::spawn_blocking(move || {
         ing_c2.push_to_storage(USER, &make_write_req("bug_a_new2", 16, 20_000, 10_001_000))
     });
-    let (m2_res, p2_res) = tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(m2, p2) })
-        .await
-        .expect("metrics + push must not block behind retention reload_blocks");
+    let (m2_res, p2_res) =
+        tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(m2, p2) })
+            .await
+            .expect("metrics + push must not block behind retention reload_blocks");
     assert!(!m2_res.unwrap().is_empty());
     p2_res.unwrap().unwrap();
 

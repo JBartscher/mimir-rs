@@ -39,7 +39,9 @@ use mimir_storage::ingest::KafkaClientError;
 fn test_compression_codec_lz4_with_specified_level() {
     let codec = CompressionCodecConfig::lz4().with_level(512);
     let comp = Compressor::new(&[codec]).unwrap().unwrap();
-    let (out, used) = comp.compress(b"hello lz4 level 512", CompressFlag::NONE).unwrap();
+    let (out, used) = comp
+        .compress(b"hello lz4 level 512", CompressFlag::NONE)
+        .unwrap();
     assert_eq!(used, KafkaCompression::Lz4);
     let got = Decompressor.decompress(&out, used).unwrap();
     assert_eq!(got, b"hello lz4 level 512");
@@ -49,14 +51,38 @@ fn test_compression_codec_lz4_with_specified_level() {
 #[test]
 fn test_new_compressor() {
     let cases: Vec<(Vec<CompressionCodecConfig>, bool)> = vec![
-        (vec![CompressionCodecConfig { codec: -1, level: 0 }], true),
+        (
+            vec![CompressionCodecConfig {
+                codec: -1,
+                level: 0,
+            }],
+            true,
+        ),
         (vec![CompressionCodecConfig { codec: 5, level: 0 }], true),
         (vec![CompressionCodecConfig::none()], false),
-        (vec![CompressionCodecConfig::gzip(), CompressionCodecConfig::none()], false),
-        (vec![CompressionCodecConfig::snappy(), CompressionCodecConfig::none()], false),
+        (
+            vec![
+                CompressionCodecConfig::gzip(),
+                CompressionCodecConfig::none(),
+            ],
+            false,
+        ),
+        (
+            vec![
+                CompressionCodecConfig::snappy(),
+                CompressionCodecConfig::none(),
+            ],
+            false,
+        ),
         (vec![CompressionCodecConfig::lz4()], false),
         (vec![CompressionCodecConfig::zstd()], false),
-        (vec![CompressionCodecConfig::zstd(), CompressionCodecConfig::lz4()], false),
+        (
+            vec![
+                CompressionCodecConfig::zstd(),
+                CompressionCodecConfig::lz4(),
+            ],
+            false,
+        ),
         (vec![CompressionCodecConfig::gzip().with_level(127)], false),
         (vec![CompressionCodecConfig::lz4().with_level(127)], false),
         (vec![CompressionCodecConfig::zstd().with_level(127)], false),
@@ -86,10 +112,18 @@ fn test_gzip_compression_levels() {
         input.extend_from_slice(chunk);
     }
 
-    let c1 = Compressor::new(&[CompressionCodecConfig::gzip().with_level(1)]).unwrap().unwrap();
-    let c9 = Compressor::new(&[CompressionCodecConfig::gzip().with_level(9)]).unwrap().unwrap();
-    let c_def = Compressor::new(&[CompressionCodecConfig::gzip()]).unwrap().unwrap();
-    let c_bad = Compressor::new(&[CompressionCodecConfig::gzip().with_level(127)]).unwrap().unwrap();
+    let c1 = Compressor::new(&[CompressionCodecConfig::gzip().with_level(1)])
+        .unwrap()
+        .unwrap();
+    let c9 = Compressor::new(&[CompressionCodecConfig::gzip().with_level(9)])
+        .unwrap()
+        .unwrap();
+    let c_def = Compressor::new(&[CompressionCodecConfig::gzip()])
+        .unwrap()
+        .unwrap();
+    let c_bad = Compressor::new(&[CompressionCodecConfig::gzip().with_level(127)])
+        .unwrap()
+        .unwrap();
 
     let (out1, u1) = c1.compress(&input, CompressFlag::NONE).unwrap();
     let (out9, u9) = c9.compress(&input, CompressFlag::NONE).unwrap();
@@ -104,7 +138,9 @@ fn test_gzip_compression_levels() {
     assert_eq!(out_bad, out_def, "invalid level must fall back to default");
 
     for (i, out) in [out1, out9, out_def, out_bad].into_iter().enumerate() {
-        let got = Decompressor.decompress(&out, KafkaCompression::Gzip).unwrap();
+        let got = Decompressor
+            .decompress(&out, KafkaCompression::Gzip)
+            .unwrap();
         assert_eq!(got, input, "roundtrip #{i}");
     }
 }
@@ -123,7 +159,10 @@ fn test_compress_decompress() {
         vec![CompressionCodecConfig::snappy()],
         vec![CompressionCodecConfig::lz4()],
         vec![CompressionCodecConfig::zstd()],
-        vec![CompressionCodecConfig::zstd(), CompressionCodecConfig::lz4()],
+        vec![
+            CompressionCodecConfig::zstd(),
+            CompressionCodecConfig::lz4(),
+        ],
     ];
 
     for flag in [CompressFlag::NONE, CompressFlag::DISABLE_ZSTD] {
@@ -179,8 +218,8 @@ fn test_decompress_bomb_bounded() {
         let (compressed, used) = comp.compress(&huge, CompressFlag::NONE).unwrap();
         assert_eq!(used, codec);
         let mut b = Bytes::from(compressed);
-        let err = decompress_record_batch_with_limit(&mut b, codec.to_protocol(), max_bound)
-            .unwrap_err();
+        let err =
+            decompress_record_batch_with_limit(&mut b, codec.to_protocol(), max_bound).unwrap_err();
         assert_eq!(
             err.downcast_ref::<CompressionError>(),
             Some(&CompressionError::DecompressedSizeExceeded { limit: max_bound })
@@ -208,7 +247,8 @@ fn test_decompress_bomb_bounded() {
         .unwrap();
         let (compressed, used) = comp.compress(&small, CompressFlag::NONE).unwrap();
         let mut b = Bytes::from(compressed);
-        let got = decompress_record_batch_with_limit(&mut b, used.to_protocol(), max_bound).unwrap();
+        let got =
+            decompress_record_batch_with_limit(&mut b, used.to_protocol(), max_bound).unwrap();
         assert_eq!(got.as_ref(), small.as_slice());
     }
 
@@ -223,7 +263,8 @@ fn test_decompress_bomb_bounded() {
         xer.extend_from_slice(&chunk);
     }
     let mut b = Bytes::from(xer);
-    let err = decompress_record_batch_with_limit(&mut b, Compression::Snappy, max_bound).unwrap_err();
+    let err =
+        decompress_record_batch_with_limit(&mut b, Compression::Snappy, max_bound).unwrap_err();
     assert_eq!(
         err.downcast_ref::<CompressionError>(),
         Some(&CompressionError::DecompressedSizeExceeded { limit: max_bound })
@@ -264,9 +305,12 @@ fn test_decompress_pools() {
         ("lz4", 3, KafkaCompression::Lz4),
         ("zstd", 4, KafkaCompression::Zstd),
     ] {
-        let comp = Compressor::new(&[CompressionCodecConfig { codec: codec_id, level: 0 }])
-            .unwrap()
-            .unwrap();
+        let comp = Compressor::new(&[CompressionCodecConfig {
+            codec: codec_id,
+            level: 0,
+        }])
+        .unwrap()
+        .unwrap();
         let (src, _) = comp.compress(&in_a, CompressFlag::NONE).unwrap();
         inputs.push((name, codec, src));
     }
@@ -300,7 +344,10 @@ fn test_decompress_pools() {
                 let puts = pool.puts.lock().unwrap();
                 assert_eq!(puts.len(), 1);
                 assert_eq!(puts[0].len(), len);
-                assert_eq!(puts[0].as_ptr() as usize, pool.given_ptr.lock().unwrap().unwrap());
+                assert_eq!(
+                    puts[0].as_ptr() as usize,
+                    pool.given_ptr.lock().unwrap().unwrap()
+                );
                 assert!(puts[0].iter().all(|&b| b == 0), "must be zeroed before put");
                 continue;
             }
@@ -360,7 +407,9 @@ fn test_xerial_decode() {
         ),
     ];
     for (name, b64, want) in cases {
-        let data = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
         let res = xerial_decode(None, &data, 1 << 20);
         match want {
             Some(exp) => assert_eq!(res.unwrap().as_slice(), exp, "{name}"),
@@ -443,7 +492,9 @@ fn test_least_backup_picks_least() {
     let rec = PartitionerRecord::default();
     for i in 0..200 {
         tp.on_new_batch();
-        let mut iter = TestBackupIter { backups: vec![3, 0, 7] };
+        let mut iter = TestBackupIter {
+            backups: vec![3, 0, 7],
+        };
         let pick = tp.partition_by_backup(&rec, 3, &mut iter);
         assert_eq!(pick, 1, "iteration {i}: picked {pick}, want 1");
     }
@@ -451,7 +502,9 @@ fn test_least_backup_picks_least() {
     let mut seen = BTreeSet::new();
     for _ in 0..300 {
         tp.on_new_batch();
-        let mut iter = TestBackupIter { backups: vec![2, 2, 2] };
+        let mut iter = TestBackupIter {
+            backups: vec![2, 2, 2],
+        };
         seen.insert(tp.partition_by_backup(&rec, 3, &mut iter));
     }
     for p in 0..3 {
@@ -468,13 +521,17 @@ fn test_audit_uniform_bytes_adaptive_shrink_stale_partition() {
     p.bytes = 0;
 
     let rec = PartitionerRecord::default();
-    let mut iter = TestBackupIter { backups: vec![-1, 10, 20] };
+    let mut iter = TestBackupIter {
+        backups: vec![-1, 10, 20],
+    };
     let pick = p.partition_by_backup(&rec, 3, &mut iter);
     assert!((0..3).contains(&pick), "out-of-range pick {pick}");
 
     p.on_part = -1;
     p.bytes = 0;
-    let mut iter = TestBackupIter { backups: vec![1, 2, 3] };
+    let mut iter = TestBackupIter {
+        backups: vec![1, 2, 3],
+    };
     let pick = p.partition_by_backup(&rec, 3, &mut iter);
     assert!((0..3).contains(&pick), "out-of-range normal pick {pick}");
 }
@@ -487,7 +544,10 @@ fn test_murmur2_kafka_vectors() {
         ("foobar", -790332482),
         ("a-little-bit-long-string", -985981536),
         ("a-little-bit-longer-string", -1486304829),
-        ("lkjh234lh9fiuh90y23oiuhsafujhadof229phr9h19h89h8", -58897971),
+        (
+            "lkjh234lh9fiuh90y23oiuhsafujhadof229phr9h19h89h8",
+            -58897971,
+        ),
         ("abc", 479470107),
     ];
     for (inp, want) in cases {
@@ -517,9 +577,10 @@ fn test_ring() {
     let assert_push = |r: &PromiseRing<i32>, elem: i32, exp_first: bool, exp_dead: bool| {
         assert_eq!(r.push(elem), (exp_first, exp_dead));
     };
-    let assert_drop = |r: &PromiseRing<i32>, exp_next: Option<i32>, exp_more: bool, exp_dead: bool| {
-        assert_eq!(r.drop_peek(), (exp_next, exp_more, exp_dead));
-    };
+    let assert_drop =
+        |r: &PromiseRing<i32>, exp_next: Option<i32>, exp_more: bool, exp_dead: bool| {
+            assert_eq!(r.drop_peek(), (exp_next, exp_more, exp_dead));
+        };
 
     {
         let r = PromiseRing::new();
@@ -790,7 +851,12 @@ fn test_legacy_message_set_inner_offsets() {
     }
 }
 
-fn encode_v2_batch(first_offset: i64, last_offset_delta: i32, num_records: i32, records: &[u8]) -> Vec<u8> {
+fn encode_v2_batch(
+    first_offset: i64,
+    last_offset_delta: i32,
+    num_records: i32,
+    records: &[u8],
+) -> Vec<u8> {
     let mut raw = Vec::new();
     raw.extend_from_slice(&first_offset.to_be_bytes());
     raw.extend_from_slice(&0i32.to_be_bytes());
@@ -836,8 +902,14 @@ fn test_record_formatter() {
         key: b"key".to_vec(),
         value: b"value".to_vec(),
         headers: vec![
-            FormattedRecordHeader { key: "H1".into(), value: b"V1".to_vec() },
-            FormattedRecordHeader { key: "h2".into(), value: b"v2".to_vec() },
+            FormattedRecordHeader {
+                key: "H1".into(),
+                value: b"V1".to_vec(),
+            },
+            FormattedRecordHeader {
+                key: "h2".into(),
+                value: b"v2".to_vec(),
+            },
         ],
         timestamp_ms: 17_000,
         topic: "topictopictopictopictopict".into(),
@@ -929,10 +1001,26 @@ fn test_record_formatter_unpack() {
         ("%v{unpack#cBs#}", b"foo", "f111o"),
         ("%v{unpack[ch]}", b"f\xff\xff", "f-1"),
         ("%v{unpack[cH]}", b"f\xff\xff", "f65535"),
-        ("%v{unpack[ci]}", b"f\xff\xff\xff\xff\xff\xff\xff\xff", "f-1"),
-        ("%v{unpack[cI]}", b"f\xff\xff\xff\xff\xff\xff\xff\xff", "f4294967295"),
-        ("%v{unpack{{{cq}}}}", b"f\xff\xff\xff\xff\xff\xff\xff\xff", "f-1"),
-        ("%v{unpack((cQ))}", b"f\xff\xff\xff\xff\xff\xff\xff\xff", "f18446744073709551615"),
+        (
+            "%v{unpack[ci]}",
+            b"f\xff\xff\xff\xff\xff\xff\xff\xff",
+            "f-1",
+        ),
+        (
+            "%v{unpack[cI]}",
+            b"f\xff\xff\xff\xff\xff\xff\xff\xff",
+            "f4294967295",
+        ),
+        (
+            "%v{unpack{{{cq}}}}",
+            b"f\xff\xff\xff\xff\xff\xff\xff\xff",
+            "f-1",
+        ),
+        (
+            "%v{unpack((cQ))}",
+            b"f\xff\xff\xff\xff\xff\xff\xff\xff",
+            "f18446744073709551615",
+        ),
         (
             "%v{unpack[x<xH.xx>Hxx.xxHxx.xx<xxHxx$]}",
             b"\x00\x01 \x00\x01 \x00\x01 \x00\x01",
@@ -942,7 +1030,10 @@ fn test_record_formatter_unpack() {
     for (layout, inp, exp) in cases {
         let f = RecordFormatter::new(layout).unwrap();
         let mut got = Vec::new();
-        let rec = FormattedRecord { value: inp.to_vec(), ..Default::default() };
+        let rec = FormattedRecord {
+            value: inp.to_vec(),
+            ..Default::default()
+        };
         f.append_record(&mut got, Some(&rec));
         assert_eq!(String::from_utf8_lossy(&got), *exp, "{layout}");
     }
@@ -952,9 +1043,24 @@ fn test_record_formatter_unpack() {
 #[test]
 fn test_record_reader() {
     let cases: Vec<(&str, &[u8], Vec<FormattedRecord>, bool)> = vec![
-        ("%v", b"foo bar biz\nbaz", vec![FormattedRecord::string("foo bar biz\nbaz")], false),
-        ("%v{}", b"foo bar biz\nbaz", vec![FormattedRecord::string("foo bar biz\nbaz")], false),
-        ("%k %v", b"foo bar biz\nbaz", vec![FormattedRecord::key_string("foo", "bar biz\nbaz")], false),
+        (
+            "%v",
+            b"foo bar biz\nbaz",
+            vec![FormattedRecord::string("foo bar biz\nbaz")],
+            false,
+        ),
+        (
+            "%v{}",
+            b"foo bar biz\nbaz",
+            vec![FormattedRecord::string("foo bar biz\nbaz")],
+            false,
+        ),
+        (
+            "%k %v",
+            b"foo bar biz\nbaz",
+            vec![FormattedRecord::key_string("foo", "bar biz\nbaz")],
+            false,
+        ),
         (
             "%k %v\n",
             b"foo bar biz\nbaz \n biz\n",
@@ -987,32 +1093,103 @@ fn test_record_reader() {
             }],
             false,
         ),
-        ("%K{ascii}%k", b"3foo", vec![FormattedRecord::key_string("foo", "")], false),
-        ("%K{hex64}%k", b"0000000000000003foo", vec![FormattedRecord::key_string("foo", "")], false),
-        ("%K{hex32}%k", b"00000003foo", vec![FormattedRecord::key_string("foo", "")], false),
-        ("%K{hex16}%k", b"0003foo", vec![FormattedRecord::key_string("foo", "")], false),
-        ("%K{hex8}%k", b"03foo", vec![FormattedRecord::key_string("foo", "")], false),
-        ("%K{hex4}%k", b"3foo", vec![FormattedRecord::key_string("foo", "")], false),
-        ("%K{big64}%k", b"\x00\x00\x00\x00\x00\x00\x00\x03foo", vec![FormattedRecord::key_string("foo", "")], false),
-        ("%K{little64}%k", b"\x03\x00\x00\x00\x00\x00\x00\x00foo", vec![FormattedRecord::key_string("foo", "")], false),
-        ("%K{3}%kgap%V{3}%v", b"foogapbar", vec![FormattedRecord::key_string("foo", "bar")], false),
-        (r"\t\r\n\\\x00 %{%}%% %v", b"\t\r\n\\\x00 {}% foo", vec![FormattedRecord::string("foo")], false),
+        (
+            "%K{ascii}%k",
+            b"3foo",
+            vec![FormattedRecord::key_string("foo", "")],
+            false,
+        ),
+        (
+            "%K{hex64}%k",
+            b"0000000000000003foo",
+            vec![FormattedRecord::key_string("foo", "")],
+            false,
+        ),
+        (
+            "%K{hex32}%k",
+            b"00000003foo",
+            vec![FormattedRecord::key_string("foo", "")],
+            false,
+        ),
+        (
+            "%K{hex16}%k",
+            b"0003foo",
+            vec![FormattedRecord::key_string("foo", "")],
+            false,
+        ),
+        (
+            "%K{hex8}%k",
+            b"03foo",
+            vec![FormattedRecord::key_string("foo", "")],
+            false,
+        ),
+        (
+            "%K{hex4}%k",
+            b"3foo",
+            vec![FormattedRecord::key_string("foo", "")],
+            false,
+        ),
+        (
+            "%K{big64}%k",
+            b"\x00\x00\x00\x00\x00\x00\x00\x03foo",
+            vec![FormattedRecord::key_string("foo", "")],
+            false,
+        ),
+        (
+            "%K{little64}%k",
+            b"\x03\x00\x00\x00\x00\x00\x00\x00foo",
+            vec![FormattedRecord::key_string("foo", "")],
+            false,
+        ),
+        (
+            "%K{3}%kgap%V{3}%v",
+            b"foogapbar",
+            vec![FormattedRecord::key_string("foo", "bar")],
+            false,
+        ),
+        (
+            r"\t\r\n\\\x00 %{%}%% %v",
+            b"\t\r\n\\\x00 {}% foo",
+            vec![FormattedRecord::string("foo")],
+            false,
+        ),
         (
             "%H{2}%V{ascii}%v%h{%V%v%K%k}",
             b"3foo1v1k2vv2kk",
             vec![FormattedRecord {
                 value: b"foo".to_vec(),
                 headers: vec![
-                    FormattedRecordHeader { key: "k".into(), value: b"v".to_vec() },
-                    FormattedRecordHeader { key: "kk".into(), value: b"vv".to_vec() },
+                    FormattedRecordHeader {
+                        key: "k".into(),
+                        value: b"v".to_vec(),
+                    },
+                    FormattedRecordHeader {
+                        key: "kk".into(),
+                        value: b"vv".to_vec(),
+                    },
                 ],
                 ..Default::default()
             }],
             false,
         ),
-        ("%V{bool}%v", b"truee", vec![FormattedRecord::string("e")], false),
-        ("%V %v{hex}asdf", b"6 6b6579asdf", vec![FormattedRecord::string("key")], false),
-        ("%V %v{base64}asdf", b"4 a2V5asdf", vec![FormattedRecord::string("key")], false),
+        (
+            "%V{bool}%v",
+            b"truee",
+            vec![FormattedRecord::string("e")],
+            false,
+        ),
+        (
+            "%V %v{hex}asdf",
+            b"6 6b6579asdf",
+            vec![FormattedRecord::string("key")],
+            false,
+        ),
+        (
+            "%V %v{base64}asdf",
+            b"4 a2V5asdf",
+            vec![FormattedRecord::string("key")],
+            false,
+        ),
         (
             "%p %o %e %d %x %y{hex8}",
             b"3 4 5 17000 6 0a",
@@ -1062,12 +1239,17 @@ fn test_record_reader() {
     for (layout, inp, exp, exp_err) in cases {
         let mut r = RecordReader::new(Cursor::new(inp), layout).unwrap();
         for (i, want) in exp.iter().enumerate() {
-            let got = r.read_record().unwrap_or_else(|e| panic!("{layout} #{i}: {e}"));
+            let got = r
+                .read_record()
+                .unwrap_or_else(|e| panic!("{layout} #{i}: {e}"));
             assert_eq!(&got, want, "{layout} #{i}");
         }
         let end = r.read_record();
         if exp_err {
-            assert!(!matches!(end, Err(ReaderReadErr::Eof)), "{layout} expected non-EOF err, got {end:?}");
+            assert!(
+                !matches!(end, Err(ReaderReadErr::Eof)),
+                "{layout} expected non-EOF err, got {end:?}"
+            );
         } else {
             assert_eq!(end, Err(ReaderReadErr::Eof), "{layout} expected EOF");
         }
@@ -1173,7 +1355,10 @@ fn test_record_reader_truncated_fixed_size_no_panic() {
     ];
     for (layout, inp) in cases {
         let mut r = RecordReader::new(Cursor::new(inp), layout).unwrap();
-        assert_eq!(r.read_record(), Err(ReaderReadErr::UnexpectedEof), "{layout}");
+        assert_eq!(
+            r.read_record(),
+            Err(ReaderReadErr::UnexpectedEof),
+            "{layout}"
+        );
     }
 }
-

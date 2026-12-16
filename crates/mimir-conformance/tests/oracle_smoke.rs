@@ -7,9 +7,9 @@ use mimir_conformance::oracle::{
     ChunkSampleJson, DecodeChunkRequest, DecodeWriteRequest, EncodeChunkRequest, ExemplarJson,
     HashSeriesRequest, HashSeriesResponse, HistogramJson, KfakeBrokerRequest, KfakePartitionOffset,
     KfakeRecordInput, LabelJson, MetadataJson, PartitionRingLookupRequest,
-    PartitionRingLookupResponse, PartitionTokensRequest, PartitionTokensResponse, RingLookupRequest,
-    RingLookupResponse, RingMergeRequest, RingMergeResponse, SampleJson, SpanJson,
-    SpawnedKfakeBroker, TimeSeriesJson, TsdbSeriesFixtureJson, VerifyTsdbDirRequest,
+    PartitionRingLookupResponse, PartitionTokensRequest, PartitionTokensResponse,
+    RingLookupRequest, RingLookupResponse, RingMergeRequest, RingMergeResponse, SampleJson,
+    SpanJson, SpawnedKfakeBroker, TimeSeriesJson, TsdbSeriesFixtureJson, VerifyTsdbDirRequest,
     VerifyTsdbDirResponse, WriteRequestJson, WriteTsdbFixtureRequest, WriteTsdbFixtureResponse,
 };
 use mimir_proto::prost::Message;

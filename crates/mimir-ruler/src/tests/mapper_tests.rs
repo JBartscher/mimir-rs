@@ -4,16 +4,26 @@ use crate::mapper::{clean_rule_group_exprs, path_unescape, RuleMapper};
 use mimir_proto::rulespb::{FormattedRule, FormattedRuleGroup};
 
 fn rule(name: &str) -> FormattedRule {
-    FormattedRule { record: name.into(), expr: "up".into(), ..Default::default() }
+    FormattedRule {
+        record: name.into(),
+        expr: "up".into(),
+        ..Default::default()
+    }
 }
 
 fn group(name: &str, rules: Vec<FormattedRule>) -> FormattedRuleGroup {
-    FormattedRuleGroup { name: name.into(), rules, ..Default::default() }
+    FormattedRuleGroup {
+        name: name.into(),
+        rules,
+        ..Default::default()
+    }
 }
 
 fn sample_groups() -> Vec<FormattedRuleGroup> {
-    vec![group("rulegroup_one", vec![rule("example_rule")]),
-         group("rulegroup_two", vec![rule("example_rule")])]
+    vec![
+        group("rulegroup_one", vec![rule("example_rule")]),
+        group("rulegroup_two", vec![rule("example_rule")]),
+    ]
 }
 
 fn temp_mapper() -> (tempfile::TempDir, RuleMapper) {
@@ -27,7 +37,9 @@ fn temp_mapper() -> (tempfile::TempDir, RuleMapper) {
 fn test_mapper_map_rules() {
     let (_dir, mapper) = temp_mapper();
     let mut groups = sample_groups();
-    for group in &mut groups { group.namespace = "file /one".into(); }
+    for group in &mut groups {
+        group.namespace = "file /one".into();
+    }
 
     let (updated, files) = mapper.map_rules("user1", &groups).unwrap();
     assert!(updated);
@@ -52,7 +64,9 @@ fn test_mapper_map_rules() {
     assert!(updated);
     assert_eq!(files.len(), 1);
     assert!(std::path::Path::new(&files[0]).is_file());
-    assert!(std::fs::read_to_string(&files[0]).unwrap().contains("rulegroup_three"));
+    assert!(std::fs::read_to_string(&files[0])
+        .unwrap()
+        .contains("rulegroup_three"));
 }
 
 // Upstream: pkg/ruler/mapper_test.go::Test_mapper_MapRulesMultipleFiles
@@ -64,7 +78,9 @@ fn test_mapper_map_rules_multiple_files() {
     first[1].namespace = "file /one".into();
     let (updated, files) = mapper.map_rules("user1", &first).unwrap();
     assert!(updated && files.len() == 1);
-    assert!(std::fs::read_to_string(&files[0]).unwrap().contains("rulegroup_two"));
+    assert!(std::fs::read_to_string(&files[0])
+        .unwrap()
+        .contains("rulegroup_two"));
 
     let mut other = group("rulegroup_three", vec![rule("example_rule")]);
     other.namespace = "file /two".into();
@@ -121,12 +137,25 @@ fn test_mapper_map_rules_special_char_namespace() {
     groups[0].namespace = namespace.into();
     let (updated, files) = mapper.map_rules("user1", &groups).unwrap();
     assert!(updated && files.len() == 1);
-    assert_eq!(files[0], mapper.path.join("user1").join(crate::mapper::path_escape(namespace)).to_string_lossy());
+    assert_eq!(
+        files[0],
+        mapper
+            .path
+            .join("user1")
+            .join(crate::mapper::path_escape(namespace))
+            .to_string_lossy()
+    );
     assert!(std::path::Path::new(&files[0]).is_file());
-    assert_eq!(path_unescape(&crate::mapper::path_escape(namespace)).unwrap(), namespace);
+    assert_eq!(
+        path_unescape(&crate::mapper::path_escape(namespace)).unwrap(),
+        namespace
+    );
     let (updated, files) = mapper.map_rules("user1", &[]).unwrap();
     assert!(updated && files.is_empty());
-    assert!(!std::path::Path::new(&mapper.path).join("user1").join(crate::mapper::path_escape(namespace)).exists());
+    assert!(!std::path::Path::new(&mapper.path)
+        .join("user1")
+        .join(crate::mapper::path_escape(namespace))
+        .exists());
 }
 
 // Upstream: pkg/ruler/mapper_test.go::Test_mapper_users
@@ -152,15 +181,19 @@ fn test_mapper_users() {
 #[test]
 fn test_mapper_expr_with_leading_newlines() {
     let (_dir, mapper) = temp_mapper();
-    let mut groups = vec![group("test_group", vec![FormattedRule {
-        record: "test_rule".into(),
-        expr: "
+    let mut groups = vec![group(
+        "test_group",
+        vec![FormattedRule {
+            record: "test_rule".into(),
+            expr: "
 
 # comment
 up > 0
-".into(),
-        ..Default::default()
-    }])];
+"
+            .into(),
+            ..Default::default()
+        }],
+    )];
     groups[0].namespace = "rules.yaml".into();
     let (updated, files) = mapper.map_rules("user1", &groups).unwrap();
     assert!(updated && files.len() == 1);
@@ -173,20 +206,35 @@ up > 0
 // Upstream: pkg/ruler/mapper_test.go::Test_cleanRuleGroupExprs
 #[test]
 fn test_clean_rule_group_exprs() {
-    let groups = vec![group("group1", vec![
-        FormattedRule { record: "r1".into(), expr: "
+    let groups = vec![group(
+        "group1",
+        vec![
+            FormattedRule {
+                record: "r1".into(),
+                expr: "
 
   up > 0
-".into(), ..Default::default() },
-        FormattedRule { record: "r2".into(), expr: "rate(foo[5m])".into(), ..Default::default() },
-    ])];
+"
+                .into(),
+                ..Default::default()
+            },
+            FormattedRule {
+                record: "r2".into(),
+                expr: "rate(foo[5m])".into(),
+                ..Default::default()
+            },
+        ],
+    )];
     let cleaned = clean_rule_group_exprs(&groups);
     assert_eq!(cleaned[0].rules[0].expr, "up > 0");
     assert_eq!(cleaned[0].rules[1].expr, "rate(foo[5m])");
-    assert_eq!(groups[0].rules[0].expr, "
+    assert_eq!(
+        groups[0].rules[0].expr,
+        "
 
   up > 0
-");
+"
+    );
 }
 
 // Upstream: pkg/ruler/mapper_test.go::Test_FSLoader_LoadRules

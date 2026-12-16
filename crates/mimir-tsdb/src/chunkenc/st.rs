@@ -39,7 +39,15 @@ pub struct StEncoder {
 impl StEncoder {
     /// Writes start timestamp data for histogram/float-histogram sample `num` (1-based after increment)
     /// into `b`, updating the ST header byte at `b.bytes_mut()[st_hdr_pos]`.
-    pub fn encode(&mut self, b: &mut BitStream, st_hdr_pos: usize, num: u16, cur_t: i64, prev_t: i64, st: i64) {
+    pub fn encode(
+        &mut self,
+        b: &mut BitStream,
+        st_hdr_pos: usize,
+        num: u16,
+        cur_t: i64,
+        prev_t: i64,
+        st: i64,
+    ) {
         match num {
             1 => {
                 if st != 0 {
@@ -58,7 +66,10 @@ impl StEncoder {
                 }
             }
             _ => {
-                if self.first_st_change_on == 0 && st == self.st && num - 1 != MAX_FIRST_ST_CHANGE_ON {
+                if self.first_st_change_on == 0
+                    && st == self.st
+                    && num - 1 != MAX_FIRST_ST_CHANGE_ON
+                {
                     // Fast path: no ST data to write.
                 } else if self.first_st_change_on == 0 {
                     if st != self.st || num - 1 == MAX_FIRST_ST_CHANGE_ON {

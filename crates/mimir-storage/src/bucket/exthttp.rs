@@ -101,7 +101,10 @@ pub fn read_ca_file(cfg: &BucketHTTPConfig) -> Result<Option<Vec<u8>>, BucketErr
 }
 
 fn unusable_ca(cfg: &BucketHTTPConfig) -> BucketError {
-    BucketError::Config(format!("unable to use specified CA cert {}", cfg.tls_ca_path))
+    BucketError::Config(format!(
+        "unable to use specified CA cert {}",
+        cfg.tls_ca_path
+    ))
 }
 
 /// Maps the bucket HTTP config onto `object_store` client options (Go `exthttp.DefaultTransport`
@@ -196,7 +199,11 @@ pub(crate) fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<
     {
         return Some(Duration::from_millis(ms));
     }
-    let val = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
+    let val = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
     if let Ok(secs) = val.parse::<u64>() {
         return Some(Duration::from_secs(secs));
     }
@@ -328,7 +335,9 @@ pub(crate) fn extract_attributes(
     meta_prefix: Option<&str>,
 ) -> object_store::Attributes {
     use object_store::{Attribute, Attributes};
-    use reqwest::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_TYPE};
+    use reqwest::header::{
+        CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_TYPE,
+    };
     let mut attrs = Attributes::new();
     for (hdr, attr) in [
         (CACHE_CONTROL, Attribute::CacheControl),
@@ -389,7 +398,11 @@ pub(crate) fn resolve_get_range(
             if r.start >= len {
                 return Err(object_store::Error::Generic {
                     store,
-                    source: format!("Wanted range starting at {}, but object was only {} bytes long", r.start, len).into(),
+                    source: format!(
+                        "Wanted range starting at {}, but object was only {} bytes long",
+                        r.start, len
+                    )
+                    .into(),
                 });
             }
             Ok(r.start..r.end.min(len))
@@ -398,7 +411,11 @@ pub(crate) fn resolve_get_range(
             if *start >= len {
                 return Err(object_store::Error::Generic {
                     store,
-                    source: format!("Wanted range starting at {}, but object was only {} bytes long", start, len).into(),
+                    source: format!(
+                        "Wanted range starting at {}, but object was only {} bytes long",
+                        start, len
+                    )
+                    .into(),
                 });
             }
             Ok(*start..len)
@@ -560,8 +577,8 @@ mod tests {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/kafka_tls");
+        let dir =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/kafka_tls");
         let certs: Vec<CertificateDer<'static>> =
             CertificateDer::pem_file_iter(dir.join("server.crt"))
                 .unwrap()
@@ -625,14 +642,16 @@ mod tests {
             tls_ca_path: dir.join("other-ca.crt").to_string_lossy().into_owned(),
             ..Default::default()
         };
-        let wrong_client =
-            reqwest_client(&wrong_cfg, Some(Duration::from_secs(5)), false).unwrap();
+        let wrong_client = reqwest_client(&wrong_cfg, Some(Duration::from_secs(5)), false).unwrap();
         let err = wrong_client
             .get(format!("https://localhost:{}/", addr.port()))
             .send()
             .await
             .unwrap_err();
-        assert!(err.is_connect() || err.is_request(), "expected TLS verify error, got {err:?}");
+        assert!(
+            err.is_connect() || err.is_request(),
+            "expected TLS verify error, got {err:?}"
+        );
 
         // Verify GCS and Azure builders propagate http.tls_ca_path via reqwest_client
         // (replacing OS roots rather than appending).
@@ -648,13 +667,11 @@ mod tests {
             http: wrong_cfg.clone(),
             ..Default::default()
         };
-        let az_err = crate::bucket::azure::new_store_async(
-            &az_wrong_cfg,
-            Some(Duration::from_secs(2)),
-        )
-        .await
-        .unwrap_err()
-        .to_string();
+        let az_err =
+            crate::bucket::azure::new_store_async(&az_wrong_cfg, Some(Duration::from_secs(2)))
+                .await
+                .unwrap_err()
+                .to_string();
         assert!(
             az_err.contains("azure") && !az_err.contains("storage_account_name"),
             "expected TLS failure with wrong tls_ca_path on Azure store, got {az_err}"

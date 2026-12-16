@@ -22,8 +22,8 @@ use tempfile::TempDir;
 use tonic::metadata::MetadataMap;
 
 use common::{
-    default_ingester_test_config, default_limits_test_config,
-    prepare_ingester_with_blocks_storage, start_and_wait_healthy,
+    default_ingester_test_config, default_limits_test_config, prepare_ingester_with_blocks_storage,
+    start_and_wait_healthy,
 };
 
 fn mk_int_hist_proto(ts: i64, count: u64) -> cortexpb::Histogram {
@@ -99,7 +99,10 @@ async fn w22_res_02_query_stream_planning_and_mirror_head_ooo_parity() {
     let dir = TempDir::new().unwrap();
     let (mut cfg, mut blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
     cfg.push_grpc_method_enabled = true;
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_enabled = true;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_enabled = true;
     blocks_cfg
         .tsdb
         .index_lookup_planning
@@ -110,8 +113,14 @@ async fn w22_res_02_query_stream_planning_and_mirror_head_ooo_parity() {
     limits.out_of_order_time_window = ModelDuration(3600 * 1_000_000_000);
 
     let reg = Registry::new();
-    let (ing, _, _) =
-        prepare_ingester_with_blocks_storage(dir.path(), cfg, blocks_cfg, ingest_cfg, limits, Some(&reg));
+    let (ing, _, _) = prepare_ingester_with_blocks_storage(
+        dir.path(),
+        cfg,
+        blocks_cfg,
+        ingest_cfg,
+        limits,
+        Some(&reg),
+    );
     start_and_wait_healthy(&ing).await;
 
     let user = "user-w22-res02";
@@ -246,7 +255,11 @@ async fn w22_res_02_query_stream_planning_and_mirror_head_ooo_parity() {
         0.0,
     );
     assert_eq!(
-        counter_value(&reg, "cortex_ingester_queried_blocks_total", &[("generation", "0")]),
+        counter_value(
+            &reg,
+            "cortex_ingester_queried_blocks_total",
+            &[("generation", "0")]
+        ),
         1.0,
     );
 
@@ -302,13 +315,7 @@ async fn w22_res_02_query_stream_planning_and_mirror_head_ooo_parity() {
         calls: Arc::clone(&planner_calls),
     });
 
-    let mut q_ooo = HeadAndOOOChunkQuerier::new(
-        Arc::clone(&db.db),
-        0,
-        3_000,
-        planner,
-        None,
-    );
+    let mut q_ooo = HeadAndOOOChunkQuerier::new(Arc::clone(&db.db), 0, 3_000, planner, None);
     let matchers = [
         LabelMatcher::new(MatchType::Equal, "__name__", "w22_hist").unwrap(),
         LabelMatcher::new(MatchType::RegexMatch, "env", "prod|staging").unwrap(),

@@ -53,8 +53,10 @@ fn float_series(labels: &[(&str, &str)], ts: i64, v: f64) -> cortexpb::TimeSerie
 fn with_org<T>(org: Option<&str>, msg: T) -> tonic::Request<T> {
     let mut req = tonic::Request::new(msg);
     if let Some(org) = org {
-        req.metadata_mut()
-            .insert("x-scope-orgid", MetadataValue::try_from(org).expect("ascii org"));
+        req.metadata_mut().insert(
+            "x-scope-orgid",
+            MetadataValue::try_from(org).expect("ascii org"),
+        );
     }
     req
 }
@@ -77,7 +79,10 @@ fn metric_value(exposition: &str, name: &str, labels: &[(&str, &str)]) -> Option
 fn metric_lines_with_prefix(exposition: &str, name: &str) -> BTreeSet<String> {
     exposition
         .lines()
-        .filter(|l| !l.starts_with('#') && (l.starts_with(&format!("{name}{{")) || l.starts_with(&format!("{name} "))))
+        .filter(|l| {
+            !l.starts_with('#')
+                && (l.starts_with(&format!("{name}{{")) || l.starts_with(&format!("{name} ")))
+        })
         .map(ToString::to_string)
         .collect()
 }
@@ -95,7 +100,11 @@ async fn wait_grpc_listening(port: u16, proc: &mut Proc, timeout: Duration) -> C
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(s) = proc.try_wait() {
-            panic!("{} exited ({s}) before gRPC listened:\n{}", proc.name, proc.log());
+            panic!(
+                "{} exited ({s}) before gRPC listened:\n{}",
+                proc.name,
+                proc.log()
+            );
         }
         if let Ok(ch) = Channel::from_shared(format!("http://127.0.0.1:{port}"))
             .expect("valid uri")
@@ -258,8 +267,11 @@ activity_tracker:
 
             // Wait for gRPC listener while ingester is deterministically Starting (observe_period: 3s).
             let ch = wait_grpc_listening(gp, &mut proc, Duration::from_secs(15)).await;
-            let (ready_code, _, ready_body) = http_req(&http, reqwest::Method::GET, hp, "/ready").await;
-            let starting_checks = if ready_code != 200 && ready_body.contains("ingester-service: Starting") {
+            let (ready_code, _, ready_body) =
+                http_req(&http, reqwest::Method::GET, hp, "/ready").await;
+            let starting_checks = if ready_code != 200
+                && ready_body.contains("ingester-service: Starting")
+            {
                 let mut c = IngesterClient::new(ch.clone());
                 let push_starting = c
                     .push(with_org(
@@ -283,8 +295,13 @@ activity_tracker:
                         },
                     ))
                     .await;
-                let flush_starting = http_req(&http, reqwest::Method::POST, hp, "/ingester/flush").await;
-                Some((outcome(&push_starting), outcome(&bad_search), flush_starting))
+                let flush_starting =
+                    http_req(&http, reqwest::Method::POST, hp, "/ingester/flush").await;
+                Some((
+                    outcome(&push_starting),
+                    outcome(&bad_search),
+                    flush_starting,
+                ))
             } else {
                 None
             };
@@ -294,7 +311,8 @@ activity_tracker:
 
             // ING-02: pre-decompression message-size check rejects with Code::Unavailable BEFORE
             // reading/decompressing invalid snappy payload.
-            let bomb_or_corrupt_snappy = Bytes::from_static(&[1, 0, 0, 0, 4, 0xff, 0xff, 0xff, 0xff]);
+            let bomb_or_corrupt_snappy =
+                Bytes::from_static(&[1, 0, 0, 0, 4, 0xff, 0xff, 0xff, 0xff]);
             let oversize_tap = raw_grpc_push(
                 gp,
                 Some("t1"),
@@ -304,7 +322,8 @@ activity_tracker:
             )
             .await;
             // ING-07: instance_limits rejection in StartPushRequest must still finish breaker permit as success
-            let (_, _, metrics_after_limit) = http_req(&http, reqwest::Method::GET, hp, "/metrics").await;
+            let (_, _, metrics_after_limit) =
+                http_req(&http, reqwest::Method::GET, hp, "/metrics").await;
             let cb_success_after_limit = metric_value(
                 &metrics_after_limit,
                 "cortex_ingester_circuit_breaker_results_total",
@@ -417,8 +436,10 @@ activity_tracker:
                 .await;
             tokio::time::sleep(Duration::from_millis(200)).await;
             let log_text = proc.log();
-            let has_global_user_meta_err = log_text.contains("per-user metric metadata limit of 1 exceeded");
-            let has_global_metric_meta_err = log_text.contains("per-metric metadata limit of 1 exceeded");
+            let has_global_user_meta_err =
+                log_text.contains("per-user metric metadata limit of 1 exceeded");
+            let has_global_metric_meta_err =
+                log_text.contains("per-metric metadata limit of 1 exceeded");
 
             // ING-10: label_churn disabled returns 404 BEFORE query parsing (?limit=abc)
             let lc_disabled = http_req(
@@ -451,8 +472,15 @@ activity_tracker:
                 "/ingester/prepare-instance-ring-downscale",
             )
             .await;
-            let flush_ok = http_req(&http, reqwest::Method::POST, hp, "/ingester/flush?wait=true").await;
-            let shutdown_ok = http_req(&http, reqwest::Method::POST, hp, "/ingester/shutdown").await;
+            let flush_ok = http_req(
+                &http,
+                reqwest::Method::POST,
+                hp,
+                "/ingester/flush?wait=true",
+            )
+            .await;
+            let shutdown_ok =
+                http_req(&http, reqwest::Method::POST, hp, "/ingester/shutdown").await;
 
             results.push((
                 which,
@@ -478,11 +506,18 @@ activity_tracker:
         let g = &results[0];
         let r = &results[1];
 
-        let gs = g.1.as_ref().expect("Go ingester did not observe Starting window");
-        let rs = r.1.as_ref().expect("Rust ingester did not observe Starting window");
+        let gs =
+            g.1.as_ref()
+                .expect("Go ingester did not observe Starting window");
+        let rs =
+            r.1.as_ref()
+                .expect("Rust ingester did not observe Starting window");
         assert_eq!(rs.0, gs.0, "ING-02 starting Push mismatch");
         assert!(rs.0.starts_with("Unavailable|"), "{}", rs.0);
-        assert_eq!(rs.1, gs.1, "ING-02 starting SearchLabelNames bad regex mismatch");
+        assert_eq!(
+            rs.1, gs.1,
+            "ING-02 starting SearchLabelNames bad regex mismatch"
+        );
         assert!(rs.1.starts_with("Unavailable|"), "{}", rs.1);
         assert_eq!(rs.2 .0, gs.2 .0, "ING-14 flush starting status");
         assert_eq!(r.2, g.2, "ING-02 oversize message-size tap mismatch");
@@ -620,10 +655,14 @@ activity_tracker:
             let mut slow = IngesterClient::new(ch.clone());
             let slow_h = tokio::spawn(async move {
                 let mut req = with_org(Some("t1"), ingesterpb::LabelNamesRequest::default());
-                req.metadata_mut()
-                    .insert("__consistency_level__", MetadataValue::from_static("strong"));
-                req.metadata_mut()
-                    .insert("__consistency_offsets__", MetadataValue::from_static("v1=0:999999"));
+                req.metadata_mut().insert(
+                    "__consistency_level__",
+                    MetadataValue::from_static("strong"),
+                );
+                req.metadata_mut().insert(
+                    "__consistency_offsets__",
+                    MetadataValue::from_static("v1=0:999999"),
+                );
                 let _ = slow.label_names(req).await;
             });
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -634,8 +673,10 @@ activity_tracker:
                 let mut cl = IngesterClient::new(ch.clone());
                 futs.push(tokio::spawn(async move {
                     let mut req = with_org(Some("t1"), ingesterpb::LabelNamesRequest::default());
-                    req.metadata_mut()
-                        .insert("__consistency_level__", MetadataValue::from_static("strong"));
+                    req.metadata_mut().insert(
+                        "__consistency_level__",
+                        MetadataValue::from_static("strong"),
+                    );
                     req.metadata_mut().insert(
                         "__consistency_offsets__",
                         MetadataValue::from_static("v1=0:999999"),
@@ -671,12 +712,23 @@ activity_tracker:
             rl_outcomes.push((which, push_disabled_starting, rejects, rl_dur_unavail));
         }
         if let (Some(gp), Some(rp)) = (&rl_outcomes[0].1, &rl_outcomes[1].1) {
-            assert_eq!(rp, gp, "push_grpc_method_enabled=false with ingest_storage Starting mismatch");
+            assert_eq!(
+                rp, gp,
+                "push_grpc_method_enabled=false with ingest_storage Starting mismatch"
+            );
             assert!(rp.starts_with("Unimplemented|"), "{rp}");
         }
-        assert!(!rl_outcomes[0].2.is_empty(), "Go did not reject via reactive limiter");
-        assert_eq!(rl_outcomes[1].2, rl_outcomes[0].2, "ING-01 reactive limiter mismatch");
-        assert!(rl_outcomes[1].2.contains("Unavailable|limit exceeded|details=false"));
+        assert!(
+            !rl_outcomes[0].2.is_empty(),
+            "Go did not reject via reactive limiter"
+        );
+        assert_eq!(
+            rl_outcomes[1].2, rl_outcomes[0].2,
+            "ING-01 reactive limiter mismatch"
+        );
+        assert!(rl_outcomes[1]
+            .2
+            .contains("Unavailable|limit exceeded|details=false"));
         assert!(
             rl_outcomes[0].3 > 0.0 && rl_outcomes[1].3 > 0.0,
             "RPCCallProcessing reactive-limiter Unavailable MUST increment cortex_request_duration_seconds_count: go={} rust={}",
@@ -728,12 +780,19 @@ activity_tracker:
             let deadline = Instant::now() + Duration::from_secs(10);
             let st = loop {
                 let res = c
-                    .label_names(with_org(Some("t1"), ingesterpb::LabelNamesRequest::default()))
+                    .label_names(with_org(
+                        Some("t1"),
+                        ingesterpb::LabelNamesRequest::default(),
+                    ))
                     .await;
                 if let Err(s) = res {
                     break s;
                 }
-                assert!(Instant::now() < deadline, "{}: TooBusy never engaged", which.name());
+                assert!(
+                    Instant::now() < deadline,
+                    "{}: TooBusy never engaged",
+                    which.name()
+                );
                 tokio::time::sleep(Duration::from_millis(100)).await;
             };
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -750,14 +809,28 @@ activity_tracker:
             .unwrap_or(0.0);
             busy_outcomes.push((
                 which,
-                format!("{:?}|{}|details={}", st.code(), st.message(), !st.details().is_empty()),
+                format!(
+                    "{:?}|{}|details={}",
+                    st.code(),
+                    st.message(),
+                    !st.details().is_empty()
+                ),
                 busy_dur_unavail,
             ));
         }
-        assert_eq!(busy_outcomes[1].1, busy_outcomes[0].1, "ING-02 TooBusy TapHandle mismatch");
+        assert_eq!(
+            busy_outcomes[1].1, busy_outcomes[0].1,
+            "ING-02 TooBusy TapHandle mismatch"
+        );
         assert!(busy_outcomes[1].1.starts_with("Unavailable|"));
-        assert_eq!(busy_outcomes[0].2, 0.0, "Go TapHandle TooBusy must not record duration");
-        assert_eq!(busy_outcomes[1].2, 0.0, "Rust TapHandle TooBusy must not record duration");
+        assert_eq!(
+            busy_outcomes[0].2, 0.0,
+            "Go TapHandle TooBusy must not record duration"
+        );
+        assert_eq!(
+            busy_outcomes[1].2, 0.0,
+            "Rust TapHandle TooBusy must not record duration"
+        );
 
         // 3) W22-RES-03: InstanceLimit (max_tenants=1) Unavailable happens AFTER TapHandle and
         //    MUST record cortex_request_duration_seconds{status_code="Unavailable"} in both Go and Rust,
@@ -839,8 +912,14 @@ activity_tracker:
             .unwrap_or(0.0);
             limit_outcomes.push((which, dur_unavail));
         }
-        assert_eq!(limit_outcomes[0].1, 1.0, "Go InstanceLimit must record Unavailable duration");
-        assert_eq!(limit_outcomes[1].1, 1.0, "Rust InstanceLimit must record Unavailable duration");
+        assert_eq!(
+            limit_outcomes[0].1, 1.0,
+            "Go InstanceLimit must record Unavailable duration"
+        );
+        assert_eq!(
+            limit_outcomes[1].1, 1.0,
+            "Rust InstanceLimit must record Unavailable duration"
+        );
     });
 }
 
@@ -891,7 +970,11 @@ activity_tracker:
             c.push(with_org(
                 Some("t1"),
                 cortexpb::WriteRequest {
-                    timeseries: vec![float_series(&[("__name__", "m1"), ("a", "1")], now_ms(), 1.0)],
+                    timeseries: vec![float_series(
+                        &[("__name__", "m1"), ("a", "1")],
+                        now_ms(),
+                        1.0,
+                    )],
                     ..Default::default()
                 },
             ))
@@ -912,7 +995,10 @@ activity_tracker:
             }
             results.push(resps);
         }
-        assert_eq!(results[1], results[0], "ING-10 label_churn responses differ");
+        assert_eq!(
+            results[1], results[0],
+            "ING-10 label_churn responses differ"
+        );
     });
 }
 
@@ -980,7 +1066,11 @@ activity_tracker:
             c.push(with_org(
                 Some("t1"),
                 cortexpb::WriteRequest {
-                    timeseries: vec![float_series(&[("__name__", "m_ca"), ("team", "alpha")], now - 10_000, 1.0)],
+                    timeseries: vec![float_series(
+                        &[("__name__", "m_ca"), ("team", "alpha")],
+                        now - 10_000,
+                        1.0,
+                    )],
                     ..Default::default()
                 },
             ))
@@ -990,7 +1080,8 @@ activity_tracker:
             // First confirm the series is attributed (1.0), then wait for early compaction purge (idle timeout 500ms).
             let seen_deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                let (_, _, usage_body) = http_req(&http, reqwest::Method::GET, hp, "/usage-metrics").await;
+                let (_, _, usage_body) =
+                    http_req(&http, reqwest::Method::GET, hp, "/usage-metrics").await;
                 if metric_value(
                     &usage_body,
                     "cortex_ingester_attributed_active_series",
@@ -999,13 +1090,18 @@ activity_tracker:
                 {
                     break;
                 }
-                assert!(Instant::now() < seen_deadline, "{}: attributed_active_series never reached 1.0", which.name());
+                assert!(
+                    Instant::now() < seen_deadline,
+                    "{}: attributed_active_series never reached 1.0",
+                    which.name()
+                );
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
 
             let deadline = Instant::now() + Duration::from_secs(10);
             let attr_active = loop {
-                let (_, _, usage_body) = http_req(&http, reqwest::Method::GET, hp, "/usage-metrics").await;
+                let (_, _, usage_body) =
+                    http_req(&http, reqwest::Method::GET, hp, "/usage-metrics").await;
                 let val = metric_value(
                     &usage_body,
                     "cortex_ingester_attributed_active_series",
@@ -1028,9 +1124,15 @@ activity_tracker:
             .unwrap_or(0.0);
             ca_results.push((which, attr_failures, attr_active));
         }
-        assert_eq!(ca_results[1].1, 0.0, "ING-04 attribution failures: {ca_results:?}");
+        assert_eq!(
+            ca_results[1].1, 0.0,
+            "ING-04 attribution failures: {ca_results:?}"
+        );
         assert_eq!(ca_results[1].1, ca_results[0].1);
-        assert_eq!(ca_results[1].2, 0.0, "ING-04 attributed_active_series not purged: {ca_results:?}");
+        assert_eq!(
+            ca_results[1].2, 0.0,
+            "ING-04 attributed_active_series not purged: {ca_results:?}"
+        );
         assert_eq!(ca_results[1].2, ca_results[0].2);
 
         // 2) ING-05: label_value_bytes_over_threshold deletes stale series when threshold disabled
@@ -1109,7 +1211,11 @@ activity_tracker:
                 {
                     break;
                 }
-                assert!(Instant::now() < deadline, "{}: label_value_bytes metric never appeared", which.name());
+                assert!(
+                    Instant::now() < deadline,
+                    "{}: label_value_bytes metric never appeared",
+                    which.name()
+                );
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
 
@@ -1121,7 +1227,9 @@ activity_tracker:
             let deadline2 = Instant::now() + Duration::from_secs(20);
             let cleared = loop {
                 let (_, _, m) = http_req(&http, reqwest::Method::GET, hp, "/metrics").await;
-                if metric_lines_with_prefix(&m, "cortex_ingester_label_value_bytes_over_threshold").is_empty() {
+                if metric_lines_with_prefix(&m, "cortex_ingester_label_value_bytes_over_threshold")
+                    .is_empty()
+                {
                     break true;
                 }
                 if Instant::now() >= deadline2 {
@@ -1131,6 +1239,9 @@ activity_tracker:
             };
             lvb_results.push((which, cleared));
         }
-        assert!(lvb_results[0].1 && lvb_results[1].1, "ING-05 stale metric not cleared: {lvb_results:?}");
+        assert!(
+            lvb_results[0].1 && lvb_results[1].1,
+            "ING-05 stale metric not cleared: {lvb_results:?}"
+        );
     });
 }

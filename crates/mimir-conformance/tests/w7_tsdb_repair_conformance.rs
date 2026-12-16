@@ -174,7 +174,11 @@ fn rust_report(dir: &Path, ooo_window_ms: i64) -> OpenReport {
         records,
         head_series: db.head().num_series(),
         min_ooo_time: db.head().min_ooo_time(),
-        series: if series.is_empty() { None } else { Some(series) },
+        series: if series.is_empty() {
+            None
+        } else {
+            Some(series)
+        },
     };
     db.close().unwrap();
     report
@@ -203,7 +207,11 @@ fn differential(name: &str, ooo_window_ms: i64, build: impl Fn(&Path)) -> (OpenR
     build(&rust_dir);
 
     let pre_open = chunk_file_contents(&go_dir);
-    assert_eq!(pre_open, chunk_file_contents(&rust_dir), "[{name}] fixture not deterministic");
+    assert_eq!(
+        pre_open,
+        chunk_file_contents(&rust_dir),
+        "[{name}] fixture not deterministic"
+    );
 
     let mut go = go_report(&go_dir, ooo_window_ms);
     let mut rust = rust_report(&rust_dir, ooo_window_ms);
@@ -214,7 +222,10 @@ fn differential(name: &str, ooo_window_ms: i64, build: impl Fn(&Path)) -> (OpenR
     // pre-existing chunk files survived the repair byte-for-byte instead of raw listings.
     let go_survivors = surviving_chunk_files(&pre_open, &go_dir);
     let rust_survivors = surviving_chunk_files(&pre_open, &rust_dir);
-    assert_eq!(go_survivors, rust_survivors, "[{name}] surviving chunks_head files differ");
+    assert_eq!(
+        go_survivors, rust_survivors,
+        "[{name}] surviving chunks_head files differ"
+    );
     for r in [&mut go, &mut rust] {
         r.files.remove("chunks_head");
     }
@@ -235,10 +246,22 @@ fn differential(name: &str, ooo_window_ms: i64, build: impl Fn(&Path)) -> (OpenR
             );
         }
     }
-    assert_eq!(go.files, rust.files, "[{name}] files left after Open differ");
-    assert_eq!(go.records, rust.records, "[{name}] intact WAL/WBL records differ");
-    assert_eq!(go.head_series, rust.head_series, "[{name}] head series differ");
-    assert_eq!(go.min_ooo_time, rust.min_ooo_time, "[{name}] head min OOO time differs");
+    assert_eq!(
+        go.files, rust.files,
+        "[{name}] files left after Open differ"
+    );
+    assert_eq!(
+        go.records, rust.records,
+        "[{name}] intact WAL/WBL records differ"
+    );
+    assert_eq!(
+        go.head_series, rust.head_series,
+        "[{name}] head series differ"
+    );
+    assert_eq!(
+        go.min_ooo_time, rust.min_ooo_time,
+        "[{name}] head min OOO time differs"
+    );
     assert_eq!(go.series, rust.series, "[{name}] queried data differs");
     (go, rust)
 }
@@ -257,8 +280,13 @@ fn build_rust_head(dir: &Path) {
         let mut app = db.appender();
         for s in 0..3 {
             let name = format!("series_{s}");
-            app.append_float(None, &[("__name__", name.as_str())], i * 15_000, (i * (s + 1)) as f64)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", name.as_str())],
+                i * 15_000,
+                (i * (s + 1)) as f64,
+            )
+            .unwrap();
         }
         app.commit().unwrap();
     }
@@ -378,7 +406,10 @@ fn torn_tail_of_last_chunks_head_file() {
         f.flush().unwrap();
     });
     assert!(go.open_error.is_empty());
-    assert_eq!(go.metrics["prometheus_tsdb_mmap_chunk_corruptions_total"], 1.0);
+    assert_eq!(
+        go.metrics["prometheus_tsdb_mmap_chunk_corruptions_total"],
+        1.0
+    );
 }
 
 /// Torn buffered write into the zero-preallocated tail of the last `chunks_head` file.
@@ -397,7 +428,10 @@ fn torn_write_in_preallocated_last_chunks_head_file() {
         f.write_all_at(&[0x5a; 30], used_len as u64).unwrap();
     });
     assert!(go.open_error.is_empty());
-    assert_eq!(go.metrics["prometheus_tsdb_mmap_chunk_corruptions_total"], 1.0);
+    assert_eq!(
+        go.metrics["prometheus_tsdb_mmap_chunk_corruptions_total"],
+        1.0
+    );
 }
 
 /// Exactly the audit repro: a lone `000001` holding a header plus 30 random bytes.
@@ -447,9 +481,12 @@ fn out_of_sequence_mmapped_chunk() {
             &[series_rec(1, "oos"), samples_rec(1, &[4000, 5000, 6000])],
         );
         let mut w = HeadChunksWriter::with_max_file_size(dir.join("chunks_head"), 60).unwrap();
-        w.write_chunk(1, 0, 999, &xor_chunk(&[0, 999]), false).unwrap();
-        w.write_chunk(1, 2000, 2999, &xor_chunk(&[2000, 2999]), false).unwrap();
-        w.write_chunk(1, 2500, 3500, &xor_chunk(&[2500, 3500]), false).unwrap();
+        w.write_chunk(1, 0, 999, &xor_chunk(&[0, 999]), false)
+            .unwrap();
+        w.write_chunk(1, 2000, 2999, &xor_chunk(&[2000, 2999]), false)
+            .unwrap();
+        w.write_chunk(1, 2500, 3500, &xor_chunk(&[2500, 3500]), false)
+            .unwrap();
         w.close().unwrap();
     });
 }
@@ -464,8 +501,10 @@ fn unsupported_chunk_encoding_is_skipped() {
         write_wal_records(dir, &[series_rec(1, "enc")]);
         {
             let mut w = HeadChunksWriter::open(dir.join("chunks_head")).unwrap();
-            w.write_chunk(1, 0, 999, &xor_chunk(&[0, 999]), false).unwrap();
-            w.write_chunk(1, 1000, 1999, &xor_chunk(&[1000, 1999]), false).unwrap();
+            w.write_chunk(1, 0, 999, &xor_chunk(&[0, 999]), false)
+                .unwrap();
+            w.write_chunk(1, 1000, 1999, &xor_chunk(&[1000, 1999]), false)
+                .unwrap();
             w.close().unwrap();
         }
         let p = dir.join("chunks_head").join("000001");
@@ -495,8 +534,16 @@ fn invalid_chunk_file_magic_fails_open() {
             .unwrap();
         f.write_all_at(&[0xde, 0xad, 0xbe, 0xef], 0).unwrap();
     });
-    assert!(go.open_error.contains("invalid magic number deadbeef"), "{}", go.open_error);
-    assert!(rust.open_error.contains("invalid magic number deadbeef"), "{}", rust.open_error);
+    assert!(
+        go.open_error.contains("invalid magic number deadbeef"),
+        "{}",
+        go.open_error
+    );
+    assert!(
+        rust.open_error.contains("invalid magic number deadbeef"),
+        "{}",
+        rust.open_error
+    );
 }
 
 /// A WAL record that cannot be decoded: repaired up to the record before it.
@@ -603,7 +650,10 @@ fn corrupted_checkpoint() {
             fs::remove_dir_all(&scratch).unwrap();
         }
     });
-    assert!(!go.open_error.is_empty(), "Go must fail Open on a corrupted checkpoint");
+    assert!(
+        !go.open_error.is_empty(),
+        "Go must fail Open on a corrupted checkpoint"
+    );
 }
 
 // ---------------------------------------------------------------------------------------
@@ -734,7 +784,11 @@ fn per_tenant_tsdb_metrics_registered_and_equal_at_open() {
         "prometheus_tsdb_wal_replay_unknown_refs_total",
         "prometheus_tsdb_head_series",
     ] {
-        assert!(go.metrics.get(m).copied().unwrap_or(0.0) > 0.0, "{m}: {:?}", go.metrics.get(m));
+        assert!(
+            go.metrics.get(m).copied().unwrap_or(0.0) > 0.0,
+            "{m}: {:?}",
+            go.metrics.get(m)
+        );
     }
 
     for m in MIMIR_AGGREGATED_TSDB_METRICS {
@@ -746,7 +800,11 @@ fn per_tenant_tsdb_metrics_registered_and_equal_at_open() {
         }
     }
     for m in DETERMINISTIC_OPEN_METRICS {
-        assert_eq!(go.metrics.get(*m), rust.metrics.get(*m), "metric {m} differs");
+        assert_eq!(
+            go.metrics.get(*m),
+            rust.metrics.get(*m),
+            "metric {m} differs"
+        );
     }
     assert_eq!(go.series, rust.series, "queried data differs");
 }

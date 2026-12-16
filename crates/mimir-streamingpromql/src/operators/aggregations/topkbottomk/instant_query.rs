@@ -330,7 +330,8 @@ impl SeriesOperator for InstantQuery {
             if group.series.is_empty() {
                 continue;
             }
-            let last_output = (first_output_series_index_for_next_group + group.series.len() - 1) as isize;
+            let last_output =
+                (first_output_series_index_for_next_group + group.series.len() - 1) as isize;
             let mut next_output = last_output - group.nan_count as isize;
             first_output_series_index_for_next_group += group.series.len();
             while let Some(next) = self.pop_worst(&mut group) {

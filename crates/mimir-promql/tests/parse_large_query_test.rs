@@ -30,7 +30,10 @@ fn megabyte_string_literal_parses_in_linear_time() {
 
 #[test]
 fn many_binary_operations_parse_in_linear_time() {
-    let q = (0..100_000).map(|i| format!("m{i:06}")).collect::<Vec<_>>().join(" + ");
+    let q = (0..100_000)
+        .map(|i| format!("m{i:06}"))
+        .collect::<Vec<_>>()
+        .join(" + ");
     let (took, expr, ok) = timed(&q);
     assert!(ok);
     assert!(took < BOUND, "{took:?}");
@@ -41,7 +44,10 @@ fn many_binary_operations_parse_in_linear_time() {
 fn many_label_matchers_parse_in_linear_time() {
     let q = format!(
         "up{{{}}}",
-        (0..50_000).map(|i| format!("l{i:06}=\"v\"")).collect::<Vec<_>>().join(",")
+        (0..50_000)
+            .map(|i| format!("l{i:06}=\"v\""))
+            .collect::<Vec<_>>()
+            .join(",")
     );
     let (took, expr, ok) = timed(&q);
     assert!(ok);
@@ -58,6 +64,14 @@ fn multibyte_runes_in_long_strings_keep_byte_positions() {
     let (_, res) = parse_expr(&q);
     let err = res.unwrap_err().to_string();
     let at = q.find("bogus_fn").unwrap();
-    assert!(err.contains("unknown function with name \"bogus_fn\""), "{}", &err[..err.len().min(200)]);
-    assert!(err.contains(&format!("1:{}", at + 1)), "{}", &err[..err.len().min(200)]);
+    assert!(
+        err.contains("unknown function with name \"bogus_fn\""),
+        "{}",
+        &err[..err.len().min(200)]
+    );
+    assert!(
+        err.contains(&format!("1:{}", at + 1)),
+        "{}",
+        &err[..err.len().min(200)]
+    );
 }

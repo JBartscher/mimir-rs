@@ -72,11 +72,7 @@ impl Encoder for WriteResponseEncoder {
     type Item = cortexpb::WriteResponse;
     type Error = Status;
 
-    fn encode(
-        &mut self,
-        item: Self::Item,
-        dst: &mut EncodeBuf<'_>,
-    ) -> Result<(), Self::Error> {
+    fn encode(&mut self, item: Self::Item, dst: &mut EncodeBuf<'_>) -> Result<(), Self::Error> {
         item.encode(dst)
             .map_err(|e| Status::internal(e.to_string()))
     }
@@ -108,11 +104,13 @@ impl Decoder for QueryRequestDecoder {
     type Error = Status;
 
     fn decode(&mut self, src: &mut DecodeBuf<'_>) -> Result<Option<Self::Item>, Self::Error> {
-        ingesterpb::QueryRequest::decode(src).map(Some).map_err(|e| {
-            Status::internal(format!(
-                "grpc: failed to unmarshal the received message: {e}"
-            ))
-        })
+        ingesterpb::QueryRequest::decode(src)
+            .map(Some)
+            .map_err(|e| {
+                Status::internal(format!(
+                    "grpc: failed to unmarshal the received message: {e}"
+                ))
+            })
     }
 }
 
@@ -415,10 +413,7 @@ impl Drop for ReadTapGuard {
                 tap.abort();
                 return;
             }
-            let timed_out = self
-                .deadline_ctx
-                .as_ref()
-                .is_some_and(|c| c.is_expired());
+            let timed_out = self.deadline_ctx.as_ref().is_some_and(|c| c.is_expired());
             if timed_out {
                 tap.deadline_exceeded_flag().store(true, Ordering::Release);
                 tap.finish(false);
@@ -448,10 +443,8 @@ impl hyper::body::Body for ReadTapDropBody {
             Poll::Ready(None) => (true, false),
             Poll::Ready(Some(Ok(frame))) => {
                 if let Some(trailers) = frame.trailers_ref() {
-                    let is_deadline = trailers
-                        .get("grpc-status")
-                        .and_then(|v| v.to_str().ok())
-                        == Some("4");
+                    let is_deadline =
+                        trailers.get("grpc-status").and_then(|v| v.to_str().ok()) == Some("4");
                     (true, is_deadline)
                 } else {
                     (self.inner.is_end_stream(), false)
@@ -468,7 +461,9 @@ impl hyper::body::Body for ReadTapDropBody {
                     permit.abort();
                 } else {
                     if deadline_exceeded {
-                        permit.deadline_exceeded_flag().store(true, Ordering::Release);
+                        permit
+                            .deadline_exceeded_flag()
+                            .store(true, Ordering::Release);
                     }
                     permit.finish(false);
                 }
@@ -493,12 +488,11 @@ impl Drop for ReadTapDropBody {
                 permit.abort();
                 return;
             }
-            let timed_out = self
-                .deadline_ctx
-                .as_ref()
-                .is_some_and(|c| c.is_expired());
+            let timed_out = self.deadline_ctx.as_ref().is_some_and(|c| c.is_expired());
             if timed_out {
-                permit.deadline_exceeded_flag().store(true, Ordering::Release);
+                permit
+                    .deadline_exceeded_flag()
+                    .store(true, Ordering::Release);
                 permit.finish(false);
             } else {
                 permit.finish(true);
@@ -660,24 +654,28 @@ impl NonClientStreamingFrameBody {
                             Vec::with_capacity(compressed.len().min(self.max_recv).min(64 * 1024));
                         match self.algo {
                             FrameDecompressAlgo::Gzip => {
-                                let mut dec = flate2::read::MultiGzDecoder::new(compressed).take(limit);
+                                let mut dec =
+                                    flate2::read::MultiGzDecoder::new(compressed).take(limit);
                                 dec.read_to_end(&mut decompressed).map_err(|e| {
                                     Status::internal(format!("gzip decompression failed: {e}"))
                                 })?;
                             }
                             FrameDecompressAlgo::Zstd => {
-                                let mut dec = zstd::stream::read::Decoder::new(compressed).map_err(
-                                    |e| Status::internal(format!("zstd decompression failed: {e}")),
-                                )?;
+                                let mut dec = zstd::stream::read::Decoder::new(compressed)
+                                    .map_err(|e| {
+                                        Status::internal(format!("zstd decompression failed: {e}"))
+                                    })?;
                                 let window_log_max = (usize::BITS
                                     - self.max_recv.saturating_sub(1).leading_zeros())
                                 .clamp(22, 23);
                                 dec.window_log_max(window_log_max).map_err(|e| {
                                     Status::internal(format!("zstd decompression failed: {e}"))
                                 })?;
-                                dec.take(limit).read_to_end(&mut decompressed).map_err(|e| {
-                                    Status::internal(format!("zstd decompression failed: {e}"))
-                                })?;
+                                dec.take(limit)
+                                    .read_to_end(&mut decompressed)
+                                    .map_err(|e| {
+                                        Status::internal(format!("zstd decompression failed: {e}"))
+                                    })?;
                             }
                             FrameDecompressAlgo::Identity => unreachable!(),
                         }
@@ -760,9 +758,9 @@ impl hyper::body::Body for NonClientStreamingFrameBody {
                                 && data.len() >= 5
                                 && data[0] == 0
                             {
-                                let msg_len = u32::from_be_bytes([
-                                    data[1], data[2], data[3], data[4],
-                                ]) as usize;
+                                let msg_len =
+                                    u32::from_be_bytes([data[1], data[2], data[3], data[4]])
+                                        as usize;
                                 if msg_len > self.max_recv {
                                     self.done = true;
                                     return Poll::Ready(Some(Err(Status::resource_exhausted(
@@ -1024,8 +1022,7 @@ impl SnappyCompressBody {
                 if mimir_proto::snappy::compress_framed_buf(&self.in_buf[5..frame_end], &mut out)
                     .is_ok()
                 {
-                    if matches!(self.encoding, CustomGrpcEncoding::S2)
-                        && out.len() >= hdr_pos + 15
+                    if matches!(self.encoding, CustomGrpcEncoding::S2) && out.len() >= hdr_pos + 15
                     {
                         out[hdr_pos + 9..hdr_pos + 15].copy_from_slice(b"S2sTwO");
                     }
@@ -1039,8 +1036,7 @@ impl SnappyCompressBody {
                         )));
                     }
                     if let Ok(comp_len_u32) = u32::try_from(comp_len) {
-                        out[hdr_pos + 1..hdr_pos + 5]
-                            .copy_from_slice(&comp_len_u32.to_be_bytes());
+                        out[hdr_pos + 1..hdr_pos + 5].copy_from_slice(&comp_len_u32.to_be_bytes());
                         self.in_buf.advance(frame_end);
                         continue;
                     }
@@ -1288,7 +1284,9 @@ async fn decompress_custom_grpc_request(
         if data.is_empty() {
             continue;
         }
-        let buf = pooled.0.get_or_insert_with(|| BytesMut::with_capacity(4096));
+        let buf = pooled
+            .0
+            .get_or_insert_with(|| BytesMut::with_capacity(4096));
         if frame_count == 0 && buf.is_empty() && data.len() >= 5 && data[0] == 0 {
             let len = u32::from_be_bytes([data[1], data[2], data[3], data[4]]) as usize;
             if len > max_decode_len {
@@ -1471,21 +1469,20 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for IngesterZeroCopySer
             // If `grpc_server.rs` already ran TapHandle before `auth` / `check_cluster`, reuse
             // that permit instead of acquiring a second one.
             let mut pre_tap = pre_tap;
-            let push_tap_slot: Option<
-                Arc<parking_lot::Mutex<Option<crate::push::PushTapPermit>>>,
-            > = if is_push {
-                if let Some(PreAcquiredTap::Push(slot)) = pre_tap.take() {
-                    Some(slot)
-                } else {
-                    let req_size = parse_message_size_header(req.headers());
-                    match ingester.try_start_push_tap(req_size) {
-                        Ok(p) => Some(Arc::new(parking_lot::Mutex::new(Some(p)))),
-                        Err(e) => return Ok(unavailable_tap_response(e)),
+            let push_tap_slot: Option<Arc<parking_lot::Mutex<Option<crate::push::PushTapPermit>>>> =
+                if is_push {
+                    if let Some(PreAcquiredTap::Push(slot)) = pre_tap.take() {
+                        Some(slot)
+                    } else {
+                        let req_size = parse_message_size_header(req.headers());
+                        match ingester.try_start_push_tap(req_size) {
+                            Ok(p) => Some(Arc::new(parking_lot::Mutex::new(Some(p)))),
+                            Err(e) => return Ok(unavailable_tap_response(e)),
+                        }
                     }
-                }
-            } else {
-                None
-            };
+                } else {
+                    None
+                };
             let read_tap_slot: Option<Arc<parking_lot::Mutex<Option<ReadTapGuard>>>> =
                 if !is_push && is_ingester_rpc {
                     if let Some(PreAcquiredTap::Read(slot)) = pre_tap.take() {
@@ -1641,7 +1638,10 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for IngesterZeroCopySer
                                     return Err(status);
                                 }
                             };
-                            match ingester.prepare_push_reactive(deadline_ctx.as_deref()).await {
+                            match ingester
+                                .prepare_push_reactive(deadline_ctx.as_deref())
+                                .await
+                            {
                                 Ok(Some(rp)) => {
                                     if let Some(ref mut t) = tap {
                                         t.set_reactive_permit(rp);
@@ -1674,11 +1674,7 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for IngesterZeroCopySer
                                 }
                                 drop(tap);
                                 let e = IngesterError::PushGrpcDisabled;
-                                record_push_error(
-                                    &ingester,
-                                    extensions.get::<GrpcErrorLog>(),
-                                    &e,
-                                );
+                                record_push_error(&ingester, extensions.get::<GrpcErrorLog>(), &e);
                                 return Err(e.map_push_error_to_grpc_server_status());
                             }
                             let user_id = match tenant_from_org_id(&org_id, &extensions) {
@@ -1699,18 +1695,12 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for IngesterZeroCopySer
                             };
                             let res = match tap {
                                 Some(permit) => {
-                                    ingester
-                                        .push_grpc_raw_admitted(&user_id, raw, permit)
-                                        .await
+                                    ingester.push_grpc_raw_admitted(&user_id, raw, permit).await
                                 }
                                 None => ingester.push_grpc_raw(&user_id, raw).await,
                             };
                             if let Err(e) = res {
-                                record_push_error(
-                                    &ingester,
-                                    extensions.get::<GrpcErrorLog>(),
-                                    &e,
-                                );
+                                record_push_error(&ingester, extensions.get::<GrpcErrorLog>(), &e);
                                 return Err(e.map_push_error_to_grpc_server_status());
                             }
                             Ok(Response::new(cortexpb::WriteResponse {}))
@@ -1828,7 +1818,8 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for IngesterZeroCopySer
                             )
                             .await?;
                             let user_id = tenant_from_org_id(&org_id, &ext)?;
-                            let trace_id = mimir_common::tracing::current_trace_id().unwrap_or_default();
+                            let trace_id =
+                                mimir_common::tracing::current_trace_id().unwrap_or_default();
                             let act = ingester.insert_activity(|| {
                                 request_activity(
                                     &user_id,
@@ -1928,7 +1919,8 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for IngesterZeroCopySer
                 } else if max_send_len < usize::MAX
                     && !qs_resp.headers().contains_key("grpc-status")
                 {
-                    qs_resp.map(|b| tonic::body::BoxBody::new(MaxSendFrameBody::new(b, max_send_len)))
+                    qs_resp
+                        .map(|b| tonic::body::BoxBody::new(MaxSendFrameBody::new(b, max_send_len)))
                 } else {
                     qs_resp
                 };
@@ -1960,7 +1952,11 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for IngesterZeroCopySer
                 {
                     type Response = Bytes;
                     type Future = Pin<
-                        Box<dyn Future<Output = Result<Response<Self::Response>, Status>> + Send + 'static>,
+                        Box<
+                            dyn Future<Output = Result<Response<Self::Response>, Status>>
+                                + Send
+                                + 'static,
+                        >,
                     >;
 
                     fn call(
@@ -2049,8 +2045,7 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for IngesterZeroCopySer
                         ),
                     )
                     .await;
-                let mflm_resp = if let Some(custom_resp_enc @ ("snappy" | "s2")) = echo_encoding
-                {
+                let mflm_resp = if let Some(custom_resp_enc @ ("snappy" | "s2")) = echo_encoding {
                     if mflm_resp.status() == http::StatusCode::OK
                         && !mflm_resp.headers().contains_key("grpc-status")
                         && mflm_resp.headers().get("grpc-encoding").is_none()
@@ -2162,9 +2157,7 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for IngesterZeroCopySer
                     } else {
                         resp
                     }
-                } else if max_send_len < usize::MAX
-                    && !resp.headers().contains_key("grpc-status")
-                {
+                } else if max_send_len < usize::MAX && !resp.headers().contains_key("grpc-status") {
                     resp.map(|b| tonic::body::BoxBody::new(MaxSendFrameBody::new(b, max_send_len)))
                 } else {
                     resp
@@ -2278,7 +2271,10 @@ fn tenant_from_org_id(org_id: &str, ext: &http::Extensions) -> Result<String, St
 /// Extracts the activity tracker user ID for `Ingester/AllUserStats` matching Go
 /// `ActivityTrackerWrapper.AllUserStats` -> `requestActivity` -> `tenant.TenantID(ctx)`.
 #[allow(clippy::result_large_err)]
-fn all_user_stats_activity_user_id<T>(ingester: &Ingester, req: &Request<T>) -> Result<String, Status> {
+fn all_user_stats_activity_user_id<T>(
+    ingester: &Ingester,
+    req: &Request<T>,
+) -> Result<String, Status> {
     let org_id = org_id_from_req(ingester, req)?;
     Ok(parse_single_tenant_id(&org_id).unwrap_or_default())
 }
@@ -2310,8 +2306,6 @@ async fn prepare_read_reactive_for_request<T>(
     .await
 }
 
-
-
 #[tonic::async_trait]
 impl ingesterpb::ingester_server::Ingester for IngesterService {
     async fn push(
@@ -2321,19 +2315,28 @@ impl ingesterpb::ingester_server::Ingester for IngesterService {
         let org_id = org_id_from_req(&self.ingester, &request)?;
         if !self.ingester.cfg.push_grpc_method_enabled {
             let e = IngesterError::PushGrpcDisabled;
-            record_push_error(&self.ingester, request.extensions().get::<GrpcErrorLog>(), &e);
+            record_push_error(
+                &self.ingester,
+                request.extensions().get::<GrpcErrorLog>(),
+                &e,
+            );
             return Err(e.map_push_error_to_grpc_server_status());
         }
         let user_id = tenant_from_org_id(&org_id, request.extensions())?;
         if let Err(e) = self.ingester.push_grpc(&user_id, request.get_ref()).await {
-            record_push_error(&self.ingester, request.extensions().get::<GrpcErrorLog>(), &e);
+            record_push_error(
+                &self.ingester,
+                request.extensions().get::<GrpcErrorLog>(),
+                &e,
+            );
             return Err(e.map_push_error_to_grpc_server_status());
         }
         Ok(Response::new(cortexpb::WriteResponse {}))
     }
 
-    type QueryStreamStream =
-        Pin<Box<dyn Stream<Item = Result<ingesterpb::QueryStreamResponse, Status>> + Send + 'static>>;
+    type QueryStreamStream = Pin<
+        Box<dyn Stream<Item = Result<ingesterpb::QueryStreamResponse, Status>> + Send + 'static>,
+    >;
 
     async fn query_stream(
         &self,
@@ -2542,7 +2545,11 @@ impl ingesterpb::ingester_server::Ingester for IngesterService {
     }
 
     type LabelNamesAndValuesStream = Pin<
-        Box<dyn Stream<Item = Result<ingesterpb::LabelNamesAndValuesResponse, Status>> + Send + 'static>,
+        Box<
+            dyn Stream<Item = Result<ingesterpb::LabelNamesAndValuesResponse, Status>>
+                + Send
+                + 'static,
+        >,
     >;
 
     async fn label_names_and_values(
@@ -2611,8 +2618,9 @@ impl ingesterpb::ingester_server::Ingester for IngesterService {
         })))
     }
 
-    type ActiveSeriesStream =
-        Pin<Box<dyn Stream<Item = Result<ingesterpb::ActiveSeriesResponse, Status>> + Send + 'static>>;
+    type ActiveSeriesStream = Pin<
+        Box<dyn Stream<Item = Result<ingesterpb::ActiveSeriesResponse, Status>> + Send + 'static>,
+    >;
 
     async fn active_series(
         &self,
@@ -2774,13 +2782,19 @@ mod tests {
         // handler (plain error -> codes.Internal); repeated headers fail the interceptor.
         ing.set_multitenancy(true, "anonymous");
         let err = tenant_from_req(&ing, &with_header).unwrap_err();
-        assert_eq!((err.code(), err.message()), (tonic::Code::Internal, "multiple org IDs present"));
+        assert_eq!(
+            (err.code(), err.message()),
+            (tonic::Code::Internal, "multiple org IDs present")
+        );
         assert_eq!(org_id_from_req(&ing, &with_header).unwrap(), "a|b");
         with_header
             .metadata_mut()
             .append("x-scope-orgid", "a|b".parse().unwrap());
         let err = org_id_from_req(&ing, &with_header).unwrap_err();
-        assert_eq!((err.code(), err.message()), (tonic::Code::Unknown, "no org id"));
+        assert_eq!(
+            (err.code(), err.message()),
+            (tonic::Code::Unknown, "no org id")
+        );
     }
 
     #[tokio::test]
@@ -2867,11 +2881,7 @@ mod tests {
                 mut self: Pin<&mut Self>,
                 _cx: &mut Context<'_>,
             ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
-                Poll::Ready(
-                    self.0
-                        .pop_front()
-                        .map(|b| Ok(hyper::body::Frame::data(b))),
-                )
+                Poll::Ready(self.0.pop_front().map(|b| Ok(hyper::body::Frame::data(b))))
             }
         }
 
@@ -2885,7 +2895,8 @@ mod tests {
             }],
             streaming_chunks_batch_size: 0,
         };
-        let q_framed = mimir_proto::snappy::encode_grpc_frame(&q_req.encode_to_vec(), true).unwrap();
+        let q_framed =
+            mimir_proto::snappy::encode_grpc_frame(&q_req.encode_to_vec(), true).unwrap();
         let mid = q_framed.len() / 2;
         let q_chunks = MultiChunkBody(std::collections::VecDeque::from([
             q_framed.slice(..mid),
@@ -2987,7 +2998,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ing = test_ingester(tmp.path(), true);
         let mut req = Request::new(());
-        req.metadata_mut().insert("x-scope-orgid", "a|b".parse().unwrap());
+        req.metadata_mut()
+            .insert("x-scope-orgid", "a|b".parse().unwrap());
         let err = tenant_from_req(&ing, &req).unwrap_err();
         assert_eq!(err.code(), tonic::Code::Internal);
         assert_eq!(err.message(), "multiple org IDs present");
@@ -2995,7 +3007,10 @@ mod tests {
         // noauth: the no-auth tenant is injected regardless of any x-scope-orgid.
         ing.set_multitenancy(false, "anonymous");
         assert_eq!(tenant_from_req(&ing, &req).unwrap(), "anonymous");
-        assert_eq!(org_id_from_req(&ing, &Request::new(())).unwrap(), "anonymous");
+        assert_eq!(
+            org_id_from_req(&ing, &Request::new(())).unwrap(),
+            "anonymous"
+        );
 
         // Plain tenant parse errors are handed to the server's log interceptor as their text.
         ing.set_multitenancy(true, "anonymous");
@@ -3024,7 +3039,9 @@ mod tests {
             .uri("/cortex.Ingester/Push")
             .header(http::header::CONTENT_TYPE, "application/grpc")
             .header("x-scope-orgid", "t1")
-            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(framed.clone()))))
+            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                framed.clone(),
+            ))))
             .unwrap();
         tap_req.extensions_mut().insert(log.clone());
         let tap_resp = IngesterService::new(Arc::clone(&ing))
@@ -3032,9 +3049,13 @@ mod tests {
             .oneshot(tap_req)
             .await
             .unwrap();
-        let tap_status = tonic::Status::from_header_map(tap_resp.headers()).expect("trailers-only error");
+        let tap_status =
+            tonic::Status::from_header_map(tap_resp.headers()).expect("trailers-only error");
         assert_eq!(tap_status.code(), tonic::Code::Unavailable);
-        assert!(log.take().is_none(), "TapHandle rejects before middleware/RawPushSvc");
+        assert!(
+            log.take().is_none(),
+            "TapHandle rejects before middleware/RawPushSvc"
+        );
 
         // Once Running, RawPushSvc executes and hands the error log decision to the server.
         ing.set_state_for_test(mimir_common::services::State::Running);
@@ -3066,8 +3087,14 @@ mod tests {
         ing.set_state_for_test(mimir_common::services::State::Running);
         let ts = 1_700_000_000_000;
         for (bad, msg) in [
-            (vec![("job", "only_job")], "user=t-hard: no metric name label"),
-            (vec![("a", "")], "user=t-hard: empty labelset: invalid sample"),
+            (
+                vec![("job", "only_job")],
+                "user=t-hard: no metric name label",
+            ),
+            (
+                vec![("a", "")],
+                "user=t-hard: empty labelset: invalid sample",
+            ),
         ] {
             let req = cortexpb::WriteRequest {
                 timeseries: vec![series(&[("__name__", "valid_s")], ts), series(&bad, ts)],
@@ -3086,8 +3113,15 @@ mod tests {
             "valid_s",
         )
         .unwrap();
-        let committed = db.db.chunk_querier(0, i64::MAX).select(false, &[m]).unwrap();
-        assert!(committed.is_empty(), "earlier series of the request must be rolled back");
+        let committed = db
+            .db
+            .chunk_querier(0, i64::MAX)
+            .select(false, &[m])
+            .unwrap();
+        assert!(
+            committed.is_empty(),
+            "earlier series of the request must be rolled back"
+        );
     }
 
     #[tokio::test]
@@ -3112,7 +3146,9 @@ mod tests {
                 .header(http::header::CONTENT_TYPE, "application/grpc")
                 .header("grpc-encoding", enc)
                 .header("x-scope-orgid", "t1")
-                .body(tonic::body::BoxBody::new(SingleChunkBody(Some(framed.clone()))))
+                .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                    framed.clone(),
+                ))))
                 .unwrap();
             let resp = IngesterService::new(Arc::clone(&ing))
                 .into_server()
@@ -3122,10 +3158,16 @@ mod tests {
                 .unwrap();
             let status =
                 tonic::Status::from_header_map(resp.headers()).expect("trailers-only error");
-            assert_eq!(status.code(), tonic::Code::ResourceExhausted, "encoding={enc}");
+            assert_eq!(
+                status.code(),
+                tonic::Code::ResourceExhausted,
+                "encoding={enc}"
+            );
             assert_eq!(
                 status.message(),
-                format!("grpc: received message after decompression larger than max {max_decode_len}"),
+                format!(
+                    "grpc: received message after decompression larger than max {max_decode_len}"
+                ),
                 "encoding={enc}"
             );
             assert!(
@@ -3142,7 +3184,9 @@ mod tests {
             .uri("/cortex.Ingester/Push")
             .header(http::header::CONTENT_TYPE, "application/grpc")
             .header("x-scope-orgid", "t1")
-            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(framed.clone()))))
+            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                framed.clone(),
+            ))))
             .unwrap();
         let tap_resp = IngesterService::new(Arc::clone(&ing))
             .into_server()
@@ -3248,7 +3292,10 @@ mod tests {
         let f2 = std::future::poll_fn(|cx| Pin::new(&mut body_ok).poll_frame(cx)).await;
         assert!(f2.unwrap().unwrap().is_trailers());
         // Drop immediately without polling for Poll::Ready(None), mirroring hyper HTTP/2.
-        assert!(body_ok.permit.is_none(), "permit must finish on Frame::trailers");
+        assert!(
+            body_ok.permit.is_none(),
+            "permit must finish on Frame::trailers"
+        );
         drop(body_ok);
         assert_eq!(rl.inflight(), 0);
         assert_eq!(
@@ -3296,18 +3343,36 @@ mod tests {
             timeseries: vec![
                 cortexpb::TimeSeries {
                     labels: vec![
-                        cortexpb::LabelPair { name: Bytes::from_static(b"__name__"), value: Bytes::from_static(b"mflm_raw_metric") },
-                        cortexpb::LabelPair { name: Bytes::from_static(b"pod"), value: Bytes::from_static(b"pod-2") },
+                        cortexpb::LabelPair {
+                            name: Bytes::from_static(b"__name__"),
+                            value: Bytes::from_static(b"mflm_raw_metric"),
+                        },
+                        cortexpb::LabelPair {
+                            name: Bytes::from_static(b"pod"),
+                            value: Bytes::from_static(b"pod-2"),
+                        },
                     ],
-                    samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: now }],
+                    samples: vec![cortexpb::Sample {
+                        value: 1.0,
+                        timestamp_ms: now,
+                    }],
                     ..Default::default()
                 },
                 cortexpb::TimeSeries {
                     labels: vec![
-                        cortexpb::LabelPair { name: Bytes::from_static(b"__name__"), value: Bytes::from_static(b"mflm_raw_metric") },
-                        cortexpb::LabelPair { name: Bytes::from_static(b"pod"), value: Bytes::from_static(b"pod-1") },
+                        cortexpb::LabelPair {
+                            name: Bytes::from_static(b"__name__"),
+                            value: Bytes::from_static(b"mflm_raw_metric"),
+                        },
+                        cortexpb::LabelPair {
+                            name: Bytes::from_static(b"pod"),
+                            value: Bytes::from_static(b"pod-1"),
+                        },
                     ],
-                    samples: vec![cortexpb::Sample { value: 2.0, timestamp_ms: now }],
+                    samples: vec![cortexpb::Sample {
+                        value: 2.0,
+                        timestamp_ms: now,
+                    }],
                     ..Default::default()
                 },
             ],
@@ -3346,8 +3411,10 @@ mod tests {
         assert_eq!(resp.headers().get("grpc-encoding").unwrap(), "snappy");
         let mut resp_body = resp.into_body();
         let mut body = BytesMut::new();
-        while let Some(frame_res) =
-            futures::future::poll_fn(|cx| hyper::body::Body::poll_frame(Pin::new(&mut resp_body), cx)).await
+        while let Some(frame_res) = futures::future::poll_fn(|cx| {
+            hyper::body::Body::poll_frame(Pin::new(&mut resp_body), cx)
+        })
+        .await
         {
             if let Ok(data) = frame_res.unwrap().into_data() {
                 body.extend_from_slice(&data);
@@ -3399,10 +3466,14 @@ mod tests {
             ..Default::default()
         };
         let push_reg = prometheus::Registry::new();
-        let push_cb = CircuitBreaker::new(&cb_cfg, Some(&push_reg), "push", true).unwrap().unwrap();
+        let push_cb = CircuitBreaker::new(&cb_cfg, Some(&push_reg), "push", true)
+            .unwrap()
+            .unwrap();
         push_cb.activate();
         let read_reg = prometheus::Registry::new();
-        let read_cb = CircuitBreaker::new(&cb_cfg, Some(&read_reg), "read", true).unwrap().unwrap();
+        let read_cb = CircuitBreaker::new(&cb_cfg, Some(&read_reg), "read", true)
+            .unwrap()
+            .unwrap();
         read_cb.activate();
 
         let rl_cfg = ReactiveLimiterConfig {
@@ -3441,7 +3512,8 @@ mod tests {
                 finished: false,
             };
             ing.inflight_push_requests.fetch_add(1, Ordering::AcqRel);
-            ing.inflight_push_requests_bytes.fetch_add(10, Ordering::AcqRel);
+            ing.inflight_push_requests_bytes
+                .fetch_add(10, Ordering::AcqRel);
             drop(push_tap);
         }
         assert_eq!(ing.inflight_push_requests.load(Ordering::Acquire), 0);
@@ -3505,10 +3577,9 @@ mod tests {
         #[allow(clippy::result_large_err)]
         async fn collect_body(mut b: NonClientStreamingFrameBody) -> Result<BytesMut, Status> {
             let mut out = BytesMut::new();
-            while let Some(frame_res) = futures::future::poll_fn(|cx| {
-                hyper::body::Body::poll_frame(Pin::new(&mut b), cx)
-            })
-            .await
+            while let Some(frame_res) =
+                futures::future::poll_fn(|cx| hyper::body::Body::poll_frame(Pin::new(&mut b), cx))
+                    .await
             {
                 if let Ok(data) = frame_res?.into_data() {
                     out.extend_from_slice(&data);
@@ -3669,9 +3740,11 @@ mod tests {
                     payload.clone(),
                 ))))
                 .unwrap();
-            req_rejected.extensions_mut().insert(RpcDeadlineContext::new(Some(
-                std::time::Instant::now() + std::time::Duration::from_millis(20),
-            )));
+            req_rejected
+                .extensions_mut()
+                .insert(RpcDeadlineContext::new(Some(
+                    std::time::Instant::now() + std::time::Duration::from_millis(20),
+                )));
             let resp_rejected = svc.oneshot(req_rejected).await.unwrap();
             assert_eq!(
                 drain_grpc_status(resp_rejected).await,
@@ -3822,7 +3895,9 @@ mod tests {
                 .unwrap();
             let resp = svc.oneshot(req).await.unwrap();
             assert_eq!(
-                tonic::Status::from_header_map(resp.headers()).unwrap().code(),
+                tonic::Status::from_header_map(resp.headers())
+                    .unwrap()
+                    .code(),
                 tonic::Code::Unknown
             );
             assert_eq!(read_cb.state(), BreakerState::HalfOpen);
@@ -3856,7 +3931,9 @@ mod tests {
             )));
             let resp = svc.oneshot(req).await.unwrap();
             assert_eq!(
-                tonic::Status::from_header_map(resp.headers()).unwrap().code(),
+                tonic::Status::from_header_map(resp.headers())
+                    .unwrap()
+                    .code(),
                 tonic::Code::Unavailable
             );
             assert_eq!(read_cb.state(), BreakerState::HalfOpen);
@@ -3892,7 +3969,9 @@ mod tests {
                 .uri("/cortex.Ingester/LabelNames")
                 .header(http::header::CONTENT_TYPE, "application/grpc")
                 .header("x-scope-orgid", "t-b01")
-                .body(tonic::body::BoxBody::new(SingleChunkBody(Some(ln_payload.clone()))))
+                .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                    ln_payload.clone(),
+                ))))
                 .unwrap();
             let resp = svc.oneshot(req).await.unwrap();
             assert_eq!(resp.status(), http::StatusCode::OK);
@@ -3947,7 +4026,10 @@ mod tests {
         req_multi
             .metadata_mut()
             .insert("x-scope-orgid", "t1|t2".parse().unwrap());
-        assert_eq!(all_user_stats_activity_user_id(&ing, &req_multi).unwrap(), "");
+        assert_eq!(
+            all_user_stats_activity_user_id(&ing, &req_multi).unwrap(),
+            ""
+        );
 
         // Multitenancy disabled: no_auth_tenant ("anonymous") is injected.
         ing.set_multitenancy(false, "anonymous");

@@ -18,16 +18,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::{BufMut, Bytes, BytesMut};
-use mimir_common::thread_pool::ScopedWorkerPool;
 use kafka_protocol::error::{ParseResponseErrorCode, ResponseError};
-use kafka_protocol::messages::{
-    ApiKey, BrokerId, CreateTopicsRequest,
-    CreateTopicsResponse, FetchRequest, FetchResponse, FindCoordinatorRequest,
-    FindCoordinatorResponse, GroupId, ListOffsetsRequest, ListOffsetsResponse, MetadataRequest,
-    MetadataResponse, OffsetCommitRequest, OffsetCommitResponse, OffsetFetchRequest,
-    OffsetFetchResponse, ProduceRequest, ProduceResponse, RequestHeader, ResponseHeader,
-    TopicName,
-};
 use kafka_protocol::messages::create_topics_request::CreatableTopic;
 use kafka_protocol::messages::fetch_request::{FetchPartition, FetchTopic};
 use kafka_protocol::messages::list_offsets_request::{ListOffsetsPartition, ListOffsetsTopic};
@@ -37,12 +28,20 @@ use kafka_protocol::messages::offset_commit_request::{
 };
 use kafka_protocol::messages::offset_fetch_request::OffsetFetchRequestTopic;
 use kafka_protocol::messages::produce_request::{PartitionProduceData, TopicProduceData};
+use kafka_protocol::messages::{
+    ApiKey, BrokerId, CreateTopicsRequest, CreateTopicsResponse, FetchRequest, FetchResponse,
+    FindCoordinatorRequest, FindCoordinatorResponse, GroupId, ListOffsetsRequest,
+    ListOffsetsResponse, MetadataRequest, MetadataResponse, OffsetCommitRequest,
+    OffsetCommitResponse, OffsetFetchRequest, OffsetFetchResponse, ProduceRequest, ProduceResponse,
+    RequestHeader, ResponseHeader, TopicName,
+};
 use kafka_protocol::protocol::{Decodable, Encodable, HeaderVersion, Request, StrBytes};
 #[allow(unused_imports)]
 use kafka_protocol::records::{
     Compression, Record, RecordBatchDecoder, RecordBatchEncoder, RecordEncodeOptions,
     TimestampType, NO_PARTITION_LEADER_EPOCH, NO_PRODUCER_EPOCH, NO_PRODUCER_ID, NO_SEQUENCE,
 };
+use mimir_common::thread_pool::ScopedWorkerPool;
 use mimir_config::KafkaConfig;
 use parking_lot::RwLock;
 use thiserror::Error;
@@ -52,8 +51,8 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 use super::compression::{compress_record_batch, decompress_record_batch, KafkaCompression};
 use super::kgo_retry::{
     self, classify_connect_error, handle_dial_err, load_connection_retrying_once,
-    mimir_retry_timeout, retryable_request, sharded_retry_backoff, AnyBrokerRotation,
-    BrokerChoice, BrokerKey,
+    mimir_retry_timeout, retryable_request, sharded_retry_backoff, AnyBrokerRotation, BrokerChoice,
+    BrokerKey,
 };
 use super::kprom::{self, FetchBatchMetrics, KpromMetrics};
 use super::transport::{KafkaTransport, SaslAuthConfig};
@@ -451,7 +450,9 @@ fn put_varint32(buf: &mut BytesMut, v: i32) {
 
 fn checked_i32_len(len: usize, what: &str) -> Result<i32, KafkaClientError> {
     i32::try_from(len).map_err(|_| {
-        KafkaClientError::Protocol(anyhow::anyhow!("record {what} too large to encode ({len} bytes)"))
+        KafkaClientError::Protocol(anyhow::anyhow!(
+            "record {what} too large to encode ({len} bytes)"
+        ))
     })
 }
 
@@ -838,10 +839,9 @@ impl BrokerConn {
                 if let Some(ref m) = ext_w {
                     m.write_bytes_total.inc_by(len);
                     if frame.track_metrics {
-                        let write_wait = frame
-                            .timing
-                            .as_ref()
-                            .map_or(Duration::ZERO, |t| write_start.saturating_duration_since(t.enqueued_at));
+                        let write_wait = frame.timing.as_ref().map_or(Duration::ZERO, |t| {
+                            write_start.saturating_duration_since(t.enqueued_at)
+                        });
                         let write_time = write_end.saturating_duration_since(write_start);
                         m.kafka_write_wait_seconds.observe(write_wait.as_secs_f64());
                         m.kafka_write_time_seconds.observe(write_time.as_secs_f64());
@@ -1203,7 +1203,13 @@ impl BrokerConn {
             let auth_resp: kafka_protocol::messages::SaslAuthenticateResponse =
                 tokio::time::timeout(
                     timeout,
-                    self.send_raw_internal(ApiKey::SaslAuthenticate, auth_ver, &auth_req, false, timeout),
+                    self.send_raw_internal(
+                        ApiKey::SaslAuthenticate,
+                        auth_ver,
+                        &auth_req,
+                        false,
+                        timeout,
+                    ),
                 )
                 .await
                 .map_err(|_| KafkaClientError::RequestTimeout(timeout))??;
@@ -1232,8 +1238,8 @@ impl BrokerConn {
         if !self.is_alive() {
             return Err(KafkaClientError::ConnectionClosed);
         }
-        let (rx, mut guard, written, timing, read_fallback, _skipped) =
-            self.enqueue_frame_with_tracking(
+        let (rx, mut guard, written, timing, read_fallback, _skipped) = self
+            .enqueue_frame_with_tracking(
                 api_key,
                 api_version,
                 req,
@@ -1265,7 +1271,8 @@ impl BrokerConn {
                 );
                 m.kafka_read_wait_seconds.observe(read_wait.as_secs_f64());
                 m.kafka_read_time_seconds.observe(read_time.as_secs_f64());
-                m.kafka_request_duration_e2e_seconds.observe(e2e.as_secs_f64());
+                m.kafka_request_duration_e2e_seconds
+                    .observe(e2e.as_secs_f64());
             }
             if let Some(ref k) = self.kprom {
                 let n = self.node.read().clone();
@@ -1455,7 +1462,8 @@ impl BrokerConn {
             );
             m.kafka_read_wait_seconds.observe(read_wait.as_secs_f64());
             m.kafka_read_time_seconds.observe(read_time.as_secs_f64());
-            m.kafka_request_duration_e2e_seconds.observe(e2e.as_secs_f64());
+            m.kafka_request_duration_e2e_seconds
+                .observe(e2e.as_secs_f64());
         }
         if let Some(ref k) = self.kprom {
             let n = self.node.read().clone();
@@ -1506,7 +1514,11 @@ fn is_leader_or_io_error(err: &KafkaClientError) -> bool {
 
 /// Discovered brokers sorted by node ID (kgo keeps `cl.brokers` sorted).
 fn sorted_brokers(md: &ClusterMetadata) -> Vec<(i32, String)> {
-    let mut v: Vec<(i32, String)> = md.brokers.iter().map(|(id, b)| (*id, b.addr.clone())).collect();
+    let mut v: Vec<(i32, String)> = md
+        .brokers
+        .iter()
+        .map(|(id, b)| (*id, b.addr.clone()))
+        .collect();
     v.sort_by_key(|(id, _)| *id);
     v
 }
@@ -1597,7 +1609,10 @@ impl KafkaClient {
         self.kprom.get()
     }
 
-    pub fn with_extended_metrics<M: Into<KafkaClientMetrics>>(mut self, metrics: Option<M>) -> Self {
+    pub fn with_extended_metrics<M: Into<KafkaClientMetrics>>(
+        mut self,
+        metrics: Option<M>,
+    ) -> Self {
         if let Some(m) = metrics {
             match m.into() {
                 KafkaClientMetrics::Extended(ext) => self.extended_metrics = Some(*ext),
@@ -1693,7 +1708,11 @@ impl KafkaClient {
         if let Some(id) = self.known_node_ids.read().get(addr) {
             return id.to_string();
         }
-        let idx = self.seed_brokers.iter().position(|s| s == addr).unwrap_or(0);
+        let idx = self
+            .seed_brokers
+            .iter()
+            .position(|s| s == addr)
+            .unwrap_or(0);
         kprom::seed_node_name(idx)
     }
 
@@ -1706,14 +1725,16 @@ impl KafkaClient {
 
     /// `kgo.Client.PartitionLeader`: the cached `(leader, leader_epoch, load_err)` of a
     /// partition, or `(-1, -1, None)` if it is unknown.
-    pub fn partition_leader(&self, topic: &str, partition: i32) -> (i32, i32, Option<ResponseError>) {
+    pub fn partition_leader(
+        &self,
+        topic: &str,
+        partition: i32,
+    ) -> (i32, i32, Option<ResponseError>) {
         let md = self.metadata.read();
         let key = (topic.to_string(), partition);
         let load_err = md.partition_load_errors.get(&key).copied();
         match md.partition_leaders.get(&key) {
-            Some(&leader) if leader >= 0 && !md.brokers.contains_key(&leader) => {
-                (-1, -1, load_err)
-            }
+            Some(&leader) if leader >= 0 && !md.brokers.contains_key(&leader) => (-1, -1, load_err),
             Some(&leader) => (
                 leader,
                 md.partition_leader_epochs.get(&key).copied().unwrap_or(-1),
@@ -1758,7 +1779,8 @@ impl KafkaClient {
             for ep in node_endpoints {
                 if ep.node_id.0 >= 0 && !ep.host.is_empty() && ep.port > 0 {
                     let addr = join_host_port(ep.host.as_str(), ep.port);
-                    md.brokers.insert(ep.node_id.0, BrokerInfo { addr: addr.clone() });
+                    md.brokers
+                        .insert(ep.node_id.0, BrokerInfo { addr: addr.clone() });
                     known.insert(addr, ep.node_id.0);
                 }
             }
@@ -1798,16 +1820,19 @@ impl KafkaClient {
         max_version: i16,
         timeout: Duration,
     ) -> Result<(FetchResponse, i16), KafkaClientError> {
-        let addr = self.metadata.read().brokers.get(&node_id).map(|b| b.addr.clone());
+        let addr = self
+            .metadata
+            .read()
+            .brokers
+            .get(&node_id)
+            .map(|b| b.addr.clone());
         let Some(addr) = addr else {
             return Err(KafkaClientError::UnknownBroker);
         };
         let conn = self.load_conn_kind(&addr, ConnKind::Fetch).await?;
         let ver = conn.pick_version(ApiKey::Fetch, min_version, max_version);
         let had_successes = conn.successes.load(Ordering::Relaxed) > 0;
-        let res = self
-            .send_on(&conn, ApiKey::Fetch, ver, req, timeout)
-            .await;
+        let res = self.send_on(&conn, ApiKey::Fetch, ver, req, timeout).await;
         match res {
             Ok(r) => Ok((r, ver)),
             Err(KafkaClientError::ConnectionClosed) if had_successes => {
@@ -2128,7 +2153,8 @@ impl KafkaClient {
         Req: Request + Encodable,
         Resp: Decodable + HeaderVersion,
     {
-        self.send_on_acked(conn, api_key, ver, req, timeout, None).await
+        self.send_on_acked(conn, api_key, ver, req, timeout, None)
+            .await
     }
 
     async fn send_on_acked<Req, Resp>(
@@ -2167,7 +2193,9 @@ impl KafkaClient {
                     .await
                 {
                     SendOutcome::Ok(resp) => Ok(resp),
-                    SendOutcome::SkippedBeforeWrite => Err(KafkaClientError::RequestTimeout(timeout)),
+                    SendOutcome::SkippedBeforeWrite => {
+                        Err(KafkaClientError::RequestTimeout(timeout))
+                    }
                     SendOutcome::Err(e) | SendOutcome::ReauthFailed(e) => {
                         let e = self.classify_send_err(&fresh, api_key, e);
                         if is_transport_error(&e) {
@@ -2271,7 +2299,8 @@ impl KafkaClient {
         .await?;
 
         if resp.controller_id.0 >= 0 {
-            self.controller_id.store(resp.controller_id.0, Ordering::SeqCst);
+            self.controller_id
+                .store(resp.controller_id.0, Ordering::SeqCst);
         }
         {
             let mut md = self.metadata.write();
@@ -2303,8 +2332,8 @@ impl KafkaClient {
             .collect();
         if !live_addrs.is_empty() {
             conns.retain(|(addr, _), conn| {
-                let keep = live_addrs.contains(addr)
-                    || self.seed_brokers.iter().any(|seed| seed == addr);
+                let keep =
+                    live_addrs.contains(addr) || self.seed_brokers.iter().any(|seed| seed == addr);
                 if !keep && conn.pending.lock().is_empty() {
                     conn.retire();
                 }
@@ -2325,7 +2354,12 @@ impl KafkaClient {
                 return Err(KafkaClientError::UnknownController(id));
             }
         }
-        let addr = self.metadata.read().brokers.get(&id).map(|b| b.addr.clone());
+        let addr = self
+            .metadata
+            .read()
+            .brokers
+            .get(&id)
+            .map(|b| b.addr.clone());
         match addr {
             Some(addr) => Ok(BrokerChoice {
                 key: BrokerKey::Node(id),
@@ -2392,7 +2426,9 @@ impl KafkaClient {
     ) -> Result<Arc<BrokerConn>, KafkaClientError> {
         let leader = {
             let md = self.metadata.read();
-            md.partition_leaders.get(&(topic.to_string(), partition)).copied()
+            md.partition_leaders
+                .get(&(topic.to_string(), partition))
+                .copied()
         };
         if let Some(node_id) = leader {
             if node_id >= 0 {
@@ -2402,7 +2438,9 @@ impl KafkaClient {
         self.refresh_metadata(&[topic]).await?;
         let leader = {
             let md = self.metadata.read();
-            md.partition_leaders.get(&(topic.to_string(), partition)).copied()
+            md.partition_leaders
+                .get(&(topic.to_string(), partition))
+                .copied()
         };
         if let Some(node_id) = leader {
             if node_id >= 0 {
@@ -2414,7 +2452,11 @@ impl KafkaClient {
 
     /// Refreshes cluster & topic metadata from any reachable broker.
     pub async fn refresh_metadata(&self, topics: &[&str]) -> Result<(), KafkaClientError> {
-        let topics_opt = if topics.is_empty() { None } else { Some(topics) };
+        let topics_opt = if topics.is_empty() {
+            None
+        } else {
+            Some(topics)
+        };
         let resp = self
             .fetch_metadata(topics_opt, kgo_retry::METADATA_LIMIT_RETRIES)
             .await?;
@@ -2457,7 +2499,8 @@ impl KafkaClient {
                 pids.push(p.partition_index);
                 let key = (topic_name.clone(), p.partition_index);
                 md.partition_leaders.insert(key.clone(), p.leader_id.0);
-                md.partition_leader_epochs.insert(key.clone(), p.leader_epoch);
+                md.partition_leader_epochs
+                    .insert(key.clone(), p.leader_epoch);
                 if let Some(err) = p.error_code.err() {
                     md.partition_load_errors.insert(key, err);
                 } else if p.leader_id.0 < 0 || !md.brokers.contains_key(&p.leader_id.0) {
@@ -2532,7 +2575,10 @@ impl KafkaClient {
             self.request_timeout + Duration::from_millis(req.timeout_ms.max(0) as u64);
 
         retryable_request(
-            mimir_retry_timeout(ApiKey::CreateTopics, self.last_produced_offset_retry_timeout),
+            mimir_retry_timeout(
+                ApiKey::CreateTopics,
+                self.last_produced_offset_retry_timeout,
+            ),
             0,
             || self.controller(),
             |b: BrokerChoice| {
@@ -2718,7 +2764,8 @@ impl KafkaClient {
         partitions_by_topic: &HashMap<String, Vec<i32>>,
         timestamp: i64,
     ) -> Result<HashMap<String, HashMap<i32, i64>>, KafkaClientError> {
-        let mut pending: HashMap<String, Vec<i32>> = HashMap::with_capacity(partitions_by_topic.len());
+        let mut pending: HashMap<String, Vec<i32>> =
+            HashMap::with_capacity(partitions_by_topic.len());
         let mut out: HashMap<String, HashMap<i32, i64>> =
             HashMap::with_capacity(partitions_by_topic.len());
         for (topic, pids) in partitions_by_topic {
@@ -2789,36 +2836,38 @@ impl KafkaClient {
                 }
             }
 
-            let shard_futs = shards.into_iter().map(|(broker_addr, shard_topics)| async move {
-                let mut req = ListOffsetsRequest::default();
-                req.replica_id = BrokerId(-1);
-                req.isolation_level = 0;
-                for (topic, pids) in &shard_topics {
-                    let mut lt = ListOffsetsTopic::default();
-                    lt.name = TopicName(StrBytes::from_string(topic.clone()));
-                    for &pid in pids {
-                        let mut lp = ListOffsetsPartition::default();
-                        lp.partition_index = pid;
-                        lp.current_leader_epoch = -1;
-                        lp.timestamp = timestamp;
-                        lp.max_num_offsets = 1;
-                        lt.partitions.push(lp);
+            let shard_futs = shards
+                .into_iter()
+                .map(|(broker_addr, shard_topics)| async move {
+                    let mut req = ListOffsetsRequest::default();
+                    req.replica_id = BrokerId(-1);
+                    req.isolation_level = 0;
+                    for (topic, pids) in &shard_topics {
+                        let mut lt = ListOffsetsTopic::default();
+                        lt.name = TopicName(StrBytes::from_string(topic.clone()));
+                        for &pid in pids {
+                            let mut lp = ListOffsetsPartition::default();
+                            lp.partition_index = pid;
+                            lp.current_leader_epoch = -1;
+                            lp.timestamp = timestamp;
+                            lp.max_num_offsets = 1;
+                            lt.partitions.push(lp);
+                        }
+                        req.topics.push(lt);
                     }
-                    req.topics.push(lt);
-                }
 
-                let res: Result<(i16, ListOffsetsResponse), KafkaClientError> = async {
-                    let conn = self.load_conn(&broker_addr).await?;
-                    let ver = conn.pick_version(ApiKey::ListOffsets, 2, 7);
-                    let resp: ListOffsetsResponse = self
-                        .send_on(&conn, ApiKey::ListOffsets, ver, &req, self.request_timeout)
-                        .await?;
-                    Ok((ver, resp))
-                }
-                .await;
+                    let res: Result<(i16, ListOffsetsResponse), KafkaClientError> = async {
+                        let conn = self.load_conn(&broker_addr).await?;
+                        let ver = conn.pick_version(ApiKey::ListOffsets, 2, 7);
+                        let resp: ListOffsetsResponse = self
+                            .send_on(&conn, ApiKey::ListOffsets, ver, &req, self.request_timeout)
+                            .await?;
+                        Ok((ver, resp))
+                    }
+                    .await;
 
-                (shard_topics, res)
-            });
+                    (shard_topics, res)
+                });
 
             let results = futures::future::join_all(shard_futs).await;
 
@@ -2875,7 +2924,8 @@ impl KafkaClient {
                                 let key = (topic.clone(), pid);
                                 if let Some(off) = shard_ok.get(&key) {
                                     out.entry(topic.clone()).or_default().insert(pid, *off);
-                                } else if shard_retry.contains_key(&key) || !shard_retry.is_empty() {
+                                } else if shard_retry.contains_key(&key) || !shard_retry.is_empty()
+                                {
                                     retry_pending.entry(topic.clone()).or_default().push(pid);
                                 } else {
                                     return Err(KafkaClientError::UnexpectedResponse(format!(
@@ -2995,7 +3045,9 @@ impl KafkaClient {
             // `client_consumer.rs` (the kgo consumer path).
 
             let res: Result<FetchPartitionResult, KafkaClientError> = async {
-                let resp: FetchResponse = self.send_on(&conn, ApiKey::Fetch, ver, &req, wait_timeout).await?;
+                let resp: FetchResponse = self
+                    .send_on(&conn, ApiKey::Fetch, ver, &req, wait_timeout)
+                    .await?;
 
                 if let Some(err) = resp.error_code.err() {
                     return Err(KafkaClientError::Broker(err));
@@ -3062,9 +3114,9 @@ impl KafkaClient {
             }
             KafkaClientError::Broker(code) => KafkaClientError::Broker(*code),
             KafkaClientError::RequestTimeout(d) => KafkaClientError::RequestTimeout(*d),
-            KafkaClientError::ConnectTimeout { addr } => KafkaClientError::ConnectTimeout {
-                addr: addr.clone(),
-            },
+            KafkaClientError::ConnectTimeout { addr } => {
+                KafkaClientError::ConnectTimeout { addr: addr.clone() }
+            }
             KafkaClientError::FirstReadEof(msg) => KafkaClientError::FirstReadEof(msg.clone()),
             KafkaClientError::Sasl(msg) => KafkaClientError::Sasl(msg.clone()),
             KafkaClientError::Dial(d) => KafkaClientError::Dial(super::kgo_retry::DialError {
@@ -3135,11 +3187,13 @@ impl KafkaClient {
         close_rx: Option<tokio::sync::watch::Receiver<bool>>,
         on_written: Option<oneshot::Sender<()>>,
     ) -> Vec<Result<i64, KafkaClientError>> {
-        self.produce_multi_with_deadlines_inner(batches, deadlines, close_rx, on_written, true, None)
-            .await
-            .into_iter()
-            .map(PartitionProduceOutcome::into_first_offset_result)
-            .collect()
+        self.produce_multi_with_deadlines_inner(
+            batches, deadlines, close_rx, on_written, true, None,
+        )
+        .await
+        .into_iter()
+        .map(PartitionProduceOutcome::into_first_offset_result)
+        .collect()
     }
 
     /// Detailed variant of [`Self::produce_multi_with_deadlines`] returning per-chunk broker
@@ -3151,8 +3205,10 @@ impl KafkaClient {
         close_rx: Option<tokio::sync::watch::Receiver<bool>>,
         on_written: Option<oneshot::Sender<()>>,
     ) -> Vec<PartitionProduceOutcome> {
-        self.produce_multi_with_deadlines_inner(batches, deadlines, close_rx, on_written, true, None)
-            .await
+        self.produce_multi_with_deadlines_inner(
+            batches, deadlines, close_rx, on_written, true, None,
+        )
+        .await
     }
 
     /// Single-attempt variant of [`Self::produce_multi_with_deadlines`] that never performs hidden
@@ -3402,8 +3458,12 @@ impl KafkaClient {
                     chunk.attempt,
                     now_ms,
                 )?;
-                if frame_wire_len(header_wire_len, std::slice::from_ref(&single), timeout_ms, ver)
-                    > max_broker_write_bytes
+                if frame_wire_len(
+                    header_wire_len,
+                    std::slice::from_ref(&single),
+                    timeout_ms,
+                    ver,
+                ) > max_broker_write_bytes
                 {
                     return Err(KafkaClientError::Broker(ResponseError::MessageTooLarge));
                 }
@@ -3800,20 +3860,20 @@ impl KafkaClient {
             })
         };
 
-        let make_meta_task = |topic: String, chunks: Vec<EncodedChunk>| -> BoxFuture<'_, MultiTaskOutput> {
-            Box::pin(async move {
-                let res = self.refresh_metadata(&[topic.as_str()]).await;
-                MultiTaskOutput::MetadataResolved { chunks, res }
-            })
-        };
+        let make_meta_task =
+            |topic: String, chunks: Vec<EncodedChunk>| -> BoxFuture<'_, MultiTaskOutput> {
+                Box::pin(async move {
+                    let res = self.refresh_metadata(&[topic.as_str()]).await;
+                    MultiTaskOutput::MetadataResolved { chunks, res }
+                })
+            };
 
         let mut tasks: FuturesUnordered<BoxFuture<'_, MultiTaskOutput>> = FuturesUnordered::new();
 
         macro_rules! dispatch_chunks {
             ($chunks:expr, $allow_ack:expr) => {{
                 if let Some(target_leader) = forced_leader {
-                    let single_group =
-                        $allow_ack && tasks.is_empty() && blocked_by_key.is_empty();
+                    let single_group = $allow_ack && tasks.is_empty() && blocked_by_key.is_empty();
                     let group_ack = if single_group { ack.clone() } else { None };
                     tasks.push(make_connect_task(target_leader, $chunks, group_ack));
                 } else {
@@ -3821,7 +3881,10 @@ impl KafkaClient {
                     let mut missing_order: Vec<String> = Vec::new();
                     let mut missing_by_topic: HashMap<String, Vec<EncodedChunk>> = HashMap::new();
                     for c in $chunks {
-                        if self.cached_partition_leader_node(&c.topic, c.partition).is_some() {
+                        if self
+                            .cached_partition_leader_node(&c.topic, c.partition)
+                            .is_some()
+                        {
                             ready.push(c);
                         } else {
                             if !missing_by_topic.contains_key(&c.topic) {
@@ -4002,9 +4065,7 @@ impl KafkaClient {
                                 let single_group = broker_order.len() == 1
                                     && tasks.is_empty()
                                     && blocked_by_key.is_empty()
-                                    && by_broker
-                                        .values()
-                                        .all(|g| g.iter().all(|c| c.attempt == 0));
+                                    && by_broker.values().all(|g| g.iter().all(|c| c.attempt == 0));
                                 for leader in broker_order {
                                     let group = by_broker.remove(&leader).unwrap_or_default();
                                     let group_ack = if single_group { ack.clone() } else { None };
@@ -4096,9 +4157,7 @@ impl KafkaClient {
                                 HashMap::new();
                             let mut retry_order: Vec<String> = Vec::new();
                             for mut c in live {
-                                if internal_retries
-                                    && c.attempt == 0
-                                    && is_leader_or_io_error(&err)
+                                if internal_retries && c.attempt == 0 && is_leader_or_io_error(&err)
                                 {
                                     self.invalidate_partition_leader(&c.topic, c.partition);
                                     c.attempt = 1;
@@ -4397,8 +4456,7 @@ impl KafkaClient {
         } else {
             for (idx, _) in live_deadlines.drain() {
                 if !is_settled!(idx) {
-                    outcome_err[idx] =
-                        Some(KafkaClientError::RequestTimeout(self.produce_timeout));
+                    outcome_err[idx] = Some(KafkaClientError::RequestTimeout(self.produce_timeout));
                 }
             }
         }
@@ -4438,7 +4496,8 @@ impl KafkaClient {
         if records.is_empty() {
             return Ok(0);
         }
-        let ack: Option<WriteAck> = on_written.map(|tx| Arc::new(parking_lot::Mutex::new(Some(tx))));
+        let ack: Option<WriteAck> =
+            on_written.map(|tx| Arc::new(parking_lot::Mutex::new(Some(tx))));
 
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -4456,7 +4515,9 @@ impl KafkaClient {
         drop(records);
 
         for attempt in 0..2 {
-            let conn = self.leader_conn(topic, partition, ConnKind::Produce).await?;
+            let conn = self
+                .leader_conn(topic, partition, ConnKind::Produce)
+                .await?;
             let ver = conn.pick_version(ApiKey::Produce, 3, 9);
 
             let mut pp = PartitionProduceData::default();
@@ -4541,7 +4602,13 @@ impl KafkaClient {
         req.key_type = 0; // GROUP
 
         let resp: FindCoordinatorResponse = self
-            .send_on(&conn, ApiKey::FindCoordinator, ver, &req, self.request_timeout)
+            .send_on(
+                &conn,
+                ApiKey::FindCoordinator,
+                ver,
+                &req,
+                self.request_timeout,
+            )
             .await?;
 
         if let Some(err) = resp.error_code.err() {
@@ -4572,7 +4639,12 @@ impl KafkaClient {
             tries += 1;
             let conn = match self.find_group_coordinator(group_id).await {
                 Ok(c) => c,
-                Err(err) => match sharded_retry_backoff(start, kgo_retry::DEFAULT_RETRY_TIMEOUT, tries, &err) {
+                Err(err) => match sharded_retry_backoff(
+                    start,
+                    kgo_retry::DEFAULT_RETRY_TIMEOUT,
+                    tries,
+                    &err,
+                ) {
                     Some(backoff) => {
                         tokio::time::sleep(backoff).await;
                         continue;
@@ -4627,12 +4699,9 @@ impl KafkaClient {
                     if is_transport_error(&err) {
                         self.drop_conn(&conn).await;
                     }
-                    if let Some(backoff) = sharded_retry_backoff(
-                        start,
-                        kgo_retry::DEFAULT_RETRY_TIMEOUT,
-                        tries,
-                        &err,
-                    ) {
+                    if let Some(backoff) =
+                        sharded_retry_backoff(start, kgo_retry::DEFAULT_RETRY_TIMEOUT, tries, &err)
+                    {
                         tokio::time::sleep(backoff).await;
                         continue;
                     }
@@ -4659,7 +4728,12 @@ impl KafkaClient {
             tries += 1;
             let conn = match self.find_group_coordinator(group_id).await {
                 Ok(c) => c,
-                Err(err) => match sharded_retry_backoff(start, kgo_retry::DEFAULT_RETRY_TIMEOUT, tries, &err) {
+                Err(err) => match sharded_retry_backoff(
+                    start,
+                    kgo_retry::DEFAULT_RETRY_TIMEOUT,
+                    tries,
+                    &err,
+                ) {
                     Some(backoff) => {
                         tokio::time::sleep(backoff).await;
                         continue;
@@ -4720,12 +4794,9 @@ impl KafkaClient {
                     if is_transport_error(&err) {
                         self.drop_conn(&conn).await;
                     }
-                    if let Some(backoff) = sharded_retry_backoff(
-                        start,
-                        kgo_retry::DEFAULT_RETRY_TIMEOUT,
-                        tries,
-                        &err,
-                    ) {
+                    if let Some(backoff) =
+                        sharded_retry_backoff(start, kgo_retry::DEFAULT_RETRY_TIMEOUT, tries, &err)
+                    {
                         tokio::time::sleep(backoff).await;
                         continue;
                     }
@@ -4766,7 +4837,8 @@ fn split_record_batch_v2_frames(raw: &Bytes) -> Result<Option<Vec<V2FrameInfo>>,
         if pos + 17 > total {
             if frames.is_empty() {
                 return Err(KafkaClientError::UnexpectedResponse(
-                    "first record batch truncated in fetch response (header < 17 bytes)".to_string(),
+                    "first record batch truncated in fetch response (header < 17 bytes)"
+                        .to_string(),
                 ));
             }
             break;
@@ -4810,12 +4882,8 @@ fn split_record_batch_v2_frames(raw: &Bytes) -> Result<Option<Vec<V2FrameInfo>>,
             break;
         }
         let base_offset = be_i64(raw, pos);
-        let last_offset_delta = i32::from_be_bytes([
-            raw[pos + 23],
-            raw[pos + 24],
-            raw[pos + 25],
-            raw[pos + 26],
-        ]);
+        let last_offset_delta =
+            i32::from_be_bytes([raw[pos + 23], raw[pos + 24], raw[pos + 25], raw[pos + 26]]);
         frames.push(V2FrameInfo {
             slice: raw.slice(pos..pos + frame_len),
             base_offset,
@@ -4924,10 +4992,8 @@ fn decode_single_batch_slice(
         )));
     }
 
-    let attributes = i16::from_be_bytes([
-        slice[V2_ATTRIBUTES_OFFSET],
-        slice[V2_ATTRIBUTES_OFFSET + 1],
-    ]);
+    let attributes =
+        i16::from_be_bytes([slice[V2_ATTRIBUTES_OFFSET], slice[V2_ATTRIBUTES_OFFSET + 1]]);
     let base_offset = be_i64(&slice, 0);
     let first_timestamp = be_i64(&slice, V2_FIRST_TIMESTAMP_OFFSET);
     let max_timestamp = be_i64(&slice, V2_MAX_TIMESTAMP_OFFSET);
@@ -5186,13 +5252,12 @@ pub(crate) fn decode_fetch_records_with_pool<'a>(
         for f in &frames {
             let batch_end = f.base_offset.saturating_add(f.last_offset_delta as i64);
             if batch_end >= fetch_offset {
-                last_batch_end_offset = Some(
-                    last_batch_end_offset.map_or(batch_end, |prev| prev.max(batch_end)),
-                );
+                last_batch_end_offset =
+                    Some(last_batch_end_offset.map_or(batch_end, |prev| prev.max(batch_end)));
             }
         }
-        let next_fetch_offset =
-            last_batch_end_offset.map_or(fetch_offset, |end| fetch_offset.max(end.saturating_add(1)));
+        let next_fetch_offset = last_batch_end_offset
+            .map_or(fetch_offset, |end| fetch_offset.max(end.saturating_add(1)));
 
         // Verify CRC32C and decode EVERY frame (including `is_control` batches) inside
         // `decode_single_batch_slice` so a bit-flip setting `attributes & 0x20` on a data
@@ -5212,8 +5277,9 @@ pub(crate) fn decode_fetch_records_with_pool<'a>(
             type BatchDecodeSlot = parking_lot::Mutex<
                 Option<Result<(Vec<FetchedRecord>, FetchBatchMetrics), KafkaClientError>>,
             >;
-            let slots: Vec<BatchDecodeSlot> =
-                (0..all_frames.len()).map(|_| parking_lot::Mutex::new(None)).collect();
+            let slots: Vec<BatchDecodeSlot> = (0..all_frames.len())
+                .map(|_| parking_lot::Mutex::new(None))
+                .collect();
             let run = || {
                 pool.scoped_execute(all_frames.len(), |idx| {
                     let res = decode_single_batch_slice(all_frames[idx].clone(), fetch_offset);
@@ -5229,9 +5295,7 @@ pub(crate) fn decode_fetch_records_with_pool<'a>(
             }
             let mut decoded = Vec::new();
             for slot in slots {
-                let (recs, m) = slot
-                    .into_inner()
-                    .expect("parallel batch slot populated")?;
+                let (recs, m) = slot.into_inner().expect("parallel batch slot populated")?;
                 observe(m);
                 if decoded.is_empty() {
                     decoded = recs;
@@ -5312,7 +5376,8 @@ fn parse_legacy_messages(raw: &Bytes) -> Result<Vec<LegacyMsg>, KafkaClientError
             break;
         }
         let offset = be_i64(buf, pos);
-        let msg_size = i32::from_be_bytes([buf[pos + 8], buf[pos + 9], buf[pos + 10], buf[pos + 11]]);
+        let msg_size =
+            i32::from_be_bytes([buf[pos + 8], buf[pos + 9], buf[pos + 10], buf[pos + 11]]);
         if msg_size < 4 {
             return Err(KafkaClientError::UnexpectedResponse(format!(
                 "invalid legacy message size {msg_size}"
@@ -5425,7 +5490,8 @@ fn decode_mixed_or_legacy_batches(
         if pos + 17 > total {
             if decoded_records.is_empty() && last_batch_end_offset.is_none() {
                 return Err(KafkaClientError::UnexpectedResponse(
-                    "first record batch truncated in fetch response (header < 17 bytes)".to_string(),
+                    "first record batch truncated in fetch response (header < 17 bytes)"
+                        .to_string(),
                 ));
             }
             break;
@@ -5466,12 +5532,12 @@ fn decode_mixed_or_legacy_batches(
                 )));
             }
             let base_offset = be_i64(&slice, 0);
-            let last_offset_delta = i32::from_be_bytes([slice[23], slice[24], slice[25], slice[26]]);
+            let last_offset_delta =
+                i32::from_be_bytes([slice[23], slice[24], slice[25], slice[26]]);
             let batch_end = base_offset.saturating_add(last_offset_delta as i64);
             if batch_end >= fetch_offset {
-                last_batch_end_offset = Some(
-                    last_batch_end_offset.map_or(batch_end, |prev| prev.max(batch_end)),
-                );
+                last_batch_end_offset =
+                    Some(last_batch_end_offset.map_or(batch_end, |prev| prev.max(batch_end)));
             }
             let (recs, m) = decode_single_batch_slice(slice, fetch_offset)?;
             if let Some(k) = kprom {
@@ -5481,9 +5547,8 @@ fn decode_mixed_or_legacy_batches(
         } else if magic == 0 || magic == 1 {
             let (recs, _, batch_end_opt) = decode_legacy_message_set(slice, fetch_offset)?;
             if let Some(end) = batch_end_opt {
-                last_batch_end_offset = Some(
-                    last_batch_end_offset.map_or(end, |prev| prev.max(end)),
-                );
+                last_batch_end_offset =
+                    Some(last_batch_end_offset.map_or(end, |prev| prev.max(end)));
             }
             decoded_records.extend(recs);
         } else {
@@ -5522,9 +5587,8 @@ fn decode_legacy_message_set(
         };
         if matches!(compression, Compression::None) {
             if msg.offset >= fetch_offset {
-                last_batch_end_offset = Some(
-                    last_batch_end_offset.map_or(msg.offset, |prev| prev.max(msg.offset)),
-                );
+                last_batch_end_offset =
+                    Some(last_batch_end_offset.map_or(msg.offset, |prev| prev.max(msg.offset)));
                 decoded_records.push(FetchedRecord {
                     offset: msg.offset,
                     timestamp_ms: msg.timestamp_ms,
@@ -5564,9 +5628,8 @@ fn decode_legacy_message_set(
                 KafkaClientError::UnexpectedResponse("legacy message offset overflow".to_string())
             })?;
             if abs_offset >= fetch_offset {
-                last_batch_end_offset = Some(
-                    last_batch_end_offset.map_or(abs_offset, |prev| prev.max(abs_offset)),
-                );
+                last_batch_end_offset =
+                    Some(last_batch_end_offset.map_or(abs_offset, |prev| prev.max(abs_offset)));
                 decoded_records.push(FetchedRecord {
                     offset: abs_offset,
                     timestamp_ms: im.timestamp_ms,
@@ -5624,8 +5687,7 @@ impl KgoBrokerConn {
             Arc::new(parking_lot::Mutex::new(None));
         let disconnected = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let successes = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let on_read: OnReadHookSlot =
-            Arc::new(parking_lot::Mutex::new(None));
+        let on_read: OnReadHookSlot = Arc::new(parking_lot::Mutex::new(None));
         let warnings: Arc<parking_lot::Mutex<Vec<String>>> =
             Arc::new(parking_lot::Mutex::new(Vec::new()));
 
@@ -5786,12 +5848,7 @@ impl KgoBrokerConn {
         let req = MetadataRequest::default();
         let res = self
             .inner
-            .send_raw_timeout_outcome::<_, MetadataResponse>(
-                ApiKey::Metadata,
-                4,
-                &req,
-                timeout,
-            )
+            .send_raw_timeout_outcome::<_, MetadataResponse>(ApiKey::Metadata, 4, &req, timeout)
             .await;
         match res {
             SendOutcome::Ok(r) => Ok(r),
@@ -5828,7 +5885,9 @@ pub fn parse_broker_addr(addr: &str) -> Result<(String, u16), String> {
             return Ok((host.to_string(), DEFAULT_KAFKA_PORT));
         }
         let Some(port_str) = after.strip_prefix(':') else {
-            return Err(format!("unexpected trailing characters after ']' in {addr:?}"));
+            return Err(format!(
+                "unexpected trailing characters after ']' in {addr:?}"
+            ));
         };
         return Ok((host.to_string(), parse_port(port_str)?));
     }
@@ -5851,8 +5910,6 @@ pub fn parse_broker_addr(addr: &str) -> Result<(String, u16), String> {
         _ => unreachable!(),
     }
 }
-
-
 
 #[cfg(test)]
 mod tests {
@@ -5996,7 +6053,12 @@ mod tests {
     #[test]
     fn fast_produce_batch_v2_rejects_far_apart_timestamps() {
         let recs = vec![
-            ProduceRecord { key: None, value: None, headers: vec![], timestamp_ms: Some(0) },
+            ProduceRecord {
+                key: None,
+                value: None,
+                headers: vec![],
+                timestamp_ms: Some(0),
+            },
             ProduceRecord {
                 key: None,
                 value: None,
@@ -6009,7 +6071,21 @@ mod tests {
 
     #[test]
     fn varint32_len_matches_encoding() {
-        for v in [0, 1, -1, 63, 64, -64, -65, 8191, 8192, i32::MAX, i32::MIN, 1 << 20, -(1 << 28)] {
+        for v in [
+            0,
+            1,
+            -1,
+            63,
+            64,
+            -64,
+            -65,
+            8191,
+            8192,
+            i32::MAX,
+            i32::MIN,
+            1 << 20,
+            -(1 << 28),
+        ] {
             let mut b = BytesMut::new();
             put_varint32(&mut b, v);
             assert_eq!(b.len(), varint32_len(v), "{v}");
@@ -6022,7 +6098,10 @@ mod tests {
             .map(|&offset| {
                 let mut headers = IndexMap::new();
                 if !control {
-                    headers.insert(StrBytes::from_static_str("v"), Some(Bytes::from_static(b"2")));
+                    headers.insert(
+                        StrBytes::from_static_str("v"),
+                        Some(Bytes::from_static(b"2")),
+                    );
                 }
                 Record {
                     transactional: control,
@@ -6083,7 +6162,10 @@ mod tests {
             let (recs, _, _) =
                 decode_fetch_records_with_pool(create.clone(), 0, || &pool, None).unwrap();
             let ts: Vec<i64> = recs.iter().map(|r| r.timestamp_ms).collect();
-            assert_eq!(ts, vec![1_700_000_000_000, 1_700_000_000_001, 1_700_000_000_002]);
+            assert_eq!(
+                ts,
+                vec![1_700_000_000_000, 1_700_000_000_001, 1_700_000_000_002]
+            );
 
             let appended = to_log_append_time(&create, 1_800_000_000_000);
             let (recs, _, _) = decode_fetch_records_with_pool(appended, 1, || &pool, None).unwrap();
@@ -6098,7 +6180,11 @@ mod tests {
     fn fetch_batch_metrics_match_kgo() {
         let pool = ScopedWorkerPool::new("test-decode", 1);
         let reg = prometheus::Registry::new();
-        let k = KpromMetrics::new("cortex_ingest_storage_reader", "partition-reader", Some(&reg));
+        let k = KpromMetrics::new(
+            "cortex_ingest_storage_reader",
+            "partition-reader",
+            Some(&reg),
+        );
         let plain = encode_test_batch(&[0, 1, 2], false, Compression::None);
         let zstd = encode_test_batch(&[3, 4, 5], false, Compression::Zstd);
         let ctrl = encode_test_batch(&[6], true, Compression::None);
@@ -6108,7 +6194,10 @@ mod tests {
         all.extend_from_slice(&ctrl);
         let (recs, next, _) =
             decode_fetch_records_with_pool(all.freeze(), 1, || &pool, Some(&k)).unwrap();
-        assert_eq!(recs.iter().map(|r| r.offset).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5]);
+        assert_eq!(
+            recs.iter().map(|r| r.offset).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
         assert_eq!(next, 7);
         let get = |name: &str| -> f64 {
             reg.gather()
@@ -6118,14 +6207,22 @@ mod tests {
         };
         assert_eq!(get("cortex_ingest_storage_reader_fetch_batches_total"), 3.0);
         assert_eq!(get("cortex_ingest_storage_reader_fetch_records_total"), 7.0);
-        let compressed = (plain.len() - V2_HEADER_LEN) + (zstd.len() - V2_HEADER_LEN) + (ctrl.len() - V2_HEADER_LEN);
-        assert_eq!(get("cortex_ingest_storage_reader_fetch_compressed_bytes_total"), compressed as f64);
+        let compressed = (plain.len() - V2_HEADER_LEN)
+            + (zstd.len() - V2_HEADER_LEN)
+            + (ctrl.len() - V2_HEADER_LEN);
+        assert_eq!(
+            get("cortex_ingest_storage_reader_fetch_compressed_bytes_total"),
+            compressed as f64
+        );
         // The zstd batch decompresses to the same records section as the plain one would.
         let plain_zstd_equiv = encode_test_batch(&[3, 4, 5], false, Compression::None);
         let uncompressed = (plain.len() - V2_HEADER_LEN)
             + (plain_zstd_equiv.len() - V2_HEADER_LEN)
             + (ctrl.len() - V2_HEADER_LEN);
-        assert_eq!(get("cortex_ingest_storage_reader_fetch_bytes_total"), uncompressed as f64);
+        assert_eq!(
+            get("cortex_ingest_storage_reader_fetch_bytes_total"),
+            uncompressed as f64
+        );
     }
 
     #[test]
@@ -6142,7 +6239,10 @@ mod tests {
             decode_fetch_records_with_pool(raw, 3, || &pool, None).unwrap();
         assert_eq!(decoded.len(), 17);
         assert_eq!(decoded[0].offset, 3);
-        assert_eq!(decoded[0].value, Bytes::from_static(b"payload-3-repeated-repeated-data"));
+        assert_eq!(
+            decoded[0].value,
+            Bytes::from_static(b"payload-3-repeated-repeated-data")
+        );
         assert_eq!(decoded.last().unwrap().offset, 19);
         assert_eq!(last_end, Some(19));
         assert_eq!(next_off, 20);
@@ -6258,13 +6358,19 @@ mod tests {
         // 1 GiB frame header is rejected before reading payload.
         let oversized = (1_000_000_000u32).to_be_bytes();
         let mut cursor = std::io::Cursor::new(&oversized[..]);
-        assert!(read_kafka_frame_bounded(&mut cursor, MAX_KAFKA_FRAME_BYTES).await.is_none());
+        assert!(read_kafka_frame_bounded(&mut cursor, MAX_KAFKA_FRAME_BYTES)
+            .await
+            .is_none());
 
         // 200 MiB frame header followed by 8 bytes + EOF returns None without a 200 MiB alloc.
         let mut truncated = Vec::from((200 * 1024 * 1024u32).to_be_bytes());
         truncated.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
         let mut cursor_trunc = std::io::Cursor::new(truncated);
-        assert!(read_kafka_frame_bounded(&mut cursor_trunc, MAX_KAFKA_FRAME_BYTES).await.is_none());
+        assert!(
+            read_kafka_frame_bounded(&mut cursor_trunc, MAX_KAFKA_FRAME_BYTES)
+                .await
+                .is_none()
+        );
 
         // Valid multi-chunk frame > INITIAL_CAP (150 KiB) succeeds.
         let body: Vec<u8> = (0..150 * 1024).map(|i| (i % 251) as u8).collect();
@@ -6284,10 +6390,8 @@ mod tests {
         mut slice: Bytes,
         fetch_offset: i64,
     ) -> Result<Vec<FetchedRecord>, KafkaClientError> {
-        let attributes = i16::from_be_bytes([
-            slice[V2_ATTRIBUTES_OFFSET],
-            slice[V2_ATTRIBUTES_OFFSET + 1],
-        ]);
+        let attributes =
+            i16::from_be_bytes([slice[V2_ATTRIBUTES_OFFSET], slice[V2_ATTRIBUTES_OFFSET + 1]]);
         let max_timestamp = be_i64(&slice, V2_MAX_TIMESTAMP_OFFSET);
         let log_append_time = attributes & V2_TIMESTAMP_TYPE_LOG_APPEND_TIME != 0;
         let batch = RecordBatchDecoder::decode_with_custom_compression(
@@ -6350,7 +6454,10 @@ mod tests {
             });
             // Record 1: empty key, empty value, multiple headers
             let mut h1 = IndexMap::new();
-            h1.insert(StrBytes::from_static_str("version"), Some(Bytes::from_static(b"2")));
+            h1.insert(
+                StrBytes::from_static_str("version"),
+                Some(Bytes::from_static(b"2")),
+            );
             h1.insert(StrBytes::from_static_str("empty"), Some(Bytes::new()));
             records.push(Record {
                 transactional: false,
@@ -6368,10 +6475,15 @@ mod tests {
             });
             // Record 2: large payload (multi-byte varint), large timestamp delta
             let mut h2 = IndexMap::new();
-            h2.insert(StrBytes::from_static_str("v"), Some(Bytes::from_static(b"1")));
+            h2.insert(
+                StrBytes::from_static_str("v"),
+                Some(Bytes::from_static(b"1")),
+            );
             h2.insert(
                 StrBytes::from_static_str("trace"),
-                Some(Bytes::from_static(b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")),
+                Some(Bytes::from_static(
+                    b"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                )),
             );
             records.push(Record {
                 transactional: false,
@@ -6497,7 +6609,10 @@ mod tests {
                             ApiKey::ApiVersions => {
                                 let _ = ApiVersionsRequest::decode(&mut buf, ver);
                                 let mut resp = ApiVersionsResponse::default();
-                                for (k, mn, mx) in [(ApiKey::ApiVersions as i16, 0, 3), (ApiKey::Metadata as i16, 1, 12)] {
+                                for (k, mn, mx) in [
+                                    (ApiKey::ApiVersions as i16, 0, 3),
+                                    (ApiKey::Metadata as i16, 1, 12),
+                                ] {
                                     let mut av = ApiVersion::default();
                                     av.api_key = k;
                                     av.min_version = mn;
@@ -6570,7 +6685,10 @@ mod tests {
         let stale_conn = make_dummy_conn("10.0.0.99:9092");
         {
             let mut map = client.conns_by_addr.lock().await;
-            map.insert(("10.0.0.99:9092".to_string(), ConnKind::Normal), Arc::clone(&stale_conn));
+            map.insert(
+                ("10.0.0.99:9092".to_string(), ConnKind::Normal),
+                Arc::clone(&stale_conn),
+            );
         }
 
         // First metadata response advertises port 19092 (different from seed), so seed is kept
@@ -6578,7 +6696,10 @@ mod tests {
         advertised_port.store(19092, Ordering::SeqCst);
         client.fetch_metadata(Some(&[]), 1).await.unwrap();
 
-        assert!(!stale_conn.is_alive(), "pruned stale conn must be marked dead");
+        assert!(
+            !stale_conn.is_alive(),
+            "pruned stale conn must be marked dead"
+        );
         {
             let map = client.conns_by_addr.lock().await;
             assert!(!map.contains_key(&("10.0.0.99:9092".to_string(), ConnKind::Normal)));
@@ -6613,7 +6734,8 @@ mod tests {
                             break;
                         }
                         let mut slice = &buf[..];
-                        let api_key = ApiKey::try_from(i16::from_be_bytes([slice[0], slice[1]])).unwrap();
+                        let api_key =
+                            ApiKey::try_from(i16::from_be_bytes([slice[0], slice[1]])).unwrap();
                         let api_ver = i16::from_be_bytes([slice[2], slice[3]]);
                         let hdr_ver = match api_key {
                             ApiKey::ApiVersions => ApiVersionsRequest::header_version(api_ver),
@@ -6625,11 +6747,16 @@ mod tests {
                         out.extend_from_slice(&[0u8; 4]);
                         let mut resp_hdr = ResponseHeader::default();
                         resp_hdr.correlation_id = hdr.correlation_id;
-                        resp_hdr.encode(&mut out, api_key.response_header_version(api_ver)).unwrap();
+                        resp_hdr
+                            .encode(&mut out, api_key.response_header_version(api_ver))
+                            .unwrap();
                         match api_key {
                             ApiKey::ApiVersions => {
                                 let mut r = ApiVersionsResponse::default();
-                                for (k, mn, mx) in [(ApiKey::ApiVersions as i16, 0, 3), (ApiKey::Fetch as i16, 4, 12)] {
+                                for (k, mn, mx) in [
+                                    (ApiKey::ApiVersions as i16, 0, 3),
+                                    (ApiKey::Fetch as i16, 4, 12),
+                                ] {
                                     let mut av = ApiVersion::default();
                                     av.api_key = k;
                                     av.min_version = mn;
@@ -6671,7 +6798,12 @@ mod tests {
         // P1-2: cached leader absent from md.brokers must yield (-1, -1, load_err).
         {
             let mut md = client.metadata.write();
-            md.brokers.insert(0, BrokerInfo { addr: addr.to_string() });
+            md.brokers.insert(
+                0,
+                BrokerInfo {
+                    addr: addr.to_string(),
+                },
+            );
             md.partition_leaders.insert(("t".to_string(), 0), 1);
             md.partition_leader_epochs.insert(("t".to_string(), 0), 5);
         }
@@ -6688,8 +6820,14 @@ mod tests {
             .fetch_from_broker(0, &req, 4, 12, Duration::from_secs(1))
             .await
             .unwrap_err();
-        assert!(matches!(err0, KafkaClientError::FirstReadEof(_)), "got {err0:?}");
-        assert_eq!(kafka_fetch_error_from_client(err0), KafkaFetchError::FirstReadEOF);
+        assert!(
+            matches!(err0, KafkaClientError::FirstReadEof(_)),
+            "got {err0:?}"
+        );
+        assert_eq!(
+            kafka_fetch_error_from_client(err0),
+            KafkaFetchError::FirstReadEOF
+        );
 
         // P1-3: Fetch succeeds once (successes==1), then 2nd Fetch EOF -> ChosenBrokerDead.
         fetch_mode.store(1, Ordering::SeqCst);
@@ -6701,7 +6839,10 @@ mod tests {
             .fetch_from_broker(0, &req, 4, 12, Duration::from_secs(1))
             .await
             .unwrap_err();
-        assert!(matches!(err1, KafkaClientError::ChosenBrokerDead), "got {err1:?}");
+        assert!(
+            matches!(err1, KafkaClientError::ChosenBrokerDead),
+            "got {err1:?}"
+        );
 
         // ConnectionClosed with 0 successes (e.g. SASL path) maps to TransientTransport, not CHOSEN_BROKER_DIED.
         assert!(matches!(
@@ -6714,10 +6855,7 @@ mod tests {
 
     #[test]
     fn w22_deep_04_non_utf8_record_header_keys_do_not_wedge_partition() {
-        fn encode_with_non_utf8_header(
-            offsets: &[i64],
-            control: bool,
-        ) -> Bytes {
+        fn encode_with_non_utf8_header(offsets: &[i64], control: bool) -> Bytes {
             let records: Vec<Record> = offsets
                 .iter()
                 .map(|&offset| {
@@ -6797,13 +6935,15 @@ mod tests {
     async fn w23_csc_12a_find_group_coordinator_attributes_kprom_node_id() {
         use kafka_protocol::messages::api_versions_response::{ApiVersion, ApiVersionsResponse};
         use kafka_protocol::messages::find_coordinator_response::FindCoordinatorResponse;
-        use kafka_protocol::messages::ApiVersionsRequest;
         use kafka_protocol::messages::offset_commit_response::{
             OffsetCommitResponse, OffsetCommitResponsePartition, OffsetCommitResponseTopic,
         };
+        use kafka_protocol::messages::ApiVersionsRequest;
         use prometheus::Registry;
 
-        async fn spawn_coord_mock(coord_port_override: Option<i32>) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        async fn spawn_coord_mock(
+            coord_port_override: Option<i32>,
+        ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let h = tokio::spawn(async move {
@@ -6829,7 +6969,9 @@ mod tests {
                             };
                             let hdr_ver = match api_key {
                                 ApiKey::ApiVersions => ApiVersionsRequest::header_version(ver),
-                                ApiKey::FindCoordinator => FindCoordinatorRequest::header_version(ver),
+                                ApiKey::FindCoordinator => {
+                                    FindCoordinatorRequest::header_version(ver)
+                                }
                                 ApiKey::OffsetCommit => OffsetCommitRequest::header_version(ver),
                                 _ => break,
                             };
@@ -6953,7 +7095,10 @@ mod tests {
             "partition-reader",
             Some(&reg2),
         ));
-        client2.commit_offset("grp-2", "ingest", 0, 9).await.unwrap();
+        client2
+            .commit_offset("grp-2", "ingest", 0, 9)
+            .await
+            .unwrap();
         let text2 = prometheus::TextEncoder::new()
             .encode_to_string(&reg2.gather())
             .unwrap();
@@ -7021,16 +7166,25 @@ mod tests {
             });
 
             let meta_req = kafka_protocol::messages::MetadataRequest::default();
-            let outcome: SendOutcome<kafka_protocol::messages::MetadataResponse> = tokio::time::timeout(
-                Duration::from_secs(2),
-                conn.send_raw_timeout_outcome(ApiKey::Metadata, 1, &meta_req, Duration::from_secs(5)),
-            )
-            .await
-            .unwrap_or_else(|_| panic!("reauth drain lost wakeup at iter {iter}"));
+            let outcome: SendOutcome<kafka_protocol::messages::MetadataResponse> =
+                tokio::time::timeout(
+                    Duration::from_secs(2),
+                    conn.send_raw_timeout_outcome(
+                        ApiKey::Metadata,
+                        1,
+                        &meta_req,
+                        Duration::from_secs(5),
+                    ),
+                )
+                .await
+                .unwrap_or_else(|_| panic!("reauth drain lost wakeup at iter {iter}"));
             // Because transport is None, perform_kip368_reauth returns Err(Sasl(...)) immediately
             // AFTER pending drained — crucially it did NOT stall for 5s RequestTimeout!
             assert!(
-                matches!(outcome, SendOutcome::ReauthFailed(KafkaClientError::Sasl(_))),
+                matches!(
+                    outcome,
+                    SendOutcome::ReauthFailed(KafkaClientError::Sasl(_))
+                ),
                 "unexpected outcome at iter {iter}"
             );
             drain_task.await.unwrap();
@@ -7039,15 +7193,15 @@ mod tests {
 
     #[tokio::test]
     async fn d1_4a_produce_separates_wire_timeout_from_socket_read_overhead() {
-        use kafka_protocol::messages::{
-            ApiVersionsResponse, MetadataResponse, ProduceRequest, ProduceResponse,
-        };
         use kafka_protocol::messages::api_versions_response::ApiVersion;
         use kafka_protocol::messages::metadata_response::{
             MetadataResponseBroker, MetadataResponsePartition, MetadataResponseTopic,
         };
         use kafka_protocol::messages::produce_response::{
             PartitionProduceResponse, TopicProduceResponse,
+        };
+        use kafka_protocol::messages::{
+            ApiVersionsResponse, MetadataResponse, ProduceRequest, ProduceResponse,
         };
         use kafka_protocol::messages::{BrokerId, TopicName};
 
@@ -7221,11 +7375,11 @@ mod tests {
 
     #[tokio::test]
     async fn d1_8_conn_for_node_propagates_leader_dial_error_without_fallback() {
-        use kafka_protocol::messages::{ApiVersionsResponse, MetadataResponse};
         use kafka_protocol::messages::api_versions_response::ApiVersion;
         use kafka_protocol::messages::metadata_response::{
             MetadataResponseBroker, MetadataResponsePartition, MetadataResponseTopic,
         };
+        use kafka_protocol::messages::{ApiVersionsResponse, MetadataResponse};
         use kafka_protocol::messages::{BrokerId, TopicName};
 
         // Pick an unused port that refuses TCP connections immediately for dead leader node 1.
@@ -7263,7 +7417,9 @@ mod tests {
                         let key_i16 = i16::from_be_bytes([buf[0], buf[1]]);
                         let ver = i16::from_be_bytes([buf[2], buf[3]]);
                         let api_key = ApiKey::try_from(key_i16).unwrap();
-                        let req_hdr = RequestHeader::decode(&mut buf, api_key.request_header_version(ver)).unwrap();
+                        let req_hdr =
+                            RequestHeader::decode(&mut buf, api_key.request_header_version(ver))
+                                .unwrap();
 
                         let mut out = BytesMut::new();
                         out.put_u32(0);

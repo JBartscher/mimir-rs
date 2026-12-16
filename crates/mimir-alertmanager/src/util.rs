@@ -207,7 +207,11 @@ pub fn go_time_json(t: &DateTime<Utc>) -> String {
 
 /// Go `time.Time.String` for a UTC time without a monotonic reading.
 pub fn go_time_string(t: &DateTime<Utc>) -> String {
-    format!("{}{} +0000 UTC", t.format("%Y-%m-%d %H:%M:%S"), go_fraction(t))
+    format!(
+        "{}{} +0000 UTC",
+        t.format("%Y-%m-%d %H:%M:%S"),
+        go_fraction(t)
+    )
 }
 
 /// Go's zero `time.Time` (0001-01-01T00:00:00Z).

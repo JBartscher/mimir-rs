@@ -67,7 +67,12 @@ impl KafkaPartitionWriter {
             })
             .collect();
         self.writer
-            .multi_write_sync_with_raw(&produce_context(timeout), topic, tenant_id, &partition_requests)
+            .multi_write_sync_with_raw(
+                &produce_context(timeout),
+                topic,
+                tenant_id,
+                &partition_requests,
+            )
             .await
             .map_err(writer_error_to_box)
     }

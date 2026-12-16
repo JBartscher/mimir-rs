@@ -206,7 +206,10 @@ async fn authentication_fails_over_when_connection_drops_after_dispatch() {
     .expect("authenticated against a dropping peer");
     assert!(err.to_string().contains("DeadlineExceeded"), "{err}");
     let aborted = only.aborted();
-    assert!(aborted.len() >= 2, "Authenticate was not retried: {aborted:?}");
+    assert!(
+        aborted.len() >= 2,
+        "Authenticate was not retried: {aborted:?}"
+    );
     assert!(aborted.iter().all(|p| p == AUTH), "{aborted:?}");
 }
 
@@ -244,10 +247,13 @@ async fn mutation_lost_after_dispatch_is_not_replayed() {
         .await
         .expect("delete hung")
         .expect_err("lost Delete reported success");
-    timeout(Duration::from_secs(5), kv.compare_put("k", 0, b"v".to_vec()))
-        .await
-        .expect("txn hung")
-        .expect_err("lost Txn reported success");
+    timeout(
+        Duration::from_secs(5),
+        kv.compare_put("k", 0, b"v".to_vec()),
+    )
+    .await
+    .expect("txn hung")
+    .expect_err("lost Txn reported success");
     assert_eq!(flaky.aborted(), [DELETE, TXN]);
     // The fallback peer saw no request at all.
     fallback.check();
@@ -364,7 +370,10 @@ fn assert_transport_error(err: &Status, last: Abort) {
 #[tokio::test]
 async fn dispatched_retries_return_the_final_transport_error() {
     use Abort::{Close, Reset};
-    for (aborts, last) in [([Close, Close, Reset], Reset), ([Reset, Reset, Close], Close)] {
+    for (aborts, last) in [
+        ([Close, Close, Reset], Reset),
+        ([Reset, Reset, Close], Close),
+    ] {
         let flaky = Flaky::sequence(aborts.to_vec(), vec![]).await;
         let mut rpc = Rpc::new(&cfg(&[&flaky.endpoint], 500)).unwrap();
         rpc.max_dispatched = 3;
@@ -513,7 +522,10 @@ async fn final_dispatch_outcomes_are_not_sent_to_the_next_peer() {
         .expect("authenticate hung")
         .expect_err("stalled Authenticate succeeded");
     assert_eq!(err.code(), Code::DeadlineExceeded);
-    assert_eq!(err.message(), "etcd authenticate: context deadline exceeded");
+    assert_eq!(
+        err.message(),
+        "etcd authenticate: context deadline exceeded"
+    );
     assert_eq!(hits.load(Ordering::Relaxed), 1);
     next.check();
 
@@ -570,7 +582,10 @@ async fn stale_token_refresh_and_replay_share_the_dispatch_cap() {
             let case = format!("dial {dial_ms}ms, cap {cap}: {err}");
             assert_eq!(err.contains(OLD_REVISION), stale_error, "{case}");
             if !stale_error {
-                assert!(err.contains("transport") || err.contains("connection"), "{case}");
+                assert!(
+                    err.contains("transport") || err.contains("connection"),
+                    "{case}"
+                );
             }
             assert_eq!(
                 native(&mut kv).token().await.unwrap().to_str().unwrap(),
@@ -624,7 +639,11 @@ async fn authentication_ready_timeout_invalidates_channel_and_retries() {
         .expect("authenticate hung")
         .expect("ready() timeout was returned as an etcd response");
     assert_eq!(rpc.token().await.unwrap().to_str().unwrap(), "one");
-    assert_eq!(rpc.current.load(Ordering::Relaxed), 0, "retry did not reach peer 0");
+    assert_eq!(
+        rpc.current.load(Ordering::Relaxed),
+        0,
+        "retry did not reach peer 0"
+    );
     assert_ne!(rpc.peers[0].channel().await.unwrap().0, hung);
     peer.check();
 }

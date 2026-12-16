@@ -508,10 +508,7 @@ impl BasicService {
 }
 
 /// Convenience constructors for `BasicService` (mirrors `services.NewIdleService` & `services.NewTimerService`).
-pub fn new_idle_service(
-    up: Option<StartingFn>,
-    down: Option<StoppingFn>,
-) -> Arc<BasicService> {
+pub fn new_idle_service(up: Option<StartingFn>, down: Option<StoppingFn>) -> Arc<BasicService> {
     let run: RunningFn = Box::new(|ctx| {
         Box::pin(async move {
             ctx.canceled().await;
@@ -588,9 +585,7 @@ impl Service for BasicService {
             if st.state == State::New {
                 st.state = State::Terminated;
                 Self::spawn_pending_listeners_in_runtime(&mut st);
-                Self::notify_listeners(&mut st, false, || {
-                    Box::new(|l| l.terminated(State::New))
-                });
+                Self::notify_listeners(&mut st, false, || Box::new(|l| l.terminated(State::New)));
                 drain_sync = Self::take_pending_unspawned(&mut st);
                 st.listeners.clear();
                 let _ = self.state_tx.send(State::Terminated);
@@ -1141,7 +1136,10 @@ impl ServiceManager {
         self.await_healthy_internal(Some(ctx)).await
     }
 
-    async fn await_healthy_internal(&self, ctx: Option<ServiceContext>) -> Result<(), ServiceError> {
+    async fn await_healthy_internal(
+        &self,
+        ctx: Option<ServiceContext>,
+    ) -> Result<(), ServiceError> {
         let mut rx = self.healthy_rx.clone();
         loop {
             if *rx.borrow_and_update() {
@@ -1198,7 +1196,10 @@ impl ServiceManager {
         self.await_stopped_internal(Some(ctx)).await
     }
 
-    async fn await_stopped_internal(&self, ctx: Option<ServiceContext>) -> Result<(), ServiceError> {
+    async fn await_stopped_internal(
+        &self,
+        ctx: Option<ServiceContext>,
+    ) -> Result<(), ServiceError> {
         let mut rx = self.stopped_rx.clone();
         loop {
             if *rx.borrow_and_update() {
@@ -1522,9 +1523,7 @@ mod tests {
             .unwrap();
         assert_eq!(svc.state(), State::Running);
 
-        stop_and_await_terminated(ctx, svc.as_ref())
-            .await
-            .unwrap();
+        stop_and_await_terminated(ctx, svc.as_ref()).await.unwrap();
         assert_eq!(svc.state(), State::Terminated);
     }
 

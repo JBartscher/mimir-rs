@@ -46,9 +46,8 @@ pub fn split_write_request_by_max_marshal_size(
         return partial_reqs_with_metadata;
     }
 
-    let mut merged = Vec::with_capacity(
-        partial_reqs_with_timeseries.len() + partial_reqs_with_metadata.len(),
-    );
+    let mut merged =
+        Vec::with_capacity(partial_reqs_with_timeseries.len() + partial_reqs_with_metadata.len());
     merged.append(&mut partial_reqs_with_timeseries);
     merged.append(&mut partial_reqs_with_metadata);
     merged
@@ -211,7 +210,8 @@ pub fn split_write_request_by_max_marshal_size_rw2(
             next_req_symbols.configure_common_symbols(offset, common_symbols);
         }
 
-        let new_ts = resymbolize_timeseries_rw2(ts, &req.symbols_rw2, common_symbols, &mut next_req_symbols);
+        let new_ts =
+            resymbolize_timeseries_rw2(ts, &req.symbols_rw2, common_symbols, &mut next_req_symbols);
         next_req_size += embedded_message_field_size(new_ts.encoded_len());
         let new_symbols_size = next_req_symbols.symbols_size_proto();
         next_req_size += new_symbols_size - next_req_symbols_size;
@@ -235,8 +235,7 @@ pub fn max_rw2_series_size_after_resymbolization(
     symbol_offset: u32,
 ) -> (usize, usize) {
     let highest_possible_symbol = (symbols.len() as u64) + (symbol_offset as u64);
-    let symbol_size_upper_bound =
-        1 + prost::encoding::encoded_len_varint(highest_possible_symbol);
+    let symbol_size_upper_bound = 1 + prost::encoding::encoded_len_varint(highest_possible_symbol);
     let mut series_size = ts.encoded_len();
     let mut symbols_size = 0usize;
 
@@ -302,10 +301,18 @@ pub fn resymbolize_timeseries_rw2(
     }
 
     if let Some(ref mut meta) = new.metadata {
-        meta.help_ref =
-            symbols.symbolize(resolve_ref(meta.help_ref, orig_symbols, common_slice, offset));
-        meta.unit_ref =
-            symbols.symbolize(resolve_ref(meta.unit_ref, orig_symbols, common_slice, offset));
+        meta.help_ref = symbols.symbolize(resolve_ref(
+            meta.help_ref,
+            orig_symbols,
+            common_slice,
+            offset,
+        ));
+        meta.unit_ref = symbols.symbolize(resolve_ref(
+            meta.unit_ref,
+            orig_symbols,
+            common_slice,
+            offset,
+        ));
     }
 
     new

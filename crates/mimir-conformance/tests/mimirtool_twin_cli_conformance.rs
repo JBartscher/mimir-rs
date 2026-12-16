@@ -436,9 +436,10 @@ fn twin_analyze_grafana_json_matches() {
     assert_eq!(go_json, rust_json);
     let parsed: serde_json::Value =
         serde_json::from_str(&go_json).unwrap_or_else(|err| panic!("{err}"));
-    let dashboard: serde_json::Value =
-        serde_json::from_str(include_str!("../../mimirtool/testdata/commands/apiserver.json"))
-            .unwrap_or_else(|err| panic!("{err}"));
+    let dashboard: serde_json::Value = serde_json::from_str(include_str!(
+        "../../mimirtool/testdata/commands/apiserver.json"
+    ))
+    .unwrap_or_else(|err| panic!("{err}"));
     assert_eq!(
         parsed["dashboards"][0]["uid"], dashboard["uid"],
         "{go_json}"

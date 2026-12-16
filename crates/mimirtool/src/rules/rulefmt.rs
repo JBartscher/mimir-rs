@@ -96,7 +96,13 @@ pub fn is_valid_legacy_label_name(name: &str) -> bool {
 fn is_valid_metric_type(metric_type: &str) -> bool {
     matches!(
         metric_type,
-        "counter" | "gauge" | "histogram" | "gaugehistogram" | "summary" | "info" | "stateset"
+        "counter"
+            | "gauge"
+            | "histogram"
+            | "gaugehistogram"
+            | "summary"
+            | "info"
+            | "stateset"
             | "unknown"
     )
 }
@@ -554,7 +560,11 @@ pub fn format_duration(ms: i64) -> String {
     if ms == 0 {
         return "0s".to_string();
     }
-    let (sign, mut ms) = if ms < 0 { ("-", -(ms as i128)) } else { ("", ms as i128) };
+    let (sign, mut ms) = if ms < 0 {
+        ("-", -(ms as i128))
+    } else {
+        ("", ms as i128)
+    };
     let mut out = String::new();
     let mut unit = |suffix: &str, mult: i128, exact: bool| {
         if exact && ms % mult != 0 {
@@ -610,7 +620,10 @@ mod tests {
             ("h", "not a valid duration string: \"h\""),
             ("1.5h", "unknown unit \".\" in duration \"1.5h\""),
             ("300y", "duration out of range"),
-            ("99999999999999999999s", "not a valid duration string: \"99999999999999999999s\""),
+            (
+                "99999999999999999999s",
+                "not a valid duration string: \"99999999999999999999s\"",
+            ),
         ] {
             assert_eq!(parse_duration(input), Err(want.to_string()), "{input}");
         }
@@ -632,13 +645,49 @@ mod tests {
         let docs = parse_documents(content).unwrap();
         assert_eq!(docs.len(), 2);
         let first = docs[0].group_nodes();
-        assert_eq!(first[0].rules[0].record, Pos { line: 4, column: 17 });
-        assert_eq!(first[0].rules[0].alert, Pos { line: 5, column: 16 });
-        assert_eq!(first[0].rules[0].expr, Pos { line: 6, column: 15 });
+        assert_eq!(
+            first[0].rules[0].record,
+            Pos {
+                line: 4,
+                column: 17
+            }
+        );
+        assert_eq!(
+            first[0].rules[0].alert,
+            Pos {
+                line: 5,
+                column: 16
+            }
+        );
+        assert_eq!(
+            first[0].rules[0].expr,
+            Pos {
+                line: 6,
+                column: 15
+            }
+        );
         let second = docs[1].group_nodes();
-        assert_eq!(second[0].rules[0].alert, Pos { line: 11, column: 16 });
-        assert_eq!(second[0].rules[0].metadata, Pos { line: 14, column: 11 });
-        assert_eq!(second[0].rules[0].metadata_type, Pos { line: 14, column: 17 });
+        assert_eq!(
+            second[0].rules[0].alert,
+            Pos {
+                line: 11,
+                column: 16
+            }
+        );
+        assert_eq!(
+            second[0].rules[0].metadata,
+            Pos {
+                line: 14,
+                column: 11
+            }
+        );
+        assert_eq!(
+            second[0].rules[0].metadata_type,
+            Pos {
+                line: 14,
+                column: 17
+            }
+        );
         assert_eq!(second[0].rules[0].record, Pos::default());
     }
 
@@ -652,7 +701,8 @@ mod tests {
             docs[0].first_duration_error(),
             Some("not a valid duration string: \"30\"".to_string())
         );
-        let docs = parse_documents(b"groups:\n  - name: g\n    interval: ~\n    rules: []\n").unwrap();
+        let docs =
+            parse_documents(b"groups:\n  - name: g\n    interval: ~\n    rules: []\n").unwrap();
         assert_eq!(docs[0].first_duration_error(), None);
         let docs = parse_documents(b"groups:\n  - name: g\n    interval: \"\"\n").unwrap();
         assert_eq!(

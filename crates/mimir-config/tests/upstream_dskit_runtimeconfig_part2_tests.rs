@@ -67,8 +67,7 @@ impl MockSrv {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let addr = format!("http://{}", listener.local_addr().unwrap());
-        let handler: ReqHandler =
-            Arc::new(Mutex::new(Box::new(f)));
+        let handler: ReqHandler = Arc::new(Mutex::new(Box::new(f)));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let connections = Arc::new(AtomicUsize::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -118,11 +117,7 @@ impl Drop for MockSrv {
     }
 }
 
-fn serve_conn(
-    stream: TcpStream,
-    handler: ReqHandler,
-    reqs: Arc<Mutex<Vec<Req>>>,
-) {
+fn serve_conn(stream: TcpStream, handler: ReqHandler, reqs: Arc<Mutex<Vec<Req>>>) {
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut stream = stream;
     loop {
@@ -271,7 +266,10 @@ fn poll_until<T: PartialEq + std::fmt::Debug>(
         if got == expected {
             return;
         }
-        assert!(Instant::now() < deadline, "poll timed out; last={got:?}, want={expected:?}");
+        assert!(
+            Instant::now() < deadline,
+            "poll timed out; last={got:?}, want={expected:?}"
+        );
         thread::sleep(Duration::from_millis(15));
     }
 }
@@ -359,7 +357,9 @@ fn test_manager_url_path_reload_failure() {
         status: 500,
         ..MockResp::ok("")
     });
-    poll_until(Duration::from_secs(5), Some(false), || *obs.last_success.lock());
+    poll_until(Duration::from_secs(5), Some(false), || {
+        *obs.last_success.lock()
+    });
     assert_eq!(mgr.get_config(), Some(ValueCfg { value: 42 }));
 
     srv.set(MockResp::ok("value: 99\n"));
@@ -480,7 +480,10 @@ fn test_manager_url_path_cluster_validation_label_shared_registry() {
     let shared_obs = Arc::new(Obs::default());
 
     for name in ["first", "second"] {
-        let mut cfg = cfg_with(vec![srv.url(&format!("/{name}.yaml"))], Duration::from_secs(1));
+        let mut cfg = cfg_with(
+            vec![srv.url(&format!("/{name}.yaml"))],
+            Duration::from_secs(1),
+        );
         cfg.http_client_cluster_validation.label = "shared-cluster".into();
         let mgr = GenericRuntimeConfigManager::new(GenericRuntimeConfigOptions {
             cfg,
@@ -617,7 +620,10 @@ fn test_manager_required_source_fails_startup() {
 fn test_manager_multiple_source_parameters() {
     let err = GenericRuntimeConfigManager::<TwoKeys>::new(GenericRuntimeConfigOptions {
         cfg: cfg_with(
-            vec!["/etc/overrides.yaml;optional-on-startup;optional-keep-last-value-on-failure".into()],
+            vec![
+                "/etc/overrides.yaml;optional-on-startup;optional-keep-last-value-on-failure"
+                    .into(),
+            ],
             Duration::from_millis(100),
         ),
         preprocessor: None,
@@ -641,7 +647,10 @@ fn test_manager_optional_source_alone_down_at_startup() {
     });
     let mgr = GenericRuntimeConfigManager::new(GenericRuntimeConfigOptions {
         cfg: cfg_with(
-            vec![format!("{};optional-keep-last-value-on-failure", srv.url("/c.yaml"))],
+            vec![format!(
+                "{};optional-keep-last-value-on-failure",
+                srv.url("/c.yaml")
+            )],
             Duration::from_millis(50),
         ),
         preprocessor: None,
@@ -721,7 +730,9 @@ fn test_manager_optional_on_startup() {
         status: 500,
         ..MockResp::ok("")
     });
-    poll_until(Duration::from_secs(5), Some(false), || *obs.last_success.lock());
+    poll_until(Duration::from_secs(5), Some(false), || {
+        *obs.last_success.lock()
+    });
     assert_eq!(
         mgr.get_config(),
         Some(TwoKeys {
@@ -794,10 +805,7 @@ fn test_manager_optional_keep_last_value_on_failure() {
         ..MockResp::ok("")
     });
     poll_until(Duration::from_secs(5), true, || {
-        obs.sources
-            .lock()
-            .get(1)
-            .is_some_and(|s| s.error.is_some())
+        obs.sources.lock().get(1).is_some_and(|s| s.error.is_some())
     });
     assert_eq!(*obs.last_success.lock(), Some(true));
     assert_eq!(
@@ -855,7 +863,9 @@ fn test_manager_optional_keep_last_value_on_failure_invalid_content_does_not_poi
     );
 
     srv.set(MockResp::ok(":\n"));
-    poll_until(Duration::from_secs(5), Some(false), || *obs.last_success.lock());
+    poll_until(Duration::from_secs(5), Some(false), || {
+        *obs.last_success.lock()
+    });
     assert_eq!(
         mgr.get_config(),
         Some(TwoKeys {
@@ -910,7 +920,10 @@ fn test_manager_last_value_kept_only_for_replaying_sources() {
     assert_eq!(last_vals.len(), 3);
     assert!(last_vals[0].is_none());
     assert!(last_vals[1].is_none());
-    assert_eq!(last_vals[2].as_deref(), Some(b"from_server: 42\n".as_slice()));
+    assert_eq!(
+        last_vals[2].as_deref(),
+        Some(b"from_server: 42\n".as_slice())
+    );
     mgr.stop();
 }
 

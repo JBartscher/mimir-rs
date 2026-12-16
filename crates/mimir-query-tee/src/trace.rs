@@ -90,11 +90,13 @@ impl ActiveSpan {
         headers: &HeaderMap,
     ) -> Option<Self> {
         let extracted = extract_from_http_headers(headers);
-        let (context, parent_span_id) = start_server_span_context(&extracted, opts.create_new_traces);
+        let (context, parent_span_id) =
+            start_server_span_context(&extracted, opts.create_new_traces);
         if !context.is_valid() {
             return None;
         }
-        let exporting = context.is_sampled() && global_tracing().is_some_and(|t| t.exporter.is_some());
+        let exporting =
+            context.is_sampled() && global_tracing().is_some_and(|t| t.exporter.is_some());
         let mut attributes = Vec::new();
         if exporting {
             attributes.push(string_attr("http.request.method", method));
@@ -157,7 +159,10 @@ pub fn header_attributes(headers: &HeaderMap, excluded: &HashSet<String>) -> Vec
         }
         let canonical = canonical_header_key(name.as_str());
         if excluded.contains(&canonical) {
-            out.push(string_attr(&format!("http.header.{canonical}.present"), "true"));
+            out.push(string_attr(
+                &format!("http.header.{canonical}.present"),
+                "true",
+            ));
             continue;
         }
         let values: Vec<String> = headers
@@ -219,7 +224,13 @@ mod tests {
     fn mandatory_excluded_headers_never_export_raw_values() {
         let opts = TraceOptions::new(false, true, "");
         let mut headers = HeaderMap::new();
-        for name in ["x-access-token", "x-grafana-id", "x-csrf-token", "cookie", "authorization"] {
+        for name in [
+            "x-access-token",
+            "x-grafana-id",
+            "x-csrf-token",
+            "cookie",
+            "authorization",
+        ] {
             headers.insert(name, HeaderValue::from_static("raw-secret-value"));
         }
         let attrs = header_attributes(&headers, &opts.excluded_headers);
@@ -228,8 +239,12 @@ mod tests {
             assert!(attr.key.ends_with(".present"), "{}", attr.key);
             assert_eq!(attr.value, SpanAttrValue::String("true".to_string()));
         }
-        assert!(attrs.iter().any(|a| a.key == "http.header.X-Access-Token.present"));
-        assert!(attrs.iter().any(|a| a.key == "http.header.X-Grafana-Id.present"));
+        assert!(attrs
+            .iter()
+            .any(|a| a.key == "http.header.X-Access-Token.present"));
+        assert!(attrs
+            .iter()
+            .any(|a| a.key == "http.header.X-Grafana-Id.present"));
         assert!(!format!("{attrs:?}").contains("raw-secret-value"));
     }
 

@@ -20,7 +20,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use mimir_common::tracing::{ExportedSpan, PropagatorSet, SamplerKind, TraceContext, TracingRuntime};
+use mimir_common::tracing::{
+    ExportedSpan, PropagatorSet, SamplerKind, TraceContext, TracingRuntime,
+};
 use mimir_config::{LimitsConfig, MimirConfig, Overrides};
 use mimir_querier::block_streaming::StreamContext;
 use mimir_querier::dispatcher::{Dispatcher, RequestMetrics, ServerMetrics};
@@ -95,7 +97,10 @@ impl BoundedRendezvous {
     }
 }
 
-pub(super) fn test_module_with_queryable(q: Arc<dyn Queryable>, query_timeout: Duration) -> Arc<QuerierModule> {
+pub(super) fn test_module_with_queryable(
+    q: Arc<dyn Queryable>,
+    query_timeout: Duration,
+) -> Arc<QuerierModule> {
     use mimir_promql::engine as classic;
     use mimir_streamingpromql::Engine as StreamingEngine;
     Arc::new(QuerierModule {
@@ -201,7 +206,8 @@ impl mimir_common::logging::Logger for TestNopLogger {
 // =========================================================================
 
 #[test]
-fn ring_context_cancelled_by_preserves_exact_absolute_deadline_and_ring_first_local_timeout_cause() {
+fn ring_context_cancelled_by_preserves_exact_absolute_deadline_and_ring_first_local_timeout_cause()
+{
     // Pure sync test (no Tokio watcher task): verifies exact absolute deadline forwarding
     // without duration rebasing, both orderings of two bounded inputs, and ring-first expiry
     // preserving MQE's local timeout cause.
@@ -225,7 +231,8 @@ fn ring_context_cancelled_by_preserves_exact_absolute_deadline_and_ring_first_lo
     // Ordering 1: base deadline < stream deadline -> base deadline wins.
     let earlier_dl = Instant::now() + Duration::from_secs(30);
     let later_dl = Instant::now() + Duration::from_secs(90);
-    let (base_earlier, _c1) = base_unbounded.with_deadline(tokio::time::Instant::from_std(earlier_dl));
+    let (base_earlier, _c1) =
+        base_unbounded.with_deadline(tokio::time::Instant::from_std(earlier_dl));
     let stream_later = StreamContext::background();
     stream_later.set_deadline(later_dl);
     let derived_base_wins = ring_context_cancelled_by(&base_earlier, stream_later);
@@ -309,7 +316,9 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
     use mimir_ring::ring::model::ring_desc_codec;
     use mimir_ring::ring::replication_strategy::DefaultReplicationStrategy;
     use mimir_ring::ring::{Ring, RingSettings};
-    use mimir_storage::tsdb_blocks::bucketindex::{Block as IndexBlock, Blocks, Metadata as IndexMetadata};
+    use mimir_storage::tsdb_blocks::bucketindex::{
+        Block as IndexBlock, Blocks, Metadata as IndexMetadata,
+    };
     use mimir_storegateway::dynamic_replication::NopDynamicReplication;
     use tokio_stream::wrappers::ReceiverStream;
 
@@ -320,7 +329,10 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
             _: &'a InstanceDesc,
         ) -> futures::future::BoxFuture<
             'a,
-            std::result::Result<Arc<dyn IngesterPushClient>, Arc<dyn std::error::Error + Send + Sync>>,
+            std::result::Result<
+                Arc<dyn IngesterPushClient>,
+                Arc<dyn std::error::Error + Send + Sync>,
+            >,
         > {
             async {
                 Err(Arc::new(std::io::Error::other("unused"))
@@ -336,19 +348,24 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
 
     #[tonic::async_trait]
     impl Ingester for CaptureIngester {
-        type QueryStreamStream = ReceiverStream<std::result::Result<QueryStreamResponse, tonic::Status>>;
+        type QueryStreamStream =
+            ReceiverStream<std::result::Result<QueryStreamResponse, tonic::Status>>;
         type LabelNamesAndValuesStream =
             ReceiverStream<std::result::Result<LabelNamesAndValuesResponse, tonic::Status>>;
         type LabelValuesCardinalityStream =
             ReceiverStream<std::result::Result<LabelValuesCardinalityResponse, tonic::Status>>;
-        type ActiveSeriesStream = ReceiverStream<std::result::Result<ActiveSeriesResponse, tonic::Status>>;
-        type SearchLabelNamesStream = ReceiverStream<std::result::Result<SearchResultBatch, tonic::Status>>;
-        type SearchLabelValuesStream = ReceiverStream<std::result::Result<SearchResultBatch, tonic::Status>>;
+        type ActiveSeriesStream =
+            ReceiverStream<std::result::Result<ActiveSeriesResponse, tonic::Status>>;
+        type SearchLabelNamesStream =
+            ReceiverStream<std::result::Result<SearchResultBatch, tonic::Status>>;
+        type SearchLabelValuesStream =
+            ReceiverStream<std::result::Result<SearchResultBatch, tonic::Status>>;
 
         async fn push(
             &self,
             _r: tonic::Request<mimir_proto::cortexpb::WriteRequest>,
-        ) -> std::result::Result<tonic::Response<mimir_proto::cortexpb::WriteResponse>, tonic::Status> {
+        ) -> std::result::Result<tonic::Response<mimir_proto::cortexpb::WriteResponse>, tonic::Status>
+        {
             Err(tonic::Status::unimplemented("unused"))
         }
         async fn query_stream(
@@ -399,7 +416,8 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
         async fn metrics_for_label_matchers(
             &self,
             _r: tonic::Request<MetricsForLabelMatchersRequest>,
-        ) -> std::result::Result<tonic::Response<MetricsForLabelMatchersResponse>, tonic::Status> {
+        ) -> std::result::Result<tonic::Response<MetricsForLabelMatchersResponse>, tonic::Status>
+        {
             Err(tonic::Status::unimplemented("unused"))
         }
         async fn metrics_metadata(
@@ -411,13 +429,15 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
         async fn label_names_and_values(
             &self,
             _r: tonic::Request<LabelNamesAndValuesRequest>,
-        ) -> std::result::Result<tonic::Response<Self::LabelNamesAndValuesStream>, tonic::Status> {
+        ) -> std::result::Result<tonic::Response<Self::LabelNamesAndValuesStream>, tonic::Status>
+        {
             Err(tonic::Status::unimplemented("unused"))
         }
         async fn label_values_cardinality(
             &self,
             _r: tonic::Request<LabelValuesCardinalityRequest>,
-        ) -> std::result::Result<tonic::Response<Self::LabelValuesCardinalityStream>, tonic::Status> {
+        ) -> std::result::Result<tonic::Response<Self::LabelValuesCardinalityStream>, tonic::Status>
+        {
             Err(tonic::Status::unimplemented("unused"))
         }
         async fn active_series(
@@ -429,13 +449,15 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
         async fn search_label_names(
             &self,
             _r: tonic::Request<SearchLabelNamesRequest>,
-        ) -> std::result::Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status> {
+        ) -> std::result::Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status>
+        {
             Err(tonic::Status::unimplemented("unused"))
         }
         async fn search_label_values(
             &self,
             _r: tonic::Request<SearchLabelValuesRequest>,
-        ) -> std::result::Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status> {
+        ) -> std::result::Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status>
+        {
             Err(tonic::Status::unimplemented("unused"))
         }
     }
@@ -461,13 +483,15 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
             let (tx, rx) = tokio::sync::mpsc::channel(2);
             let _ = tx
                 .send(Ok(SgSeriesResponse {
-                    result: Some(mimir_proto::storepb::series_response::Result::ResponseHints(
-                        mimir_proto::storepb::SeriesResponseHints {
-                            queried_blocks: vec![mimir_proto::storepb::Block {
-                                id: self.block_id.clone(),
-                            }],
-                        },
-                    )),
+                    result: Some(
+                        mimir_proto::storepb::series_response::Result::ResponseHints(
+                            mimir_proto::storepb::SeriesResponseHints {
+                                queried_blocks: vec![mimir_proto::storepb::Block {
+                                    id: self.block_id.clone(),
+                                }],
+                            },
+                        ),
+                    ),
                 }))
                 .await;
             Ok(tonic::Response::new(ReceiverStream::new(rx)))
@@ -492,13 +516,15 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
         async fn search_label_names(
             &self,
             _r: tonic::Request<SgSearchNamesReq>,
-        ) -> std::result::Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status> {
+        ) -> std::result::Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status>
+        {
             Err(tonic::Status::unimplemented("unused"))
         }
         async fn search_label_values(
             &self,
             _r: tonic::Request<SgSearchValsReq>,
-        ) -> std::result::Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status> {
+        ) -> std::result::Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status>
+        {
             Err(tonic::Status::unimplemented("unused"))
         }
     }
@@ -506,7 +532,9 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
     // Boot real loopback Ingester and StoreGateway tonic servers.
     let ing_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ing_addr = ing_listener.local_addr().unwrap();
-    let ing_md_log = Arc::new(parking_lot::Mutex::new(Vec::<HashMap<String, String>>::new()));
+    let ing_md_log = Arc::new(parking_lot::Mutex::new(
+        Vec::<HashMap<String, String>>::new(),
+    ));
     let ing_srv = tokio::spawn({
         let ing_md_log = Arc::clone(&ing_md_log);
         async move {
@@ -520,7 +548,9 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
     let block_id = ulid::Ulid::from_parts(1000, 1);
     let sg_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let sg_addr = sg_listener.local_addr().unwrap();
-    let sg_md_log = Arc::new(parking_lot::Mutex::new(Vec::<HashMap<String, String>>::new()));
+    let sg_md_log = Arc::new(parking_lot::Mutex::new(
+        Vec::<HashMap<String, String>>::new(),
+    ));
     let sg_srv = tokio::spawn({
         let sg_md_log = Arc::clone(&sg_md_log);
         let block_id_str = block_id.to_string();
@@ -568,7 +598,11 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
     );
     kv.cas(
         "ring",
-        Box::new(move |_| Ok(mimir_ring::kv::CasOutcome::Update(Box::new(ring_desc.clone())))),
+        Box::new(move |_| {
+            Ok(mimir_ring::kv::CasOutcome::Update(Box::new(
+                ring_desc.clone(),
+            )))
+        }),
     )
     .await
     .unwrap();
@@ -748,12 +782,20 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
         ),
     )
     .await;
-    assert_eq!(http_resp.code, 200, "{}", String::from_utf8_lossy(&http_resp.body));
+    assert_eq!(
+        http_resp.code,
+        200,
+        "{}",
+        String::from_utf8_lossy(&http_resp.body)
+    );
 
     // Verify ACTUAL outbound gRPC headers received by loopback IngesterServer!
     let ing_md = {
         let log = ing_md_log.lock();
-        assert!(!log.is_empty(), "IngesterServer must receive QueryStream RPC");
+        assert!(
+            !log.is_empty(),
+            "IngesterServer must receive QueryStream RPC"
+        );
         log.last().unwrap().clone()
     };
     let ing_timeout = parse_grpc_timeout(
@@ -765,8 +807,14 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
         ing_timeout > Duration::from_secs(20) && ing_timeout <= Duration::from_secs(46),
         "unexpected ingester grpc-timeout: {ing_timeout:?}"
     );
-    assert_eq!(ing_md.get("x-scope-orgid").map(String::as_str), Some("tenant-a"));
-    assert_eq!(ing_md.get("x-cluster").map(String::as_str), Some("prod-cluster"));
+    assert_eq!(
+        ing_md.get("x-scope-orgid").map(String::as_str),
+        Some("tenant-a")
+    );
+    assert_eq!(
+        ing_md.get("x-cluster").map(String::as_str),
+        Some("prod-cluster")
+    );
     // Classic ring (ingest_storage_enabled=false) does not set available_replicas; __only_replica__
     // injection when available_replicas == 1 is asserted in (b) below via context_with_available_replicas.
     assert_eq!(ing_md.get("tracestate").map(String::as_str), Some("k=v"));
@@ -781,7 +829,10 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
     )
     .expect("valid traceparent");
     assert_eq!(ing_wire_tp.trace_id, req_tc.trace_id);
-    assert_ne!(ing_wire_tp.span_id, req_tc.span_id, "client RPC must start a child span");
+    assert_ne!(
+        ing_wire_tp.span_id, req_tc.span_id,
+        "client RPC must start a child span"
+    );
     let ing_uber = ing_md
         .get("uber-trace-id")
         .expect("WireInstrumentedIngesterQueryPool MUST inject uber-trace-id");
@@ -808,7 +859,10 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
         );
         let span = matching[0];
         assert_eq!(span.kind, 3, "QueryStream span must be SPAN_KIND_CLIENT");
-        assert!(!span.status_error, "clean empty QueryStream must NOT export error status");
+        assert!(
+            !span.status_error,
+            "clean empty QueryStream must NOT export error status"
+        );
         assert!(
             span.attributes.iter().any(|a| {
                 a.key == "rpc.response.status_code"
@@ -825,7 +879,10 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
     // Verify ACTUAL outbound gRPC headers received by loopback StoreGatewayServer!
     let sg_md = {
         let log = sg_md_log.lock();
-        assert!(!log.is_empty(), "StoreGatewayServer must receive Series RPC");
+        assert!(
+            !log.is_empty(),
+            "StoreGatewayServer must receive Series RPC"
+        );
         log.last().unwrap().clone()
     };
     let sg_timeout = parse_grpc_timeout(
@@ -950,7 +1007,10 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
         .await;
     let mqe_ing_md = {
         let log = ing_md_log.lock();
-        assert!(!log.is_empty(), "MQE protobuf query must hit loopback IngesterServer");
+        assert!(
+            !log.is_empty(),
+            "MQE protobuf query must hit loopback IngesterServer"
+        );
         log.last().unwrap().clone()
     };
     let mqe_timeout = parse_grpc_timeout(
@@ -962,9 +1022,18 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
         mqe_timeout > Duration::from_secs(25) && mqe_timeout <= Duration::from_secs(56),
         "unexpected MQE ingester grpc-timeout: {mqe_timeout:?}"
     );
-    assert_eq!(mqe_ing_md.get("x-scope-orgid").map(String::as_str), Some("tenant-mqe"));
-    assert_eq!(mqe_ing_md.get("tracestate").map(String::as_str), Some("mqe=1"));
-    assert_eq!(mqe_ing_md.get("baggage").map(String::as_str), Some("engine=mqe"));
+    assert_eq!(
+        mqe_ing_md.get("x-scope-orgid").map(String::as_str),
+        Some("tenant-mqe")
+    );
+    assert_eq!(
+        mqe_ing_md.get("tracestate").map(String::as_str),
+        Some("mqe=1")
+    );
+    assert_eq!(
+        mqe_ing_md.get("baggage").map(String::as_str),
+        Some("engine=mqe")
+    );
     let mqe_wire_tp = mimir_common::tracing::parse_traceparent(
         mqe_ing_md
             .get("traceparent")
@@ -990,8 +1059,14 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
             "MQE QueryStream must export exactly one CLIENT span with worker trace parent"
         );
         let span = matching[0];
-        assert_eq!(span.kind, 3, "MQE QueryStream span must be SPAN_KIND_CLIENT");
-        assert!(!span.status_error, "clean empty MQE QueryStream must NOT export error status");
+        assert_eq!(
+            span.kind, 3,
+            "MQE QueryStream span must be SPAN_KIND_CLIENT"
+        );
+        assert!(
+            !span.status_error,
+            "clean empty MQE QueryStream must NOT export error status"
+        );
         assert!(
             span.attributes.iter().any(|a| {
                 a.key == "rpc.response.status_code"
@@ -1038,9 +1113,16 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
                     && s.parent_span_id == Some(drop_tc.span_id)
             })
             .collect();
-        assert_eq!(matching.len(), 1, "dropped-before-EOS QueryStream must export one CLIENT span");
+        assert_eq!(
+            matching.len(),
+            1,
+            "dropped-before-EOS QueryStream must export one CLIENT span"
+        );
         assert_eq!(matching[0].kind, 3);
-        assert!(matching[0].status_error, "dropped-before-EOS QueryStream must export error status");
+        assert!(
+            matching[0].status_error,
+            "dropped-before-EOS QueryStream must export error status"
+        );
         assert!(
             matching[0].attributes.iter().any(|a| {
                 a.key == "rpc.response.status_code"
@@ -1063,4 +1145,3 @@ async fn production_wire_ingester_pool_and_store_gateway_e2e_propagate_headers_a
     ing_srv.abort();
     sg_srv.abort();
 }
-

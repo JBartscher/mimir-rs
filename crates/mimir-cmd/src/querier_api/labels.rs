@@ -10,7 +10,9 @@ use mimir_storage::series::Labels;
 
 use super::form::{self, parse_limit, parse_matchers_param, parse_time_param, to_hint_limit};
 use super::json::{self, Escape};
-use super::{api_success, clear_error_classification, translated_api_error, ApiError, ApiRequest, ErrorType};
+use super::{
+    api_success, clear_error_classification, translated_api_error, ApiError, ApiRequest, ErrorType,
+};
 use crate::targets_querier::{block_on, with_query_context, QuerierModule};
 
 const TRUNCATED: &str = "results truncated due to limit";
@@ -30,9 +32,12 @@ struct RangeParams {
 
 fn range_params(request: &ApiRequest) -> Result<RangeParams, ApiError> {
     let form = &request.form;
-    let limit = parse_limit(form.get("limit")).map_err(|err| ApiError::invalid_param(err, "limit"))?;
-    let start = parse_time_param(form, "start", form::MIN_TIME_MS).map_err(|err| ApiError::invalid_param(err, "start"))?;
-    let end = parse_time_param(form, "end", form::MAX_TIME_MS).map_err(|err| ApiError::invalid_param(err, "end"))?;
+    let limit =
+        parse_limit(form.get("limit")).map_err(|err| ApiError::invalid_param(err, "limit"))?;
+    let start = parse_time_param(form, "start", form::MIN_TIME_MS)
+        .map_err(|err| ApiError::invalid_param(err, "start"))?;
+    let end = parse_time_param(form, "end", form::MAX_TIME_MS)
+        .map_err(|err| ApiError::invalid_param(err, "end"))?;
     Ok(RangeParams { limit, start, end })
 }
 
@@ -46,11 +51,19 @@ fn respond_strings(mut values: Vec<String>, mut warnings: Vec<String>, limit: us
         values.truncate(limit);
         warnings.push(TRUNCATED.to_string());
     }
-    api_success(&json::string_array(&values, Escape::Jsoniter), warnings, Vec::new())
+    api_success(
+        &json::string_array(&values, Escape::Jsoniter),
+        warnings,
+        Vec::new(),
+    )
 }
 
 /// labelNames.
-pub(crate) fn handle_label_names(module: &Arc<QuerierModule>, tenant: &str, request: &ApiRequest) -> Response {
+pub(crate) fn handle_label_names(
+    module: &Arc<QuerierModule>,
+    tenant: &str,
+    request: &ApiRequest,
+) -> Response {
     let params = match range_params(request) {
         Ok(params) => params,
         Err(err) => return err.response(),
@@ -83,7 +96,9 @@ pub(crate) fn handle_label_names(module: &Arc<QuerierModule>, tenant: &str, requ
             set.into_iter().collect()
         } else {
             let matchers = matcher_sets.first().map(Vec::as_slice).unwrap_or(&[]);
-            let (values, w) = querier.label_names(&ctx, Some(&hints), matchers).map_err(exec)?;
+            let (values, w) = querier
+                .label_names(&ctx, Some(&hints), matchers)
+                .map_err(exec)?;
             warnings.extend(w.as_strings());
             values
         };
@@ -97,13 +112,18 @@ pub(crate) fn handle_label_names(module: &Arc<QuerierModule>, tenant: &str, requ
 }
 
 /// labelValues.
-pub(crate) fn handle_label_values(module: &Arc<QuerierModule>, tenant: &str, request: &ApiRequest) -> Response {
+pub(crate) fn handle_label_values(
+    module: &Arc<QuerierModule>,
+    tenant: &str,
+    request: &ApiRequest,
+) -> Response {
     let mut name = request.label_name.clone();
     if name.starts_with("U__") {
         name = unescape_name(&name);
     }
     if name.is_empty() {
-        return ApiError::bad_data(format!("invalid label name: {}", form::go_quote(&name))).response();
+        return ApiError::bad_data(format!("invalid label name: {}", form::go_quote(&name)))
+            .response();
     }
     let params = match range_params(request) {
         Ok(params) => params,
@@ -152,7 +172,11 @@ pub(crate) fn handle_label_values(module: &Arc<QuerierModule>, tenant: &str, req
 }
 
 /// series.
-pub(crate) fn handle_series(module: &Arc<QuerierModule>, tenant: &str, request: &ApiRequest) -> Response {
+pub(crate) fn handle_series(
+    module: &Arc<QuerierModule>,
+    tenant: &str,
+    request: &ApiRequest,
+) -> Response {
     if request.method == axum::http::Method::DELETE {
         let mut response = super::http_error(405, "Method Not Allowed");
         response.headers_mut().insert(

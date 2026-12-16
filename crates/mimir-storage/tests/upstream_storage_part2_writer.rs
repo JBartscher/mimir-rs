@@ -21,8 +21,8 @@ use mimir_storage::ingest::compression::decompress_record_batch;
 use mimir_storage::ingest::{
     deserialize_record_content, marshal_write_request_to_records, parse_record_version,
     produce_results_err, split_write_request_by_max_marshal_size,
-    split_write_request_by_max_marshal_size_rw2, IngestKafkaClient, KafkaClient, PartitionWriteRequest,
-    ProduceContext, ProduceResult, ProducerError, RecordSerializer,
+    split_write_request_by_max_marshal_size_rw2, IngestKafkaClient, KafkaClient,
+    PartitionWriteRequest, ProduceContext, ProduceResult, ProducerError, RecordSerializer,
     RecordVersion, Writer, WriterError, WriterOptions, WriterRecord, KAFKA_OFFSET_START,
     MAX_PRODUCER_RECORD_DATA_BYTES_LIMIT, PRODUCER_BATCH_MAX_BYTES,
 };
@@ -95,7 +95,13 @@ async fn test_writer_write_sync() {
         };
         let input_size = req.encoded_len();
         writer
-            .write_sync(&ProduceContext::background(), TOPIC, PARTITION_ID, TENANT_ID, &req)
+            .write_sync(
+                &ProduceContext::background(),
+                TOPIC,
+                PARTITION_ID,
+                TENANT_ID,
+                &req,
+            )
             .await
             .unwrap();
         assert!(processed.load(Ordering::SeqCst));
@@ -103,7 +109,14 @@ async fn test_writer_write_sync() {
         // Read back from Kafka
         let reader_client = KafkaClient::from_config(&cfg).unwrap();
         let fetched = reader_client
-            .fetch(TOPIC, PARTITION_ID, 0, Duration::from_millis(200), 1, 10_000_000)
+            .fetch(
+                TOPIC,
+                PARTITION_ID,
+                0,
+                Duration::from_millis(200),
+                1,
+                10_000_000,
+            )
             .await
             .unwrap();
         assert_eq!(fetched.records.len(), 1);
@@ -195,7 +208,14 @@ async fn test_writer_write_sync() {
 
         let reader_client = KafkaClient::from_config(&cfg).unwrap();
         let fetched = reader_client
-            .fetch(TOPIC, PARTITION_ID, 0, Duration::from_millis(200), 1, 10_000_000)
+            .fetch(
+                TOPIC,
+                PARTITION_ID,
+                0,
+                Duration::from_millis(200),
+                1,
+                10_000_000,
+            )
             .await
             .unwrap();
         assert_eq!(fetched.records.len(), 2);
@@ -743,7 +763,13 @@ async fn test_writer_write_sync() {
         let (writer, reg) = create_test_writer(cfg.clone(), WriterOptions::default()).await;
 
         let err = writer
-            .write_sync(&ProduceContext::background(), TOPIC, PARTITION_ID, TENANT_ID, &req)
+            .write_sync(
+                &ProduceContext::background(),
+                TOPIC,
+                PARTITION_ID,
+                TENANT_ID,
+                &req,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, WriterError::WriteRequestDataItemTooLarge));
@@ -752,7 +778,14 @@ async fn test_writer_write_sync() {
         // Small series was still ingested
         let reader_client = KafkaClient::from_config(&cfg).unwrap();
         let fetched = reader_client
-            .fetch(TOPIC, PARTITION_ID, 0, Duration::from_millis(200), 1, 10_000_000)
+            .fetch(
+                TOPIC,
+                PARTITION_ID,
+                0,
+                Duration::from_millis(200),
+                1,
+                10_000_000,
+            )
             .await
             .unwrap();
         assert_eq!(fetched.records.len(), 1);
@@ -934,7 +967,13 @@ async fn test_writer_write_sync() {
 
         for i in 0..3 {
             writer
-                .write_sync(&ProduceContext::background(), TOPIC, i, TENANT_ID, &write_req)
+                .write_sync(
+                    &ProduceContext::background(),
+                    TOPIC,
+                    i,
+                    TENANT_ID,
+                    &write_req,
+                )
                 .await
                 .unwrap();
         }
@@ -963,13 +1002,25 @@ async fn test_writer_write_sync() {
             ..Default::default()
         };
         writer
-            .write_sync(&ProduceContext::background(), TOPIC, PARTITION_ID, TENANT_ID, &req)
+            .write_sync(
+                &ProduceContext::background(),
+                TOPIC,
+                PARTITION_ID,
+                TENANT_ID,
+                &req,
+            )
             .await
             .unwrap();
         writer.stop();
 
         let err = writer
-            .write_sync(&ProduceContext::background(), TOPIC, PARTITION_ID, TENANT_ID, &req)
+            .write_sync(
+                &ProduceContext::background(),
+                TOPIC,
+                PARTITION_ID,
+                TENANT_ID,
+                &req,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, WriterError::NotRunning));
@@ -1047,7 +1098,8 @@ async fn test_writer_multi_write_sync() {
                 .unwrap();
             assert_eq!(fetched.records.len(), 1);
             total_sent += fetched.records[0].value.len();
-            let decoded = cortexpb::WriteRequest::decode(fetched.records[0].value.as_ref()).unwrap();
+            let decoded =
+                cortexpb::WriteRequest::decode(fetched.records[0].value.as_ref()).unwrap();
             assert_eq!(decoded.timeseries, pr.write_request.timeseries);
         }
 
@@ -1310,7 +1362,10 @@ fn test_produce_results_err() {
             },
         ];
         let err = produce_results_err(&results).unwrap_err();
-        assert_eq!(err.to_string(), "failed to write to partitions [1 2]: test error");
+        assert_eq!(
+            err.to_string(),
+            "failed to write to partitions [1 2]: test error"
+        );
     }
 
     // Deduplicate partition IDs
@@ -1333,7 +1388,8 @@ fn test_produce_results_err() {
         ];
         let err = produce_results_err(&results).unwrap_err();
         assert!(
-            err.to_string().contains("failed to write to partitions [1]"),
+            err.to_string()
+                .contains("failed to write to partitions [1]"),
             "{err}"
         );
     }
@@ -1374,8 +1430,12 @@ fn test_marshal_write_request_to_records() {
     };
 
     let test_req_v2 = || {
-        from_write_request_to_rw2(&test_req(), V2_RECORD_SYMBOL_OFFSET, Some(v2_common_symbols()))
-            .unwrap()
+        from_write_request_to_rw2(
+            &test_req(),
+            V2_RECORD_SYMBOL_OFFSET,
+            Some(v2_common_symbols()),
+        )
+        .unwrap()
     };
 
     // 1 record RW1 < limit
@@ -1424,7 +1484,10 @@ fn test_marshal_write_request_to_records() {
         let actual = deserialize_record_content(&records[0].value, 2, &mut scratch)
             .unwrap()
             .to_owned_write_request();
-        assert_eq!(actual.source, cortexpb::write_request::SourceEnum::Rule as i32);
+        assert_eq!(
+            actual.source,
+            cortexpb::write_request::SourceEnum::Rule as i32
+        );
         assert!(actual.skip_label_validation);
         assert_eq!(actual.timeseries, test_req().timeseries);
         assert_eq!(actual.metadata, test_req().metadata);
@@ -1592,7 +1655,10 @@ async fn test_writer_kafka_client_metrics_parity() {
         "cortex_ingest_storage_writer_buffered_fetch_bytes",
         "cortex_ingest_storage_writer_kafka_request_throttled_seconds",
     ] {
-        assert!(has_metric(&reg, name), "expected metric {name} to be registered");
+        assert!(
+            has_metric(&reg, name),
+            "expected metric {name} to be registered"
+        );
     }
 
     let _ = KAFKA_OFFSET_START;
@@ -1623,7 +1689,8 @@ async fn test_writer_auto_create_topics() {
     // "auto-creates the explicit set of topics, not the configured topic"
     {
         let cluster = FakeKafkaCluster::start(1, "test").await;
-        let mut cfg = create_test_kafka_config(&cluster.addr, "mimir-ingest-rc-<read-compartment-id>");
+        let mut cfg =
+            create_test_kafka_config(&cluster.addr, "mimir-ingest-rc-<read-compartment-id>");
         cfg.auto_create_topic_enabled = true;
         cfg.auto_create_topic_default_partitions = 1;
 

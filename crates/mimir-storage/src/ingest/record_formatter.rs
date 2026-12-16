@@ -81,7 +81,9 @@ pub struct FormattedFetchPartition {
     pub log_start_offset: i64,
 }
 
-type FormatStep = Box<dyn Fn(&mut Vec<u8>, Option<&FormattedFetchPartition>, Option<&FormattedRecord>) + Send + Sync>;
+type FormatStep = Box<
+    dyn Fn(&mut Vec<u8>, Option<&FormattedFetchPartition>, Option<&FormattedRecord>) + Send + Sync,
+>;
 
 pub struct RecordFormatter {
     fns: Vec<FormatStep>,
@@ -123,7 +125,9 @@ fn parse_layout_slash(layout: &str) -> Result<(u8, usize), String> {
         b'\\' => Ok((b'\\', 1)),
         b'x' => {
             if layout.len() < 3 {
-                return Err("invalid non-terminated hex escape sequence at end of delim string".to_string());
+                return Err(
+                    "invalid non-terminated hex escape sequence at end of delim string".to_string(),
+                );
             }
             let hx = &layout[1..3];
             let v = u8::from_str_radix(hx, 16)
@@ -344,8 +348,8 @@ fn compile_format_layout(
         }
         let mut handled_brace = false;
         match escaped {
-            b'T' | b'K' | b'V' | b'H' | b'p' | b'o' | b'e' | b'i' | b'x' | b'y' | b'D'
-            | b'[' | b'|' | b']' => {
+            b'T' | b'K' | b'V' | b'H' | b'p' | b'o' | b'e' | b'i' | b'x' | b'y' | b'D' | b'['
+            | b'|' | b']' => {
                 let numfn: fn(&mut Vec<u8>, i64) = if is_open_brace {
                     handled_brace = true;
                     let (nf, n) = parse_num_write_layout(layout)?;
@@ -426,7 +430,9 @@ fn compile_format_layout(
                         layout = rem;
                         Box::new(|b, s| {
                             b.extend_from_slice(
-                                base64::engine::general_purpose::STANDARD.encode(s).as_bytes(),
+                                base64::engine::general_purpose::STANDARD
+                                    .encode(s)
+                                    .as_bytes(),
                             );
                         })
                     } else if let Some(rem) = layout.strip_prefix("base64raw}") {
@@ -501,7 +507,9 @@ fn compile_format_layout(
                 } else if let Some(rem) = layout.strip_prefix("timestamp-type}") {
                     layout = rem;
                     fns.push(Box::new(|b, _, r| match r {
-                        Some(r) => b.extend_from_slice(r.attrs.timestamp_type().to_string().as_bytes()),
+                        Some(r) => {
+                            b.extend_from_slice(r.attrs.timestamp_type().to_string().as_bytes())
+                        }
                         None => b.extend_from_slice(b"<nil>"),
                     }));
                 } else if let Some(rem) = layout.strip_prefix("timestamp-type;") {
@@ -514,7 +522,11 @@ fn compile_format_layout(
                 } else if let Some(rem) = layout.strip_prefix("transactional-bit}") {
                     layout = rem;
                     fns.push(Box::new(|b, _, r| match r {
-                        Some(r) => b.push(if r.attrs.is_transactional() { b'1' } else { b'0' }),
+                        Some(r) => b.push(if r.attrs.is_transactional() {
+                            b'1'
+                        } else {
+                            b'0'
+                        }),
                         None => b.extend_from_slice(b"<nil>"),
                     }));
                 } else if let Some(rem) = layout.strip_prefix("transactional-bit;") {
@@ -558,7 +570,9 @@ fn compile_format_layout(
                     at += 1;
                 }
                 if braces > 0 {
-                    return Err(format!("invalid header specification: missing closing brace in {layout:?}"));
+                    return Err(format!(
+                        "invalid header specification: missing closing brace in {layout:?}"
+                    ));
                 }
                 let spec = &layout[..at - 1];
                 layout = &layout[at..];
@@ -709,7 +723,8 @@ impl<R: Read> BufRead for PeekBufReader<R> {
     }
 }
 
-type HandoffFn = Box<dyn FnMut(&mut dyn PeekBufRead, &mut FormattedRecord) -> Result<(), ReaderReadErr>>;
+type HandoffFn =
+    Box<dyn FnMut(&mut dyn PeekBufRead, &mut FormattedRecord) -> Result<(), ReaderReadErr>>;
 type ParseFieldFn = Box<dyn Fn(&[u8], &mut FormattedRecord) -> Result<(), String>>;
 type ByteDecodeFn = fn(&[u8]) -> Result<Vec<u8>, String>;
 
@@ -763,7 +778,13 @@ impl<R: Read> RecordReader<R> {
         if self.done {
             return Err(ReaderReadErr::Eof);
         }
-        next_record(&mut self.r, &mut self.buf, &mut self.steps, &mut self.done, rec)
+        next_record(
+            &mut self.r,
+            &mut self.buf,
+            &mut self.steps,
+            &mut self.done,
+            rec,
+        )
     }
 }
 
@@ -840,7 +861,11 @@ fn next_record(
     Ok(())
 }
 
-fn read_size_into(r: &mut dyn PeekBufRead, buf: &mut Vec<u8>, n: usize) -> Result<(), ReaderReadErr> {
+fn read_size_into(
+    r: &mut dyn PeekBufRead,
+    buf: &mut Vec<u8>,
+    n: usize,
+) -> Result<(), ReaderReadErr> {
     const CHUNK: usize = 64 << 10;
     while buf.len() < n {
         let want = (n - buf.len()).min(CHUNK);
@@ -875,14 +900,25 @@ fn read_condition_into(
 ) -> Result<(), ReaderReadErr> {
     let mut ignore_eof = false;
     loop {
-        let avail = r.fill_buf().map_err(|e| ReaderReadErr::Other(e.to_string()))?;
+        let avail = r
+            .fill_buf()
+            .map_err(|e| ReaderReadErr::Other(e.to_string()))?;
         if avail.is_empty() {
-            return if ignore_eof { Ok(()) } else { Err(ReaderReadErr::Eof) };
+            return if ignore_eof {
+                Ok(())
+            } else {
+                Err(ReaderReadErr::Eof)
+            };
         }
         ignore_eof = false;
         let c = avail[0];
         match cond(c) {
-            -2 => return Err(ReaderReadErr::Other(format!("invalid input {:?}", c as char))),
+            -2 => {
+                return Err(ReaderReadErr::Other(format!(
+                    "invalid input {:?}",
+                    c as char
+                )))
+            }
             -1 => return Ok(()),
             0 => {
                 r.consume(1);
@@ -899,14 +935,20 @@ fn read_condition_into(
     }
 }
 
-fn read_delim_into(r: &mut dyn PeekBufRead, buf: &mut Vec<u8>, delim: &[u8]) -> Result<(), ReaderReadErr> {
+fn read_delim_into(
+    r: &mut dyn PeekBufRead,
+    buf: &mut Vec<u8>,
+    delim: &[u8],
+) -> Result<(), ReaderReadErr> {
     if delim.is_empty() {
         r.read_to_end(buf)
             .map_err(|e| ReaderReadErr::Other(e.to_string()))?;
         return Err(ReaderReadErr::Eof);
     }
     loop {
-        let avail = r.fill_buf().map_err(|e| ReaderReadErr::Other(e.to_string()))?;
+        let avail = r
+            .fill_buf()
+            .map_err(|e| ReaderReadErr::Other(e.to_string()))?;
         if avail.is_empty() {
             return Err(ReaderReadErr::UnexpectedEof);
         }
@@ -923,7 +965,9 @@ fn read_delim_into(r: &mut dyn PeekBufRead, buf: &mut Vec<u8>, delim: &[u8]) -> 
             let mut tmp = vec![avail[0]];
             r.consume(1);
             while tmp.len() < delim.len() {
-                let more = r.fill_buf().map_err(|e| ReaderReadErr::Other(e.to_string()))?;
+                let more = r
+                    .fill_buf()
+                    .map_err(|e| ReaderReadErr::Other(e.to_string()))?;
                 if more.is_empty() {
                     buf.extend_from_slice(&tmp);
                     return Err(ReaderReadErr::UnexpectedEof);
@@ -949,11 +993,17 @@ fn read_delim_into(r: &mut dyn PeekBufRead, buf: &mut Vec<u8>, delim: &[u8]) -> 
     }
 }
 
-fn read_re_into(r: &mut dyn PeekBufRead, buf: &mut Vec<u8>, re: &Regex) -> Result<(), ReaderReadErr> {
+fn read_re_into(
+    r: &mut dyn PeekBufRead,
+    buf: &mut Vec<u8>,
+    re: &Regex,
+) -> Result<(), ReaderReadErr> {
     let mut peeked = Vec::new();
     let saw_eof;
     loop {
-        let avail = r.fill_buf().map_err(|e| ReaderReadErr::Other(e.to_string()))?;
+        let avail = r
+            .fill_buf()
+            .map_err(|e| ReaderReadErr::Other(e.to_string()))?;
         if avail.is_empty() {
             saw_eof = true;
             break;
@@ -966,7 +1016,10 @@ fn read_re_into(r: &mut dyn PeekBufRead, buf: &mut Vec<u8>, re: &Regex) -> Resul
         .map_err(|e| ReaderReadErr::Other(format!("non-utf8 regex input: {e}")))?;
     let Some(m) = re.find(s) else {
         if saw_eof && !peeked.is_empty() {
-            return Err(ReaderReadErr::Other(format!("regexp text mismatch, saw {:?}", s)));
+            return Err(ReaderReadErr::Other(format!(
+                "regexp text mismatch, saw {:?}",
+                s
+            )));
         }
         return Err(ReaderReadErr::Eof);
     };
@@ -1214,7 +1267,9 @@ fn parse_read_layout(mut layout: &str) -> Result<Vec<ReadStep>, String> {
                     at += 1;
                 }
                 if braces > 0 {
-                    return Err(format!("invalid header specification: missing closing brace in {layout:?}"));
+                    return Err(format!(
+                        "invalid header specification: missing closing brace in {layout:?}"
+                    ));
                 }
                 let inner_spec = &layout[..at - 1];
                 layout = &layout[at..];
@@ -1243,7 +1298,12 @@ fn parse_read_layout(mut layout: &str) -> Result<Vec<ReadStep>, String> {
                     parse: None,
                 });
             }
-            other => return Err(format!("unknown percent escape sequence {:?}", other as char)),
+            other => {
+                return Err(format!(
+                    "unknown percent escape sequence {:?}",
+                    other as char
+                ))
+            }
         }
         if is_open_brace && !handled_brace {
             return Err(format!("unhandled open brace {layout:?}"));
@@ -1541,10 +1601,15 @@ impl JsonReader {
         }
     }
     fn one_or_two(&self) -> i8 {
-        if self.nexts.is_empty() { 2 } else { 1 }
+        if self.nexts.is_empty() {
+            2
+        } else {
+            1
+        }
     }
     fn can_end_at_eof(&self) -> bool {
-        self.nexts.is_empty() && matches!(self.state, J_ONE | J_DOT_OR_E | J_DOT | J_E)
+        self.nexts.is_empty()
+            && matches!(self.state, J_ONE | J_DOT_OR_E | J_DOT | J_E)
             && !matches!((self.state, self.n), (J_DOT, 0) | (J_E, 0) | (J_E, 1))
     }
 
@@ -1676,36 +1741,30 @@ impl JsonReader {
                     }
                     return 1;
                 }
-                J_TRUE => {
-                    match (self.n, c) {
-                        (0, b'r') | (1, b'u') => {
-                            self.n += 1;
-                            return 1;
-                        }
-                        (2, b'e') => return self.pop_state(),
-                        _ => return -2,
+                J_TRUE => match (self.n, c) {
+                    (0, b'r') | (1, b'u') => {
+                        self.n += 1;
+                        return 1;
                     }
-                }
-                J_FALSE => {
-                    match (self.n, c) {
-                        (0, b'a') | (1, b'l') | (2, b's') => {
-                            self.n += 1;
-                            return 1;
-                        }
-                        (3, b'e') => return self.pop_state(),
-                        _ => return -2,
+                    (2, b'e') => return self.pop_state(),
+                    _ => return -2,
+                },
+                J_FALSE => match (self.n, c) {
+                    (0, b'a') | (1, b'l') | (2, b's') => {
+                        self.n += 1;
+                        return 1;
                     }
-                }
-                J_NULL => {
-                    match (self.n, c) {
-                        (0, b'u') | (1, b'l') => {
-                            self.n += 1;
-                            return 1;
-                        }
-                        (2, b'l') => return self.pop_state(),
-                        _ => return -2,
+                    (3, b'e') => return self.pop_state(),
+                    _ => return -2,
+                },
+                J_NULL => match (self.n, c) {
+                    (0, b'u') | (1, b'l') => {
+                        self.n += 1;
+                        return 1;
                     }
-                }
+                    (2, b'l') => return self.pop_state(),
+                    _ => return -2,
+                },
                 J_NEG => {
                     if c == b'0' {
                         self.state = J_DOT_OR_E;

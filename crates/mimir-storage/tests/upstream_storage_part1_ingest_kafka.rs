@@ -26,16 +26,13 @@ use kafka_protocol::messages::offset_commit_response::{
 use kafka_protocol::messages::offset_fetch_response::{
     OffsetFetchResponsePartition, OffsetFetchResponseTopic,
 };
-use kafka_protocol::messages::produce_response::{
-    PartitionProduceResponse, TopicProduceResponse,
-};
+use kafka_protocol::messages::produce_response::{PartitionProduceResponse, TopicProduceResponse};
 use kafka_protocol::messages::{
     ApiKey, ApiVersionsRequest, ApiVersionsResponse, BrokerId, CreateTopicsRequest,
     CreateTopicsResponse, FetchRequest, FetchResponse, FindCoordinatorRequest,
     FindCoordinatorResponse, ListOffsetsRequest, ListOffsetsResponse, MetadataRequest,
     MetadataResponse, OffsetCommitRequest, OffsetCommitResponse, OffsetFetchRequest,
-    OffsetFetchResponse, ProduceRequest, ProduceResponse, RequestHeader, ResponseHeader,
-    TopicName,
+    OffsetFetchResponse, ProduceRequest, ProduceResponse, RequestHeader, ResponseHeader, TopicName,
 };
 use kafka_protocol::protocol::{Decodable, Encodable, HeaderVersion, StrBytes};
 use kafka_protocol::records::{
@@ -44,7 +41,10 @@ use kafka_protocol::records::{
 };
 use mimir_common::backoff::BackoffConfig;
 use mimir_config::{GoDuration, KafkaConfig, OrderedConsumptionConfig, StringSliceCSV};
-use mimir_proto::cortexpb::{write_request::SourceEnum, LabelPair, Sample, TimeSeries, WriteRequest};
+use mimir_proto::cortexpb::{
+    write_request::SourceEnum, LabelPair, Sample, TimeSeries, WriteRequest,
+};
+use mimir_proto::zerocopy::WriteRequestScratch;
 use mimir_storage::ingest::compression::compress_record_batch;
 use mimir_storage::ingest::compression::decompress_record_batch;
 use mimir_storage::ingest::{
@@ -56,7 +56,6 @@ use mimir_storage::ingest::{
     SingleClusterPartitionOffsetReader, SingleClusterTopicOffsetsReader, CHOSEN_BROKER_DIED,
     INITIAL_BYTES_PER_RECORD, UNKNOWN_BROKER,
 };
-use mimir_proto::zerocopy::WriteRequestScratch;
 use parking_lot::Mutex as SyncMutex;
 use prometheus::{Registry, TextEncoder};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -68,20 +67,14 @@ use tokio::sync::{watch, Notify};
 // ===========================================================================
 
 type ListOffsetsHook = Arc<
-    dyn Fn(
-            &ListOffsetsRequest,
-        ) -> Pin<Box<dyn Future<Output = Option<ListOffsetsResponse>> + Send>>
+    dyn Fn(&ListOffsetsRequest) -> Pin<Box<dyn Future<Output = Option<ListOffsetsResponse>> + Send>>
         + Send
         + Sync,
 >;
 
-type MetadataHook = Arc<
-    dyn Fn(&MetadataRequest) -> Option<MetadataResponse> + Send + Sync,
->;
+type MetadataHook = Arc<dyn Fn(&MetadataRequest) -> Option<MetadataResponse> + Send + Sync>;
 
-type FetchHook = Arc<
-    dyn Fn(&FetchRequest) -> Option<FetchResponse> + Send + Sync,
->;
+type FetchHook = Arc<dyn Fn(&FetchRequest) -> Option<FetchResponse> + Send + Sync>;
 
 #[derive(Clone)]
 struct StoredRecord {
@@ -325,16 +318,24 @@ fn decode_mock_req(api_key: ApiKey, buf: &mut Bytes, ver: i16) -> Option<MockReq
             Some(MockReq::ApiVersions)
         }
         ApiKey::Metadata => Some(MockReq::Metadata(MetadataRequest::decode(buf, ver).ok()?)),
-        ApiKey::CreateTopics => Some(MockReq::CreateTopics(CreateTopicsRequest::decode(buf, ver).ok()?)),
-        ApiKey::ListOffsets => Some(MockReq::ListOffsets(ListOffsetsRequest::decode(buf, ver).ok()?)),
+        ApiKey::CreateTopics => Some(MockReq::CreateTopics(
+            CreateTopicsRequest::decode(buf, ver).ok()?,
+        )),
+        ApiKey::ListOffsets => Some(MockReq::ListOffsets(
+            ListOffsetsRequest::decode(buf, ver).ok()?,
+        )),
         ApiKey::Produce => Some(MockReq::Produce(ProduceRequest::decode(buf, ver).ok()?)),
         ApiKey::Fetch => Some(MockReq::Fetch(FetchRequest::decode(buf, ver).ok()?)),
         ApiKey::FindCoordinator => {
             let _ = FindCoordinatorRequest::decode(buf, ver).ok()?;
             Some(MockReq::FindCoordinator)
         }
-        ApiKey::OffsetCommit => Some(MockReq::OffsetCommit(OffsetCommitRequest::decode(buf, ver).ok()?)),
-        ApiKey::OffsetFetch => Some(MockReq::OffsetFetch(OffsetFetchRequest::decode(buf, ver).ok()?)),
+        ApiKey::OffsetCommit => Some(MockReq::OffsetCommit(
+            OffsetCommitRequest::decode(buf, ver).ok()?,
+        )),
+        ApiKey::OffsetFetch => Some(MockReq::OffsetFetch(
+            OffsetFetchRequest::decode(buf, ver).ok()?,
+        )),
         _ => None,
     }
 }
@@ -508,7 +509,11 @@ async fn process_request(
                 if guard.topics.contains_key(&name) {
                     res.error_code = ResponseError::TopicAlreadyExists.code();
                 } else {
-                    let parts = if ct.num_partitions <= 0 { 1 } else { ct.num_partitions };
+                    let parts = if ct.num_partitions <= 0 {
+                        1
+                    } else {
+                        ct.num_partitions
+                    };
                     MockKafkaCluster::create_topic_in_state(&mut guard, &name, parts);
                 }
                 resp.topics.push(res);
@@ -531,7 +536,11 @@ async fn process_request(
                 for lp in lt.partitions {
                     let mut rp = ListOffsetsPartitionResponse::default();
                     rp.partition_index = lp.partition_index;
-                    if let Some(ts) = guard.topics.get(&tname).and_then(|t| t.partitions.get(&lp.partition_index)) {
+                    if let Some(ts) = guard
+                        .topics
+                        .get(&tname)
+                        .and_then(|t| t.partitions.get(&lp.partition_index))
+                    {
                         match lp.timestamp {
                             -2 => {
                                 rp.offset = ts.log_start_offset;
@@ -576,10 +585,12 @@ async fn process_request(
                         {
                             let base_offset = part.next_offset();
                             if let Some(mut raw) = pp.records {
-                                if let Ok(batch) = RecordBatchDecoder::decode_with_custom_compression(
-                                    &mut raw,
-                                    Some(decompress_record_batch),
-                                ) {
+                                if let Ok(batch) =
+                                    RecordBatchDecoder::decode_with_custom_compression(
+                                        &mut raw,
+                                        Some(decompress_record_batch),
+                                    )
+                                {
                                     for (i, rec) in batch.into_iter().enumerate() {
                                         let headers = rec
                                             .headers
@@ -668,14 +679,20 @@ async fn process_request(
                                             if sr.offset < fp.fetch_offset {
                                                 continue;
                                             }
-                                            let sz = sr.value.as_ref().map(|b| b.len()).unwrap_or(0) + 64;
-                                            if !batch_records.is_empty() && total_bytes + sz > max_b {
+                                            let sz =
+                                                sr.value.as_ref().map(|b| b.len()).unwrap_or(0)
+                                                    + 64;
+                                            if !batch_records.is_empty() && total_bytes + sz > max_b
+                                            {
                                                 break;
                                             }
                                             total_bytes += sz;
                                             let mut hdrs = IndexMap::new();
                                             for (k, v) in &sr.headers {
-                                                hdrs.insert(StrBytes::from_string(k.clone()), v.clone());
+                                                hdrs.insert(
+                                                    StrBytes::from_string(k.clone()),
+                                                    v.clone(),
+                                                );
                                             }
                                             batch_records.push(Record {
                                                 transactional: false,
@@ -861,9 +878,17 @@ async fn test_handle_kafka_fetch_err() {
             name: "no error",
             err: None,
             lso: 1,
-            fw: FetchWant { start_offset: 1, end_offset: 5, ..fw_default },
+            fw: FetchWant {
+                start_offset: 1,
+                end_offset: 5,
+                ..fw_default
+            },
             policy: RangeErrorPolicy::ResumeFromStart,
-            exp_fw: FetchWant { start_offset: 1, end_offset: 5, ..fw_default },
+            exp_fw: FetchWant {
+                start_offset: 1,
+                end_offset: 5,
+                ..fw_default
+            },
             exp_backoff: false,
             exp_refresh: false,
             exp_err: None,
@@ -872,9 +897,17 @@ async fn test_handle_kafka_fetch_err() {
             name: "offset out of range - fetching slightly before start",
             err: Some(KafkaFetchError::Broker(ResponseError::OffsetOutOfRange)),
             lso: 5,
-            fw: FetchWant { start_offset: 4, end_offset: 10, ..fw_default },
+            fw: FetchWant {
+                start_offset: 4,
+                end_offset: 10,
+                ..fw_default
+            },
             policy: RangeErrorPolicy::ResumeFromStart,
-            exp_fw: FetchWant { start_offset: 5, end_offset: 10, ..fw_default },
+            exp_fw: FetchWant {
+                start_offset: 5,
+                end_offset: 10,
+                ..fw_default
+            },
             exp_backoff: false,
             exp_refresh: false,
             exp_err: None,
@@ -883,9 +916,17 @@ async fn test_handle_kafka_fetch_err() {
             name: "offset out of range - completely outside available offsets",
             err: Some(KafkaFetchError::Broker(ResponseError::OffsetOutOfRange)),
             lso: 5,
-            fw: FetchWant { start_offset: 1, end_offset: 3, ..fw_default },
+            fw: FetchWant {
+                start_offset: 1,
+                end_offset: 3,
+                ..fw_default
+            },
             policy: RangeErrorPolicy::ResumeFromStart,
-            exp_fw: FetchWant { start_offset: 3, end_offset: 3, ..fw_default },
+            exp_fw: FetchWant {
+                start_offset: 3,
+                end_offset: 3,
+                ..fw_default
+            },
             exp_backoff: false,
             exp_refresh: false,
             exp_err: None,
@@ -894,9 +935,17 @@ async fn test_handle_kafka_fetch_err() {
             name: "offset out of range - abort",
             err: Some(KafkaFetchError::Broker(ResponseError::OffsetOutOfRange)),
             lso: 5,
-            fw: FetchWant { start_offset: 1, end_offset: 3, ..fw_default },
+            fw: FetchWant {
+                start_offset: 1,
+                end_offset: 3,
+                ..fw_default
+            },
             policy: RangeErrorPolicy::Abort,
-            exp_fw: FetchWant { start_offset: 1, end_offset: 3, ..fw_default },
+            exp_fw: FetchWant {
+                start_offset: 1,
+                end_offset: 3,
+                ..fw_default
+            },
             exp_backoff: false,
             exp_refresh: false,
             exp_err: Some(KafkaFetchError::Broker(ResponseError::OffsetOutOfRange)),
@@ -1014,7 +1063,8 @@ async fn test_handle_kafka_fetch_err() {
         Case {
             name: "closed network connection",
             err: Some(KafkaFetchError::Other(
-                "read tcp 10.0.227.72:37486->10.0.29.4:9092: use of closed network connection".to_string(),
+                "read tcp 10.0.227.72:37486->10.0.29.4:9092: use of closed network connection"
+                    .to_string(),
             )),
             lso: 5,
             fw: fw_default.clone(),
@@ -1068,7 +1118,12 @@ async fn test_handle_kafka_fetch_err() {
             None => assert_eq!(res.unwrap(), tc.exp_fw, "{}", tc.name),
         }
         assert_eq!(waited.load(Ordering::SeqCst), tc.exp_backoff, "{}", tc.name);
-        assert_eq!(refreshed.load(Ordering::SeqCst), tc.exp_refresh, "{}", tc.name);
+        assert_eq!(
+            refreshed.load(Ordering::SeqCst),
+            tc.exp_refresh,
+            "{}",
+            tc.name
+        );
     }
 }
 
@@ -1152,7 +1207,10 @@ async fn long_poll_fetches(
     let mut out = Vec::new();
     while tokio::time::Instant::now() < deadline && out.len() < min_records {
         let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if let Some(res) = fetchers.poll_fetches(rem.min(Duration::from_millis(200))).await {
+        if let Some(res) = fetchers
+            .poll_fetches(rem.min(Duration::from_millis(200)))
+            .await
+        {
             if res.err.is_none() {
                 out.extend(res.records);
             }
@@ -1630,7 +1688,11 @@ async fn test_concurrent_fetchers_parse_fetch_response() {
     t_b.topic_id = wrong_tid;
     r3.responses = vec![t_a, t_b];
     let res = f.parse_fetch_response(0, &r3);
-    assert!(res.err.unwrap().to_string().contains("unexpected number of topics"));
+    assert!(res
+        .err
+        .unwrap()
+        .to_string()
+        .contains("unexpected number of topics"));
 
     // 4. Unexpected topic ID
     let mut r4 = FetchResponse::default();
@@ -1651,7 +1713,11 @@ async fn test_concurrent_fetchers_parse_fetch_response() {
     t5.partitions = vec![p0, p1];
     r5.responses = vec![t5];
     let res = f.parse_fetch_response(0, &r5);
-    assert!(res.err.unwrap().to_string().contains("unexpected number of partitions"));
+    assert!(res
+        .err
+        .unwrap()
+        .to_string()
+        .contains("unexpected number of partitions"));
 
     // 6. Wrong partition ID
     let mut r6 = FetchResponse::default();
@@ -1662,7 +1728,11 @@ async fn test_concurrent_fetchers_parse_fetch_response() {
     t6.partitions = vec![p6];
     r6.responses = vec![t6];
     let res = f.parse_fetch_response(0, &r6);
-    assert!(res.err.unwrap().to_string().contains("unexpected partition ID"));
+    assert!(res
+        .err
+        .unwrap()
+        .to_string()
+        .contains("unexpected partition ID"));
 
     // 7. Partition error code
     let mut r7 = FetchResponse::default();
@@ -1813,7 +1883,11 @@ fn test_fetch_want_update_bytes_per_record() {
         assert_eq!(updated.start_offset, base.start_offset, "{name}");
         assert_eq!(updated.end_offset, base.end_offset, "{name}");
         let diff = (updated.estimated_bytes_per_record as f64 - expected as f64).abs();
-        assert!(diff / (expected as f64) < 0.001, "{name}: got {}", updated.estimated_bytes_per_record);
+        assert!(
+            diff / (expected as f64) < 0.001,
+            "{name}: got {}",
+            updated.estimated_bytes_per_record
+        );
         let mb = updated.max_bytes();
         assert!(mb >= 0);
     }
@@ -1834,7 +1908,12 @@ fn test_find_gaps_in_records() {
 
     let cases: Vec<(&str, Vec<FetchedRecord>, i64, Vec<OffsetRange>)> = vec![
         ("no gaps", vec![mk(1), mk(2), mk(3)], 0, vec![]),
-        ("single gap", vec![mk(5)], 2, vec![OffsetRange { start: 3, end: 5 }]),
+        (
+            "single gap",
+            vec![mk(5)],
+            2,
+            vec![OffsetRange { start: 3, end: 5 }],
+        ),
         (
             "multiple gaps",
             vec![mk(3), mk(7), mk(10)],
@@ -1861,7 +1940,12 @@ fn test_find_gaps_in_records() {
                 OffsetRange { start: 12, end: 15 },
             ],
         ),
-        ("negative gap at start ignored", vec![mk(5), mk(6)], 10, vec![]),
+        (
+            "negative gap at start ignored",
+            vec![mk(5), mk(6)],
+            10,
+            vec![],
+        ),
         ("-1 start offset ignored", vec![mk(5), mk(6)], -1, vec![]),
         (
             "-1 start offset ignored but rest kept",
@@ -2073,7 +2157,8 @@ fn test_new_multi_cluster_partition_reader() {
 
 // Upstream: pkg/storage/ingest/multi_cluster_reader_test.go::TestMultiClusterPartitionReader_WaitReadConsistencyUntilOffsets_RejectsKafkaClusterCountMismatch
 #[tokio::test]
-async fn test_multi_cluster_partition_reader_wait_read_consistency_until_offsets_rejects_mismatch() {
+async fn test_multi_cluster_partition_reader_wait_read_consistency_until_offsets_rejects_mismatch()
+{
     let cfg = make_test_kafka_cfg("127.0.0.1:9092", "ingest-rc-0");
     let reader = MultiClusterPartitionReader::new(
         &[cfg.clone(), cfg],
@@ -2093,7 +2178,9 @@ async fn test_multi_cluster_partition_reader_wait_read_consistency_until_offsets
         )
         .await
         .unwrap_err();
-    assert!(err1.to_string().contains("consumes from 2 Kafka clusters but was given read consistency offsets for 1"));
+    assert!(err1
+        .to_string()
+        .contains("consumes from 2 Kafka clusters but was given read consistency offsets for 1"));
 
     let err2 = reader
         .wait_read_consistency_until_offsets(
@@ -2102,12 +2189,15 @@ async fn test_multi_cluster_partition_reader_wait_read_consistency_until_offsets
         )
         .await
         .unwrap_err();
-    assert!(err2.to_string().contains("consumes from 2 Kafka clusters but was given read consistency offsets for 3"));
+    assert!(err2
+        .to_string()
+        .contains("consumes from 2 Kafka clusters but was given read consistency offsets for 3"));
 }
 
 // Upstream: pkg/storage/ingest/multi_cluster_reader_test.go::TestMultiClusterPartitionReader_WaitReadConsistencyUntilOffsets_RoutesOffsetsPerCluster
 #[tokio::test]
-async fn test_multi_cluster_partition_reader_wait_read_consistency_until_offsets_routes_per_cluster() {
+async fn test_multi_cluster_partition_reader_wait_read_consistency_until_offsets_routes_per_cluster(
+) {
     const TOPIC: &str = "ingest-rc-0";
     const PID: i32 = 0;
     const TENANT: &str = "user-1";
@@ -2186,11 +2276,26 @@ async fn test_partition_offset_client_fetch_partition_last_produced_offset() {
         let reg = Registry::new();
         let oc = PartitionOffsetClient::from_config(&cfg, Some(&reg)).unwrap();
 
-        assert_eq!(oc.fetch_partition_last_produced_offset(TOPIC, PID).await.unwrap(), -1);
+        assert_eq!(
+            oc.fetch_partition_last_produced_offset(TOPIC, PID)
+                .await
+                .unwrap(),
+            -1
+        );
         cluster.produce_raw(TOPIC, PID, b"message 1");
-        assert_eq!(oc.fetch_partition_last_produced_offset(TOPIC, PID).await.unwrap(), 0);
+        assert_eq!(
+            oc.fetch_partition_last_produced_offset(TOPIC, PID)
+                .await
+                .unwrap(),
+            0
+        );
         cluster.produce_raw(TOPIC, PID, b"message 2");
-        assert_eq!(oc.fetch_partition_last_produced_offset(TOPIC, PID).await.unwrap(), 1);
+        assert_eq!(
+            oc.fetch_partition_last_produced_offset(TOPIC, PID)
+                .await
+                .unwrap(),
+            1
+        );
 
         let text = TextEncoder::new().encode_to_string(&reg.gather()).unwrap();
         assert!(text.contains(r#"cortex_ingest_storage_reader_last_produced_offset_requests_total{partition="0",topic="test"} 3"#));
@@ -2254,14 +2359,26 @@ async fn test_partition_offset_client_fetch_partition_start_offset() {
         let reg = Registry::new();
         let oc = PartitionOffsetClient::from_config(&cfg, Some(&reg)).unwrap();
 
-        assert_eq!(oc.fetch_partition_start_offset(TOPIC, PID).await.unwrap(), 0);
+        assert_eq!(
+            oc.fetch_partition_start_offset(TOPIC, PID).await.unwrap(),
+            0
+        );
         cluster.produce_raw(TOPIC, PID, b"record 1");
-        assert_eq!(oc.fetch_partition_start_offset(TOPIC, PID).await.unwrap(), 0);
+        assert_eq!(
+            oc.fetch_partition_start_offset(TOPIC, PID).await.unwrap(),
+            0
+        );
         cluster.produce_raw(TOPIC, PID, b"record 2");
-        assert_eq!(oc.fetch_partition_start_offset(TOPIC, PID).await.unwrap(), 0);
+        assert_eq!(
+            oc.fetch_partition_start_offset(TOPIC, PID).await.unwrap(),
+            0
+        );
 
         cluster.delete_records_before(TOPIC, PID, 1);
-        assert_eq!(oc.fetch_partition_start_offset(TOPIC, PID).await.unwrap(), 1);
+        assert_eq!(
+            oc.fetch_partition_start_offset(TOPIC, PID).await.unwrap(),
+            1
+        );
 
         let text = TextEncoder::new().encode_to_string(&reg.gather()).unwrap();
         assert!(text.contains(r#"cortex_ingest_storage_reader_partition_start_offset_requests_total{partition="0",topic="test"} 4"#));
@@ -2304,7 +2421,10 @@ async fn test_partition_offset_client_fetch_partition_start_offset() {
         });
 
         first_received.notified().await;
-        assert_eq!(oc.fetch_partition_start_offset(TOPIC, PID).await.unwrap(), 1);
+        assert_eq!(
+            oc.fetch_partition_start_offset(TOPIC, PID).await.unwrap(),
+            1
+        );
         assert!(h1.await.unwrap().is_err());
     }
 }
@@ -2375,10 +2495,7 @@ async fn test_partition_offset_client_fetch_partitions_last_produced_offsets() {
         let reg = Registry::new();
         let oc = PartitionOffsetClient::from_config(&cfg, Some(&reg)).unwrap();
         let res = oc
-            .fetch_partitions_last_produced_offsets(&HashMap::from([(
-                TOPIC.to_string(),
-                vec![],
-            )]))
+            .fetch_partitions_last_produced_offsets(&HashMap::from([(TOPIC.to_string(), vec![])]))
             .await
             .unwrap();
         assert!(res.is_empty());
@@ -2568,10 +2685,7 @@ async fn test_partition_offset_client_fetch_partitions_last_produced_offsets() {
         let cfg = make_test_kafka_cfg(&cluster.addr, TOPIC);
         let oc = PartitionOffsetClient::from_config(&cfg, None).unwrap();
         let err = oc
-            .fetch_partitions_last_produced_offsets(&HashMap::from([(
-                TOPIC.to_string(),
-                all_pids,
-            )]))
+            .fetch_partitions_last_produced_offsets(&HashMap::from([(TOPIC.to_string(), all_pids)]))
             .await
             .unwrap_err();
         assert!(err.to_string().contains("missing in the response"));
@@ -2588,7 +2702,10 @@ async fn test_partition_offset_client_list_topic_partition_ids() {
         let cluster = MockKafkaCluster::start(3, TOPIC).await;
         let cfg = make_test_kafka_cfg(&cluster.addr, TOPIC);
         let oc = PartitionOffsetClient::from_config(&cfg, None).unwrap();
-        assert_eq!(oc.list_topic_partition_ids(TOPIC).await.unwrap(), vec![0, 1, 2]);
+        assert_eq!(
+            oc.list_topic_partition_ids(TOPIC).await.unwrap(),
+            vec![0, 1, 2]
+        );
     }
 
     // 2. Returns error if response contains topic error
@@ -2760,8 +2877,10 @@ async fn test_multi_cluster_offsets_reader_single_flight() {
 async fn test_multi_cluster_offsets_reader_closes_clients_on_stop() {
     let c0 = MockKafkaCluster::start(1, "rc-0").await;
     let c1 = MockKafkaCluster::start(1, "rc-0").await;
-    let oc0 = PartitionOffsetClient::from_config(&make_test_kafka_cfg(&c0.addr, "rc-0"), None).unwrap();
-    let oc1 = PartitionOffsetClient::from_config(&make_test_kafka_cfg(&c1.addr, "rc-0"), None).unwrap();
+    let oc0 =
+        PartitionOffsetClient::from_config(&make_test_kafka_cfg(&c0.addr, "rc-0"), None).unwrap();
+    let oc1 =
+        PartitionOffsetClient::from_config(&make_test_kafka_cfg(&c1.addr, "rc-0"), None).unwrap();
 
     let reader = MultiClusterOffsetsReader::with_partition_ids(
         vec![oc0, oc1],
@@ -2793,7 +2912,8 @@ fn test_new_multi_cluster_offsets_reader_validation() {
     )
     .is_err());
 
-    let oc = PartitionOffsetClient::from_config(&make_test_kafka_cfg("127.0.0.1:0", "rc-0"), None).unwrap();
+    let oc = PartitionOffsetClient::from_config(&make_test_kafka_cfg("127.0.0.1:0", "rc-0"), None)
+        .unwrap();
     assert!(MultiClusterOffsetsReader::with_partition_ids(
         vec![oc],
         vec!["rc-0".to_string(), "rc-1".to_string()],
@@ -2812,7 +2932,8 @@ fn test_new_multi_cluster_offsets_reader_validation() {
 #[tokio::test]
 async fn test_single_cluster_topic_offsets_reader() {
     let cluster = MockKafkaCluster::start(1, "test").await;
-    let oc = PartitionOffsetClient::from_config(&make_test_kafka_cfg(&cluster.addr, "test"), None).unwrap();
+    let oc = PartitionOffsetClient::from_config(&make_test_kafka_cfg(&cluster.addr, "test"), None)
+        .unwrap();
     let reader = Arc::new(SingleClusterTopicOffsetsReader::with_partition_ids(
         oc,
         "test",
@@ -2829,10 +2950,19 @@ async fn test_single_cluster_topic_offsets_reader() {
     tokio::time::sleep(Duration::from_millis(20)).await;
     reader.stop().await;
 
-    assert_eq!(h1.await.unwrap().unwrap_err(), "partition offset reader is stopped");
-    assert_eq!(h2.await.unwrap().unwrap_err(), "partition offset reader is stopped");
     assert_eq!(
-        reader.wait_next_fetch_last_produced_offset().await.unwrap_err(),
+        h1.await.unwrap().unwrap_err(),
+        "partition offset reader is stopped"
+    );
+    assert_eq!(
+        h2.await.unwrap().unwrap_err(),
+        "partition offset reader is stopped"
+    );
+    assert_eq!(
+        reader
+            .wait_next_fetch_last_produced_offset()
+            .await
+            .unwrap_err(),
         "partition offset reader is stopped"
     );
 }
@@ -2888,7 +3018,8 @@ async fn test_single_cluster_topic_offsets_reader_wait_next_fetch_last_produced_
         })));
     }
 
-    let oc = PartitionOffsetClient::from_config(&make_test_kafka_cfg(&cluster.addr, TOPIC), None).unwrap();
+    let oc = PartitionOffsetClient::from_config(&make_test_kafka_cfg(&cluster.addr, TOPIC), None)
+        .unwrap();
     let reader = Arc::new(SingleClusterTopicOffsetsReader::with_partition_ids(
         oc,
         TOPIC,
@@ -2918,7 +3049,8 @@ async fn test_single_cluster_topic_offsets_reader_wait_next_fetch_last_produced_
 
     // Canceled / timed-out wait returns immediately
     let c2 = MockKafkaCluster::start(1, TOPIC).await;
-    let oc2 = PartitionOffsetClient::from_config(&make_test_kafka_cfg(&c2.addr, TOPIC), None).unwrap();
+    let oc2 =
+        PartitionOffsetClient::from_config(&make_test_kafka_cfg(&c2.addr, TOPIC), None).unwrap();
     let r_slow = SingleClusterTopicOffsetsReader::with_partition_ids(
         oc2,
         TOPIC,
@@ -2943,7 +3075,8 @@ async fn test_single_cluster_topic_offsets_reader_wait_next_fetch_last_produced_
 #[tokio::test]
 async fn test_partition_offset_reader() {
     let cluster = MockKafkaCluster::start(1, "test").await;
-    let oc = PartitionOffsetClient::from_config(&make_test_kafka_cfg(&cluster.addr, "test"), None).unwrap();
+    let oc = PartitionOffsetClient::from_config(&make_test_kafka_cfg(&cluster.addr, "test"), None)
+        .unwrap();
     let reader = Arc::new(SingleClusterPartitionOffsetReader::new(
         oc,
         "test",
@@ -2960,10 +3093,19 @@ async fn test_partition_offset_reader() {
     tokio::time::sleep(Duration::from_millis(20)).await;
     reader.stop().await;
 
-    assert_eq!(h1.await.unwrap().unwrap_err(), "partition offset reader is stopped");
-    assert_eq!(h2.await.unwrap().unwrap_err(), "partition offset reader is stopped");
     assert_eq!(
-        reader.wait_next_fetch_last_produced_offset().await.unwrap_err(),
+        h1.await.unwrap().unwrap_err(),
+        "partition offset reader is stopped"
+    );
+    assert_eq!(
+        h2.await.unwrap().unwrap_err(),
+        "partition offset reader is stopped"
+    );
+    assert_eq!(
+        reader
+            .wait_next_fetch_last_produced_offset()
+            .await
+            .unwrap_err(),
         "partition offset reader is stopped"
     );
 }
@@ -3015,7 +3157,8 @@ async fn test_partition_offset_reader_wait_next_fetch_last_produced_offset() {
         })));
     }
 
-    let oc = PartitionOffsetClient::from_config(&make_test_kafka_cfg(&cluster.addr, TOPIC), None).unwrap();
+    let oc = PartitionOffsetClient::from_config(&make_test_kafka_cfg(&cluster.addr, TOPIC), None)
+        .unwrap();
     let reader = Arc::new(SingleClusterPartitionOffsetReader::new(
         oc,
         TOPIC,
@@ -3054,7 +3197,8 @@ async fn test_partition_offset_reader_wait_next_fetch_last_produced_offset() {
     reader.stop().await;
 
     // Never-started reader times out when waited on
-    let oc2 = PartitionOffsetClient::from_config(&make_test_kafka_cfg(&cluster.addr, TOPIC), None).unwrap();
+    let oc2 = PartitionOffsetClient::from_config(&make_test_kafka_cfg(&cluster.addr, TOPIC), None)
+        .unwrap();
     let unstarted = SingleClusterPartitionOffsetReader::new(oc2, TOPIC, 0, Duration::from_secs(1));
     assert!(tokio::time::timeout(
         Duration::from_millis(30),
@@ -3184,7 +3328,8 @@ async fn test_get_start_offset_tolerates_unknown_topic_or_partition_with_offset_
 }
 
 #[tokio::test]
-async fn test_multi_cluster_partition_reader_stops_started_readers_on_partial_failure_and_propagates_runtime_error() {
+async fn test_multi_cluster_partition_reader_stops_started_readers_on_partial_failure_and_propagates_runtime_error(
+) {
     use mimir_storage::ingest::ReaderState;
 
     // 1. Partial startup failure cleans up without requiring manual reader.stop().

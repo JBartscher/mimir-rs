@@ -34,9 +34,9 @@ use mimir_proto::storepb::{
 use mimir_storage::tsdb_blocks::bucketindex::{self, Blocks, Index};
 use mimir_storage::{gather_file_stats, BlockMeta};
 use serde_json::Value;
-use ulid::Ulid;
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
+use ulid::Ulid;
 
 async fn http_request(
     client: &reqwest::Client,
@@ -112,8 +112,7 @@ async fn spawn_fake_querier(scheduler_grpc: u16) -> tokio::task::JoinHandle<()> 
             let body = if payload.url.contains("/api/v1/label/") {
                 br#"{"status":"success","data":["__name__"]}"#.to_vec()
             } else {
-                br#"{"status":"success","data":{"resultType":"vector","result":[]}}"#
-                    .to_vec()
+                br#"{"status":"success","data":{"resultType":"vector","result":[]}}"#.to_vec()
             };
             let response = HttpResponse {
                 code: 200,
@@ -263,8 +262,12 @@ async fn check_frontend_pair(client: &reqwest::Client, pair: &FrontendPair, labe
     )
     .await;
     assert_eq!(code, 401, "{label} missing tenant: {body}");
-    assert_eq!(body, "no org id
-", "{label} missing tenant");
+    assert_eq!(
+        body,
+        "no org id
+",
+        "{label} missing tenant"
+    );
 }
 
 #[test]
@@ -315,7 +318,10 @@ fn block_hints(ids: &[Ulid]) -> Option<mimir_proto::storepb::SeriesRequestHints>
     (!ids.is_empty()).then(|| SeriesRequestHints {
         block_matchers: vec![regex_matcher(
             "__block_id",
-            &ids.iter().map(ToString::to_string).collect::<Vec<_>>().join("|"),
+            &ids.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("|"),
         )],
     })
 }
@@ -398,11 +404,7 @@ struct StoreSide {
     gateway_grpc: u16,
 }
 
-async fn start_store_side(
-    compactor_impl: Impl,
-    gateway_impl: Impl,
-    dir: &Path,
-) -> StoreSide {
+async fn start_store_side(compactor_impl: Impl, gateway_impl: Impl, dir: &Path) -> StoreSide {
     let bucket_dir = dir.join("blocks");
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -411,8 +413,22 @@ async fn start_store_side(
     let mint = now - 3 * 3_600_000;
     let metas = vec![
         write_test_block(&bucket_dir, "tenant-a", mint, mint + 2 * 3_600_000, 300, 0),
-        write_test_block(&bucket_dir, "tenant-a", mint + 3_600_000, mint + 3 * 3_600_000, 300, 1),
-        write_test_block(&bucket_dir, "tenant-a", mint + 1_800_000, mint + 5_400_000, 300, 2),
+        write_test_block(
+            &bucket_dir,
+            "tenant-a",
+            mint + 3_600_000,
+            mint + 3 * 3_600_000,
+            300,
+            1,
+        ),
+        write_test_block(
+            &bucket_dir,
+            "tenant-a",
+            mint + 1_800_000,
+            mint + 5_400_000,
+            300,
+            2,
+        ),
     ];
     write_bucket_index(&bucket_dir, "tenant-a", &metas).await;
 
@@ -608,7 +624,11 @@ async fn check_store_gateway(grpc: u16, expected_ids: &[String], expected_querie
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(values.values, vec!["hardcore_metric".to_string()], "{values:?}");
+    assert_eq!(
+        values.values,
+        vec!["hardcore_metric".to_string()],
+        "{values:?}"
+    );
     assert!(
         values
             .response_hints

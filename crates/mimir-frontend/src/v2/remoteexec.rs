@@ -35,7 +35,9 @@ use prost::Message;
 use tokio::runtime::Handle;
 
 use crate::querymiddleware::model_extra::{Hints, RequestOptions};
-use crate::v2::frontend::{ApiError, ApiErrorKind, Config, Frontend, FrontendError, RequestContext};
+use crate::v2::frontend::{
+    ApiError, ApiErrorKind, Config, Frontend, FrontendError, RequestContext,
+};
 use crate::v2::queue_reservation::{
     context_with_reservation_member, reservation_scope_from_context, QueueReservationScopeMember,
 };
@@ -152,7 +154,10 @@ impl ProtobufFrontend for FrontendProtobufClient {
         min_t: SystemTime,
         max_t: SystemTime,
     ) -> Result<Arc<dyn ResponseStream>, FrontendError> {
-        let stream = self.0.do_protobuf_request(ctx, request, min_t, max_t).await?;
+        let stream = self
+            .0
+            .do_protobuf_request(ctx, request, min_t, max_t)
+            .await?;
         Ok(stream)
     }
 }
@@ -366,7 +371,9 @@ impl GroupInner {
         state.request_node_index_to_stream = HashMap::with_capacity(state.streams.len());
         for (stream_idx, node_idx) in node_indices.iter().enumerate() {
             state.streams[stream_idx].node_index = *node_idx;
-            state.request_node_index_to_stream.insert(*node_idx, stream_idx);
+            state
+                .request_node_index_to_stream
+                .insert(*node_idx, stream_idx);
         }
         for stream in &state.streams {
             let queried_time_range = stream
@@ -679,7 +686,9 @@ fn data_type_name(data: &Option<Data>) -> &'static str {
 
 fn response_message_type_name(message: &Option<ResponseMessage>) -> &'static str {
     match message {
-        Some(ResponseMessage::SeriesMetadata(_)) => "*querierpb.EvaluateQueryResponse_SeriesMetadata",
+        Some(ResponseMessage::SeriesMetadata(_)) => {
+            "*querierpb.EvaluateQueryResponse_SeriesMetadata"
+        }
         Some(ResponseMessage::StringValue(_)) => "*querierpb.EvaluateQueryResponse_StringValue",
         Some(ResponseMessage::ScalarValue(_)) => "*querierpb.EvaluateQueryResponse_ScalarValue",
         Some(ResponseMessage::InstantVectorSeriesData(_)) => {
@@ -716,7 +725,10 @@ pub fn translate_read_error(err: FrontendError) -> FrontendError {
         FrontendError::Api(api) if api.error_type == ApiErrorKind::NotAcceptable => {
             FrontendError::Api(ApiError::new(
                 ApiErrorKind::Internal,
-                format!("querier rejected request as not acceptable: {}", api.message),
+                format!(
+                    "querier rejected request as not acceptable: {}",
+                    api.message
+                ),
             ))
         }
         other => other,
@@ -878,7 +890,9 @@ fn decode_hpoints(
         .map(|pair| {
             HPoint::new(
                 pair.timestamp_ms,
-                pair.histogram.as_ref().map(|h| Arc::new(decode_float_histogram(h))),
+                pair.histogram
+                    .as_ref()
+                    .map(|h| Arc::new(decode_float_histogram(h))),
             )
         })
         .collect();
@@ -1071,10 +1085,9 @@ impl InstantVectorRemoteExecutionResponse for InstantVectorExecutionResponse {
             };
             self.current_batch = data.series.into();
         }
-        let series = self
-            .current_batch
-            .pop_front()
-            .ok_or_else(|| Error::Message("received an empty InstantVectorSeriesData batch".into()))?;
+        let series = self.current_batch.pop_front().ok_or_else(|| {
+            Error::Message("received an empty InstantVectorSeriesData batch".into())
+        })?;
         Ok(InstantVectorSeriesData {
             floats: decode_fpoints(&series.floats, tracker)?,
             histograms: decode_hpoints(&series.histograms, tracker)?,
@@ -1149,7 +1162,10 @@ impl RangeVectorRemoteExecutionResponse for RangeVectorExecutionResponse {
         self.floats.use_points(floats, &tracker)?;
         self.histograms.use_points(histograms, &tracker)?;
         Ok(RangeVectorStepData {
-            floats: Some(self.floats.view_until_searching_backwards(data.range_end, None)),
+            floats: Some(
+                self.floats
+                    .view_until_searching_backwards(data.range_end, None),
+            ),
             histograms: Some(
                 self.histograms
                     .view_until_searching_backwards(data.range_end, None),
@@ -1221,10 +1237,12 @@ impl ResponseStreamBuffer {
                 err: None,
             };
         }
-        let msg = self.msgs[self.start_index].take().unwrap_or(BufferedMessage {
-            payload: None,
-            err: None,
-        });
+        let msg = self.msgs[self.start_index]
+            .take()
+            .unwrap_or(BufferedMessage {
+                payload: None,
+                err: None,
+            });
         self.length -= 1;
         if self.length == 0 {
             self.start_index = 0;
@@ -1380,7 +1398,9 @@ impl ResponseStream for EagerLoadingResponseStream {
                 return Err(err.clone());
             }
             if state.next_pending {
-                return Err(FrontendError::message(ERR_MULTIPLE_EAGER_LOADING_NEXT_CALLS));
+                return Err(FrontendError::message(
+                    ERR_MULTIPLE_EAGER_LOADING_NEXT_CALLS,
+                ));
             }
             if state.buffer.is_none() {
                 return Err(FrontendError::StreamClosed);

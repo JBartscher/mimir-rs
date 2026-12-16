@@ -114,8 +114,14 @@ async fn bug_r2_watch_key_and_watch_prefix_abort_promptly_when_canceled_while_kv
     };
 
     let codec = ring_desc_codec();
-    let kv = MemberlistKv::new(cfg, vec![Arc::clone(&codec)], "test", None, Default::default())
-        .expect("MemberlistKv::new");
+    let kv = MemberlistKv::new(
+        cfg,
+        vec![Arc::clone(&codec)],
+        "test",
+        None,
+        Default::default(),
+    )
+    .expect("MemberlistKv::new");
     kv.service()
         .start_async(ServiceContext::background())
         .await
@@ -235,10 +241,7 @@ async fn bug_r3_kv_init_service_propagates_failure_and_shuts_down_inflight_kv() 
             .expect("start_async");
         svc.await_running().await.expect("await_running");
 
-        let kv = init
-            .get_memberlist_kv()
-            .await
-            .expect("get_memberlist_kv");
+        let kv = init.get_memberlist_kv().await.expect("get_memberlist_kv");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while kv.listening_port() != port {
             assert!(
@@ -412,7 +415,8 @@ async fn bug_r5_init_ring_bumps_timestamp_on_same_second_leaving_to_active_recov
             unregister_on_shutdown: false,
             ..Default::default()
         };
-        let mut lc_cfg = LifecyclerConfig::from_ring_config(&ring_cfg, 0).expect("LifecyclerConfig");
+        let mut lc_cfg =
+            LifecyclerConfig::from_ring_config(&ring_cfg, 0).expect("LifecyclerConfig");
         lc_cfg.zone = "zone-a".to_string();
         let lc = Lifecycler::with_store(
             lc_cfg,

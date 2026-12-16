@@ -4,6 +4,7 @@
 use super::context::WorkerContext;
 use super::stream_writer::QueryResultWriter;
 use async_trait::async_trait;
+use mimir_common::grpc_compression::GrpcCompressionChannel;
 use mimir_common::propagation::MapCarrier;
 use mimir_proto::httpgrpcpb::{HttpRequest, HttpResponse};
 pub use mimir_proto::prost_types::Any;
@@ -12,7 +13,6 @@ use std::error::Error as StdError;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use mimir_common::grpc_compression::GrpcCompressionChannel;
 pub type BoxError = Box<dyn StdError + Send + Sync + 'static>;
 pub const NOTIFY_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Clone, Default)]

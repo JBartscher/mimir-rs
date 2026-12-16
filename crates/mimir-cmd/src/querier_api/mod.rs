@@ -5,6 +5,8 @@
 //! github.com/prometheus/prometheus/web/api/v1/api.go (respond, respondError).
 
 mod cardinality;
+#[cfg(test)]
+mod conformance_tests;
 mod form;
 mod json;
 mod labels;
@@ -13,8 +15,6 @@ pub(crate) mod query;
 mod remote_read;
 mod search;
 pub(crate) mod tenant;
-#[cfg(test)]
-mod conformance_tests;
 #[cfg(test)]
 mod tests;
 
@@ -90,18 +90,38 @@ const QUERIER_ROUTES: &[(Endpoint, &str, &[&str])] = &[
     (Endpoint::LabelValues, "/label/{name}/values", GET),
     (Endpoint::Series, "/series", GET_POST_DELETE),
     (Endpoint::Metadata, "/metadata", GET),
-    (Endpoint::CardinalityLabelNames, "/cardinality/label_names", GET_POST),
-    (Endpoint::CardinalityLabelValues, "/cardinality/label_values", GET_POST),
-    (Endpoint::CardinalityActiveSeries, "/cardinality/active_series", GET_POST),
+    (
+        Endpoint::CardinalityLabelNames,
+        "/cardinality/label_names",
+        GET_POST,
+    ),
+    (
+        Endpoint::CardinalityLabelValues,
+        "/cardinality/label_values",
+        GET_POST,
+    ),
+    (
+        Endpoint::CardinalityActiveSeries,
+        "/cardinality/active_series",
+        GET_POST,
+    ),
     (
         Endpoint::CardinalityActiveNativeHistogramMetrics,
         "/cardinality/active_native_histogram_metrics",
         GET_POST,
     ),
     (Endpoint::FormatQuery, "/format_query", GET_POST),
-    (Endpoint::SearchMetricNames, "/search/metric_names", GET_POST),
+    (
+        Endpoint::SearchMetricNames,
+        "/search/metric_names",
+        GET_POST,
+    ),
     (Endpoint::SearchLabelNames, "/search/label_names", GET_POST),
-    (Endpoint::SearchLabelValues, "/search/label_values", GET_POST),
+    (
+        Endpoint::SearchLabelValues,
+        "/search/label_values",
+        GET_POST,
+    ),
 ];
 
 #[derive(Clone, Debug)]
@@ -115,7 +135,13 @@ pub(crate) struct Route {
 }
 
 impl Route {
-    fn new(endpoint: Endpoint, template: String, methods: &'static [&'static str], auth: bool, instrumented: bool) -> Self {
+    fn new(
+        endpoint: Endpoint,
+        template: String,
+        methods: &'static [&'static str],
+        auth: bool,
+        instrumented: bool,
+    ) -> Self {
         let name = crate::server::metrics::make_label_value(&template);
         Self {
             endpoint,
@@ -196,7 +222,13 @@ pub(crate) fn internal_routes(module: &QuerierModule) -> Vec<Route> {
     QUERIER_ROUTES
         .iter()
         .map(|(endpoint, suffix, methods)| {
-            Route::new(*endpoint, path_join(&[&prefix, suffix]), methods, true, true)
+            Route::new(
+                *endpoint,
+                path_join(&[&prefix, suffix]),
+                methods,
+                true,
+                true,
+            )
         })
         .collect()
 }
@@ -207,18 +239,36 @@ pub(crate) fn external_routes(module: &QuerierModule) -> Vec<Route> {
     let mut out: Vec<Route> = QUERIER_ROUTES
         .iter()
         .map(|(endpoint, suffix, methods)| {
-            Route::new(*endpoint, path_join(&[&prefix, suffix]), methods, true, true)
+            Route::new(
+                *endpoint,
+                path_join(&[&prefix, suffix]),
+                methods,
+                true,
+                true,
+            )
         })
         .collect();
     out.insert(
         8,
-        Route::new(Endpoint::BuildInfo, path_join(&[&prefix, "/status/buildinfo"]), GET, false, false),
+        Route::new(
+            Endpoint::BuildInfo,
+            path_join(&[&prefix, "/status/buildinfo"]),
+            GET,
+            false,
+            false,
+        ),
     );
     out
 }
 
 pub(crate) fn user_stats_route() -> Route {
-    Route::new(Endpoint::UserStats, "/api/v1/user_stats".to_string(), GET, true, false)
+    Route::new(
+        Endpoint::UserStats,
+        "/api/v1/user_stats".to_string(),
+        GET,
+        true,
+        false,
+    )
 }
 
 fn method_filter(methods: &[&str]) -> MethodFilter {
@@ -361,7 +411,9 @@ async fn dispatch(
     }
     let cancel_on_drop = CancelStreamOnDrop(stream_ctx.clone());
     let (parts, body) = request.into_parts();
-    let body = axum::body::to_bytes(body, usize::MAX).await.unwrap_or_default();
+    let body = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .unwrap_or_default();
     let method = parts.method.as_str().to_string();
     let metrics = Arc::clone(&module.request_metrics);
     let inflight = route
@@ -383,7 +435,12 @@ async fn dispatch(
                 .observe(body.len() as f64);
         }
     }
-    let form = Form::parse(&parts.method, &parts.headers, crate::grpc::raw_query(&parts), &body);
+    let form = Form::parse(
+        &parts.method,
+        &parts.headers,
+        crate::grpc::raw_query(&parts),
+        &body,
+    );
     let stats = worker_ctx.as_ref().and_then(WorkerContext::stats);
     let mut propagation = mimir_querier::query_context::with_query_cancellation(
         &crate::targets_querier::query_propagation_with(
@@ -393,7 +450,8 @@ async fn dispatch(
         stream_ctx.clone(),
     );
     if let Some(stats) = &stats {
-        propagation = mimir_querier::query_context::with_query_stats(&propagation, Arc::clone(stats));
+        propagation =
+            mimir_querier::query_context::with_query_stats(&propagation, Arc::clone(stats));
     }
     let api_request = Arc::new(ApiRequest {
         method: parts.method.clone(),
@@ -427,10 +485,9 @@ async fn dispatch(
             .iter()
             .any(|v| v.to_str().is_ok_and(|s| s.eq_ignore_ascii_case("Origin")));
         if !has_vary_origin {
-            response_parts.headers.append(
-                axum::http::header::VARY,
-                HeaderValue::from_static("Origin"),
-            );
+            response_parts
+                .headers
+                .append(axum::http::header::VARY, HeaderValue::from_static("Origin"));
         }
     }
     let body = Body::new(InstrumentedBody {
@@ -553,7 +610,9 @@ where
     {
         Ok(response) => response,
         Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
-        Err(_) => ApiError::new(ErrorType::Canceled, "query was canceled in query execution").response(),
+        Err(_) => {
+            ApiError::new(ErrorType::Canceled, "query was canceled in query execution").response()
+        }
     }
 }
 
@@ -573,42 +632,76 @@ async fn handle(
         Endpoint::QueryExemplars => query::handle_query_exemplars(module, tenant, &request).await,
         Endpoint::FormatQuery => query::handle_format_query(&request),
         Endpoint::Labels => {
-            blocking(move || labels::handle_label_names(&module_owned, &tenant_owned, &request_owned)).await
+            blocking(move || {
+                labels::handle_label_names(&module_owned, &tenant_owned, &request_owned)
+            })
+            .await
         }
         Endpoint::LabelValues => {
-            blocking(move || labels::handle_label_values(&module_owned, &tenant_owned, &request_owned)).await
+            blocking(move || {
+                labels::handle_label_values(&module_owned, &tenant_owned, &request_owned)
+            })
+            .await
         }
         Endpoint::Series => {
-            blocking(move || labels::handle_series(&module_owned, &tenant_owned, &request_owned)).await
+            blocking(move || labels::handle_series(&module_owned, &tenant_owned, &request_owned))
+                .await
         }
         Endpoint::Metadata => {
-            blocking(move || metadata::handle_metadata(&module_owned, &tenant_owned, &request_owned)).await
+            blocking(move || {
+                metadata::handle_metadata(&module_owned, &tenant_owned, &request_owned)
+            })
+            .await
         }
         Endpoint::Read => {
-            blocking(move || remote_read::handle_remote_read(&module_owned, &tenant_owned, &request_owned)).await
+            blocking(move || {
+                remote_read::handle_remote_read(&module_owned, &tenant_owned, &request_owned)
+            })
+            .await
         }
-        Endpoint::CardinalityLabelNames => cardinality::handle_label_names(module, tenant, &request).await,
-        Endpoint::CardinalityLabelValues => cardinality::handle_label_values(module, tenant, &request).await,
-        Endpoint::CardinalityActiveSeries => cardinality::handle_active_series(module, tenant, &request).await,
+        Endpoint::CardinalityLabelNames => {
+            cardinality::handle_label_names(module, tenant, &request).await
+        }
+        Endpoint::CardinalityLabelValues => {
+            cardinality::handle_label_values(module, tenant, &request).await
+        }
+        Endpoint::CardinalityActiveSeries => {
+            cardinality::handle_active_series(module, tenant, &request).await
+        }
         Endpoint::CardinalityActiveNativeHistogramMetrics => {
             cardinality::handle_active_native_histogram_metrics(module, tenant, &request).await
         }
         Endpoint::UserStats => cardinality::handle_user_stats(module, tenant, &request).await,
         Endpoint::SearchMetricNames => {
             blocking(move || {
-                search::handle_search(&module_owned, &tenant_owned, &request_owned, search::Kind::MetricNames)
+                search::handle_search(
+                    &module_owned,
+                    &tenant_owned,
+                    &request_owned,
+                    search::Kind::MetricNames,
+                )
             })
             .await
         }
         Endpoint::SearchLabelNames => {
             blocking(move || {
-                search::handle_search(&module_owned, &tenant_owned, &request_owned, search::Kind::LabelNames)
+                search::handle_search(
+                    &module_owned,
+                    &tenant_owned,
+                    &request_owned,
+                    search::Kind::LabelNames,
+                )
             })
             .await
         }
         Endpoint::SearchLabelValues => {
             blocking(move || {
-                search::handle_search(&module_owned, &tenant_owned, &request_owned, search::Kind::LabelValues)
+                search::handle_search(
+                    &module_owned,
+                    &tenant_owned,
+                    &request_owned,
+                    search::Kind::LabelValues,
+                )
             })
             .await
         }
@@ -618,7 +711,10 @@ async fn handle(
 
 /// Serves a request received over httpgrpc by the querier worker.
 #[cfg(test)]
-pub(crate) async fn serve_query_http(module: Arc<QuerierModule>, request: &HttpRequest) -> HttpResponse {
+pub(crate) async fn serve_query_http(
+    module: Arc<QuerierModule>,
+    request: &HttpRequest,
+) -> HttpResponse {
     serve_query_http_with_context(module, request, None).await
 }
 
@@ -628,7 +724,11 @@ pub(crate) async fn serve_query_http_with_context(
     request: &HttpRequest,
     worker_ctx: Option<WorkerContext>,
 ) -> HttpResponse {
-    let method = if request.method.is_empty() { "GET" } else { &request.method };
+    let method = if request.method.is_empty() {
+        "GET"
+    } else {
+        &request.method
+    };
     let mut headers = HeaderMap::new();
     for header in &request.headers {
         if let Ok(name) = axum::http::HeaderName::from_bytes(header.key.as_bytes()) {
@@ -770,10 +870,13 @@ async fn into_httpgrpc_response(
 
 pub(crate) fn response(status: u16, content_type: Option<&str>, body: impl Into<Body>) -> Response {
     let mut response = Response::new(body.into());
-    *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    *response.status_mut() =
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     if let Some(content_type) = content_type {
         if let Ok(value) = HeaderValue::from_str(content_type) {
-            response.headers_mut().insert(axum::http::header::CONTENT_TYPE, value);
+            response
+                .headers_mut()
+                .insert(axum::http::header::CONTENT_TYPE, value);
         }
     }
     response
@@ -785,7 +888,11 @@ fn status_only(status: u16) -> Response {
 
 /// net/http http.Error.
 pub(crate) fn http_error(status: u16, message: &str) -> Response {
-    let mut resp = response(status, Some("text/plain; charset=utf-8"), format!("{message}\n"));
+    let mut resp = response(
+        status,
+        Some("text/plain; charset=utf-8"),
+        format!("{message}\n"),
+    );
     resp.headers_mut().insert(
         axum::http::header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -861,11 +968,17 @@ impl ApiError {
 
     /// invalidParamError.
     pub(crate) fn invalid_param(err: impl std::fmt::Display, parameter: &str) -> Self {
-        Self::bad_data(format!("invalid parameter {}: {err}", form::go_quote(parameter)))
+        Self::bad_data(format!(
+            "invalid parameter {}: {err}",
+            form::go_quote(parameter)
+        ))
     }
 
     pub(crate) fn response(&self) -> Response {
-        json_response(self.typ.status(), json::error_envelope(self.typ.as_str(), &self.message))
+        json_response(
+            self.typ.status(),
+            json::error_envelope(self.typ.as_str(), &self.message),
+        )
     }
 }
 

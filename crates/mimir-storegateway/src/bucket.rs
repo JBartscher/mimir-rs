@@ -9,14 +9,14 @@ use std::time::Duration;
 use mimir_proto::storepb::{AggrChunk, Chunk};
 use mimir_storage::indexheader::index::PostingListOffset;
 use mimir_storage::indexheader::{Reader as IndexHeaderReaderTrait, ReaderPool};
-use mimir_storage::shipper::BlockMeta;
 use mimir_storage::sharding::remove_shard_from_matchers;
-use mimir_storage::BucketClient;
+use mimir_storage::shipper::BlockMeta;
 use mimir_storage::tsdb_blocks::block::index::{ChunkData, ChunkEncoding};
 pub use mimir_storage::tsdb_blocks::bucketcache::caching_bucket::BucketRangeData;
 use mimir_storage::tsdb_blocks::indexcache::{
     InMemoryIndexCache, IndexCache, LabelMatchersKey, SeriesRef,
 };
+use mimir_storage::BucketClient;
 use mimir_tsdb::labels::{Label, Labels};
 use mimir_tsdb::matcher::LabelMatcher;
 use prometheus::Registry;
@@ -29,9 +29,9 @@ use crate::bucket_search::{
 };
 use crate::bucket_store_metrics::BucketStoreMetrics;
 use crate::limiter::{ChunksLimiter, ChunksLimiterFactory, SeriesLimiter, SeriesLimiterFactory};
-use mimir_storage::series::Annotations;
 use crate::partitioner::BlockPartitioners;
 use crate::stats::QueryStats;
+use mimir_storage::series::Annotations;
 
 pub const BLOCK_ID_LABEL: &str = "__block_id";
 
@@ -39,7 +39,6 @@ pub const BLOCK_ID_LABEL: &str = "__block_id";
 pub const TARGET_QUERY_STREAM_BATCH_MESSAGE_SIZE: usize = 1024 * 1024;
 /// Go `fallbackStreamingBatchSize`.
 pub const FALLBACK_STREAMING_BATCH_SIZE: usize = 256;
-
 
 /// 32-byte, heap-free chunk reference spooled between the series and the chunks phase.
 #[derive(Clone, Copy, Debug)]
@@ -326,7 +325,10 @@ impl BlockSeriesCursor<'_> {
         self.batch.is_empty() && self.next_offset >= self.postings_len
     }
 
-    fn push_front(&mut self, heap: &mut std::collections::BinaryHeap<std::cmp::Reverse<HeapEntry>>) {
+    fn push_front(
+        &mut self,
+        heap: &mut std::collections::BinaryHeap<std::cmp::Reverse<HeapEntry>>,
+    ) {
         if let Some((lset, refs)) = self.batch.pop_front() {
             heap.push(std::cmp::Reverse(HeapEntry {
                 lset,
@@ -435,7 +437,8 @@ fn load_chunks_batched_compact(
             return Err("block chunk load taken twice".to_string());
         };
         check_canceled(stop)?;
-        load.reader.load_with_cancel(&mut load.out, request_stats, stop)?;
+        load.reader
+            .load_with_cancel(&mut load.out, request_stats, stop)?;
         Ok((load.slots, load.out))
     })?;
     let mut per_series: Vec<Vec<AggrChunk>> = Vec::with_capacity(range.len());
@@ -670,7 +673,9 @@ where
                 .join()
                 .map_err(|_| "bucket runtime thread panicked".to_string())?
         }),
-        Err(_) => crate::runtime::shared_runtime().block_on(future).map_err(|e| e.to_string()),
+        Err(_) => crate::runtime::shared_runtime()
+            .block_on(future)
+            .map_err(|e| e.to_string()),
     }
 }
 
@@ -689,7 +694,12 @@ impl BucketReader for BucketClientReader {
     fn read_range(&self, name: &str, offset: u64, length: u64) -> io::Result<Vec<u8>> {
         let client = self.client.clone();
         let name = name.to_string();
-        let fut = async move { client.get_range(&name, offset, length).await.map(|b| b.to_vec()) };
+        let fut = async move {
+            client
+                .get_range(&name, offset, length)
+                .await
+                .map(|b| b.to_vec())
+        };
         block_on_bucket(fut).map_err(io::Error::other)
     }
 
@@ -726,7 +736,9 @@ pub struct CachingBucketReader {
 }
 
 impl CachingBucketReader {
-    pub fn new(bucket: mimir_storage::tsdb_blocks::bucketcache::caching_bucket::CachingBucket) -> Self {
+    pub fn new(
+        bucket: mimir_storage::tsdb_blocks::bucketcache::caching_bucket::CachingBucket,
+    ) -> Self {
         Self { bucket }
     }
 }
@@ -737,7 +749,12 @@ impl BucketReader for CachingBucketReader {
         let name = name.to_string();
         if length > i64::MAX as u64 || offset > i64::MAX as u64 {
             let client = bucket.clone_client();
-            let fut = async move { client.get_range(&name, offset, length).await.map(|b| b.to_vec()) };
+            let fut = async move {
+                client
+                    .get_range(&name, offset, length)
+                    .await
+                    .map(|b| b.to_vec())
+            };
             return block_on_bucket(fut).map_err(io::Error::other);
         }
         let fut = async move {
@@ -762,7 +779,11 @@ impl BucketReader for CachingBucketReader {
             };
             return block_on_bucket(fut).map_err(io::Error::other);
         }
-        let fut = async move { bucket.get_range_data(&name, offset as i64, length as i64).await };
+        let fut = async move {
+            bucket
+                .get_range_data(&name, offset as i64, length as i64)
+                .await
+        };
         block_on_bucket(fut).map_err(io::Error::other)
     }
 
@@ -900,9 +921,8 @@ pub struct BucketBlock {
     pub closed: Arc<AtomicBool>,
     pub close_state: Arc<(parking_lot::Mutex<BlockCloseState>, parking_lot::Condvar)>,
     pub queried: Arc<AtomicBool>,
-    pub expanded_postings_promises: Arc<
-        parking_lot::Mutex<HashMap<String, Arc<ExpandedPostingsPromise>>>,
-    >,
+    pub expanded_postings_promises:
+        Arc<parking_lot::Mutex<HashMap<String, Arc<ExpandedPostingsPromise>>>>,
 }
 
 impl BucketBlock {
@@ -1303,7 +1323,8 @@ pub struct BucketStore {
     pub posting_offsets_in_mem_sampling: usize,
     pub index_header_cfg: mimir_storage::indexheader::Config,
     pub(crate) bucket_client: Option<BucketClient>,
-    pub(crate) caching_bucket: Option<mimir_storage::tsdb_blocks::bucketcache::caching_bucket::CachingBucket>,
+    pub(crate) caching_bucket:
+        Option<mimir_storage::tsdb_blocks::bucketcache::caching_bucket::CachingBucket>,
     pub(crate) metadata_fetcher: Option<Arc<BucketIndexBlockMetadataFetcher>>,
     pub(crate) index_reader_pool: Option<Arc<ReaderPool>>,
     pub(crate) query_gate: Arc<dyn crate::bucket_stores::Gate>,
@@ -1635,7 +1656,9 @@ impl BucketStore {
         let matchers = crate::bucket_stores::matchers_to_tsdb(&req.matchers)
             .map_err(crate::bucket_stores::invalid_argument_error)?;
         let (shard, matchers) = remove_shard_from_matchers(&matchers).map_err(|err| {
-            crate::bucket_stores::invalid_argument_error(format!("parse query sharding label: {err}"))
+            crate::bucket_stores::invalid_argument_error(format!(
+                "parse query sharding label: {err}"
+            ))
         })?;
         let block_matchers = match req.request_hints.as_ref() {
             Some(hints) => crate::bucket_stores::matchers_to_tsdb(&hints.block_matchers)
@@ -1728,8 +1751,10 @@ impl BucketStore {
         let series_per_batch = self.max_series_per_batch.max(1);
 
         let load_start = std::time::Instant::now();
-        let warm_blocks: Vec<&Arc<BucketBlock>> =
-            blocks.iter().filter(|block| block.has_index_header).collect();
+        let warm_blocks: Vec<&Arc<BucketBlock>> = blocks
+            .iter()
+            .filter(|block| block.has_index_header)
+            .collect();
         crate::runtime::run_bounded_parallel(&warm_blocks, is_canceled, |block, stop| {
             check_canceled(stop)?;
             let _ = block
@@ -1782,32 +1807,36 @@ impl BucketStore {
             })
             .collect();
 
-        let initial = crate::runtime::run_bounded_parallel(&cursors, is_canceled, |cursor, stop| {
-            check_canceled(stop)?;
-            let expand_start = std::time::Instant::now();
-            let (postings, pending) = cursor
-                .index
-                .expanded_postings_promise_cancelable(matchers, request_stats, stop)
-                .map_err(|err| format!("fetch series for block {}: {err}", cursor.block.meta.ulid))?;
-            let expand_duration = expand_start.elapsed();
-            let first = load_series_batch(
-                cursor.block,
-                &cursor.index,
-                cursor.hasher.as_ref(),
-                &postings,
-                &pending,
-                0,
-                cursor.block_idx as u32,
-                &ctx,
-                stop,
-            )?;
-            Ok((postings, pending, expand_duration, first))
-        })?;
+        let initial =
+            crate::runtime::run_bounded_parallel(&cursors, is_canceled, |cursor, stop| {
+                check_canceled(stop)?;
+                let expand_start = std::time::Instant::now();
+                let (postings, pending) = cursor
+                    .index
+                    .expanded_postings_promise_cancelable(matchers, request_stats, stop)
+                    .map_err(|err| {
+                        format!("fetch series for block {}: {err}", cursor.block.meta.ulid)
+                    })?;
+                let expand_duration = expand_start.elapsed();
+                let first = load_series_batch(
+                    cursor.block,
+                    &cursor.index,
+                    cursor.hasher.as_ref(),
+                    &postings,
+                    &pending,
+                    0,
+                    cursor.block_idx as u32,
+                    &ctx,
+                    stop,
+                )?;
+                Ok((postings, pending, expand_duration, first))
+            })?;
         let mut max_expand = Duration::ZERO;
         let mut max_load = Duration::ZERO;
         let mut heap: std::collections::BinaryHeap<std::cmp::Reverse<HeapEntry>> =
             std::collections::BinaryHeap::with_capacity(cursors.len());
-        for (cursor, (postings, pending, expand_duration, first)) in cursors.iter_mut().zip(initial) {
+        for (cursor, (postings, pending, expand_duration, first)) in cursors.iter_mut().zip(initial)
+        {
             max_expand = max_expand.max(expand_duration + first.filter_duration);
             max_load = max_load.max(first.load_duration);
             cursor.postings_len = postings.len();
@@ -2322,9 +2351,10 @@ fn fetch_cached_label_names(block: &BucketBlock, matchers: &[LabelMatcher]) -> O
         return None;
     }
     let key = crate::postings_codec::canonical_label_matchers_key(matchers);
-    let (data, ok) = block
-        .index_cache
-        .FetchLabelNames(&(), &block.user_id, block.meta.ulid, key.clone());
+    let (data, ok) =
+        block
+            .index_cache
+            .FetchLabelNames(&(), &block.user_id, block.meta.ulid, key.clone());
     let data = data.filter(|_| ok)?;
     let mut entry = crate::snappy_gob_codec::LabelNamesCacheEntry::default();
     crate::snappy_gob_codec::decode_snappy_gob(&data, &mut entry).ok()?;
@@ -2341,9 +2371,12 @@ fn store_cached_label_names(block: &BucketBlock, matchers: &[LabelMatcher], name
         matchers_key: crate::postings_codec::canonical_label_matchers_key(matchers),
     };
     if let Ok(data) = crate::snappy_gob_codec::encode_snappy_gob(&entry) {
-        block
-            .index_cache
-            .StoreLabelNames(&block.user_id, block.meta.ulid, entry.matchers_key, data);
+        block.index_cache.StoreLabelNames(
+            &block.user_id,
+            block.meta.ulid,
+            entry.matchers_key,
+            data,
+        );
     }
 }
 
@@ -2607,7 +2640,11 @@ fn for_each_series_batch_without_chunks(
         let series: Vec<Labels> = series
             .unwrap_or_default()
             .into_iter()
-            .filter(|labels| pending.iter().all(|m| labels.matches(std::slice::from_ref(m))))
+            .filter(|labels| {
+                pending
+                    .iter()
+                    .all(|m| labels.matches(std::slice::from_ref(m)))
+            })
             .collect();
         if series.is_empty() {
             continue;
@@ -2638,16 +2675,14 @@ fn fetch_cached_series_for_postings(
 /// header is untrusted, so it is checked before anything is allocated for it.
 const MAX_CACHED_SERIES_FOR_POSTINGS_BYTES: usize = 64 * 1024 * 1024;
 
-fn decode_cached_series_for_postings(
-    data: &[u8],
-    encoded_postings: &[u8],
-) -> Option<Vec<Labels>> {
+fn decode_cached_series_for_postings(data: &[u8], encoded_postings: &[u8]) -> Option<Vec<Labels>> {
     let decompressed_len = snap::raw::decompress_len(data).ok()?;
     if decompressed_len > MAX_CACHED_SERIES_FOR_POSTINGS_BYTES {
         return None;
     }
     let raw = snap::raw::Decoder::new().decompress_vec(data).ok()?;
-    let entry = <mimir_proto::storepb::CachedSeries as prost::Message>::decode(raw.as_slice()).ok()?;
+    let entry =
+        <mimir_proto::storepb::CachedSeries as prost::Message>::decode(raw.as_slice()).ok()?;
     if entry.diff_encoded_postings != encoded_postings {
         return None;
     }
@@ -2915,9 +2950,16 @@ mod perf_w2_bucket_tests {
         let mut s_compact = QueryStats::default();
         let mut s_ref = QueryStats::default();
         let mut compact = CompactChunkRef::from_metas(&metas, 0, 10, 40, &mut s_compact);
-        let mut legacy = crate::series_refs::metas_to_chunk_refs(&metas, Ulid::new(), 10, 40, &mut s_ref);
-        assert_eq!(s_compact.chunks_inferred_size_count, s_ref.chunks_inferred_size_count);
-        assert_eq!(s_compact.chunks_fallback_size_count, s_ref.chunks_fallback_size_count);
+        let mut legacy =
+            crate::series_refs::metas_to_chunk_refs(&metas, Ulid::new(), 10, 40, &mut s_ref);
+        assert_eq!(
+            s_compact.chunks_inferred_size_count,
+            s_ref.chunks_inferred_size_count
+        );
+        assert_eq!(
+            s_compact.chunks_fallback_size_count,
+            s_ref.chunks_fallback_size_count
+        );
         assert_eq!(compact.len(), legacy.len());
         for (c, l) in compact.iter().zip(legacy.iter()) {
             assert_eq!(c.segment_file, l.segmentFile);
@@ -2944,7 +2986,10 @@ mod perf_w2_bucket_tests {
             let mut l_clone = legacy.clone();
             CompactChunkRef::clamp_last_length(&mut c_clone, &next_metas);
             crate::series_refs::clamp_last_chunk_length(&mut l_clone, &next_metas);
-            assert_eq!(c_clone.last().unwrap().length, l_clone.last().unwrap().length);
+            assert_eq!(
+                c_clone.last().unwrap().length,
+                l_clone.last().unwrap().length
+            );
         }
         // Final tighter clamp check on original vectors
         let tighten = vec![ChunkMeta {
@@ -2959,4 +3004,3 @@ mod perf_w2_bucket_tests {
         assert_eq!(legacy.last().unwrap().length, 40);
     }
 }
-

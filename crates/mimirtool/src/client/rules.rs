@@ -108,7 +108,13 @@ pub fn sanitize_namespace(namespace: &str) -> String {
     }
     namespace
         .chars()
-        .map(|ch| if is_disallowed_namespace_char(ch) { '_' } else { ch })
+        .map(|ch| {
+            if is_disallowed_namespace_char(ch) {
+                '_'
+            } else {
+                ch
+            }
+        })
         .collect::<String>()
         .trim()
         .to_string()

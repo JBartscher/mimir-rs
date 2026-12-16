@@ -39,9 +39,18 @@ fn serve_error(status: StatusCode, txt: &str) -> Response {
     (
         status,
         [
-            (header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8")),
-            (header::HeaderName::from_static("x-go-pprof"), HeaderValue::from_static("1")),
-            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            ),
+            (
+                header::HeaderName::from_static("x-go-pprof"),
+                HeaderValue::from_static("1"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
         ],
         format!("{txt}\n"),
     )
@@ -71,7 +80,10 @@ pub async fn index_redirect_handler(req: Request) -> Response {
         location.push('?');
         location.push_str(q);
     }
-    let body = format!("<a href=\"{}\">Temporary Redirect</a>.\n\n", html_escape(&location));
+    let body = format!(
+        "<a href=\"{}\">Temporary Redirect</a>.\n\n",
+        html_escape(&location)
+    );
     let mut resp = (
         StatusCode::TEMPORARY_REDIRECT,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
@@ -101,7 +113,9 @@ pub async fn index_handler(method: Method) -> Response {
         "<html>\n<head>\n<title>/debug/pprof/</title>\n<style>\n.profile-name{\n\tdisplay:inline-block;\n\twidth:6rem;\n}\n</style>\n</head>\n<body>\n/debug/pprof/\n<br>\n<p>Set debug=1 as a query parameter to export in legacy text format</p>\n<br>\nTypes of profiles available:\n<table>\n<thead><td>Count</td><td>Profile</td></thead>\n",
     );
     for (name, _) in PROFILES {
-        b.push_str(&format!("<tr><td>0</td><td><a href='{name}?debug=1'>{name}</a></td></tr>\n"));
+        b.push_str(&format!(
+            "<tr><td>0</td><td><a href='{name}?debug=1'>{name}</a></td></tr>\n"
+        ));
     }
     b.push_str("</table>\n");
     if PROFILES.iter().any(|(name, _)| *name == "goroutine") {
@@ -109,7 +123,9 @@ pub async fn index_handler(method: Method) -> Response {
     }
     b.push_str("<p>\nProfile Descriptions:\n<ul>\n");
     for (name, desc) in PROFILES {
-        b.push_str(&format!("<li><div class=profile-name>{name}: </div> {desc}</li>\n"));
+        b.push_str(&format!(
+            "<li><div class=profile-name>{name}: </div> {desc}</li>\n"
+        ));
     }
     b.push_str("</ul>\n</p>\n</body>\n</html>");
     (
@@ -316,7 +332,10 @@ async fn sample_pprof_profile(
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, "application/octet-stream"),
-                (header::CONTENT_DISPOSITION, "attachment; filename=\"profile\""),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"profile\"",
+                ),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
             body,
@@ -606,8 +625,14 @@ mod tests {
 
     #[test]
     fn form_values() {
-        assert_eq!(form_value(Some("seconds=5&x=1"), "seconds").as_deref(), Some("5"));
-        assert_eq!(form_value(Some("seconds=%35&x=1"), "seconds").as_deref(), Some("5"));
+        assert_eq!(
+            form_value(Some("seconds=5&x=1"), "seconds").as_deref(),
+            Some("5")
+        );
+        assert_eq!(
+            form_value(Some("seconds=%35&x=1"), "seconds").as_deref(),
+            Some("5")
+        );
         assert_eq!(form_value(Some("x=1"), "seconds"), None);
         assert_eq!(form_value(None, "seconds"), None);
     }

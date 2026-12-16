@@ -251,7 +251,11 @@ fn test_ring_config_status_page_ingester_link() {
 // Upstream: pkg/ingester/ingester_ring_test.go::TestRingConfig_Validate
 #[test]
 fn test_ring_config_validate() {
-    let spread_zones = vec!["zone-a".to_string(), "zone-b".to_string(), "zone-c".to_string()];
+    let spread_zones = vec![
+        "zone-a".to_string(),
+        "zone-b".to_string(),
+        "zone-c".to_string(),
+    ];
 
     struct Case<'a> {
         name: &'a str,
@@ -425,7 +429,12 @@ fn test_ring_config_validate() {
 
         let res = cfg.validate();
         match tc.expected_err {
-            None => assert!(res.is_ok(), "case '{}' unexpected error: {:?}", tc.name, res),
+            None => assert!(
+                res.is_ok(),
+                "case '{}' unexpected error: {:?}",
+                tc.name,
+                res
+            ),
             Some(substr) => {
                 let err = res.expect_err(&format!("case '{}' expected error", tc.name));
                 assert!(
@@ -443,7 +452,11 @@ fn test_ring_config_validate() {
 // Upstream: pkg/ingester/ingester_ring_test.go::TestRingConfig_CustomTokenGenerator
 #[test]
 fn test_ring_config_custom_token_generator() {
-    let spread_zones = vec!["zone-a".to_string(), "zone-b".to_string(), "zone-c".to_string()];
+    let spread_zones = vec![
+        "zone-a".to_string(),
+        "zone-b".to_string(),
+        "zone-c".to_string(),
+    ];
 
     // Case 1: spread-minimizing
     {
@@ -456,13 +469,9 @@ fn test_ring_config_custom_token_generator() {
         };
         let lc_cfg = LifecyclerConfig::from_ring_config(&cfg, 0).unwrap();
         let gen = lc_cfg.token_generator.unwrap();
-        let expected_sm = SpreadMinimizingTokenGenerator::new(
-            INSTANCE_ID,
-            INSTANCE_ZONE,
-            &spread_zones,
-            false,
-        )
-        .unwrap();
+        let expected_sm =
+            SpreadMinimizingTokenGenerator::new(INSTANCE_ID, INSTANCE_ZONE, &spread_zones, false)
+                .unwrap();
         // Verify generated tokens match SpreadMinimizingTokenGenerator deterministically.
         assert_eq!(
             gen.generate_tokens(512, &[]),
@@ -488,7 +497,11 @@ fn test_ring_config_custom_token_generator() {
 // Upstream: pkg/ingester/ingester_ring_test.go::TestRingConfig_SpreadMinimizingJoinRingInOrder
 #[test]
 fn test_ring_config_spread_minimizing_join_ring_in_order() {
-    let spread_zones = vec!["zone-a".to_string(), "zone-b".to_string(), "zone-c".to_string()];
+    let spread_zones = vec![
+        "zone-a".to_string(),
+        "zone-b".to_string(),
+        "zone-c".to_string(),
+    ];
 
     for (strategy, join_in_order, expected) in [
         ("spread-minimizing", true, true),
@@ -550,7 +563,10 @@ async fn wait_instance_state(ring: &Ring, instance_id: &str, expected: InstanceS
         ring.get_instance_state(instance_id).ok() == Some(expected)
     })
     .await;
-    assert!(ok, "timed out waiting for {instance_id} to reach {expected:?}");
+    assert!(
+        ok,
+        "timed out waiting for {instance_id} to reach {expected:?}"
+    );
 }
 
 // Upstream: pkg/ingester/ingester_ring_lifecycler_test.go::TestLifecycler_FlushOnShutdown
@@ -568,7 +584,11 @@ async fn test_lifecycler_flush_on_shutdown() {
             ring_cfg.kvstore.store = "inmemory".to_string();
             ring_cfg.instance_id = "test-instance-1".to_string();
             ring_cfg.instance_addr = "127.0.0.1".to_string();
-            ring_cfg.num_tokens = if impl_name == "classic Lifecycler" { 16 } else { 0 };
+            ring_cfg.num_tokens = if impl_name == "classic Lifecycler" {
+                16
+            } else {
+                0
+            };
             ring_cfg.heartbeat_period = GoDuration::from_millis(50);
             ring_cfg.min_ready_duration = GoDuration::ZERO;
 
@@ -588,8 +608,8 @@ async fn test_lifecycler_flush_on_shutdown() {
                     None,
                 )
             } else {
-                let basic_cfg = BasicLifecyclerConfig::from_ring_config_tokenless(&ring_cfg, 9095)
-                    .unwrap();
+                let basic_cfg =
+                    BasicLifecyclerConfig::from_ring_config_tokenless(&ring_cfg, 9095).unwrap();
                 let f = Arc::clone(&flusher);
                 let flush_cb: FlushFn = Arc::new(move || {
                     f.record_flush();
@@ -615,9 +635,10 @@ async fn test_lifecycler_flush_on_shutdown() {
             wait_instance_state(&ring, &ring_cfg.instance_id, InstanceState::Active).await;
 
             assert_eq!(lc.get_state(), InstanceState::Active);
-            let tok_cnt = get_instance_token_count(kv.as_ref(), INGEST_RING_KEY, &ring_cfg.instance_id)
-                .await
-                .unwrap();
+            let tok_cnt =
+                get_instance_token_count(kv.as_ref(), INGEST_RING_KEY, &ring_cfg.instance_id)
+                    .await
+                    .unwrap();
             assert_eq!(tok_cnt, ring_cfg.num_tokens as usize);
 
             if call_set_flush {
@@ -655,7 +676,11 @@ async fn test_lifecycler_read_only_state() {
             ring_cfg.kvstore.store = "inmemory".to_string();
             ring_cfg.instance_id = "test-instance-1".to_string();
             ring_cfg.instance_addr = "127.0.0.1".to_string();
-            ring_cfg.num_tokens = if impl_name == "classic Lifecycler" { 16 } else { 0 };
+            ring_cfg.num_tokens = if impl_name == "classic Lifecycler" {
+                16
+            } else {
+                0
+            };
             ring_cfg.heartbeat_period = GoDuration::from_millis(50);
 
             let reg = Registry::new();
@@ -674,8 +699,8 @@ async fn test_lifecycler_read_only_state() {
                     Some(&reg),
                 )
             } else {
-                let basic_cfg = BasicLifecyclerConfig::from_ring_config_tokenless(&ring_cfg, 9095)
-                    .unwrap();
+                let basic_cfg =
+                    BasicLifecyclerConfig::from_ring_config_tokenless(&ring_cfg, 9095).unwrap();
                 TokenlessLifecycler::new(
                     basic_cfg,
                     INGEST_RING_NAME,
@@ -694,9 +719,10 @@ async fn test_lifecycler_read_only_state() {
             svc.await_running().await.unwrap();
             wait_instance_state(&ring, &ring_cfg.instance_id, InstanceState::Active).await;
 
-            let tok_cnt = get_instance_token_count(kv.as_ref(), INGEST_RING_KEY, &ring_cfg.instance_id)
-                .await
-                .unwrap();
+            let tok_cnt =
+                get_instance_token_count(kv.as_ref(), INGEST_RING_KEY, &ring_cfg.instance_id)
+                    .await
+                    .unwrap();
             assert_eq!(tok_cnt, ring_cfg.num_tokens as usize);
 
             let (ro, _) = lc.get_read_only_state();
@@ -731,17 +757,17 @@ async fn test_lifecycler_read_only_state() {
 // Upstream: pkg/ingester/ingester_ring_lifecycler_test.go::TestLifecycler_UnregisterOnShutdown
 #[tokio::test]
 async fn test_lifecycler_unregister_on_shutdown() {
-    for (call_set, expect_unregister) in [
-        (None, true),
-        (Some(true), true),
-        (Some(false), false),
-    ] {
+    for (call_set, expect_unregister) in [(None, true), (Some(true), true), (Some(false), false)] {
         for impl_name in ["classic Lifecycler", "tokenlessLifecycler"] {
             let mut ring_cfg = RingConfig::default();
             ring_cfg.kvstore.store = "inmemory".to_string();
             ring_cfg.instance_id = "test-instance-1".to_string();
             ring_cfg.instance_addr = "127.0.0.1".to_string();
-            ring_cfg.num_tokens = if impl_name == "classic Lifecycler" { 16 } else { 0 };
+            ring_cfg.num_tokens = if impl_name == "classic Lifecycler" {
+                16
+            } else {
+                0
+            };
             ring_cfg.heartbeat_period = GoDuration::from_millis(50);
 
             let kv: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(ring_desc_codec()));
@@ -759,8 +785,8 @@ async fn test_lifecycler_unregister_on_shutdown() {
                     None,
                 )
             } else {
-                let basic_cfg = BasicLifecyclerConfig::from_ring_config_tokenless(&ring_cfg, 9095)
-                    .unwrap();
+                let basic_cfg =
+                    BasicLifecyclerConfig::from_ring_config_tokenless(&ring_cfg, 9095).unwrap();
                 TokenlessLifecycler::new(
                     basic_cfg,
                     INGEST_RING_NAME,
@@ -780,9 +806,10 @@ async fn test_lifecycler_unregister_on_shutdown() {
             wait_instance_state(&ring, &ring_cfg.instance_id, InstanceState::Active).await;
 
             assert_eq!(lc.get_state(), InstanceState::Active);
-            let tok_cnt = get_instance_token_count(kv.as_ref(), INGEST_RING_KEY, &ring_cfg.instance_id)
-                .await
-                .unwrap();
+            let tok_cnt =
+                get_instance_token_count(kv.as_ref(), INGEST_RING_KEY, &ring_cfg.instance_id)
+                    .await
+                    .unwrap();
             assert_eq!(tok_cnt, ring_cfg.num_tokens as usize);
 
             if let Some(v) = call_set {
@@ -794,7 +821,8 @@ async fn test_lifecycler_unregister_on_shutdown() {
             svc.await_terminated().await.unwrap();
 
             let state_opt =
-                get_instance_state_in_ring(kv.as_ref(), INGEST_RING_KEY, &ring_cfg.instance_id).await;
+                get_instance_state_in_ring(kv.as_ref(), INGEST_RING_KEY, &ring_cfg.instance_id)
+                    .await;
             if expect_unregister {
                 assert!(state_opt.is_none(), "instance should be removed from ring");
             } else {
@@ -818,7 +846,11 @@ async fn test_lifecycler_check_ready() {
         ring_cfg.instance_id = "test-instance-1".to_string();
         ring_cfg.instance_addr = "127.0.0.1".to_string();
         ring_cfg.min_ready_duration = GoDuration::from_millis(200);
-        ring_cfg.num_tokens = if impl_name == "classic Lifecycler" { 16 } else { 0 };
+        ring_cfg.num_tokens = if impl_name == "classic Lifecycler" {
+            16
+        } else {
+            0
+        };
         ring_cfg.heartbeat_period = GoDuration::from_millis(50);
 
         let kv: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(ring_desc_codec()));
@@ -873,7 +905,9 @@ async fn test_lifecycler_check_ready() {
 
         // Wait for MinReadyDuration to elapse.
         tokio::time::sleep(min_ready_duration + Duration::from_millis(30)).await;
-        lc.check_ready().await.expect("ready after min_ready_duration");
+        lc.check_ready()
+            .await
+            .expect("ready after min_ready_duration");
 
         // Change instance to read-only; ready state is latched.
         lc.change_read_only_state(true).await.unwrap();
@@ -913,7 +947,10 @@ async fn test_tokenless_lifecycler_removes_pre_existing_tokens() {
         None,
     );
     let classic_svc = Arc::clone(&classic).into_service();
-    classic_svc.start_async(ServiceContext::background()).await.unwrap();
+    classic_svc
+        .start_async(ServiceContext::background())
+        .await
+        .unwrap();
     classic_svc.await_running().await.unwrap();
     wait_instance_state(&ring, &ring_cfg.instance_id, InstanceState::Active).await;
 
@@ -947,7 +984,10 @@ async fn test_tokenless_lifecycler_removes_pre_existing_tokens() {
         None,
     );
     let tokenless_svc = Arc::clone(&tokenless).into_managed_service();
-    tokenless_svc.start_async(ServiceContext::background()).await.unwrap();
+    tokenless_svc
+        .start_async(ServiceContext::background())
+        .await
+        .unwrap();
     tokenless_svc.await_running().await.unwrap();
     wait_instance_state(&ring, &ring_cfg.instance_id, InstanceState::Active).await;
 
@@ -971,8 +1011,10 @@ fn shutdown_duration_count(reg: &Registry, op: &str, status: &str) -> u64 {
         .flat_map(|mf| mf.get_metric().iter())
         .filter(|m| {
             let l = m.get_label();
-            l.iter().any(|p| p.get_name() == "op" && p.get_value() == op)
-                && l.iter().any(|p| p.get_name() == "status" && p.get_value() == status)
+            l.iter()
+                .any(|p| p.get_name() == "op" && p.get_value() == op)
+                && l.iter()
+                    .any(|p| p.get_name() == "status" && p.get_value() == status)
         })
         .map(|m| m.get_histogram().get_sample_count())
         .sum()
@@ -1002,9 +1044,13 @@ async fn test_ingester_flushes_through_lifecycler_on_shutdown() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
-    push_series_to_ingester(&ing, "user-1", &[(&[("__name__", "test_metric")], &[(now, 1.0)])])
-        .await
-        .unwrap();
+    push_series_to_ingester(
+        &ing,
+        "user-1",
+        &[(&[("__name__", "test_metric")], &[(now, 1.0)])],
+    )
+    .await
+    .unwrap();
 
     ing.stop().await.unwrap();
 
@@ -1017,12 +1063,18 @@ async fn test_ingester_flushes_through_lifecycler_on_shutdown() {
     let shipped: Vec<_> = std::fs::read_dir(&user_bucket)
         .map(|rd| rd.filter_map(Result::ok).collect())
         .unwrap_or_default();
-    assert!(!shipped.is_empty(), "no block shipped to {}", user_bucket.display());
+    assert!(
+        !shipped.is_empty(),
+        "no block shipped to {}",
+        user_bucket.display()
+    );
 
     // unregister_on_shutdown defaults to true: the instance left the ring after the flush.
-    assert!(get_instance_state_in_ring(ring_kv.as_ref(), INGEST_RING_KEY, "localhost")
-        .await
-        .is_none());
+    assert!(
+        get_instance_state_in_ring(ring_kv.as_ref(), INGEST_RING_KEY, "localhost")
+            .await
+            .is_none()
+    );
 
     ring_svc.stop_async();
     let _ = ring_svc.await_terminated().await;
@@ -1044,15 +1096,15 @@ async fn test_ingester_subservice_failure_fails_the_ingester() {
     start_and_wait_healthy(&ing, &ring).await;
     assert!(ing.subservice_failure().is_none());
 
-    let h = ing.watch_subservice_task(
-        "test-subservice",
-        tokio::spawn(async { panic!("boom") }),
-    );
+    let h = ing.watch_subservice_task("test-subservice", tokio::spawn(async { panic!("boom") }));
     let err = tokio::time::timeout(Duration::from_secs(5), ing.wait_subservice_failure())
         .await
         .expect("subservice failure reported");
     assert!(err.starts_with("ingester subservice failed: "), "{err}");
-    assert!(err.contains("test-subservice") && err.contains("boom"), "{err}");
+    assert!(
+        err.contains("test-subservice") && err.contains("boom"),
+        "{err}"
+    );
     let _ = h.await;
 
     let res = ing.stop().await;

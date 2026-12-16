@@ -9,9 +9,7 @@ use crate::client::logging;
 
 pub use crate::client::client_compat::{build_request_url, check_response, join_url_path};
 
-
 pub use crate::client::tls_config::TlsConfig;
-
 
 pub const RULER_API_PATH: &str = "/prometheus/config/v1/rules";
 pub const LEGACY_API_PATH: &str = "/api/v1/rules";
@@ -358,7 +356,10 @@ impl MimirClient {
         Ok(response)
     }
 
-    fn check_response(&self, response: &mut reqwest::blocking::Response) -> Result<(), ClientError> {
+    fn check_response(
+        &self,
+        response: &mut reqwest::blocking::Response,
+    ) -> Result<(), ClientError> {
         let status = response.status();
         let status_line = status.to_string();
         self.logger

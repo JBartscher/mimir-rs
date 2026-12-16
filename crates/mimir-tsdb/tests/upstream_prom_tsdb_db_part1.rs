@@ -9,20 +9,21 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use db_test_helpers::{
-    append_kind_v2, compare_series, copy_dir_recursive, create_xor_block,
-    dummy_stale_nan, match_eq, match_re, metric_val,
-    open_db_range, query_db, query_db_raw_nans, query_head_range, ALL_SAMPLE_KINDS,
-    DEFAULT_BLOCK_DURATION_MS, HOUR_MS,
+    append_kind_v2, compare_series, copy_dir_recursive, create_xor_block, dummy_stale_nan,
+    match_eq, match_re, metric_val, open_db_range, query_db, query_db_raw_nans, query_head_range,
+    ALL_SAMPLE_KINDS, DEFAULT_BLOCK_DURATION_MS, HOUR_MS,
 };
-use mimir_tsdb::block::{read_meta_file, write_meta_file, Block, BlockDesc, BlockMeta, BlockMetaCompaction};
+use mimir_tsdb::block::{
+    read_meta_file, write_meta_file, Block, BlockDesc, BlockMeta, BlockMetaCompaction,
+};
 use mimir_tsdb::chunkenc::{EncodedChunk, Encoding, XorChunk};
 use mimir_tsdb::chunks_block::{
     BlockChunksReader, BlockChunksWriter, ChunkMeta, CHUNK_ENCODING_SIZE, CRC_SIZE,
     MAX_CHUNK_LENGTH_FIELD_SIZE, SEGMENT_HEADER_SIZE,
 };
 use mimir_tsdb::db::{
-    overlapping_blocks, TimeRange, Tsdb, TsdbCompactorOverride,
-    TsdbError, TsdbExtraOptions, TsdbOptions, TsdbReadOnly, TsdbRuntimeConfig,
+    overlapping_blocks, TimeRange, Tsdb, TsdbCompactorOverride, TsdbError, TsdbExtraOptions,
+    TsdbOptions, TsdbReadOnly, TsdbRuntimeConfig,
 };
 use mimir_tsdb::encoding::put_uvarint;
 use mimir_tsdb::exemplar::Exemplar;
@@ -58,7 +59,9 @@ fn xor_chunk_samples(samples: &[(i64, f64)]) -> ChunkMeta {
 struct EventCapture(Arc<Mutex<Vec<String>>>);
 
 impl tracing::Subscriber for EventCapture {
-    fn enabled(&self, _m: &tracing::Metadata<'_>) -> bool { true }
+    fn enabled(&self, _m: &tracing::Metadata<'_>) -> bool {
+        true
+    }
     fn new_span(&self, _s: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         tracing::span::Id::from_u64(1)
     }
@@ -126,7 +129,9 @@ fn test_db_snapshot_json_logger_block() {
 
     let captured = events.lock().unwrap();
     assert!(
-        captured.iter().any(|e| e.contains("Snapshotting block") && e.contains(&expected_ulid)),
+        captured
+            .iter()
+            .any(|e| e.contains("Snapshotting block") && e.contains(&expected_ulid)),
         "snapshot block log not found in {captured:?}"
     );
     db.close().unwrap();
@@ -140,7 +145,14 @@ fn test_tombstone_clean_fail() {
         blocks_so_far: Mutex<Vec<Ulid>>,
     }
     impl TsdbCompactorOverride for MockFailingCompactor {
-        fn write(&self, dest: &std::path::Path, _block: &Block, _mint: i64, _maxt: i64, _base: Option<&BlockMeta>) -> Result<Vec<Ulid>, TsdbError> {
+        fn write(
+            &self,
+            dest: &std::path::Path,
+            _block: &Block,
+            _mint: i64,
+            _maxt: i64,
+            _base: Option<&BlockMeta>,
+        ) -> Result<Vec<Ulid>, TsdbError> {
             let mut g = self.blocks_so_far.lock().unwrap();
             if g.len() >= self.max_blocks {
                 return Err(TsdbError::Other("max allowed blocks reached".into()));
@@ -158,7 +170,13 @@ fn test_tombstone_clean_fail() {
     for i in 0..2i64 {
         let bdir = create_xor_block(dir.path(), 1, 1, i, i + 1);
         let tombs = MemTombstones::new();
-        tombs.add_interval(0, Interval { mint: i, maxt: i + 1 });
+        tombs.add_interval(
+            0,
+            Interval {
+                mint: i,
+                maxt: i + 1,
+            },
+        );
         write_tombstones_file(&bdir, &tombs).unwrap();
         let uid: Ulid = bdir.file_name().unwrap().to_str().unwrap().parse().unwrap();
         initial_ulids.push(uid);
@@ -190,8 +208,18 @@ fn test_tombstone_clean_fail() {
 #[test]
 fn test_time_retention() {
     for (name, blocks, exp, retention) in [
-        ("gt", &[(500, 900), (1000, 1500), (1500, 2000)][..], &[(1000, 1500), (1500, 2000)][..], 1000i64),
-        ("eq", &[(500, 900), (1000, 1500), (1500, 2000)][..], &[(1500, 2000)][..], 500i64),
+        (
+            "gt",
+            &[(500, 900), (1000, 1500), (1500, 2000)][..],
+            &[(1000, 1500), (1500, 2000)][..],
+            1000i64,
+        ),
+        (
+            "eq",
+            &[(500, 900), (1000, 1500), (1500, 2000)][..],
+            &[(1500, 2000)][..],
+            500i64,
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let reg = Arc::new(prometheus::Registry::new());
@@ -203,8 +231,15 @@ fn test_time_retention() {
         assert_eq!(db.blocks().len(), blocks.len(), "{name}");
         db.set_retention_duration_ms_for_test(retention);
         db.reload_blocks().unwrap();
-        assert_eq!(metric_val(&reg, "prometheus_tsdb_time_retentions_total", &[]), 1.0);
-        let act: Vec<(i64, i64)> = db.blocks().iter().map(|b| (b.min_time(), b.max_time())).collect();
+        assert_eq!(
+            metric_val(&reg, "prometheus_tsdb_time_retentions_total", &[]),
+            1.0
+        );
+        let act: Vec<(i64, i64)> = db
+            .blocks()
+            .iter()
+            .map(|b| (b.min_time(), b.max_time()))
+            .collect();
         assert_eq!(act, exp, "{name}");
         db.close().unwrap();
     }
@@ -218,7 +253,10 @@ fn test_retention_duration_metric() {
     let mut opts = opts_with_reg(&reg, 100);
     opts.retention_duration_ms = 1000;
     let db = Tsdb::open(dir.path(), opts).unwrap();
-    assert_eq!(metric_val(&reg, "prometheus_tsdb_retention_limit_seconds", &[]), 1.0);
+    assert_eq!(
+        metric_val(&reg, "prometheus_tsdb_retention_limit_seconds", &[]),
+        1.0
+    );
     db.close().unwrap();
 }
 
@@ -229,9 +267,15 @@ fn test_size_retention_metric() {
         let dir = tempfile::tempdir().unwrap();
         let reg = Arc::new(prometheus::Registry::new());
         let opts = opts_with_reg(&reg, 100);
-        let extra = TsdbExtraOptions { max_bytes, ..TsdbExtraOptions::default() };
+        let extra = TsdbExtraOptions {
+            max_bytes,
+            ..TsdbExtraOptions::default()
+        };
         let db = Tsdb::open_with_extra(dir.path(), opts, extra).unwrap();
-        assert_eq!(metric_val(&reg, "prometheus_tsdb_retention_limit_bytes", &[]), exp);
+        assert_eq!(
+            metric_val(&reg, "prometheus_tsdb_retention_limit_bytes", &[]),
+            exp
+        );
         db.close().unwrap();
     }
 }
@@ -249,7 +293,12 @@ fn test_runtime_retention_config_change() {
 
     let nine_h = 9 * HOUR_MS;
     let nine_half_h = 9 * HOUR_MS + 30 * 60 * 1000;
-    for (mint, maxt) in [(0, 100), (100, 200), (nine_h, nine_half_h), (nine_half_h, initial)] {
+    for (mint, maxt) in [
+        (0, 100),
+        (100, 200),
+        (nine_h, nine_half_h),
+        (nine_half_h, initial),
+    ] {
         create_xor_block(db.dir(), 10, 10, mint, maxt);
     }
     db.reload_blocks().unwrap();
@@ -261,7 +310,10 @@ fn test_runtime_retention_config_change() {
     })
     .unwrap();
     assert_eq!(db.retention_duration_ms(), shorter);
-    assert_eq!(metric_val(&reg, "prometheus_tsdb_retention_limit_seconds", &[]), 3600.0);
+    assert_eq!(
+        metric_val(&reg, "prometheus_tsdb_retention_limit_seconds", &[]),
+        3600.0
+    );
 
     db.reload_blocks().unwrap();
     let act = db.blocks();
@@ -286,7 +338,10 @@ fn test_apply_config_retention_duration_metric_unit() {
     })
     .unwrap();
     assert_eq!(db.retention_duration_ms(), HOUR_MS);
-    assert_eq!(metric_val(&reg, "prometheus_tsdb_retention_limit_seconds", &[]), 3600.0);
+    assert_eq!(
+        metric_val(&reg, "prometheus_tsdb_retention_limit_seconds", &[]),
+        3600.0
+    );
     db.close().unwrap();
 }
 
@@ -303,28 +358,65 @@ fn test_db_apply_config_chunk_encoding() {
     };
 
     let (_d, db) = open_enc(Encoding::Xor, false);
-    db.apply_config(&TsdbRuntimeConfig { float_chunk_encoding: Some(Encoding::Xor2), ..Default::default() }).unwrap();
+    db.apply_config(&TsdbRuntimeConfig {
+        float_chunk_encoding: Some(Encoding::Xor2),
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(db.head().float_chunk_encoding(), Encoding::Xor2);
     db.close().unwrap();
 
     let (_d, db) = open_enc(Encoding::Xor2, false);
-    db.apply_config(&TsdbRuntimeConfig { float_chunk_encoding: Some(Encoding::Xor), ..Default::default() }).unwrap();
+    db.apply_config(&TsdbRuntimeConfig {
+        float_chunk_encoding: Some(Encoding::Xor),
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(db.head().float_chunk_encoding(), Encoding::Xor);
-    db.apply_config(&TsdbRuntimeConfig { float_chunk_encoding: Some(Encoding::None), ..Default::default() }).unwrap();
+    db.apply_config(&TsdbRuntimeConfig {
+        float_chunk_encoding: Some(Encoding::None),
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(db.head().float_chunk_encoding(), Encoding::Xor2);
-    db.apply_config(&TsdbRuntimeConfig { float_chunk_encoding: Some(Encoding::Xor), ..Default::default() }).unwrap();
+    db.apply_config(&TsdbRuntimeConfig {
+        float_chunk_encoding: Some(Encoding::Xor),
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(db.head().float_chunk_encoding(), Encoding::Xor);
-    db.apply_config(&TsdbRuntimeConfig { clear_tsdb_config: true, ..Default::default() }).unwrap();
+    db.apply_config(&TsdbRuntimeConfig {
+        clear_tsdb_config: true,
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(db.head().float_chunk_encoding(), Encoding::Xor2);
     db.close().unwrap();
 
     let (_d, db) = open_enc(Encoding::Xor2, true);
-    let err = db.apply_config(&TsdbRuntimeConfig { float_chunk_encoding: Some(Encoding::Xor), ..Default::default() }).unwrap_err();
-    assert!(err.to_string().contains("is incompatible with start-timestamp storage"), "{err}");
+    let err = db
+        .apply_config(&TsdbRuntimeConfig {
+            float_chunk_encoding: Some(Encoding::Xor),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("is incompatible with start-timestamp storage"),
+        "{err}"
+    );
     assert_eq!(db.head().float_chunk_encoding(), Encoding::Xor2);
-    db.apply_config(&TsdbRuntimeConfig { float_chunk_encoding: None, ..Default::default() }).unwrap();
+    db.apply_config(&TsdbRuntimeConfig {
+        float_chunk_encoding: None,
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(db.head().float_chunk_encoding(), Encoding::Xor2);
-    db.apply_config(&TsdbRuntimeConfig { clear_tsdb_config: true, ..Default::default() }).unwrap();
+    db.apply_config(&TsdbRuntimeConfig {
+        clear_tsdb_config: true,
+        ..Default::default()
+    })
+    .unwrap();
     assert_eq!(db.head().float_chunk_encoding(), Encoding::Xor2);
     db.close().unwrap();
 }
@@ -343,7 +435,10 @@ fn assert_block_float_encoding(b: &Block, exp: Encoding) {
 // Upstream: github.com/prometheus/prometheus/tsdb/db_test.go::TestVerticalCompactionFloatChunkEncoding
 #[test]
 fn test_vertical_compaction_float_chunk_encoding() {
-    for (enc, exp) in [(Encoding::Xor, Encoding::Xor), (Encoding::Xor2, Encoding::Xor2)] {
+    for (enc, exp) in [
+        (Encoding::Xor, Encoding::Xor),
+        (Encoding::Xor2, Encoding::Xor2),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         create_xor_block(dir.path(), 1, 50, 0, 50);
         create_xor_block(dir.path(), 1, 50, 25, 75);
@@ -362,7 +457,11 @@ fn test_vertical_compaction_float_chunk_encoding() {
     create_xor_block(dir.path(), 1, 50, 25, 75);
     let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
     db.set_enable_overlapping_compaction(true);
-    db.apply_config(&TsdbRuntimeConfig { float_chunk_encoding: Some(Encoding::Xor2), ..Default::default() }).unwrap();
+    db.apply_config(&TsdbRuntimeConfig {
+        float_chunk_encoding: Some(Encoding::Xor2),
+        ..Default::default()
+    })
+    .unwrap();
     db.compact().unwrap();
     assert_eq!(db.blocks().len(), 1);
     assert_block_float_encoding(&db.blocks()[0], Encoding::Xor2);
@@ -370,7 +469,11 @@ fn test_vertical_compaction_float_chunk_encoding() {
     create_xor_block(db.dir(), 1, 50, 100, 150);
     create_xor_block(db.dir(), 1, 50, 125, 175);
     db.reload_blocks().unwrap();
-    db.apply_config(&TsdbRuntimeConfig { float_chunk_encoding: Some(Encoding::Xor), ..Default::default() }).unwrap();
+    db.apply_config(&TsdbRuntimeConfig {
+        float_chunk_encoding: Some(Encoding::Xor),
+        ..Default::default()
+    })
+    .unwrap();
     db.compact().unwrap();
     let blks = db.blocks();
     assert_eq!(blks.len(), 2);
@@ -382,14 +485,20 @@ fn test_vertical_compaction_float_chunk_encoding() {
 // Upstream: github.com/prometheus/prometheus/tsdb/db_test.go::TestChunkQuerierFloatChunkEncoding
 #[test]
 fn test_chunk_querier_float_chunk_encoding() {
-    for (enc, exp) in [(Encoding::Xor, Encoding::Xor), (Encoding::Xor2, Encoding::Xor2)] {
+    for (enc, exp) in [
+        (Encoding::Xor, Encoding::Xor),
+        (Encoding::Xor2, Encoding::Xor2),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         create_xor_block(dir.path(), 1, 50, 0, 50);
         create_xor_block(dir.path(), 1, 50, 25, 75);
         let mut opts = TsdbOptions::default();
         opts.head.float_chunk_encoding = enc;
         let db = Tsdb::open(dir.path(), opts).unwrap();
-        let res = db.chunk_querier(0, 75).select(true, &[match_eq("i", "0")]).unwrap();
+        let res = db
+            .chunk_querier(0, 75)
+            .select(true, &[match_eq("i", "0")])
+            .unwrap();
         assert_eq!(res.len(), 1);
         for cm in &res[0].chunks {
             assert_eq!(cm.chunk.as_ref().unwrap().encoding(), exp);
@@ -417,7 +526,10 @@ fn test_head_options_use_xor2_float_encoding() {
 // Upstream: github.com/prometheus/prometheus/tsdb/db_test.go::TestDefaultOptionsFloatChunkEncoding
 #[test]
 fn test_default_options_float_chunk_encoding() {
-    assert_eq!(TsdbOptions::default().head.float_chunk_encoding, Encoding::Xor);
+    assert_eq!(
+        TsdbOptions::default().head.float_chunk_encoding,
+        Encoding::Xor
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/db_test.go::TestValidateOptsInvalidFloatChunkEncoding
@@ -427,7 +539,10 @@ fn test_validate_opts_invalid_float_chunk_encoding() {
     let mut opts = TsdbOptions::default();
     opts.head.float_chunk_encoding = Encoding::Histogram;
     let err = Tsdb::open(dir.path(), opts).err().unwrap();
-    assert!(err.to_string().contains("unsupported float chunk encoding"), "{err}");
+    assert!(
+        err.to_string().contains("unsupported float chunk encoding"),
+        "{err}"
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/db_test.go::TestValidateOptsSTStorageRequiresXOR2
@@ -437,7 +552,11 @@ fn test_validate_opts_st_storage_requires_xor2() {
     let mut opts = TsdbOptions::default();
     opts.head.enable_st_storage = true;
     let err = Tsdb::open(dir.path(), opts.clone()).err().unwrap();
-    assert!(err.to_string().contains("is incompatible with start-timestamp storage"), "{err}");
+    assert!(
+        err.to_string()
+            .contains("is incompatible with start-timestamp storage"),
+        "{err}"
+    );
     opts.head.float_chunk_encoding = Encoding::Xor2;
     let db = Tsdb::open(dir.path(), opts).unwrap();
     db.close().unwrap();
@@ -470,41 +589,79 @@ fn test_overlapping_blocks_detects_all_overlaps() {
     let tr = |min, max| TimeRange { min, max };
 
     let o1 = bm(15, 17);
-    assert_eq!(overlapping_blocks(&add(std::slice::from_ref(&o1))), BTreeMap::from([(tr(15, 17), vec![metas[1].clone(), o1.clone()])]));
+    assert_eq!(
+        overlapping_blocks(&add(std::slice::from_ref(&o1))),
+        BTreeMap::from([(tr(15, 17), vec![metas[1].clone(), o1.clone()])])
+    );
     let o2 = bm(21, 31);
-    assert_eq!(overlapping_blocks(&add(std::slice::from_ref(&o2))), BTreeMap::from([
-        (tr(21, 30), vec![metas[2].clone(), o2.clone()]),
-        (tr(30, 31), vec![o2.clone(), metas[3].clone()]),
-    ]));
+    assert_eq!(
+        overlapping_blocks(&add(std::slice::from_ref(&o2))),
+        BTreeMap::from([
+            (tr(21, 30), vec![metas[2].clone(), o2.clone()]),
+            (tr(30, 31), vec![o2.clone(), metas[3].clone()]),
+        ])
+    );
     let (o3a, o3b) = (bm(33, 39), bm(34, 36));
-    assert_eq!(overlapping_blocks(&add(&[o3a.clone(), o3b.clone()])), BTreeMap::from([
-        (tr(34, 36), vec![metas[3].clone(), o3a.clone(), o3b.clone()]),
-    ]));
+    assert_eq!(
+        overlapping_blocks(&add(&[o3a.clone(), o3b.clone()])),
+        BTreeMap::from([(tr(34, 36), vec![metas[3].clone(), o3a.clone(), o3b.clone()]),])
+    );
     let o4 = bm(50, 60);
-    assert_eq!(overlapping_blocks(&add(std::slice::from_ref(&o4))), BTreeMap::from([
-        (tr(50, 60), vec![metas[5].clone(), o4.clone()]),
-    ]));
+    assert_eq!(
+        overlapping_blocks(&add(std::slice::from_ref(&o4))),
+        BTreeMap::from([(tr(50, 60), vec![metas[5].clone(), o4.clone()]),])
+    );
     let o5 = bm(61, 85);
-    assert_eq!(overlapping_blocks(&add(std::slice::from_ref(&o5))), BTreeMap::from([
-        (tr(61, 70), vec![metas[6].clone(), o5.clone()]),
-        (tr(70, 80), vec![o5.clone(), metas[7].clone()]),
-        (tr(80, 85), vec![o5.clone(), metas[8].clone()]),
-    ]));
+    assert_eq!(
+        overlapping_blocks(&add(std::slice::from_ref(&o5))),
+        BTreeMap::from([
+            (tr(61, 70), vec![metas[6].clone(), o5.clone()]),
+            (tr(70, 80), vec![o5.clone(), metas[7].clone()]),
+            (tr(80, 85), vec![o5.clone(), metas[8].clone()]),
+        ])
+    );
     let (o6a, o6b) = (bm(92, 105), bm(94, 99));
-    assert_eq!(overlapping_blocks(&add(&[o6a.clone(), o6b.clone()])), BTreeMap::from([
-        (tr(94, 99), vec![metas[9].clone(), o6a.clone(), o6b.clone()]),
-        (tr(100, 105), vec![o6a.clone(), metas[10].clone()]),
-    ]));
+    assert_eq!(
+        overlapping_blocks(&add(&[o6a.clone(), o6b.clone()])),
+        BTreeMap::from([
+            (tr(94, 99), vec![metas[9].clone(), o6a.clone(), o6b.clone()]),
+            (tr(100, 105), vec![o6a.clone(), metas[10].clone()]),
+        ])
+    );
     let nc1 = vec![
-        bm(1, 5), bm(2, 3), bm(2, 3), bm(2, 3), bm(2, 3),
-        bm(2, 6), bm(3, 5), bm(5, 7), bm(7, 10), bm(8, 9),
+        bm(1, 5),
+        bm(2, 3),
+        bm(2, 3),
+        bm(2, 3),
+        bm(2, 3),
+        bm(2, 6),
+        bm(3, 5),
+        bm(5, 7),
+        bm(7, 10),
+        bm(8, 9),
     ];
-    assert_eq!(overlapping_blocks(&nc1), BTreeMap::from([
-        (tr(2, 3), vec![nc1[0].clone(), nc1[1].clone(), nc1[2].clone(), nc1[3].clone(), nc1[4].clone(), nc1[5].clone()]),
-        (tr(3, 5), vec![nc1[0].clone(), nc1[5].clone(), nc1[6].clone()]),
-        (tr(5, 6), vec![nc1[5].clone(), nc1[7].clone()]),
-        (tr(8, 9), vec![nc1[8].clone(), nc1[9].clone()]),
-    ]));
+    assert_eq!(
+        overlapping_blocks(&nc1),
+        BTreeMap::from([
+            (
+                tr(2, 3),
+                vec![
+                    nc1[0].clone(),
+                    nc1[1].clone(),
+                    nc1[2].clone(),
+                    nc1[3].clone(),
+                    nc1[4].clone(),
+                    nc1[5].clone()
+                ]
+            ),
+            (
+                tr(3, 5),
+                vec![nc1[0].clone(), nc1[5].clone(), nc1[6].clone()]
+            ),
+            (tr(5, 6), vec![nc1[5].clone(), nc1[7].clone()]),
+            (tr(8, 9), vec![nc1[8].clone(), nc1[9].clone()]),
+        ])
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/db_test.go::TestDBReadOnlyClosing
@@ -530,21 +687,68 @@ fn test_chunk_writer_read_after_write() {
     let c3 = xor_chunk_samples(&[(1, 3.0)]);
     let c4 = xor_chunk_samples(&[(1, 4.0)]);
     let c5 = xor_chunk_samples(&[(1, 5.0)]);
-    let chunk_sz = c1.chunk.as_ref().unwrap().as_bytes().len() + MAX_CHUNK_LENGTH_FIELD_SIZE + CHUNK_ENCODING_SIZE + CRC_SIZE;
+    let chunk_sz = c1.chunk.as_ref().unwrap().as_bytes().len()
+        + MAX_CHUNK_LENGTH_FIELD_SIZE
+        + CHUNK_ENCODING_SIZE
+        + CRC_SIZE;
 
     let cases = [
-        (vec![vec![c1.clone(), c2.clone(), c3.clone()]], 3 * chunk_sz, 1usize, vec![3 * chunk_sz]),
-        (vec![vec![c1.clone(), c2.clone(), c3.clone(), c4.clone(), c5.clone()]], 2 * chunk_sz, 3, vec![2 * chunk_sz, 2 * chunk_sz, chunk_sz]),
-        (vec![vec![c1.clone(), c2.clone(), c3.clone()]], 2 * chunk_sz - 1, 3, vec![chunk_sz, chunk_sz, chunk_sz]),
+        (
+            vec![vec![c1.clone(), c2.clone(), c3.clone()]],
+            3 * chunk_sz,
+            1usize,
+            vec![3 * chunk_sz],
+        ),
+        (
+            vec![vec![
+                c1.clone(),
+                c2.clone(),
+                c3.clone(),
+                c4.clone(),
+                c5.clone(),
+            ]],
+            2 * chunk_sz,
+            3,
+            vec![2 * chunk_sz, 2 * chunk_sz, chunk_sz],
+        ),
+        (
+            vec![vec![c1.clone(), c2.clone(), c3.clone()]],
+            2 * chunk_sz - 1,
+            3,
+            vec![chunk_sz, chunk_sz, chunk_sz],
+        ),
         (vec![vec![c1.clone()]], chunk_sz - 1, 1, vec![chunk_sz]),
-        (vec![vec![c1.clone(), c2.clone(), c3.clone()]], 1, 3, vec![chunk_sz, chunk_sz, chunk_sz]),
-        (vec![vec![c1.clone(), c2.clone(), c3.clone()], vec![c4.clone(), c5.clone()]], 3 * chunk_sz, 2, vec![3 * chunk_sz, 2 * chunk_sz]),
-        (vec![vec![c1.clone()], vec![c2.clone(), c3.clone()], vec![c4.clone()]], 2 * chunk_sz, 2, vec![2 * chunk_sz, 2 * chunk_sz]),
+        (
+            vec![vec![c1.clone(), c2.clone(), c3.clone()]],
+            1,
+            3,
+            vec![chunk_sz, chunk_sz, chunk_sz],
+        ),
+        (
+            vec![
+                vec![c1.clone(), c2.clone(), c3.clone()],
+                vec![c4.clone(), c5.clone()],
+            ],
+            3 * chunk_sz,
+            2,
+            vec![3 * chunk_sz, 2 * chunk_sz],
+        ),
+        (
+            vec![
+                vec![c1.clone()],
+                vec![c2.clone(), c3.clone()],
+                vec![c4.clone()],
+            ],
+            2 * chunk_sz,
+            2,
+            vec![2 * chunk_sz, 2 * chunk_sz],
+        ),
     ];
 
     for (batches, seg_sz, exp_segs, exp_seg_szs) in cases {
         let dir = tempfile::tempdir().unwrap();
-        let mut cw = BlockChunksWriter::with_segment_size(dir.path(), SEGMENT_HEADER_SIZE + seg_sz).unwrap();
+        let mut cw =
+            BlockChunksWriter::with_segment_size(dir.path(), SEGMENT_HEADER_SIZE + seg_sz).unwrap();
         let mut written = Vec::new();
         for mut b in batches {
             cw.write_chunks(&mut b).unwrap();
@@ -552,7 +756,10 @@ fn test_chunk_writer_read_after_write() {
         }
         cw.close().unwrap();
 
-        let mut files: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap()).collect();
+        let mut files: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap())
+            .collect();
         files.sort_by_key(|e| e.file_name());
         assert_eq!(files.len(), exp_segs);
 
@@ -582,7 +789,14 @@ fn test_chunk_writer_read_after_write() {
 // Upstream: github.com/prometheus/prometheus/tsdb/db_test.go::TestRangeForTimestamp
 #[test]
 fn test_range_for_timestamp() {
-    for (t, width, exp) in [(0, 5, 5), (1, 5, 5), (5, 5, 10), (6, 5, 10), (13, 5, 15), (95, 5, 100)] {
+    for (t, width, exp) in [
+        (0, 5, 5),
+        (1, 5, 5),
+        (5, 5, 10),
+        (6, 5, 10),
+        (13, 5, 15),
+        (95, 5, 100),
+    ] {
         assert_eq!(range_for_timestamp(t, width), exp);
     }
 }
@@ -638,7 +852,11 @@ fn test_open_various_block_states() {
     fs::remove_file(ignored.join("meta.json")).unwrap();
 
     let mut expected_removed = Vec::new();
-    for (mint, suffix) in [(30, ".tmp-for-creation"), (40, ".tmp-for-deletion"), (50, ".tmp")] {
+    for (mint, suffix) in [
+        (30, ".tmp-for-creation"),
+        (40, ".tmp-for-deletion"),
+        (50, ".tmp"),
+    ] {
         let d = create_xor_block(tmp, 10, 2, mint, mint + 10);
         let mut t = d.clone().into_os_string();
         t.push(suffix);
@@ -651,9 +869,25 @@ fn test_open_various_block_states() {
     let compacted = create_xor_block(tmp, 10, 2, 50, 55);
     expected_removed.push(compacted.clone());
     let mut m = read_meta_file(&ok).unwrap();
-    let cid: Ulid = compacted.file_name().unwrap().to_str().unwrap().parse().unwrap();
-    for id in [cid, Ulid::from_parts(1, 0), Ulid::from_parts(123, 0), cid, cid] {
-        m.compaction.parents.push(BlockDesc { ulid: id, min_time: 0, max_time: 0 });
+    let cid: Ulid = compacted
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    for id in [
+        cid,
+        Ulid::from_parts(1, 0),
+        Ulid::from_parts(123, 0),
+        cid,
+        cid,
+    ] {
+        m.compaction.parents.push(BlockDesc {
+            ulid: id,
+            min_time: 0,
+            max_time: 0,
+        });
     }
     write_meta_file(&ok, &mut m).unwrap();
 
@@ -663,7 +897,11 @@ fn test_open_various_block_states() {
     fs::create_dir_all(&tmp_cs).unwrap();
 
     let db = Tsdb::open(tmp, TsdbOptions::default()).unwrap();
-    let mut loaded: Vec<PathBuf> = db.blocks().iter().map(|b| tmp.join(b.ulid().to_string())).collect();
+    let mut loaded: Vec<PathBuf> = db
+        .blocks()
+        .iter()
+        .map(|b| tmp.join(b.ulid().to_string()))
+        .collect();
     loaded.sort();
     expected_loaded.sort();
     assert_eq!(loaded, expected_loaded);
@@ -688,7 +926,10 @@ fn test_exemplar_after_last_sample_survives_compaction() {
             let mut opts = opts_with_reg(&reg, block_range);
             opts.head.enable_exemplar_storage = true;
             opts.head.max_exemplars = 10;
-            let extra = TsdbExtraOptions { enable_memory_snapshot_on_shutdown: enable_snap, ..Default::default() };
+            let extra = TsdbExtraOptions {
+                enable_memory_snapshot_on_shutdown: enable_snap,
+                ..Default::default()
+            };
             let db = Tsdb::open_with_extra(dir.path(), opts.clone(), extra.clone()).unwrap();
             db.disable_compactions();
 
@@ -697,7 +938,8 @@ fn test_exemplar_after_last_sample_survives_compaction() {
             let mut app = db.appender();
             let s_ref = app.append_float(None, &s_pairs, 100, 1.0).unwrap();
             if compaction == "stale" {
-                app.append_float(Some(s_ref), &s_pairs, 200, dummy_stale_nan()).unwrap();
+                app.append_float(Some(s_ref), &s_pairs, 200, dummy_stale_nan())
+                    .unwrap();
             }
             app.commit().unwrap();
 
@@ -705,19 +947,32 @@ fn test_exemplar_after_last_sample_survives_compaction() {
             for _ in 0..exemplar_seg {
                 db.head().wal_next_segment_for_test().unwrap();
             }
-            let ex = Exemplar::new(Labels::from_pairs([("trace_id", "abc123")]), 1.0, 10 * block_range);
+            let ex = Exemplar::new(
+                Labels::from_pairs([("trace_id", "abc123")]),
+                1.0,
+                10 * block_range,
+            );
             let mut app = db.appender();
-            app.append_exemplar(Some(s_ref), &s_pairs, ex.clone()).unwrap();
+            app.append_exemplar(Some(s_ref), &s_pairs, ex.clone())
+                .unwrap();
             app.commit().unwrap();
 
             match compaction {
-                "selected" => { db.compact_selected_series(&[s_ref]).unwrap(); assert_eq!(db.blocks().len(), 1); }
-                "stale" => { db.compact_stale_head().unwrap(); assert_eq!(db.blocks().len(), 1); }
+                "selected" => {
+                    db.compact_selected_series(&[s_ref]).unwrap();
+                    assert_eq!(db.blocks().len(), 1);
+                }
+                "stale" => {
+                    db.compact_stale_head().unwrap();
+                    assert_eq!(db.blocks().len(), 1);
+                }
                 _ => {}
             }
 
             let mut app = db.appender();
-            let a_ref = app.append_float(None, &a_pairs, block_range * 3 / 2 + 101, 1.0).unwrap();
+            let a_ref = app
+                .append_float(None, &a_pairs, block_range * 3 / 2 + 101, 1.0)
+                .unwrap();
             app.commit().unwrap();
             db.compact().unwrap();
             assert_eq!(db.blocks().len(), 1);
@@ -726,8 +981,10 @@ fn test_exemplar_after_last_sample_survives_compaction() {
             let (_, cp1) = last_checkpoint(&dir.path().join("wal")).unwrap().unwrap();
 
             let mut app = db.appender();
-            app.append_float(Some(a_ref), &a_pairs, block_range * 5 / 2 + 101, 2.0).unwrap();
-            app.append_float(Some(a_ref), &a_pairs, block_range * 7 / 2 + 101, 3.0).unwrap();
+            app.append_float(Some(a_ref), &a_pairs, block_range * 5 / 2 + 101, 2.0)
+                .unwrap();
+            app.append_float(Some(a_ref), &a_pairs, block_range * 7 / 2 + 101, 3.0)
+                .unwrap();
             app.commit().unwrap();
             db.compact().unwrap();
             assert_eq!(db.blocks().len(), 2);
@@ -744,11 +1001,22 @@ fn test_exemplar_after_last_sample_survives_compaction() {
             let reg2 = Arc::new(prometheus::Registry::new());
             opts.head.registry = Some(Arc::clone(&reg2));
             let db2 = Tsdb::open_with_extra(dir.path(), opts.clone(), extra.clone()).unwrap();
-            assert_eq!(db2.select_exemplars(0, ex.timestamp_ms, &[&m])[0].exemplars, vec![ex.clone()]);
-            assert_eq!(metric_val(&reg2, "prometheus_tsdb_wal_replay_unknown_refs_total", &[("type", "exemplars")]), 0.0);
+            assert_eq!(
+                db2.select_exemplars(0, ex.timestamp_ms, &[&m])[0].exemplars,
+                vec![ex.clone()]
+            );
+            assert_eq!(
+                metric_val(
+                    &reg2,
+                    "prometheus_tsdb_wal_replay_unknown_refs_total",
+                    &[("type", "exemplars")]
+                ),
+                0.0
+            );
 
             let mut app = db2.appender();
-            app.append_float(None, &a_pairs, block_range * 11 / 2 + 101, 4.0).unwrap();
+            app.append_float(None, &a_pairs, block_range * 11 / 2 + 101, 4.0)
+                .unwrap();
             app.commit().unwrap();
             db2.compact().unwrap();
             db2.close().unwrap();
@@ -756,8 +1024,18 @@ fn test_exemplar_after_last_sample_survives_compaction() {
             let reg3 = Arc::new(prometheus::Registry::new());
             opts.head.registry = Some(Arc::clone(&reg3));
             let db3 = Tsdb::open_with_extra(dir.path(), opts, extra).unwrap();
-            assert_eq!(db3.select_exemplars(0, ex.timestamp_ms, &[&m])[0].exemplars, vec![ex]);
-            assert_eq!(metric_val(&reg3, "prometheus_tsdb_wal_replay_unknown_refs_total", &[("type", "exemplars")]), 0.0);
+            assert_eq!(
+                db3.select_exemplars(0, ex.timestamp_ms, &[&m])[0].exemplars,
+                vec![ex]
+            );
+            assert_eq!(
+                metric_val(
+                    &reg3,
+                    "prometheus_tsdb_wal_replay_unknown_refs_total",
+                    &[("type", "exemplars")]
+                ),
+                0.0
+            );
             db3.close().unwrap();
         }
     }
@@ -784,7 +1062,11 @@ fn test_exemplar_before_last_sample_survives_series_compaction() {
             app.commit().unwrap();
             db.head().set_min_valid_time_for_test(cutoff);
 
-            if stale { db.compact_stale_head().unwrap(); } else { db.compact_selected_series(&[r]).unwrap(); }
+            if stale {
+                db.compact_stale_head().unwrap();
+            } else {
+                db.compact_selected_series(&[r]).unwrap();
+            }
             assert_eq!(db.blocks().len(), 1);
             assert_eq!(db.head().num_series(), 1);
             db.close().unwrap();
@@ -796,10 +1078,21 @@ fn test_exemplar_before_last_sample_survives_series_compaction() {
             let got = db2.select_exemplars(0, ex.timestamp_ms, &[&m]);
             assert_eq!(got.len(), 1);
             assert_eq!(got[0].exemplars, vec![ex.clone()]);
-            assert_eq!(metric_val(&reg2, "prometheus_tsdb_wal_replay_unknown_refs_total", &[("type", "exemplars")]), 0.0);
+            assert_eq!(
+                metric_val(
+                    &reg2,
+                    "prometheus_tsdb_wal_replay_unknown_refs_total",
+                    &[("type", "exemplars")]
+                ),
+                0.0
+            );
 
             db2.head().set_min_valid_time_for_test(ex.timestamp_ms + 1);
-            if stale { db2.compact_stale_head().unwrap(); } else { db2.compact_selected_series(&[r]).unwrap(); }
+            if stale {
+                db2.compact_stale_head().unwrap();
+            } else {
+                db2.compact_selected_series(&[r]).unwrap();
+            }
             assert_eq!(db2.head().num_series(), 0);
             db2.close().unwrap();
         }
@@ -810,8 +1103,17 @@ fn test_exemplar_before_last_sample_survives_series_compaction() {
 #[test]
 fn test_series_compaction_reclaims_chunks_with_exemplars() {
     for compaction in ["selected", "stale"] {
-        for kind in [db_test_helpers::SampleKind::Float, db_test_helpers::SampleKind::IntHist, db_test_helpers::SampleKind::FloatHist] {
-            for scenario in ["unchanged", "mmapped", "in-order append", "out-of-order append"] {
+        for kind in [
+            db_test_helpers::SampleKind::Float,
+            db_test_helpers::SampleKind::IntHist,
+            db_test_helpers::SampleKind::FloatHist,
+        ] {
+            for scenario in [
+                "unchanged",
+                "mmapped",
+                "in-order append",
+                "out-of-order append",
+            ] {
                 let dir = tempfile::tempdir().unwrap();
                 let reg = Arc::new(prometheus::Registry::new());
                 let mut opts = opts_with_reg(&reg, 1000);
@@ -829,9 +1131,35 @@ fn test_series_compaction_reclaims_chunks_with_exemplars() {
                 if compaction == "stale" {
                     let v = dummy_stale_nan();
                     match kind {
-                        db_test_helpers::SampleKind::Float => { app.append_float(Some(r), &s_pairs, 900, v).unwrap(); }
-                        db_test_helpers::SampleKind::IntHist => { app.append_histogram(Some(r), &s_pairs, 0, 900, mimir_tsdb::chunkenc::Histogram { sum: v, ..Default::default() }).unwrap(); }
-                        db_test_helpers::SampleKind::FloatHist => { app.append_float_histogram(Some(r), &s_pairs, 0, 900, mimir_tsdb::chunkenc::FloatHistogram { sum: v, ..Default::default() }).unwrap(); }
+                        db_test_helpers::SampleKind::Float => {
+                            app.append_float(Some(r), &s_pairs, 900, v).unwrap();
+                        }
+                        db_test_helpers::SampleKind::IntHist => {
+                            app.append_histogram(
+                                Some(r),
+                                &s_pairs,
+                                0,
+                                900,
+                                mimir_tsdb::chunkenc::Histogram {
+                                    sum: v,
+                                    ..Default::default()
+                                },
+                            )
+                            .unwrap();
+                        }
+                        db_test_helpers::SampleKind::FloatHist => {
+                            app.append_float_histogram(
+                                Some(r),
+                                &s_pairs,
+                                0,
+                                900,
+                                mimir_tsdb::chunkenc::FloatHistogram {
+                                    sum: v,
+                                    ..Default::default()
+                                },
+                            )
+                            .unwrap();
+                        }
                         _ => unreachable!(),
                     }
                 } else {
@@ -840,56 +1168,88 @@ fn test_series_compaction_reclaims_chunks_with_exemplars() {
                 app.append_float(None, &a_pairs, 1100, 1.0).unwrap();
                 app.append_exemplar(Some(r), &s_pairs, ex.clone()).unwrap();
                 app.commit().unwrap();
-                if scenario == "mmapped" { db.force_head_mmap().unwrap(); }
+                if scenario == "mmapped" {
+                    db.force_head_mmap().unwrap();
+                }
 
                 let (hc, mm) = db.head().series_head_chunk_count_for_test(r).unwrap();
                 let chunk_cnt = (hc + mm) as f64;
                 assert!(chunk_cnt > 0.0);
-                let removed_before = metric_val(&reg, "prometheus_tsdb_head_chunks_removed_total", &[]);
+                let removed_before =
+                    metric_val(&reg, "prometheus_tsdb_head_chunks_removed_total", &[]);
                 db.head().set_min_valid_time_for_test(100);
 
                 let mut expected_ts = vec![50, 100, 900];
                 let concurrent = scenario == "in-order append" || scenario == "out-of-order append";
                 if concurrent {
-
                     let db_ptr = &db as *const Tsdb as usize;
                     // Run concurrent append via before-evict hook.
                     let is_ooo = scenario == "out-of-order append";
                     let is_stale = compaction == "stale";
                     let ts = if is_ooo { 850 } else { 950 };
-                    if is_ooo { expected_ts = vec![50, 100, 850, 900]; } else { expected_ts.push(ts); }
-                    db.set_compact_head_view_before_evict_hook_for_test(Some(Arc::new(move || {
-                        // SAFETY: db outlives compact_selected_series/compact_stale_head synchronously.
-                        let d = unsafe { &*(db_ptr as *const Tsdb) };
-                        let mut app = d.appender();
-                        let v = if is_stale && !is_ooo { dummy_stale_nan() } else { 3.0 };
-                        app.append_float(Some(r), &s_pairs, ts, v).unwrap();
-                        app.commit().unwrap();
-                    })));
+                    if is_ooo {
+                        expected_ts = vec![50, 100, 850, 900];
+                    } else {
+                        expected_ts.push(ts);
+                    }
+                    db.set_compact_head_view_before_evict_hook_for_test(Some(Arc::new(
+                        move || {
+                            // SAFETY: db outlives compact_selected_series/compact_stale_head synchronously.
+                            let d = unsafe { &*(db_ptr as *const Tsdb) };
+                            let mut app = d.appender();
+                            let v = if is_stale && !is_ooo {
+                                dummy_stale_nan()
+                            } else {
+                                3.0
+                            };
+                            app.append_float(Some(r), &s_pairs, ts, v).unwrap();
+                            app.commit().unwrap();
+                        },
+                    )));
                 }
 
-                if compaction == "stale" { db.compact_stale_head().unwrap(); } else { db.compact_selected_series(&[r]).unwrap(); }
+                if compaction == "stale" {
+                    db.compact_stale_head().unwrap();
+                } else {
+                    db.compact_selected_series(&[r]).unwrap();
+                }
                 assert_eq!(db.blocks().len(), 1);
                 assert_eq!(db.head().num_series(), 2);
                 if concurrent {
                     let (hc2, _) = db.head().series_head_chunk_count_for_test(r).unwrap();
                     assert!(hc2 > 0);
-                    assert_eq!(metric_val(&reg, "prometheus_tsdb_head_chunks_removed_total", &[]), removed_before);
+                    assert_eq!(
+                        metric_val(&reg, "prometheus_tsdb_head_chunks_removed_total", &[]),
+                        removed_before
+                    );
                 } else {
                     let (hc2, mm2) = db.head().series_head_chunk_count_for_test(r).unwrap();
                     assert_eq!((hc2, mm2), (0, 0));
-                    assert_eq!(metric_val(&reg, "prometheus_tsdb_head_chunks_removed_total", &[]), removed_before + chunk_cnt);
-                    if compaction == "stale" { db.compact_stale_head().unwrap(); } else { db.compact_selected_series(&[r]).unwrap(); }
+                    assert_eq!(
+                        metric_val(&reg, "prometheus_tsdb_head_chunks_removed_total", &[]),
+                        removed_before + chunk_cnt
+                    );
+                    if compaction == "stale" {
+                        db.compact_stale_head().unwrap();
+                    } else {
+                        db.compact_selected_series(&[r]).unwrap();
+                    }
                     assert_eq!(db.blocks().len(), 1);
                 }
                 let got = query_db_raw_nans(&db, 0, 1000, &[match_eq("name", "exemplar_series")]);
-                let got_ts: Vec<i64> = got[r#"{name="exemplar_series"}"#].iter().map(|s| s.t).collect();
+                let got_ts: Vec<i64> = got[r#"{name="exemplar_series"}"#]
+                    .iter()
+                    .map(|s| s.t)
+                    .collect();
                 assert_eq!(got_ts, expected_ts);
                 db.close().unwrap();
 
                 let db2 = Tsdb::open(dir.path(), opts).unwrap();
                 let got2 = query_db_raw_nans(&db2, 0, 1000, &[match_eq("name", "exemplar_series")]);
-                let got_ts2: Vec<i64> = got2[r#"{name="exemplar_series"}"#].iter().map(|s| s.t).collect();
+                let got_ts2: Vec<i64> = got2[r#"{name="exemplar_series"}"#]
+                    .iter()
+                    .map(|s| s.t)
+                    .collect();
                 assert_eq!(got_ts2, expected_ts);
                 db2.close().unwrap();
             }
@@ -901,7 +1261,10 @@ fn test_series_compaction_reclaims_chunks_with_exemplars() {
 #[test]
 fn test_no_panic_on_tsdb_open_error() {
     let dir = tempfile::tempdir().unwrap();
-    let opts = TsdbOptions { no_lockfile: false, ..TsdbOptions::default() };
+    let opts = TsdbOptions {
+        no_lockfile: false,
+        ..TsdbOptions::default()
+    };
     let db1 = Tsdb::open(dir.path(), opts.clone()).unwrap();
     assert!(Tsdb::open(dir.path(), opts).is_err());
     db1.close().unwrap();
@@ -918,7 +1281,11 @@ fn test_no_goroutine_leak_on_tsdb_open_error() {
 
     let chunks_dir = dir.path().join("chunks_head");
     fs::create_dir_all(&chunks_dir).unwrap();
-    fs::write(chunks_dir.join("000001"), [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x00, 0x00, 0x00]).unwrap();
+    fs::write(
+        chunks_dir.join("000001"),
+        [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x00, 0x00, 0x00],
+    )
+    .unwrap();
 
     let mut opts = TsdbOptions::default();
     opts.head.head_chunks_write_queue_size = 1000;
@@ -965,14 +1332,17 @@ fn test_querier_should_not_panic_if_head_chunk_is_truncated_while_reading_querie
     while ts < 3 * DEFAULT_BLOCK_DURATION_MS {
         let mut app = db.appender();
         for name in &pairs {
-            app.append_float(None, &[("__name__", name.as_str())], ts, ts as f64).unwrap();
+            app.append_float(None, &[("__name__", name.as_str())], ts, ts as f64)
+                .unwrap();
         }
         app.commit().unwrap();
         ts += interval;
     }
     db.compact().unwrap();
     let q = db.querier(0, i64::MAX);
-    let prepared = q.prepare_select_chunks(&[match_re("__name__", ".+")], true).unwrap();
+    let prepared = q
+        .prepare_select_chunks(&[match_re("__name__", ".+")], true)
+        .unwrap();
     // Attempt truncation in parallel / sequentially; read guard protects active queriers without panic.
     let res = q.execute_prepared_select(prepared, true).unwrap();
     assert_eq!(res.len(), 100);
@@ -992,7 +1362,8 @@ fn test_chunk_querier_should_not_panic_if_head_chunk_is_truncated_while_reading_
     while ts < 3 * DEFAULT_BLOCK_DURATION_MS {
         let mut app = db.appender();
         for name in &names {
-            app.append_float(None, &[("__name__", name.as_str())], ts, ts as f64).unwrap();
+            app.append_float(None, &[("__name__", name.as_str())], ts, ts as f64)
+                .unwrap();
         }
         app.commit().unwrap();
         ts += interval;
@@ -1027,14 +1398,16 @@ fn test_ooo_sample_loss_on_wal_checkpoint_before_ooo_compaction() {
         {
             let db = Tsdb::open(dir.path(), opts.clone()).unwrap();
             let mut app = db.appender();
-            let (r1, _) = append_kind_v2(&mut app, None, kind, &pairs, evicted_t, evicted_t).unwrap();
+            let (r1, _) =
+                append_kind_v2(&mut app, None, kind, &pairs, evicted_t, evicted_t).unwrap();
             app.commit().unwrap();
             evicted_ref = r1;
             db.compact_head_range_inclusive(0, evicted_t).unwrap();
             assert_eq!(db.head().num_series(), 0);
 
             let mut app = db.appender();
-            let (r2, _) = append_kind_v2(&mut app, None, kind, &pairs, in_order_t, in_order_t).unwrap();
+            let (r2, _) =
+                append_kind_v2(&mut app, None, kind, &pairs, in_order_t, in_order_t).unwrap();
             app.commit().unwrap();
             recreated_ref = r2;
             assert_ne!(evicted_ref, recreated_ref);
@@ -1044,7 +1417,13 @@ fn test_ooo_sample_loss_on_wal_checkpoint_before_ooo_compaction() {
             let pad = "x".repeat(8192);
             for i in 0..32 {
                 let id_s = i.to_string();
-                app.append_float(None, &[("foo", "pad"), ("id", &id_s), ("padding", &pad)], in_order_t, i as f64).unwrap();
+                app.append_float(
+                    None,
+                    &[("foo", "pad"), ("id", &id_s), ("padding", &pad)],
+                    in_order_t,
+                    i as f64,
+                )
+                .unwrap();
             }
             app.commit().unwrap();
             db.close().unwrap();
@@ -1062,25 +1441,48 @@ fn test_ooo_sample_loss_on_wal_checkpoint_before_ooo_compaction() {
         let reg2 = Arc::new(prometheus::Registry::new());
         opts.head.registry = Some(Arc::clone(&reg2));
         let db = Tsdb::open(dir.path(), opts.clone()).unwrap();
-        compare_series(&expected, &query_db(&db, i64::MIN, i64::MAX, &[match_eq("foo", "bar")]), true);
+        compare_series(
+            &expected,
+            &query_db(&db, i64::MIN, i64::MAX, &[match_eq("foo", "bar")]),
+            true,
+        );
         assert!(db.head().get_entry_by_id(recreated_ref).is_none());
-        assert_eq!(db.head().get_wal_expiry_for_test(recreated_ref), Some(in_order_t));
+        assert_eq!(
+            db.head().get_wal_expiry_for_test(recreated_ref),
+            Some(in_order_t)
+        );
 
-        db.compact_head_range_inclusive(db.head().min_time(), in_order_t).unwrap();
+        db.compact_head_range_inclusive(db.head().min_time(), in_order_t)
+            .unwrap();
         assert!(metric_val(&reg2, "prometheus_tsdb_checkpoint_creations_total", &[]) > 0.0);
         db.close().unwrap();
 
         let reg3 = Arc::new(prometheus::Registry::new());
         opts.head.registry = Some(Arc::clone(&reg3));
         let db = Tsdb::open(dir.path(), opts.clone()).unwrap();
-        compare_series(&expected, &query_db(&db, i64::MIN, i64::MAX, &[match_eq("foo", "bar")]), true);
-        assert_eq!(metric_val(&reg3, "prometheus_tsdb_wbl_replay_unknown_refs_total", &[("type", "series")]), 0.0);
+        compare_series(
+            &expected,
+            &query_db(&db, i64::MIN, i64::MAX, &[match_eq("foo", "bar")]),
+            true,
+        );
+        assert_eq!(
+            metric_val(
+                &reg3,
+                "prometheus_tsdb_wbl_replay_unknown_refs_total",
+                &[("type", "series")]
+            ),
+            0.0
+        );
 
         db.compact_ooo_head().unwrap();
         db.close().unwrap();
 
         let db = Tsdb::open(dir.path(), opts).unwrap();
-        compare_series(&expected, &query_db(&db, i64::MIN, i64::MAX, &[match_eq("foo", "bar")]), true);
+        compare_series(
+            &expected,
+            &query_db(&db, i64::MIN, i64::MAX, &[match_eq("foo", "bar")]),
+            true,
+        );
         db.close().unwrap();
     }
 }
@@ -1117,7 +1519,10 @@ fn test_disk_filling_up_after_disabling_ooo() {
         assert!(ooo_mm > 0);
 
         let mmap_files = || -> Vec<String> {
-            let mut v: Vec<String> = fs::read_dir(dir.path().join("chunks_head")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            let mut v: Vec<String> = fs::read_dir(dir.path().join("chunks_head"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
             v.sort();
             v
         };
@@ -1149,7 +1554,6 @@ fn test_disk_filling_up_after_disabling_ooo() {
     }
 }
 
-
 // Upstream: github.com/prometheus/prometheus/tsdb/db_test.go::TestCompactHeadWithoutTruncation
 #[test]
 fn test_compact_head_without_truncation() {
@@ -1157,26 +1561,33 @@ fn test_compact_head_without_truncation() {
         let dir = tempfile::tempdir().unwrap();
         let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
         let mut app = db.appender();
-        for t in [0, DEFAULT_BLOCK_DURATION_MS / 2, DEFAULT_BLOCK_DURATION_MS - 1, 2 * DEFAULT_BLOCK_DURATION_MS] {
-            app.append_float(None, &[("foo", "bar")], t, t as f64).unwrap();
+        for t in [
+            0,
+            DEFAULT_BLOCK_DURATION_MS / 2,
+            DEFAULT_BLOCK_DURATION_MS - 1,
+            2 * DEFAULT_BLOCK_DURATION_MS,
+        ] {
+            app.append_float(None, &[("foo", "bar")], t, t as f64)
+                .unwrap();
         }
         app.commit().unwrap();
         (dir, db)
     };
     let (_d1, db1) = setup();
-    db1.compact_head_range(0, DEFAULT_BLOCK_DURATION_MS).unwrap();
+    db1.compact_head_range(0, DEFAULT_BLOCK_DURATION_MS)
+        .unwrap();
     let s1 = query_head_range(&db1, i64::MIN, i64::MAX, &[match_eq("foo", "bar")], false);
     assert_eq!(s1[r#"{foo="bar"}"#].len(), 1);
     assert_eq!(s1[r#"{foo="bar"}"#][0].t, 2 * DEFAULT_BLOCK_DURATION_MS);
     db1.close().unwrap();
 
     let (_d2, db2) = setup();
-    db2.compact_head_range_without_truncation(0, DEFAULT_BLOCK_DURATION_MS).unwrap();
+    db2.compact_head_range_without_truncation(0, DEFAULT_BLOCK_DURATION_MS)
+        .unwrap();
     let s2 = query_head_range(&db2, i64::MIN, i64::MAX, &[match_eq("foo", "bar")], false);
     assert_eq!(s2[r#"{foo="bar"}"#].len(), 4);
     db2.close().unwrap();
 }
-
 
 // Upstream: github.com/prometheus/prometheus/tsdb/db_test.go::TestStaleSeriesCompactionWithZeroSeries
 #[test]
@@ -1188,4 +1599,3 @@ fn test_stale_series_compaction_with_zero_series() {
     assert!(db.blocks().is_empty());
     db.close().unwrap();
 }
-

@@ -76,11 +76,10 @@ impl reqwest::dns::Resolve for SniResolver {
                     Box::new(std::iter::once(std::net::SocketAddr::new(ip, 0)));
                 return Ok(addrs);
             }
-            let resolved: Vec<std::net::SocketAddr> =
-                tokio::net::lookup_host((bare_host, 0))
-                    .await
-                    .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
-                    .collect();
+            let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((bare_host, 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .collect();
             let addrs: reqwest::dns::Addrs = Box::new(resolved.into_iter());
             Ok(addrs)
         })
@@ -182,8 +181,6 @@ fn system_roots() -> RootCertStore {
     store
 }
 
-
-
 #[derive(Debug)]
 enum VerifyMode {
     InsecureSkip,
@@ -266,7 +263,10 @@ pub(crate) fn new_tls_config(cfg: &BucketHTTPConfig) -> Result<rustls::ClientCon
         let mut store = RootCertStore::empty();
         let (added, _) = store.add_parsable_certificates(certs);
         if added == 0 {
-            return Err(format!("unable to use specified CA cert {}", cfg.tls_ca_path));
+            return Err(format!(
+                "unable to use specified CA cert {}",
+                cfg.tls_ca_path
+            ));
         }
         store
     };
@@ -358,9 +358,8 @@ impl HttpTransport {
     /// exthttp `DefaultTransport(config)` wrapped in minio-go's `http.Client`.
     pub fn new(cfg: &BucketHTTPConfig) -> Result<Self, String> {
         let tls = new_tls_config(cfg)?;
-        let idle_conn_timeout = duration_opt(Duration::from_nanos(
-            cfg.idle_conn_timeout.0.max(0) as u64,
-        ));
+        let idle_conn_timeout =
+            duration_opt(Duration::from_nanos(cfg.idle_conn_timeout.0.max(0) as u64));
         let tls_handshake = Duration::from_nanos(cfg.tls_handshake_timeout.0.max(0) as u64);
         let max_idle_per_host = crate::bucket::exthttp::max_idle_per_host(cfg);
         // Dial timeout (30s) plus TLS handshake timeout; a zero handshake timeout means
@@ -505,7 +504,10 @@ mod tests {
             ..Default::default()
         };
         let h2_tls = new_tls_config(&h2_cfg).unwrap();
-        assert_eq!(h2_tls.alpn_protocols, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
+        assert_eq!(
+            h2_tls.alpn_protocols,
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+        );
         HttpTransport::new(&h2_cfg).unwrap();
     }
 
@@ -577,7 +579,10 @@ mod tests {
         };
         let name: reqwest::dns::Name = "kafka.mimir-rs.test".parse().unwrap();
         let addrs: Vec<_> = resolver.resolve(name).await.unwrap().collect();
-        assert_eq!(addrs, vec![std::net::SocketAddr::new("::1".parse().unwrap(), 0)]);
+        assert_eq!(
+            addrs,
+            vec![std::net::SocketAddr::new("::1".parse().unwrap(), 0)]
+        );
 
         // Inserting more than MAX_SNI_CLIENTS clears and keeps map bounded.
         for i in 0..(MAX_SNI_CLIENTS + 10) {

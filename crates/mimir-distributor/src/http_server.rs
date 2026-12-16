@@ -8,9 +8,9 @@ use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, Request};
 use axum::response::Response;
-use http_body_util::BodyExt as _;
 use axum::routing::{get, post};
 use axum::Router;
+use http_body_util::BodyExt as _;
 use mimir_common::errors::ErrorWithStatus;
 use mimir_proto::cortexpb::{
     Exemplar, LabelPair, MetricMetadata, TimeSeries, WriteRequest, WriteResponse,
@@ -42,7 +42,8 @@ enum PushBody {
 impl HttpPushHandler {
     pub async fn push(&self, req: Request<Body>) -> Response {
         let (parts, body) = req.into_parts();
-        self.push_source(&parts.headers, PushBody::Stream(body)).await
+        self.push_source(&parts.headers, PushBody::Stream(body))
+            .await
     }
 
     /// Like [`Self::push`], for a body the caller already read (at most `max_request_size + 1` bytes).
@@ -104,8 +105,8 @@ impl HttpPushHandler {
                 }
             }
         };
-        let user_id = mimir_common::tenant::extract_org_id_from_http_headers(headers)
-            .unwrap_or_default();
+        let user_id =
+            mimir_common::tenant::extract_org_id_from_http_headers(headers).unwrap_or_default();
         let compressed_size = content_length.map(|n| n as i64).unwrap_or(-1);
         let (result, state) = if self.distributor.can_use_borrowed_kafka_fast_path() {
             match self.borrowed_fast_step(headers, &body, compressed_size, is_rw2, &user_id) {
@@ -127,7 +128,12 @@ impl HttpPushHandler {
         } else {
             let capture_raw = !is_rw2 && self.distributor.timeseries_unmarshal_caching_enabled();
             let (mut write_request, raw_timeseries, uncompressed_size) =
-                match decode_body_with_size_and_raw(is_rw2, capture_raw, &body, self.max_request_size) {
+                match decode_body_with_size_and_raw(
+                    is_rw2,
+                    capture_raw,
+                    &body,
+                    self.max_request_size,
+                ) {
                     Ok(decoded) => decoded,
                     Err(response) => return rejected(*response),
                 };
@@ -137,14 +143,10 @@ impl HttpPushHandler {
                 uncompressed_size as i64,
                 compressed_size,
             );
-            let skip_label_name = self.effective_skip_label_name(
-                headers,
-                write_request.skip_label_validation,
-            );
-            let skip_label_count = self.effective_skip_label_count(
-                headers,
-                write_request.skip_label_count_validation,
-            );
+            let skip_label_name =
+                self.effective_skip_label_name(headers, write_request.skip_label_validation);
+            let skip_label_count =
+                self.effective_skip_label_count(headers, write_request.skip_label_count_validation);
             write_request.skip_label_validation = skip_label_name;
             write_request.skip_label_count_validation = skip_label_count;
             let initial_state = RequestState {
@@ -209,8 +211,10 @@ impl HttpPushHandler {
                                     uncompressed_size as i64,
                                     compressed_size,
                                 );
-                                borrowed.skip_label_validation = self
-                                    .effective_skip_label_name(headers, borrowed.skip_label_validation);
+                                borrowed.skip_label_validation = self.effective_skip_label_name(
+                                    headers,
+                                    borrowed.skip_label_validation,
+                                );
                                 borrowed.skip_label_count_validation = self
                                     .effective_skip_label_count(
                                         headers,
@@ -222,10 +226,7 @@ impl HttpPushHandler {
                                     ..Default::default()
                                 };
                                 match self.distributor.prepare_borrowed_kafka_push(
-                                    user_id,
-                                    &borrowed,
-                                    is_rw2,
-                                    &mut state,
+                                    user_id, &borrowed, is_rw2, &mut state,
                                 ) {
                                     BorrowedFastPath::Prepared(prepared) => {
                                         FastStep::Prepared(prepared, state)
@@ -343,13 +344,13 @@ async fn read_limited(body: Body, limit: usize) -> Result<bytes::Bytes, axum::Er
 }
 
 /// Go `addWriteResponseStats`.
-fn add_write_response_stats(
-    response: &mut Response,
-    stats: &crate::push::WriteResponseStats,
-) {
+fn add_write_response_stats(response: &mut Response, stats: &crate::push::WriteResponseStats) {
     for (name, value) in [
         (crate::push::RW20_WRITTEN_SAMPLES_HEADER, stats.samples),
-        (crate::push::RW20_WRITTEN_HISTOGRAMS_HEADER, stats.histograms),
+        (
+            crate::push::RW20_WRITTEN_HISTOGRAMS_HEADER,
+            stats.histograms,
+        ),
         (crate::push::RW20_WRITTEN_EXEMPLARS_HEADER, stats.exemplars),
     ] {
         if let Ok(value) = value.to_string().parse() {
@@ -419,10 +420,7 @@ fn to_owned_write_request_with_raw(
     };
     for ts in borrowed.timeseries() {
         if capture_raw {
-            raw_timeseries.push(
-                ts.raw_bytes()
-                    .map(|raw| slice_from_backing(backing, raw)),
-            );
+            raw_timeseries.push(ts.raw_bytes().map(|raw| slice_from_backing(backing, raw)));
         }
         timeseries.push(TimeSeries {
             labels: label_pairs_from_backing(backing, ts.labels()),
@@ -583,16 +581,27 @@ mod tests {
                         LabelPair::from_strs("job", "api"),
                         LabelPair::from_strs("empty", ""),
                     ],
-                    samples: vec![mimir_proto::cortexpb::Sample { timestamp_ms: 5, value: 1.5 }],
+                    samples: vec![mimir_proto::cortexpb::Sample {
+                        timestamp_ms: 5,
+                        value: 1.5,
+                    }],
                     exemplars: vec![Exemplar {
                         labels: vec![LabelPair::from_strs("trace_id", "abc")],
                         value: 2.0,
                         timestamp_ms: 6,
                     }],
-                    histograms: vec![Histogram { sum: 3.0, timestamp: 7, schema: 2, ..Default::default() }],
+                    histograms: vec![Histogram {
+                        sum: 3.0,
+                        timestamp: 7,
+                        schema: 2,
+                        ..Default::default()
+                    }],
                     created_timestamp: 9,
                 },
-                TimeSeries { labels: vec![LabelPair::from_strs("a", "b")], ..Default::default() },
+                TimeSeries {
+                    labels: vec![LabelPair::from_strs("a", "b")],
+                    ..Default::default()
+                },
             ],
             metadata: vec![MetricMetadata {
                 r#type: 1,
@@ -612,7 +621,10 @@ mod tests {
     }
 
     fn reference(is_rw2: bool, raw: &[u8]) -> WriteRequest {
-        let mut req = PreallocWriteRequest { unmarshal_from_rw2: is_rw2, ..Default::default() };
+        let mut req = PreallocWriteRequest {
+            unmarshal_from_rw2: is_rw2,
+            ..Default::default()
+        };
         req.unmarshal(raw).unwrap();
         req.write_request
     }
@@ -627,7 +639,8 @@ mod tests {
     #[test]
     fn zero_copy_decode_matches_prealloc_rw2() {
         let mut raw = Vec::new();
-        mimir_proto::zerocopy::encode_write_request_rw2_bytes(&sample_request(), 0, None, &mut raw).unwrap();
+        mimir_proto::zerocopy::encode_write_request_rw2_bytes(&sample_request(), 0, None, &mut raw)
+            .unwrap();
         let got = decode_body(true, &compress(&raw), DEFAULT_MAX_REQUEST_SIZE).unwrap();
         assert_eq!(got, reference(true, &raw));
     }
@@ -638,7 +651,8 @@ mod tests {
         let err = decode_body(false, &compress(&raw), DEFAULT_MAX_REQUEST_SIZE).unwrap_err();
         let mut req = PreallocWriteRequest::default();
         let want = req.unmarshal(&raw).unwrap_err().to_string();
-        let body = futures::executor::block_on(axum::body::to_bytes(err.into_body(), usize::MAX)).unwrap();
+        let body =
+            futures::executor::block_on(axum::body::to_bytes(err.into_body(), usize::MAX)).unwrap();
         assert!(String::from_utf8_lossy(&body).contains(&want));
     }
 
@@ -651,7 +665,10 @@ mod tests {
                     LabelPair::from_strs("__name__", "dense"),
                     LabelPair::from_strs("i", i.to_string()),
                 ],
-                samples: vec![mimir_proto::cortexpb::Sample { timestamp_ms: 1, value: 1.0 }],
+                samples: vec![mimir_proto::cortexpb::Sample {
+                    timestamp_ms: 1,
+                    value: 1.0,
+                }],
                 ..Default::default()
             });
         }
@@ -668,7 +685,8 @@ mod tests {
         let small = sample_request().encode_to_vec();
         {
             let opts = DecodeOptions::classic();
-            let _ = mimir_proto::zerocopy::decode_write_request(&small, opts, &mut scratch).unwrap();
+            let _ =
+                mimir_proto::zerocopy::decode_write_request(&small, opts, &mut scratch).unwrap();
         }
         scratch.clear_or_shrink(MAX_RETAINED_SCRATCH_BYTES);
         assert!(scratch.allocated_bytes() <= MAX_RETAINED_SCRATCH_BYTES);

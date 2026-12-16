@@ -201,8 +201,7 @@ pub fn parse_alertmanager_urls(am_url: &str) -> Result<Vec<AlertmanagerTarget>, 
         if !matches!(qtype, "" | "dns" | "dnssrv" | "dnssrvnoa") {
             return Err("invalid DNS service discovery prefix".to_string());
         }
-        let parsed =
-            url::Url::parse(rest).map_err(|e| format!("invalid alertmanager_url: {e}"))?;
+        let parsed = url::Url::parse(rest).map_err(|e| format!("invalid alertmanager_url: {e}"))?;
         let host = match (parsed.host_str(), parsed.port()) {
             (Some(h), Some(p)) => format!("{h}:{p}"),
             (Some(h), None) => h.to_string(),
@@ -283,7 +282,11 @@ pub struct NotifierMetrics {
 impl NotifierMetrics {
     pub fn new(registry: Option<&prometheus::Registry>) -> Self {
         let counter = |name: &str, help: &str| {
-            prometheus::CounterVec::new(prometheus::Opts::new(name, help), &["user", "alertmanager"]).unwrap_or_else(|_| std::process::abort())
+            prometheus::CounterVec::new(
+                prometheus::Opts::new(name, help),
+                &["user", "alertmanager"],
+            )
+            .unwrap_or_else(|_| std::process::abort())
         };
         let m = Self {
             latency_summary: {
@@ -304,51 +307,87 @@ impl NotifierMetrics {
                 &["user", "alertmanager"],
             )
             .unwrap_or_else(|_| std::process::abort()),
-            errors: counter("cortex_prometheus_notifications_errors_total", "Total number of sent alerts affected by errors."),
-            sent: counter("cortex_prometheus_notifications_sent_total", "Total number of alerts sent."),
-            dropped: counter("cortex_prometheus_notifications_dropped_total", "Total number of alerts dropped due to errors when sending to Alertmanager."),
+            errors: counter(
+                "cortex_prometheus_notifications_errors_total",
+                "Total number of sent alerts affected by errors.",
+            ),
+            sent: counter(
+                "cortex_prometheus_notifications_sent_total",
+                "Total number of alerts sent.",
+            ),
+            dropped: counter(
+                "cortex_prometheus_notifications_dropped_total",
+                "Total number of alerts dropped due to errors when sending to Alertmanager.",
+            ),
             queue_length: prometheus::GaugeVec::new(
-                prometheus::Opts::new("cortex_prometheus_notifications_queue_length", "The number of alert notifications in the queue."),
+                prometheus::Opts::new(
+                    "cortex_prometheus_notifications_queue_length",
+                    "The number of alert notifications in the queue.",
+                ),
                 &["user", "alertmanager"],
             )
             .unwrap_or_else(|_| std::process::abort()),
             queue_capacity: prometheus::GaugeVec::new(
-                prometheus::Opts::new("cortex_prometheus_notifications_queue_capacity", "The capacity of the alert notifications queue."),
+                prometheus::Opts::new(
+                    "cortex_prometheus_notifications_queue_capacity",
+                    "The capacity of the alert notifications queue.",
+                ),
                 &["user"],
             )
             .unwrap_or_else(|_| std::process::abort()),
             alertmanagers_discovered: prometheus::GaugeVec::new(
-                prometheus::Opts::new("cortex_prometheus_notifications_alertmanagers_discovered", "The number of alertmanagers discovered and active."),
+                prometheus::Opts::new(
+                    "cortex_prometheus_notifications_alertmanagers_discovered",
+                    "The number of alertmanagers discovered and active.",
+                ),
                 &["user"],
             )
             .unwrap_or_else(|_| std::process::abort()),
             sd_failed_configs: prometheus::GaugeVec::new(
-                prometheus::Opts::new("cortex_prometheus_sd_failed_configs", "Current number of service discovery configurations that failed to load."),
+                prometheus::Opts::new(
+                    "cortex_prometheus_sd_failed_configs",
+                    "Current number of service discovery configurations that failed to load.",
+                ),
                 &["name", "user"],
             )
             .unwrap_or_else(|_| std::process::abort()),
             sd_discovered_targets: prometheus::GaugeVec::new(
-                prometheus::Opts::new("cortex_prometheus_sd_discovered_targets", "Current number of discovered targets."),
+                prometheus::Opts::new(
+                    "cortex_prometheus_sd_discovered_targets",
+                    "Current number of discovered targets.",
+                ),
                 &["config", "name", "user"],
             )
             .unwrap_or_else(|_| std::process::abort()),
             sd_received_updates: prometheus::CounterVec::new(
-                prometheus::Opts::new("cortex_prometheus_sd_received_updates_total", "Total number of update events received from the SD providers."),
+                prometheus::Opts::new(
+                    "cortex_prometheus_sd_received_updates_total",
+                    "Total number of update events received from the SD providers.",
+                ),
                 &["name", "user"],
             )
             .unwrap_or_else(|_| std::process::abort()),
             sd_updates_delayed: prometheus::CounterVec::new(
-                prometheus::Opts::new("cortex_prometheus_sd_updates_delayed_total", "Total number of update events that couldn't be sent immediately."),
+                prometheus::Opts::new(
+                    "cortex_prometheus_sd_updates_delayed_total",
+                    "Total number of update events that couldn't be sent immediately.",
+                ),
                 &["name", "user"],
             )
             .unwrap_or_else(|_| std::process::abort()),
             sd_updates: prometheus::CounterVec::new(
-                prometheus::Opts::new("cortex_prometheus_sd_updates_total", "Total number of update events sent to the SD consumers."),
+                prometheus::Opts::new(
+                    "cortex_prometheus_sd_updates_total",
+                    "Total number of update events sent to the SD consumers.",
+                ),
                 &["name", "user"],
             )
             .unwrap_or_else(|_| std::process::abort()),
             sd_last_update_timestamp: prometheus::GaugeVec::new(
-                prometheus::Opts::new("cortex_prometheus_sd_last_update_timestamp_seconds", "Timestamp of the last update sent to the SD consumers."),
+                prometheus::Opts::new(
+                    "cortex_prometheus_sd_last_update_timestamp_seconds",
+                    "Timestamp of the last update sent to the SD consumers.",
+                ),
                 &["config", "name", "user"],
             )
             .unwrap_or_else(|_| std::process::abort()),
@@ -474,11 +513,12 @@ impl OAuth2TokenManager {
                 req = req.basic_auth(id, Some(secret));
             }
         }
-        let resp = req
-            .form(&form)
-            .send()
-            .await
-            .map_err(|e| (None, format!("oauth2 token request failed: {}", e.without_url())))?;
+        let resp = req.form(&form).send().await.map_err(|e| {
+            (
+                None,
+                format!("oauth2 token request failed: {}", e.without_url()),
+            )
+        })?;
         let status = resp.status();
         if !status.is_success() {
             return Err((
@@ -486,15 +526,22 @@ impl OAuth2TokenManager {
                 format!("oauth2 token endpoint returned status {status}"),
             ));
         }
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| (None, format!("failed to parse oauth2 token response: {}", e.without_url())))?;
+        let body: serde_json::Value = resp.json().await.map_err(|e| {
+            (
+                None,
+                format!("failed to parse oauth2 token response: {}", e.without_url()),
+            )
+        })?;
         let token = body
             .get("access_token")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| (None, "oauth2 token response missing access_token".to_string()))?
+            .ok_or_else(|| {
+                (
+                    None,
+                    "oauth2 token response missing access_token".to_string(),
+                )
+            })?
             .to_string();
         let expires_at = body
             .get("expires_in")
@@ -611,16 +658,13 @@ impl Drop for ActiveLoopGuard {
             .draining_loops
             .get(&self.user)
             .is_some_and(|list| list.iter().any(|l| l.url == self.url && loop_is_live(l)))
-            || state
-                .entries
-                .get(&self.user)
-                .is_some_and(|t| {
-                    t.loops
-                        .lock()
-                        .loops
-                        .get(&self.url)
-                        .is_some_and(loop_is_live)
-                });
+            || state.entries.get(&self.user).is_some_and(|t| {
+                t.loops
+                    .lock()
+                    .loops
+                    .get(&self.url)
+                    .is_some_and(loop_is_live)
+            });
         if !owned_by_current && !other_live_loop {
             AlertmanagerNotifier::retire_url_metrics_inner(
                 &self.metrics,
@@ -687,7 +731,11 @@ struct SendLoop {
 impl SendLoop {
     /// Appends `batch` (already clamped to `cap`), dropping the oldest queued alerts on overflow.
     /// Returns the batch back when the loop has been closed.
-    fn enqueue(&self, batch: Vec<NotifierAlert>, cap: usize) -> Result<EnqueueStats, Vec<NotifierAlert>> {
+    fn enqueue(
+        &self,
+        batch: Vec<NotifierAlert>,
+        cap: usize,
+    ) -> Result<EnqueueStats, Vec<NotifierAlert>> {
         let mut q = self.queue.lock();
         if q.closed {
             return Err(batch);
@@ -750,8 +798,7 @@ impl reqwest::dns::Resolve for SniResolver {
         Box::pin(async move {
             let bare_host = strip_ipv6_brackets(&lookup_host);
             if let Ok(ip) = bare_host.parse::<IpAddr>() {
-                let addrs: reqwest::dns::Addrs =
-                    Box::new(std::iter::once(SocketAddr::new(ip, 0)));
+                let addrs: reqwest::dns::Addrs = Box::new(std::iter::once(SocketAddr::new(ip, 0)));
                 return Ok(addrs);
             }
             let resolved: Vec<SocketAddr> = tokio::net::lookup_host((bare_host, 0))
@@ -1169,8 +1216,16 @@ impl Drop for AlertmanagerNotifier {
             state.shutdown = true;
             (
                 state.entries.drain().map(|(_, t)| t).collect::<Vec<_>>(),
-                state.discoveries.drain().map(|(_, d)| d).collect::<Vec<_>>(),
-                state.draining_loops.drain().flat_map(|(_, v)| v).collect::<Vec<_>>(),
+                state
+                    .discoveries
+                    .drain()
+                    .map(|(_, d)| d)
+                    .collect::<Vec<_>>(),
+                state
+                    .draining_loops
+                    .drain()
+                    .flat_map(|(_, v)| v)
+                    .collect::<Vec<_>>(),
             )
         };
         for disc in discoveries {
@@ -1386,9 +1441,7 @@ impl AlertmanagerNotifier {
                     return Err(ERR_SIMULTANEOUS_BASIC_AUTH_AND_OAUTH.into());
                 }
                 if n.oauth2.client_id.is_empty() || n.oauth2.token_url.is_empty() {
-                    return Err(
-                        "OAuth2 configuration requires both client_id and token_url".into(),
-                    );
+                    return Err("OAuth2 configuration requires both client_id and token_url".into());
                 }
                 Some(Arc::new(OAuth2TokenManager::new(n.oauth2.clone())))
             } else {
@@ -1473,7 +1526,12 @@ impl AlertmanagerNotifier {
                     self.ensure_discovery_pipeline_locked(user, &mut state);
                     // Publish and retire discovery/URL metrics atomically under `self.tenants`
                     // lock so superseded generations can never restore retired config/URL series.
-                    self.on_tenant_config_applied_locked(user, &tenant, previous.as_deref(), &mut state);
+                    self.on_tenant_config_applied_locked(
+                        user,
+                        &tenant,
+                        previous.as_deref(),
+                        &mut state,
+                    );
                     if has_dns_targets {
                         self.spawn_dns_refresh_task(user, &tenant, dns_stop_rx);
                     }
@@ -1536,11 +1594,15 @@ impl AlertmanagerNotifier {
         let chan_s = Arc::clone(&channel);
         let tenants_s = Arc::clone(&self.tenants);
         let metrics_s = self.metrics.clone();
-        let initial = self.discovery_initial_interval.max(Duration::from_millis(5));
+        let initial = self
+            .discovery_initial_interval
+            .max(Duration::from_millis(5));
         let max_interval = self.discovery_max_interval.max(initial);
         let sender_join = handle.spawn(async move {
             let mut backoff = initial;
-            let mut last_sent = Instant::now().checked_sub(max_interval).unwrap_or_else(Instant::now);
+            let mut last_sent = Instant::now()
+                .checked_sub(max_interval)
+                .unwrap_or_else(Instant::now);
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep(backoff) => {}
@@ -1578,10 +1640,7 @@ impl AlertmanagerNotifier {
                         .get(&user_s)
                         .map(|g| g.membership_rev)
                         .unwrap_or(0);
-                    metrics_s
-                        .sd_updates
-                        .with_label_values(&["", &user_s])
-                        .inc();
+                    metrics_s.sd_updates.with_label_values(&["", &user_s]).inc();
                     (rev, Self::current_discovered_urls(tenant))
                 };
                 if chan_s.try_send(batch) {
@@ -1674,11 +1733,7 @@ impl AlertmanagerNotifier {
                 }
                 if let Some(tenant) = state.entries.get(&user_c).cloned() {
                     Self::apply_discovered_urls_locked(
-                        &metrics_c,
-                        &user_c,
-                        &tenant,
-                        &urls,
-                        &mut state,
+                        &metrics_c, &user_c, &tenant, &urls, &mut state,
                     );
                 }
             }
@@ -1756,10 +1811,7 @@ impl AlertmanagerNotifier {
             .metrics
             .sd_updates_delayed
             .remove_label_values(&["", user]);
-        let _ = self
-            .metrics
-            .sd_updates
-            .remove_label_values(&["", user]);
+        let _ = self.metrics.sd_updates.remove_label_values(&["", user]);
     }
 
     fn current_discovered_urls(tenant: &TenantNotifier) -> Vec<String> {
@@ -1786,9 +1838,8 @@ impl AlertmanagerNotifier {
         tenant: &TenantNotifier,
         state: &mut TenantsState,
     ) {
-        let active_set: HashSet<String> = Self::current_discovered_urls(tenant)
-            .into_iter()
-            .collect();
+        let active_set: HashSet<String> =
+            Self::current_discovered_urls(tenant).into_iter().collect();
         let mut cancelled_loops = Vec::new();
         {
             let mut loops = tenant.loops.lock();
@@ -1830,9 +1881,8 @@ impl AlertmanagerNotifier {
                 .iter()
                 .map(String::as_str)
                 .filter(|url| {
-                    !draining_for_user.is_some_and(|list| {
-                        list.iter().any(|l| l.url == *url && loop_is_live(l))
-                    })
+                    !draining_for_user
+                        .is_some_and(|list| list.iter().any(|l| l.url == *url && loop_is_live(l)))
                 })
                 .collect();
             Self::retire_url_metrics_inner(metrics, user, immediate);
@@ -1899,9 +1949,8 @@ impl AlertmanagerNotifier {
                 .iter()
                 .map(String::as_str)
                 .filter(|url| {
-                    !draining_for_user.is_some_and(|list| {
-                        list.iter().any(|l| l.url == *url && loop_is_live(l))
-                    })
+                    !draining_for_user
+                        .is_some_and(|list| list.iter().any(|l| l.url == *url && loop_is_live(l)))
                 })
                 .collect();
             Self::retire_url_metrics_inner(metrics, user, immediate);
@@ -1938,10 +1987,7 @@ impl AlertmanagerNotifier {
             .metrics
             .sd_updates_delayed
             .with_label_values(&["", user]);
-        let _ = self
-            .metrics
-            .sd_updates
-            .with_label_values(&["", user]);
+        let _ = self.metrics.sd_updates.with_label_values(&["", user]);
 
         let gen = state.generations.entry(user.to_string()).or_default();
         gen.membership_rev = gen.membership_rev.wrapping_add(1);
@@ -1984,10 +2030,7 @@ impl AlertmanagerNotifier {
             } else {
                 // Synchronous fallback when constructed outside a Tokio runtime.
                 let urls = Self::current_discovered_urls(tenant);
-                self.metrics
-                    .sd_updates
-                    .with_label_values(&["", user])
-                    .inc();
+                self.metrics.sd_updates.with_label_values(&["", user]).inc();
                 Self::apply_discovered_urls_locked(&self.metrics, user, tenant, &urls, state);
             }
         } else {
@@ -2013,9 +2056,8 @@ impl AlertmanagerNotifier {
                         .remove_label_values(&[&cfg_label, "", user]);
                 }
             }
-            let current_active: HashSet<String> = Self::current_discovered_urls(tenant)
-                .into_iter()
-                .collect();
+            let current_active: HashSet<String> =
+                Self::current_discovered_urls(tenant).into_iter().collect();
             let draining_for_user = state.draining_loops.get(user);
             let prev_known: Vec<String> = prev.known_urls.lock().iter().cloned().collect();
             let immediate_obsolete: Vec<&str> = prev_known
@@ -2172,10 +2214,7 @@ impl AlertmanagerNotifier {
                     disc.trigger();
                 } else {
                     let urls = Self::current_discovered_urls(tenant);
-                    metrics
-                        .sd_updates
-                        .with_label_values(&["", user])
-                        .inc();
+                    metrics.sd_updates.with_label_values(&["", user]).inc();
                     Self::apply_discovered_urls_locked(metrics, user, tenant, &urls, &mut state);
                 }
                 true
@@ -2309,7 +2348,11 @@ impl AlertmanagerNotifier {
         out
     }
 
-    fn is_active_target_member(tenant: &TenantNotifier, idx: usize, url: &str) -> Option<AlertmanagerTarget> {
+    fn is_active_target_member(
+        tenant: &TenantNotifier,
+        idx: usize,
+        url: &str,
+    ) -> Option<AlertmanagerTarget> {
         let target = tenant.targets.get(idx)?;
         let is_member = if target.qtype.is_empty() {
             target.url_for(&target.host) == url
@@ -2577,8 +2620,12 @@ impl AlertmanagerNotifier {
             let g = state.generations.get(user).copied().unwrap_or_default();
             (g.removals, g.seq_removals)
         };
-        let committed =
-            self.tenant_with_pinned_removals(user, pinned_removals, Some(pinned_seq_removals), None)?;
+        let committed = self.tenant_with_pinned_removals(
+            user,
+            pinned_removals,
+            Some(pinned_seq_removals),
+            None,
+        )?;
         Ok(committed.map(|(_, version)| version))
     }
 
@@ -2628,7 +2675,13 @@ impl AlertmanagerNotifier {
                     gen.removals = gen.removals.wrapping_add(1);
                 }
                 RemoveFence::Seq(seq) => {
-                    if state.generations.get(user).map(|g| g.owner_seq).unwrap_or(0) > seq {
+                    if state
+                        .generations
+                        .get(user)
+                        .map(|g| g.owner_seq)
+                        .unwrap_or(0)
+                        > seq
+                    {
                         return;
                     }
                     let gen = state.generations.entry(user.to_string()).or_default();
@@ -2683,8 +2736,16 @@ impl AlertmanagerNotifier {
             state.shutdown = true;
             (
                 state.entries.drain().map(|(_, t)| t).collect::<Vec<_>>(),
-                state.discoveries.drain().map(|(_, d)| d).collect::<Vec<_>>(),
-                state.draining_loops.drain().flat_map(|(_, v)| v).collect::<Vec<_>>(),
+                state
+                    .discoveries
+                    .drain()
+                    .map(|(_, d)| d)
+                    .collect::<Vec<_>>(),
+                state
+                    .draining_loops
+                    .drain()
+                    .flat_map(|(_, v)| v)
+                    .collect::<Vec<_>>(),
             )
         };
         for disc in discoveries {
@@ -2773,11 +2834,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
-    async fn spawn_alert_sink() -> (
-        String,
-        Arc<Mutex<Vec<String>>>,
-        tokio::task::JoinHandle<()>,
-    ) {
+    async fn spawn_alert_sink() -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
         let received = Arc::new(Mutex::new(Vec::new()));
         let recv_clone = Arc::clone(&received);
         let app = axum::Router::new().route(
@@ -2882,8 +2939,10 @@ mod tests {
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let joined = recv_new.lock().join("
-");
+            let joined = recv_new.lock().join(
+                "
+",
+            );
             if joined.contains("from-updater-task") && joined.contains("from-concurrent-task") {
                 break;
             }
@@ -2894,16 +2953,17 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(recv_old.lock().is_empty(), "stale config should not receive alerts");
+        assert!(
+            recv_old.lock().is_empty(),
+            "stale config should not receive alerts"
+        );
 
         notifier.shutdown(Duration::from_secs(2)).await;
         srv_old.abort();
         srv_new.abort();
     }
 
-    fn test_notifier(
-        configs: ClientConfigProvider,
-    ) -> Arc<AlertmanagerNotifier> {
+    fn test_notifier(configs: ClientConfigProvider) -> Arc<AlertmanagerNotifier> {
         Arc::new(
             AlertmanagerNotifier::new(
                 NotifierOptions {
@@ -2989,7 +3049,9 @@ mod tests {
         // dequeued yet, so the alert is still queued when its loop is replaced.
         let tenant = notifier.tenant("tenant-a").unwrap().unwrap();
         let old_target = format!("{url_old}/api/v2/alerts");
-        let l = notifier.send_loop("tenant-a", &tenant, 0, &old_target).unwrap();
+        let l = notifier
+            .send_loop("tenant-a", &tenant, 0, &old_target)
+            .unwrap();
         drop(tenant);
         l.enqueue(vec![test_alert("queued-alert")], 100).unwrap();
         *active_url.lock() = url_new.clone();
@@ -3028,7 +3090,12 @@ mod tests {
         let swapped = format!("{url_b},{url_a}");
         let replace: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             *order_h.lock() = swapped.clone();
-            assert!(weak.upgrade().unwrap().tenant("tenant-a").unwrap().is_some());
+            assert!(weak
+                .upgrade()
+                .unwrap()
+                .tenant("tenant-a")
+                .unwrap()
+                .is_some());
         });
         let weak = Arc::downgrade(&notifier);
         *notifier.test_hooks.after_send_loop.lock() = Some(Arc::new(move || {
@@ -3041,7 +3108,10 @@ mod tests {
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while recv_a.lock().is_empty() || recv_b.lock().is_empty() {
-            assert!(tokio::time::Instant::now() < deadline, "alert not delivered to both");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "alert not delivered to both"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         notifier.shutdown(Duration::from_secs(2)).await;
@@ -3062,7 +3132,12 @@ mod tests {
         let active_h = Arc::clone(&active_url);
         *notifier.test_hooks.after_send_loop.lock() = Some(Arc::new(move || {
             *active_h.lock() = "http://127.0.0.2:1".to_string();
-            assert!(weak.upgrade().unwrap().tenant("tenant-a").unwrap().is_some());
+            assert!(weak
+                .upgrade()
+                .unwrap()
+                .tenant("tenant-a")
+                .unwrap()
+                .is_some());
         }));
         let weak = Arc::downgrade(&notifier);
         *notifier.test_hooks.before_send_retry.lock() = Some(Arc::new(move || {
@@ -3168,7 +3243,11 @@ mod tests {
         let slot: Arc<std::sync::OnceLock<Weak<AlertmanagerNotifier>>> = Arc::default();
         let calls = Arc::new(AtomicUsize::new(0));
         let active_url = Arc::new(Mutex::new("http://127.0.0.1:1".to_string()));
-        let (slot_c, calls_c, active_c) = (Arc::clone(&slot), Arc::clone(&calls), Arc::clone(&active_url));
+        let (slot_c, calls_c, active_c) = (
+            Arc::clone(&slot),
+            Arc::clone(&calls),
+            Arc::clone(&active_url),
+        );
         let notifier = test_notifier(Arc::new(move |user: &str| {
             let n = calls_c.fetch_add(1, Ordering::SeqCst);
             let seen = active_c.lock().clone();
@@ -3176,7 +3255,13 @@ mod tests {
                 // A concurrent update installs a different config while this call is in flight,
                 // which forces the caller to retry.
                 *active_c.lock() = "http://127.0.0.2:1".to_string();
-                slot_c.get().unwrap().upgrade().unwrap().tenant(user).unwrap();
+                slot_c
+                    .get()
+                    .unwrap()
+                    .upgrade()
+                    .unwrap()
+                    .tenant(user)
+                    .unwrap();
             }
             config_for(&seen)
         }));

@@ -48,7 +48,8 @@ impl FlushTransferer for IngesterFlushTransferer {
 pub trait IngesterLifecycler: Send + Sync {
     fn get_state(&self) -> InstanceState;
     fn get_read_only_state(&self) -> (bool, Option<SystemTime>);
-    fn change_read_only_state(&self, read_only: bool) -> BoxFuture<'_, Result<(), LifecyclerError>>;
+    fn change_read_only_state(&self, read_only: bool)
+        -> BoxFuture<'_, Result<(), LifecyclerError>>;
     fn check_ready(&self) -> BoxFuture<'_, Result<(), String>>;
     fn set_unregister_on_shutdown(&self, enabled: bool);
     fn should_unregister_on_shutdown(&self) -> bool;
@@ -69,7 +70,10 @@ impl IngesterLifecycler for Lifecycler {
         self.get_read_only_state()
     }
 
-    fn change_read_only_state(&self, read_only: bool) -> BoxFuture<'_, Result<(), LifecyclerError>> {
+    fn change_read_only_state(
+        &self,
+        read_only: bool,
+    ) -> BoxFuture<'_, Result<(), LifecyclerError>> {
         Box::pin(Lifecycler::change_read_only_state(self, read_only))
     }
 
@@ -260,7 +264,10 @@ impl IngesterLifecycler for TokenlessLifecycler {
         self.basic.get_read_only_state()
     }
 
-    fn change_read_only_state(&self, read_only: bool) -> BoxFuture<'_, Result<(), LifecyclerError>> {
+    fn change_read_only_state(
+        &self,
+        read_only: bool,
+    ) -> BoxFuture<'_, Result<(), LifecyclerError>> {
         Box::pin(self.basic.change_read_only_state(read_only))
     }
 

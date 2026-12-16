@@ -18,25 +18,24 @@ use mimir_common::logging::{
     format_rfc3339_nano_utc, global_logger, init_global_logger, LogFormat, LogLevel, LogSink,
     LogValue, Logger,
 };
+use mimir_common::services::{FnListener, ManagedBasicService, Service, ServiceContext, State};
 use mimir_common::tracing::{
     detected_exporter_kind, encode_jaeger_agent_emit_batch_compact,
     encode_jaeger_thrift_batch_binary, encode_otlp_grpc_frame, encode_otlp_trace_request_protobuf,
     global_tracing, init_otel_or_jaeger_from_env, jaeger_basic_auth_from_env,
-    jaeger_target_from_env, otlp_headers_from_env, otlp_protocol_from_env,
-    otlp_timeout_from_env, otlp_tls_paths_from_env, otlp_traces_endpoint_for_protocol,
-    resolve_service_name, ExportedSpan, JaegerTarget, OtlpProtocol, SpanAttrValue,
-    SpanExporterFn,
+    jaeger_target_from_env, otlp_headers_from_env, otlp_protocol_from_env, otlp_timeout_from_env,
+    otlp_tls_paths_from_env, otlp_traces_endpoint_for_protocol, resolve_service_name, ExportedSpan,
+    JaegerTarget, OtlpProtocol, SpanAttrValue, SpanExporterFn,
 };
-use mimir_common::services::{FnListener, ManagedBasicService, Service, ServiceContext, State};
 
 use mimir_config::{
     MimirConfig, Overrides, RuntimeConfigHttpObserver, RuntimeConfigManager,
     RuntimeConfigManagerOptions, RuntimeConfigObserver,
 };
+use mimir_ingester::grpc::SnappyDecompressService;
 use mimir_ingester::ingest_storage::{
     ingester_partition_id_from_instance_id, IngesterPartitionRingDelegate,
 };
-use mimir_ingester::grpc::SnappyDecompressService;
 use mimir_ingester::{Ingester, IngesterLifecycler, IngesterService, TokenlessLifecycler};
 use mimir_proto::httpgrpcpb::http_server::HttpServer;
 use mimir_ring::kv::ha_replica::replica_desc_codec;
@@ -147,10 +146,7 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
     logger.register_metrics(&registry);
 
     for flag in cfg.deprecated_flags_used() {
-        logger.log(
-            LogLevel::Warn,
-            &[("msg", "flag disabled"), ("flag", flag)],
-        );
+        logger.log(LogLevel::Warn, &[("msg", "flag disabled"), ("flag", flag)]);
     }
 
     register_global_metrics_with_deprecated(
@@ -229,7 +225,10 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
                     LogLevel::Warn,
                     &[
                         ("component", "activity-tracker"),
-                        ("msg", "failed to fully read file with unfinished activities"),
+                        (
+                            "msg",
+                            "failed to fully read file with unfinished activities",
+                        ),
                         ("err", &err_s),
                     ],
                 );
@@ -315,9 +314,12 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         cfg.server
             .validate()
             .context("error initialising module: server")?;
-        let mut server =
-            crate::server::Server::new(&cfg.server, &registry, Arc::clone(&logger) as Arc<dyn Logger>)
-                .context("error initialising module: server")?;
+        let mut server = crate::server::Server::new(
+            &cfg.server,
+            &registry,
+            Arc::clone(&logger) as Arc<dyn Logger>,
+        )
+        .context("error initialising module: server")?;
         server.set_grpc_multitenancy(cfg.multitenancy_enabled, &cfg.no_auth_tenant);
         server.set_compartments_enabled(cfg.compartments.enabled);
         let _bound_http_addr = server.http_addr()?;
@@ -342,10 +344,17 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         let active_groups = if ingester_enabled || cfg.is_distributor_enabled() {
             let ag = mimir_ingester::active_groups::ActiveGroupsCleanupService::new(
                 Duration::from_secs(3 * 60),
-                go_duration_std(cfg.ingester.active_series.active_series_metrics_idle_timeout),
+                go_duration_std(
+                    cfg.ingester
+                        .active_series
+                        .active_series_metrics_idle_timeout,
+                ),
                 cfg.max_separate_metrics_groups_per_user.max(0) as usize,
             );
-            modules.add("active-groups-cleanup-service", active_groups_state.state_fn());
+            modules.add(
+                "active-groups-cleanup-service",
+                active_groups_state.state_fn(),
+            );
             Some(ag)
         } else {
             None
@@ -363,13 +372,11 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         // Anonymous usage statistics (`initUsageStats`), only for components accessing the blocks
         // storage. `Server` depends on `UsageStats` in Go.
         mimir_common::usagestats::set_target(&cfg.target.0.join(","));
-        mimir_common::usagestats::set_mode(
-            if cfg.ingest_storage.enabled && needs_ingester {
-                mimir_common::usagestats::MODE_INGEST_STORAGE
-            } else {
-                mimir_common::usagestats::MODE_CLASSIC
-            },
-        );
+        mimir_common::usagestats::set_mode(if cfg.ingest_storage.enabled && needs_ingester {
+            mimir_common::usagestats::MODE_INGEST_STORAGE
+        } else {
+            mimir_common::usagestats::MODE_CLASSIC
+        });
         if cfg.usage_stats.enabled
             && (ingester_enabled
                 || cfg.is_querier_enabled()
@@ -377,9 +384,12 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
                 || cfg.is_compactor_enabled())
         {
             // bucket.NewClient(ctx, cfg.BlocksStorage.Bucket, UsageStats, logger, t.Registerer)
-            let bucket =
-                BucketClient::new_client(&cfg.blocks_storage.bucket, "usage-stats", Some(&registry))
-                    .context("create usage-stats bucket client")?;
+            let bucket = BucketClient::new_client(
+                &cfg.blocks_storage.bucket,
+                "usage-stats",
+                Some(&registry),
+            )
+            .context("create usage-stats bucket client")?;
             mimir_common::usagestats::get_string("blocks_storage_backend")
                 .set(&cfg.blocks_storage.bucket.backend_cfg.backend);
             mimir_common::usagestats::get_string("installation_mode")
@@ -463,7 +473,11 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         } else {
             logger.log(
                 LogLevel::Error,
-                &[("msg", "module failed"), ("module", "sanity-check"), ("err", &err_s)],
+                &[
+                    ("msg", "module failed"),
+                    ("module", "sanity-check"),
+                    ("err", &err_s),
+                ],
             );
         }
         // The service manager stops every other (already started) module.
@@ -488,578 +502,610 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
     }
     sanity_state.set(State::Running);
 
-    let post_sanity = async {
-    // 4. Memberlist KV (if required by ring/partition_ring or explicitly targeted).
-    // Go always runs `initMemberlistKV` for the ingester (`memberlist.KVInitService`, which
-    // creates the memberlist client lazily on `GetMemberlistKV`, while eagerly creating its
-    // `dns.Provider` with `cortex_` prefix and `component="memberlist"`).
-    let needs_memberlist = cfg.is_module_explicitly_targeted("memberlist-kv")
-        || targets_runtime::needs_memberlist(&cfg)
-        || (ingester_enabled
-            && (targets_runtime::kv_uses_memberlist(&cfg.ingester.ring.kvstore)
-                || (cfg.ingest_storage.enabled
-                    && targets_runtime::kv_uses_memberlist(&cfg.ingester.partition_ring.kvstore))));
+    let post_sanity =
+        async {
+            // 4. Memberlist KV (if required by ring/partition_ring or explicitly targeted).
+            // Go always runs `initMemberlistKV` for the ingester (`memberlist.KVInitService`, which
+            // creates the memberlist client lazily on `GetMemberlistKV`, while eagerly creating its
+            // `dns.Provider` with `cortex_` prefix and `component="memberlist"`).
+            let needs_memberlist = cfg.is_module_explicitly_targeted("memberlist-kv")
+                || targets_runtime::needs_memberlist(&cfg)
+                || (ingester_enabled
+                    && (targets_runtime::kv_uses_memberlist(&cfg.ingester.ring.kvstore)
+                        || (cfg.ingest_storage.enabled
+                            && targets_runtime::kv_uses_memberlist(
+                                &cfg.ingester.partition_ring.kvstore,
+                            ))));
 
-    // Upstream pkg/mimir/modules.go registers memberlist.NewKVInitService (lazy: reports Running
-    // in /services without binding a socket until a ring actually uses memberlist) for every
-    // module that declares MemberlistKV as a dependency.
-    let memberlist_module = ingester_enabled
-        || needs_memberlist
-        || cfg.is_distributor_enabled()
-        || cfg.is_querier_enabled()
-        || cfg.is_query_frontend_enabled()
-        || cfg.is_query_scheduler_enabled()
-        || cfg.is_store_gateway_enabled()
-        || cfg.is_compactor_enabled()
-        || cfg.is_ruler_enabled()
-        || cfg.is_module_explicitly_targeted("alertmanager")
-        || cfg.is_module_explicitly_targeted("overrides-exporter")
-        || cfg.is_module_explicitly_targeted("usage-tracker")
-        || cfg.is_module_explicitly_targeted("memberlist-kv");
-    let memberlist_dns_provider: Option<Arc<dyn mimir_ring::dns::DnsProvider>> =
-        if memberlist_module {
-            let labels = std::collections::HashMap::from([(
-                "component".to_string(),
-                "memberlist".to_string(),
-            )]);
-            let provider = mimir_ring::dns::Provider::new(
-                &mimir_ring::dns::GOLANG_RESOLVER_TYPE,
-                0,
-                Some(&registry),
-                "cortex_",
-                labels,
-            )
-            .context("creating memberlist DNS provider")?;
-            Some(Arc::new(provider))
-        } else {
-            None
-        };
+            // Upstream pkg/mimir/modules.go registers memberlist.NewKVInitService (lazy: reports Running
+            // in /services without binding a socket until a ring actually uses memberlist) for every
+            // module that declares MemberlistKV as a dependency.
+            let memberlist_module = ingester_enabled
+                || needs_memberlist
+                || cfg.is_distributor_enabled()
+                || cfg.is_querier_enabled()
+                || cfg.is_query_frontend_enabled()
+                || cfg.is_query_scheduler_enabled()
+                || cfg.is_store_gateway_enabled()
+                || cfg.is_compactor_enabled()
+                || cfg.is_ruler_enabled()
+                || cfg.is_module_explicitly_targeted("alertmanager")
+                || cfg.is_module_explicitly_targeted("overrides-exporter")
+                || cfg.is_module_explicitly_targeted("usage-tracker")
+                || cfg.is_module_explicitly_targeted("memberlist-kv");
+            let memberlist_dns_provider: Option<Arc<dyn mimir_ring::dns::DnsProvider>> =
+                if memberlist_module {
+                    let labels = std::collections::HashMap::from([(
+                        "component".to_string(),
+                        "memberlist".to_string(),
+                    )]);
+                    let provider = mimir_ring::dns::Provider::new(
+                        &mimir_ring::dns::GOLANG_RESOLVER_TYPE,
+                        0,
+                        Some(&registry),
+                        "cortex_",
+                        labels,
+                    )
+                    .context("creating memberlist DNS provider")?;
+                    Some(Arc::new(provider))
+                } else {
+                    None
+                };
 
-    // Created here, started (dskit `starting`: transport + fast-join) only after the HTTP/gRPC
-    // servers are serving, like the Go module graph where memberlist-kv starts alongside server.
-    // Mimir: MetricsNamespace "" and codecs ring, partition ring, HA tracker replica desc.
-    let memberlist_kv = if needs_memberlist {
-        let codecs: Vec<Arc<dyn Codec>> = vec![
-            ring_desc_codec(),
-            partition_ring_desc_codec(),
-            replica_desc_codec(),
-        ];
-        let ml = MemberlistKv::new(
-            cfg.memberlist.clone(),
-            codecs,
-            "",
-            Some(&registry),
-            KvOptions {
-                dns_provider: memberlist_dns_provider.clone(),
-                ..Default::default()
-            },
-        )
-        .map_err(|e| {
-            if cfg.is_module_explicitly_targeted("memberlist-kv") {
-                anyhow::anyhow!("failed to initialise memberlist client instance: {e}")
-            } else {
-                anyhow::anyhow!("creating memberlist KV: {e}")
-            }
-        })?;
-        Some(ml)
-    } else {
-        None
-    };
-    let memberlist_state = StateCell::new(State::New);
-    let memberlist_svc = memberlist_kv.as_ref().map(|ml| ml.service());
-    if memberlist_module {
-        modules.add("memberlist-kv", memberlist_state.state_fn());
-    }
-    // Go: dskit ring, lifecycler and partition ring metrics and the ingester ring/lifecycler KV
-    // clients use `prometheus.WrapRegistererWithPrefix("cortex_", t.Registerer)`; the partition
-    // ring watcher/lifecycler KV clients the unprefixed registerer (kv_request_duration_seconds).
-    let base_registerer = Registerer::new(&registry);
-    let cortex_registerer = base_registerer.wrap_with_prefix("cortex_");
-
-    // 5. The blocks storage bucket client is created by the ingester (Go `newIngester`); set the
-    // `thanos-<component>/<version> (<runtime>)` part of its S3 User-Agent.
-    mimir_storage::bucket::s3::set_app_version(
-        crate::metrics::version_str(),
-        &crate::metrics::go_version_str(),
-    );
-
-    // 6. Ring, PartitionRingWatcher, Lifecycler, PartitionInstanceLifecycler, and Ingester.
-    let mut ring_svc = None;
-    let mut watcher_svc = None;
-
-    let mut cost_attribution_registry: Option<(String, Registry)> = None;
-    let mut cost_attribution_mgr: Option<Arc<mimir_ingester::costattribution::Manager>> = None;
-    let cost_attribution_state = StateCell::new(State::New);
-    let mut target_ingester_ring: Option<Arc<Ring>> = None;
-    let mut target_partition_ring_watcher: Option<Arc<PartitionRingWatcher>> = None;
-    let mut target_partition_ring_watchers: Option<Arc<PartitionRingWatchers>> = None;
-    let ingester_opt: Option<Arc<Ingester>> = if needs_ingester {
-        // modules.go initRuntimeConfig: `multi` KV clients of the ingester ring and partition
-        // ring follow `multi_kv_config` from the runtime config (multiClientRuntimeConfigChannel).
-        // KV metrics get dskit's kv_name label and the registerer prefix of each client.
-        let multi_cfg_provider = runtime_config_mgr.as_ref().map(runtime_config_provider);
-        let instance_ring_kv = build_kv_client_with_multi_config_provider(
-            &cfg.ingester.ring.kvstore,
-            ring_desc_codec(),
-            memberlist_kv.clone(),
-            registerer_with_kv_name(Some(&cortex_registerer), "ingester-ring").as_ref(),
-            multi_cfg_provider.clone(),
-        )
-        .context("creating ingester ring")?;
-        let ring_settings =
-            RingSettings::try_from_config(&cfg.ingester.ring).context("creating ingester ring")?;
-        let instance_ring = Ring::with_store_and_strategy(
-            ring_settings,
-            INGEST_RING_NAME,
-            INGEST_RING_KEY,
-            instance_ring_kv,
-            Arc::new(DefaultReplicationStrategy),
-            Some(&cortex_registerer),
-        )
-        .context("creating ingester ring")?;
-
-        let rsvc = Arc::clone(&instance_ring).into_service();
-        modules.add("ingester-ring", service_state_fn(&rsvc));
-        ring_svc = Some(rsvc);
-
-        // In tokenless mode (num_tokens = 0) the ingester registers through a BasicLifecycler
-        // without tokens, otherwise through the classic Lifecycler (`ingester.New`). Both use
-        // the `<ring>-lifecycler` KV client on the cortex_-prefixed registerer.
-        let lifecycler: Option<Arc<dyn IngesterLifecycler>> = if ingester_enabled {
-        let lifecycler_kv = build_kv_client_with_multi_config_provider(
-            &cfg.ingester.ring.kvstore,
-            ring_desc_codec(),
-            memberlist_kv.clone(),
-            registerer_with_kv_name(
-                Some(&cortex_registerer),
-                &format!("{INGEST_RING_NAME}-lifecycler"),
-            )
-            .as_ref(),
-            multi_cfg_provider.clone(),
-        );
-        let lifecycler: Arc<dyn IngesterLifecycler> = if cfg.ingester.ring.num_tokens == 0 {
-            if !cfg.ingest_storage.enabled {
-                bail!("ring tokens can only be disabled when ingest storage is enabled");
-            }
-            let ring_kv =
-                lifecycler_kv.context("creating KV store for ingester ring in tokenless mode")?;
-            let lifecycler_cfg = BasicLifecyclerConfig::from_ring_config_tokenless(
-                &cfg.ingester.ring,
-                bound_grpc_addr.port(),
-            )
-            .context("creating basic lifecycler config for ingester ring in tokenless mode")?;
-            TokenlessLifecycler::new(
-                lifecycler_cfg,
-                INGEST_RING_NAME,
-                INGEST_RING_KEY,
-                ring_kv,
-                cfg.ingester.ring.min_ready_duration.as_std().unwrap_or(Duration::ZERO),
-                cfg.ingester.ring.final_sleep.as_std().unwrap_or(Duration::ZERO),
-                cfg.blocks_storage.tsdb.flush_blocks_on_shutdown,
-                None,
-                Some(&cortex_registerer),
-            )
-        } else {
-            let lc_cfg = LifecyclerConfig::from_ring_config(&cfg.ingester.ring, bound_grpc_addr.port())
-                .context("creating ingester lifecycler")?;
-            lc_cfg
-                .validate()
-                .map_err(|e| anyhow::anyhow!("error initialising module: ingester-service: {e}"))?;
-            Lifecycler::with_store(
-                lc_cfg,
-                lifecycler_kv.context("creating ingester lifecycler")?,
-                None,
-                INGEST_RING_NAME,
-                INGEST_RING_KEY,
-                cfg.blocks_storage.tsdb.flush_blocks_on_shutdown,
-                Some(&cortex_registerer),
-            )
-        };
-        Some(lifecycler)
-        } else {
-            None
-        };
-
-        let mut partition_ring_watchers: Option<Arc<PartitionRingWatchers>> = None;
-        let (partition_ring_watcher, partition_lifecycler) = if cfg.ingest_storage.enabled {
-            let watcher_kv = build_kv_client_with_multi_config_provider(
-                &cfg.ingester.partition_ring.kvstore,
-                partition_ring_desc_codec(),
-                memberlist_kv.clone(),
-                registerer_with_kv_name(
-                    Some(&base_registerer),
-                    &format!("{PARTITION_RING_NAME}-watcher"),
+            // Created here, started (dskit `starting`: transport + fast-join) only after the HTTP/gRPC
+            // servers are serving, like the Go module graph where memberlist-kv starts alongside server.
+            // Mimir: MetricsNamespace "" and codecs ring, partition ring, HA tracker replica desc.
+            let memberlist_kv = if needs_memberlist {
+                let codecs: Vec<Arc<dyn Codec>> = vec![
+                    ring_desc_codec(),
+                    partition_ring_desc_codec(),
+                    replica_desc_codec(),
+                ];
+                let ml = MemberlistKv::new(
+                    cfg.memberlist.clone(),
+                    codecs,
+                    "",
+                    Some(&registry),
+                    KvOptions {
+                        dns_provider: memberlist_dns_provider.clone(),
+                        ..Default::default()
+                    },
                 )
-                .as_ref(),
-                multi_cfg_provider.clone(),
-            )
-            .context("creating KV store for ingester partitions ring watcher")?;
-
-            let token_table = PartitionTokenTable::new(
-                cfg.ingester.partition_ring.max_derived_token_partitions as i32,
-                Some(&cortex_registerer),
-            )
-            .context("creating ingester partition token table")?;
-
-            let ring_opts = PartitionRingOptions {
-                token_generator: Some(Arc::new(token_table) as Arc<dyn PartitionTokenGenerator>),
-                shuffle_shard_cache_size: 0,
+                .map_err(|e| {
+                    if cfg.is_module_explicitly_targeted("memberlist-kv") {
+                        anyhow::anyhow!("failed to initialise memberlist client instance: {e}")
+                    } else {
+                        anyhow::anyhow!("creating memberlist KV: {e}")
+                    }
+                })?;
+                Some(ml)
+            } else {
+                None
             };
-            // `ingest.NewPartitionRingWatchers`: with compartments enabled, one watcher per read
-            // compartment on its `-rc-<id>` ring; the ingester owns only its own compartment's
-            // ring, while the status pages serve all of them.
-            let (watcher, wsvc) = if cfg.compartments.enabled {
-                let watchers = (0..cfg.compartments.read.num_compartments.max(0) as usize)
-                    .map(|c| {
-                        PartitionRingWatcher::new(
-                            &with_read_compartment_suffix(PARTITION_RING_NAME, c),
-                            &with_read_compartment_suffix(PARTITION_RING_KEY, c),
-                            Arc::clone(&watcher_kv),
-                            ring_opts.clone(),
+            let memberlist_state = StateCell::new(State::New);
+            let memberlist_svc = memberlist_kv.as_ref().map(|ml| ml.service());
+            if memberlist_module {
+                modules.add("memberlist-kv", memberlist_state.state_fn());
+            }
+            // Go: dskit ring, lifecycler and partition ring metrics and the ingester ring/lifecycler KV
+            // clients use `prometheus.WrapRegistererWithPrefix("cortex_", t.Registerer)`; the partition
+            // ring watcher/lifecycler KV clients the unprefixed registerer (kv_request_duration_seconds).
+            let base_registerer = Registerer::new(&registry);
+            let cortex_registerer = base_registerer.wrap_with_prefix("cortex_");
+
+            // 5. The blocks storage bucket client is created by the ingester (Go `newIngester`); set the
+            // `thanos-<component>/<version> (<runtime>)` part of its S3 User-Agent.
+            mimir_storage::bucket::s3::set_app_version(
+                crate::metrics::version_str(),
+                &crate::metrics::go_version_str(),
+            );
+
+            // 6. Ring, PartitionRingWatcher, Lifecycler, PartitionInstanceLifecycler, and Ingester.
+            let mut ring_svc = None;
+            let mut watcher_svc = None;
+
+            let mut cost_attribution_registry: Option<(String, Registry)> = None;
+            let mut cost_attribution_mgr: Option<Arc<mimir_ingester::costattribution::Manager>> =
+                None;
+            let cost_attribution_state = StateCell::new(State::New);
+            let mut target_ingester_ring: Option<Arc<Ring>> = None;
+            let mut target_partition_ring_watcher: Option<Arc<PartitionRingWatcher>> = None;
+            let mut target_partition_ring_watchers: Option<Arc<PartitionRingWatchers>> = None;
+            let ingester_opt: Option<Arc<Ingester>> = if needs_ingester {
+                // modules.go initRuntimeConfig: `multi` KV clients of the ingester ring and partition
+                // ring follow `multi_kv_config` from the runtime config (multiClientRuntimeConfigChannel).
+                // KV metrics get dskit's kv_name label and the registerer prefix of each client.
+                let multi_cfg_provider = runtime_config_mgr.as_ref().map(runtime_config_provider);
+                let instance_ring_kv = build_kv_client_with_multi_config_provider(
+                    &cfg.ingester.ring.kvstore,
+                    ring_desc_codec(),
+                    memberlist_kv.clone(),
+                    registerer_with_kv_name(Some(&cortex_registerer), "ingester-ring").as_ref(),
+                    multi_cfg_provider.clone(),
+                )
+                .context("creating ingester ring")?;
+                let ring_settings = RingSettings::try_from_config(&cfg.ingester.ring)
+                    .context("creating ingester ring")?;
+                let instance_ring = Ring::with_store_and_strategy(
+                    ring_settings,
+                    INGEST_RING_NAME,
+                    INGEST_RING_KEY,
+                    instance_ring_kv,
+                    Arc::new(DefaultReplicationStrategy),
+                    Some(&cortex_registerer),
+                )
+                .context("creating ingester ring")?;
+
+                let rsvc = Arc::clone(&instance_ring).into_service();
+                modules.add("ingester-ring", service_state_fn(&rsvc));
+                ring_svc = Some(rsvc);
+
+                // In tokenless mode (num_tokens = 0) the ingester registers through a BasicLifecycler
+                // without tokens, otherwise through the classic Lifecycler (`ingester.New`). Both use
+                // the `<ring>-lifecycler` KV client on the cortex_-prefixed registerer.
+                let lifecycler: Option<Arc<dyn IngesterLifecycler>> = if ingester_enabled {
+                    let lifecycler_kv = build_kv_client_with_multi_config_provider(
+                        &cfg.ingester.ring.kvstore,
+                        ring_desc_codec(),
+                        memberlist_kv.clone(),
+                        registerer_with_kv_name(
+                            Some(&cortex_registerer),
+                            &format!("{INGEST_RING_NAME}-lifecycler"),
+                        )
+                        .as_ref(),
+                        multi_cfg_provider.clone(),
+                    );
+                    let lifecycler: Arc<dyn IngesterLifecycler> =
+                        if cfg.ingester.ring.num_tokens == 0 {
+                            if !cfg.ingest_storage.enabled {
+                                bail!(
+                                "ring tokens can only be disabled when ingest storage is enabled"
+                            );
+                            }
+                            let ring_kv = lifecycler_kv
+                                .context("creating KV store for ingester ring in tokenless mode")?;
+                            let lifecycler_cfg = BasicLifecyclerConfig::from_ring_config_tokenless(
+                            &cfg.ingester.ring,
+                            bound_grpc_addr.port(),
+                        )
+                        .context(
+                            "creating basic lifecycler config for ingester ring in tokenless mode",
+                        )?;
+                            TokenlessLifecycler::new(
+                                lifecycler_cfg,
+                                INGEST_RING_NAME,
+                                INGEST_RING_KEY,
+                                ring_kv,
+                                cfg.ingester
+                                    .ring
+                                    .min_ready_duration
+                                    .as_std()
+                                    .unwrap_or(Duration::ZERO),
+                                cfg.ingester
+                                    .ring
+                                    .final_sleep
+                                    .as_std()
+                                    .unwrap_or(Duration::ZERO),
+                                cfg.blocks_storage.tsdb.flush_blocks_on_shutdown,
+                                None,
+                                Some(&cortex_registerer),
+                            )
+                        } else {
+                            let lc_cfg = LifecyclerConfig::from_ring_config(
+                                &cfg.ingester.ring,
+                                bound_grpc_addr.port(),
+                            )
+                            .context("creating ingester lifecycler")?;
+                            lc_cfg.validate().map_err(|e| {
+                                anyhow::anyhow!("error initialising module: ingester-service: {e}")
+                            })?;
+                            Lifecycler::with_store(
+                                lc_cfg,
+                                lifecycler_kv.context("creating ingester lifecycler")?,
+                                None,
+                                INGEST_RING_NAME,
+                                INGEST_RING_KEY,
+                                cfg.blocks_storage.tsdb.flush_blocks_on_shutdown,
+                                Some(&cortex_registerer),
+                            )
+                        };
+                    Some(lifecycler)
+                } else {
+                    None
+                };
+
+                let mut partition_ring_watchers: Option<Arc<PartitionRingWatchers>> = None;
+                let (partition_ring_watcher, partition_lifecycler) = if cfg.ingest_storage.enabled {
+                    let watcher_kv = build_kv_client_with_multi_config_provider(
+                        &cfg.ingester.partition_ring.kvstore,
+                        partition_ring_desc_codec(),
+                        memberlist_kv.clone(),
+                        registerer_with_kv_name(
+                            Some(&base_registerer),
+                            &format!("{PARTITION_RING_NAME}-watcher"),
+                        )
+                        .as_ref(),
+                        multi_cfg_provider.clone(),
+                    )
+                    .context("creating KV store for ingester partitions ring watcher")?;
+
+                    let token_table = PartitionTokenTable::new(
+                        cfg.ingester.partition_ring.max_derived_token_partitions as i32,
+                        Some(&cortex_registerer),
+                    )
+                    .context("creating ingester partition token table")?;
+
+                    let ring_opts = PartitionRingOptions {
+                        token_generator: Some(
+                            Arc::new(token_table) as Arc<dyn PartitionTokenGenerator>
+                        ),
+                        shuffle_shard_cache_size: 0,
+                    };
+                    // `ingest.NewPartitionRingWatchers`: with compartments enabled, one watcher per read
+                    // compartment on its `-rc-<id>` ring; the ingester owns only its own compartment's
+                    // ring, while the status pages serve all of them.
+                    let (watcher, wsvc) = if cfg.compartments.enabled {
+                        let watchers = (0..cfg.compartments.read.num_compartments.max(0) as usize)
+                            .map(|c| {
+                                PartitionRingWatcher::new(
+                                    &with_read_compartment_suffix(PARTITION_RING_NAME, c),
+                                    &with_read_compartment_suffix(PARTITION_RING_KEY, c),
+                                    Arc::clone(&watcher_kv),
+                                    ring_opts.clone(),
+                                    Some(&cortex_registerer),
+                                )
+                            })
+                            .collect();
+                        let group = PartitionRingWatchers::new(watchers).map_err(|e| {
+                            anyhow::anyhow!("creating ingester partition rings watcher: {e}")
+                        })?;
+                        let watcher = group
+                            .watcher(cfg.ingester.read_compartment_id.max(0) as usize)
+                            .cloned()
+                            .with_context(|| {
+                                format!(
+                                    "ingester read compartment ID {} is out of range [0, {})",
+                                    cfg.ingester.read_compartment_id,
+                                    cfg.compartments.read.num_compartments
+                                )
+                            })?;
+                        partition_ring_watchers = Some(Arc::clone(&group));
+                        let wsvc = group.into_service().map_err(|e| {
+                            anyhow::anyhow!("creating ingester partition rings watcher: {e}")
+                        })?;
+                        (watcher, wsvc)
+                    } else {
+                        let watcher = PartitionRingWatcher::new(
+                            PARTITION_RING_NAME,
+                            PARTITION_RING_KEY,
+                            watcher_kv,
+                            ring_opts,
+                            Some(&cortex_registerer),
+                        );
+                        let wsvc = Arc::clone(&watcher).into_service();
+                        (watcher, wsvc)
+                    };
+                    modules.add("ingester-partitions-ring", service_state_fn(&wsvc));
+                    watcher_svc = Some(wsvc);
+
+                    let partition_lifecycler = if ingester_enabled {
+                        let partition_id =
+                            ingester_partition_id_from_instance_id(&cfg.ingester.ring.instance_id)
+                                .map_err(|e| {
+                                    anyhow::anyhow!("calculating ingester partition ID: {e}")
+                                })?;
+
+                        let plc_kv = build_kv_client_with_multi_config_provider(
+                            &cfg.ingester.partition_ring.kvstore,
+                            partition_ring_desc_codec(),
+                            memberlist_kv.clone(),
+                            registerer_with_kv_name(
+                                Some(&base_registerer),
+                                &format!("{PARTITION_RING_NAME}-lifecycler"),
+                            )
+                            .as_ref(),
+                            multi_cfg_provider,
+                        )
+                        .context("creating KV store for ingester partition ring")?;
+
+                        let plc_cfg = PartitionInstanceLifecyclerConfig::from_partition_ring_config(
+                            &cfg.ingester.partition_ring,
+                            partition_id,
+                            &cfg.ingester.ring.instance_id,
+                            Duration::from_secs(5),
+                        );
+                        // With compartments enabled the ingester registers its partition into the partition
+                        // ring of its own read compartment (Go `ingester.New`).
+                        let (plc_ring_name, plc_ring_key) = if cfg.compartments.enabled {
+                            let rc = cfg.ingester.read_compartment_id.max(0) as usize;
+                            (
+                                with_read_compartment_suffix(PARTITION_RING_NAME, rc),
+                                with_read_compartment_suffix(PARTITION_RING_KEY, rc),
+                            )
+                        } else {
+                            (
+                                PARTITION_RING_NAME.to_string(),
+                                PARTITION_RING_KEY.to_string(),
+                            )
+                        };
+                        let plc = PartitionInstanceLifecycler::new(
+                            plc_cfg,
+                            &plc_ring_name,
+                            &plc_ring_key,
+                            plc_kv,
                             Some(&cortex_registerer),
                         )
-                    })
-                    .collect();
-                let group = PartitionRingWatchers::new(watchers).map_err(|e| {
-                    anyhow::anyhow!("creating ingester partition rings watcher: {e}")
-                })?;
-                let watcher = group
-                    .watcher(cfg.ingester.read_compartment_id.max(0) as usize)
-                    .cloned()
-                    .with_context(|| {
-                        format!(
-                            "ingester read compartment ID {} is out of range [0, {})",
-                            cfg.ingester.read_compartment_id,
-                            cfg.compartments.read.num_compartments
+                        .context("creating ingester partition lifecycler")?;
+                        plc.apply_min_partition_owners_duration(
+                            cfg.ingester.partition_ring.min_partition_owners_duration,
+                        );
+                        Some(plc)
+                    } else {
+                        None
+                    };
+
+                    // The partition instance lifecycler is a subservice of the ingester: it is started
+                    // only once the ingester is ACTIVE in the ring (after WAL replay, partition catch-up
+                    // and the shutdown marker check), and stopped before the ring lifecycler.
+                    (Some(watcher), partition_lifecycler)
+                } else {
+                    (None, None)
+                };
+
+                target_ingester_ring = Some(Arc::clone(&instance_ring));
+                target_partition_ring_watcher = partition_ring_watcher.clone();
+                target_partition_ring_watchers = partition_ring_watchers.clone();
+                if !ingester_enabled {
+                    None
+                } else {
+                    let ingester = Ingester::new_with_ingester_lifecycler(
+                        cfg.ingester.clone(),
+                        cfg.blocks_storage.clone(),
+                        cfg.ingest_storage.clone(),
+                        overrides.clone(),
+                        Some(instance_ring),
+                        lifecycler,
+                        partition_ring_watcher.clone(),
+                        partition_lifecycler,
+                        runtime_config_mgr.clone(),
+                        Some(&registry),
+                    )
+                    .context("creating ingester")?;
+                    ingester.set_multitenancy(cfg.multitenancy_enabled, &cfg.no_auth_tenant);
+                    let (tf_enabled, tf_max_tenants) = cfg.tenant_federation_config();
+                    ingester.set_tenant_federation(tf_enabled, tf_max_tenants);
+                    // modules.go initIngesterService: `t.Cfg.Ingester.Compartments = t.Cfg.Compartments`.
+                    ingester.set_compartments(cfg.compartments.clone());
+                    ingester.set_partition_ring_watchers(partition_ring_watchers.take());
+                    ingester.set_activity_tracker(activity_tracker.clone());
+                    // mimir.go: `mimirpb.CustomCodecConfig{InstrumentRefLeaksConfig}.RegisterGlobally(reg)`
+                    // -> `codecV2.Unmarshal` instruments each unmarshalled `WriteRequest` buffer.
+                    if cfg.instrument_ref_leaks.percentage > 0.0 {
+                        ingester.set_ref_leaks_tracker(ref_leaks_tracker.clone());
+                    }
+
+                    // Cost attribution service (pkg/mimir/modules.go initCostAttributionService): only enabled
+                    // when -cost-attribution.registry-path is set.
+                    if !cfg.cost_attribution_registry_path.is_empty() {
+                        let ca_reg = Registry::new();
+                        let mgr = mimir_ingester::costattribution::Manager::new(
+                            go_duration_std(cfg.cost_attribution_eviction_interval),
+                            overrides.clone(),
+                            Some(&registry),
+                            &ca_reg,
                         )
-                    })?;
-                partition_ring_watchers = Some(Arc::clone(&group));
-                let wsvc = group.into_service().map_err(|e| {
-                    anyhow::anyhow!("creating ingester partition rings watcher: {e}")
-                })?;
-                (watcher, wsvc)
-            } else {
-                let watcher = PartitionRingWatcher::new(
-                    PARTITION_RING_NAME,
-                    PARTITION_RING_KEY,
-                    watcher_kv,
-                    ring_opts,
-                    Some(&cortex_registerer),
-                );
-                let wsvc = Arc::clone(&watcher).into_service();
-                (watcher, wsvc)
-            };
-            modules.add("ingester-partitions-ring", service_state_fn(&wsvc));
-            watcher_svc = Some(wsvc);
+                        .map_err(|e| anyhow::anyhow!("creating cost attribution manager: {e}"))?;
+                        ingester.set_cost_attribution_manager(Some(Arc::clone(&mgr)));
+                        cost_attribution_mgr = Some(mgr);
+                        modules.add(
+                            "cost-attribution-service",
+                            cost_attribution_state.state_fn(),
+                        );
+                        cost_attribution_registry =
+                            Some((cfg.cost_attribution_registry_path.clone(), ca_reg));
+                    }
 
-            let partition_lifecycler = if ingester_enabled {
-            let partition_id =
-                ingester_partition_id_from_instance_id(&cfg.ingester.ring.instance_id)
-                    .map_err(|e| anyhow::anyhow!("calculating ingester partition ID: {e}"))?;
+                    ingester
+                        .set_active_groups_cleanup_service(active_groups.as_ref().map(Arc::clone));
 
-            let plc_kv = build_kv_client_with_multi_config_provider(
-                &cfg.ingester.partition_ring.kvstore,
-                partition_ring_desc_codec(),
-                memberlist_kv.clone(),
-                registerer_with_kv_name(
-                    Some(&base_registerer),
-                    &format!("{PARTITION_RING_NAME}-lifecycler"),
-                )
-                .as_ref(),
-                multi_cfg_provider,
-            )
-            .context("creating KV store for ingester partition ring")?;
+                    if let Some(ref watcher) = partition_ring_watcher {
+                        watcher.with_delegate(IngesterPartitionRingDelegate::new(Arc::clone(
+                            &ingester,
+                        )));
+                    }
 
-            let plc_cfg = PartitionInstanceLifecyclerConfig::from_partition_ring_config(
-                &cfg.ingester.partition_ring,
-                partition_id,
-                &cfg.ingester.ring.instance_id,
-                Duration::from_secs(5),
-            );
-            // With compartments enabled the ingester registers its partition into the partition
-            // ring of its own read compartment (Go `ingester.New`).
-            let (plc_ring_name, plc_ring_key) = if cfg.compartments.enabled {
-                let rc = cfg.ingester.read_compartment_id.max(0) as usize;
-                (
-                    with_read_compartment_suffix(PARTITION_RING_NAME, rc),
-                    with_read_compartment_suffix(PARTITION_RING_KEY, rc),
-                )
-            } else {
-                (PARTITION_RING_NAME.to_string(), PARTITION_RING_KEY.to_string())
-            };
-            let plc = PartitionInstanceLifecycler::new(
-                plc_cfg,
-                &plc_ring_name,
-                &plc_ring_key,
-                plc_kv,
-                Some(&cortex_registerer),
-            )
-            .context("creating ingester partition lifecycler")?;
-            plc.apply_min_partition_owners_duration(
-                cfg.ingester.partition_ring.min_partition_owners_duration,
-            );
-            Some(plc)
+                    let ing = Arc::clone(&ingester);
+                    modules.add("ingester-service", Arc::new(move || ing.state()));
+
+                    Some(ingester)
+                }
             } else {
                 None
             };
 
-            // The partition instance lifecycler is a subservice of the ingester: it is started
-            // only once the ingester is ACTIVE in the ring (after WAL replay, partition catch-up
-            // and the shutdown marker check), and stopped before the ring lifecycler.
-            (Some(watcher), partition_lifecycler)
-        } else {
-            (None, None)
-        };
-
-        target_ingester_ring = Some(Arc::clone(&instance_ring));
-        target_partition_ring_watcher = partition_ring_watcher.clone();
-        target_partition_ring_watchers = partition_ring_watchers.clone();
-        if !ingester_enabled {
-            None
-        } else {
-        let ingester = Ingester::new_with_ingester_lifecycler(
-            cfg.ingester.clone(),
-            cfg.blocks_storage.clone(),
-            cfg.ingest_storage.clone(),
-            overrides.clone(),
-            Some(instance_ring),
-            lifecycler,
-            partition_ring_watcher.clone(),
-            partition_lifecycler,
-            runtime_config_mgr.clone(),
-            Some(&registry),
-        )
-        .context("creating ingester")?;
-        ingester.set_multitenancy(cfg.multitenancy_enabled, &cfg.no_auth_tenant);
-        let (tf_enabled, tf_max_tenants) = cfg.tenant_federation_config();
-        ingester.set_tenant_federation(tf_enabled, tf_max_tenants);
-        // modules.go initIngesterService: `t.Cfg.Ingester.Compartments = t.Cfg.Compartments`.
-        ingester.set_compartments(cfg.compartments.clone());
-        ingester.set_partition_ring_watchers(partition_ring_watchers.take());
-        ingester.set_activity_tracker(activity_tracker.clone());
-        // mimir.go: `mimirpb.CustomCodecConfig{InstrumentRefLeaksConfig}.RegisterGlobally(reg)`
-        // -> `codecV2.Unmarshal` instruments each unmarshalled `WriteRequest` buffer.
-        if cfg.instrument_ref_leaks.percentage > 0.0 {
-            ingester.set_ref_leaks_tracker(ref_leaks_tracker.clone());
-        }
-
-        // Cost attribution service (pkg/mimir/modules.go initCostAttributionService): only enabled
-        // when -cost-attribution.registry-path is set.
-        if !cfg.cost_attribution_registry_path.is_empty() {
-            let ca_reg = Registry::new();
-            let mgr = mimir_ingester::costattribution::Manager::new(
-                go_duration_std(cfg.cost_attribution_eviction_interval),
-                overrides.clone(),
-                Some(&registry),
-                &ca_reg,
-            )
-            .map_err(|e| anyhow::anyhow!("creating cost attribution manager: {e}"))?;
-            ingester.set_cost_attribution_manager(Some(Arc::clone(&mgr)));
-            cost_attribution_mgr = Some(mgr);
-            modules.add("cost-attribution-service", cost_attribution_state.state_fn());
-            cost_attribution_registry =
-                Some((cfg.cost_attribution_registry_path.clone(), ca_reg));
-        }
-
-        ingester.set_active_groups_cleanup_service(active_groups.as_ref().map(Arc::clone));
-
-        if let Some(ref watcher) = partition_ring_watcher {
-            watcher.with_delegate(IngesterPartitionRingDelegate::new(Arc::clone(&ingester)));
-        }
-
-        let ing = Arc::clone(&ingester);
-        modules.add("ingester-service", Arc::new(move || ing.state()));
-
-        Some(ingester)
-        }
-    } else {
-        None
-    };
-
-    if runtime_config_mgr.is_some() {
-        modules.add("runtime-config", runtime_config_state.state_fn());
-    }
-
-    let mut wave_targets = WaveTargets {
-        vault: None,
-        overrides_exporter: None,
-        continuous_test: None,
-        distributor: None,
-        usage_tracker: None,
-        block_builder: None,
-        block_builder_scheduler: None,
-        alertmanager: None,
-        store_gateway: None,
-        compactor: None,
-        compactor_scheduler: None,
-        query_scheduler: None,
-        query_frontend: None,
-        querier: None,
-        ruler: None,
-        usage_tracker_partition_editor: None,
-        continuous_test_done: None,
-    };
-    if targets_runtime::enabled(&cfg) {
-        wave_targets = targets_runtime::build(WaveConfig {
-            cfg: &cfg,
-            overrides: overrides.clone(),
-            runtime_config: runtime_config_mgr.clone(),
-            memberlist: memberlist_kv.clone(),
-            ingester_ring: target_ingester_ring.clone(),
-            ingester_partition_ring: target_partition_ring_watcher.clone(),
-            ingester_partition_ring_watchers: target_partition_ring_watchers.clone(),
-            registry: &registry,
-            logger: Arc::clone(&logger) as Arc<dyn Logger>,
-            grpc_port: bound_grpc_addr.port(),
-            ingester_cost_attribution: cost_attribution_registry.is_some(),
-        })
-        .await?;
-        targets_runtime::register_modules(&wave_targets, &modules);
-    }
-
-    let config_arc = Arc::new(cfg.clone());
-    let default_config_arc = Arc::new(MimirConfig::default());
-
-    // One cost-attribution registry route per process (Go: a single CostAttributionManager).
-    // With the ingester in-process its registry also exposes the distributor's trackers.
-    if let Some(dist_reg) = wave_targets
-        .distributor
-        .as_ref()
-        .and_then(|m| m.cost_attribution_registry.clone())
-    {
-        match &cost_attribution_registry {
-            Some((_, ingester_reg)) => ingester_reg
-                .register(Box::new(crate::http::GatherCollector::new(dist_reg)))
-                .context("registering distributor cost attribution metrics")?,
-            None => {
-                cost_attribution_registry =
-                    Some((cfg.cost_attribution_registry_path.clone(), dist_reg))
+            if runtime_config_mgr.is_some() {
+                modules.add("runtime-config", runtime_config_state.state_fn());
             }
-        }
-    }
-    if let Some((ref ca_path, _)) = cost_attribution_registry {
-        server.set_cost_attribution_path(ca_path);
-    }
-    let ingester_ring_pages = if ingester_enabled {
-        None
-    } else {
-        target_ingester_ring
-            .clone()
-            .map(|ring| crate::http::IngesterRingPages {
-                ring,
-                partition_ring_watcher: target_partition_ring_watcher.clone(),
-                partition_ring_watchers: target_partition_ring_watchers.clone(),
-            })
-    };
 
-    let mut http_router = build_http_router(AppHttpState {
-        config: Arc::clone(&config_arc),
-        default_config: default_config_arc,
-        registry: registry.clone(),
-        shutdown_requested: Arc::clone(&shutdown_requested),
-        ingester: if ingester_enabled {
-            ingester_opt.clone()
-        } else {
-            None
-        },
-        runtime_config: runtime_config_mgr.clone(),
-        overrides,
-        memberlist_kv: memberlist_kv.clone(),
-        modules: Arc::clone(&modules),
-        cost_attribution_registry,
-        ingester_ring_pages,
-        module_index_links: targets_runtime::index_links(&wave_targets),
-    });
-    http_router = http_router.merge(targets_runtime::router(
-        &wave_targets,
-        target_ingester_ring.is_some(),
-    ));
-    // Go's noauth.SetupAuthMiddleware: when multitenancy is disabled, every HTTP request
-    // gets the configured no-auth tenant injected into its context. Route handlers read the
-    // tenant from X-Scope-OrgID, so inject it as a header (and ignore any client-provided
-    // value, matching Go, which overrides the context org ID unconditionally).
-    if !cfg.multitenancy_enabled {
-        let no_auth_tenant = cfg.no_auth_tenant.clone();
-        http_router = http_router.layer(axum::middleware::from_fn(
-            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
-                let tenant = no_auth_tenant.clone();
-                async move {
-                    if let Ok(value) = tenant.parse() {
-                        req.headers_mut().insert(
-                            mimir_common::tenant::ORG_ID_HEADER_NAME,
-                            value,
-                        );
+            let mut wave_targets = WaveTargets {
+                vault: None,
+                overrides_exporter: None,
+                continuous_test: None,
+                distributor: None,
+                usage_tracker: None,
+                block_builder: None,
+                block_builder_scheduler: None,
+                alertmanager: None,
+                store_gateway: None,
+                compactor: None,
+                compactor_scheduler: None,
+                query_scheduler: None,
+                query_frontend: None,
+                querier: None,
+                ruler: None,
+                usage_tracker_partition_editor: None,
+                continuous_test_done: None,
+            };
+            if targets_runtime::enabled(&cfg) {
+                wave_targets = targets_runtime::build(WaveConfig {
+                    cfg: &cfg,
+                    overrides: overrides.clone(),
+                    runtime_config: runtime_config_mgr.clone(),
+                    memberlist: memberlist_kv.clone(),
+                    ingester_ring: target_ingester_ring.clone(),
+                    ingester_partition_ring: target_partition_ring_watcher.clone(),
+                    ingester_partition_ring_watchers: target_partition_ring_watchers.clone(),
+                    registry: &registry,
+                    logger: Arc::clone(&logger) as Arc<dyn Logger>,
+                    grpc_port: bound_grpc_addr.port(),
+                    ingester_cost_attribution: cost_attribution_registry.is_some(),
+                })
+                .await?;
+                targets_runtime::register_modules(&wave_targets, &modules);
+            }
+
+            let config_arc = Arc::new(cfg.clone());
+            let default_config_arc = Arc::new(MimirConfig::default());
+
+            // One cost-attribution registry route per process (Go: a single CostAttributionManager).
+            // With the ingester in-process its registry also exposes the distributor's trackers.
+            if let Some(dist_reg) = wave_targets
+                .distributor
+                .as_ref()
+                .and_then(|m| m.cost_attribution_registry.clone())
+            {
+                match &cost_attribution_registry {
+                    Some((_, ingester_reg)) => ingester_reg
+                        .register(Box::new(crate::http::GatherCollector::new(dist_reg)))
+                        .context("registering distributor cost attribution metrics")?,
+                    None => {
+                        cost_attribution_registry =
+                            Some((cfg.cost_attribution_registry_path.clone(), dist_reg))
                     }
-                    next.run(req).await
                 }
-            },
-        ));
-    }
-    // 7. Start HTTP & gRPC servers BEFORE awaiting ingester.start() so /metrics and /ready (503 -> 200)
-    // are live during WAL replay and Kafka catch-up.
-    let max_recv = cfg.server.grpc_server_max_recv_msg_size.max(0) as usize;
-    let max_send = cfg.server.grpc_server_max_send_msg_size.max(0) as usize;
+            }
+            if let Some((ref ca_path, _)) = cost_attribution_registry {
+                server.set_cost_attribution_path(ca_path);
+            }
+            let ingester_ring_pages = if ingester_enabled {
+                None
+            } else {
+                target_ingester_ring
+                    .clone()
+                    .map(|ring| crate::http::IngesterRingPages {
+                        ring,
+                        partition_ring_watcher: target_partition_ring_watcher.clone(),
+                        partition_ring_watchers: target_partition_ring_watchers.clone(),
+                    })
+            };
 
-    let http_grpc_svc = GrpcCompressionEchoService::new_with_limits(
-        HttpGrpcStatusFixService::new(SnappyDecompressService::new(
-            HttpServer::new(HttpGrpcBridge::new(http_router.clone()))
-                .max_decoding_message_size(usize::MAX)
-                .max_encoding_message_size(usize::MAX),
-            max_recv,
-        )),
-        max_recv,
-        max_send,
-    );
+            let mut http_router = build_http_router(AppHttpState {
+                config: Arc::clone(&config_arc),
+                default_config: default_config_arc,
+                registry: registry.clone(),
+                shutdown_requested: Arc::clone(&shutdown_requested),
+                ingester: if ingester_enabled {
+                    ingester_opt.clone()
+                } else {
+                    None
+                },
+                runtime_config: runtime_config_mgr.clone(),
+                overrides,
+                memberlist_kv: memberlist_kv.clone(),
+                modules: Arc::clone(&modules),
+                cost_attribution_registry,
+                ingester_ring_pages,
+                module_index_links: targets_runtime::index_links(&wave_targets),
+            });
+            http_router = http_router.merge(targets_runtime::router(
+                &wave_targets,
+                target_ingester_ring.is_some(),
+            ));
+            // Go's noauth.SetupAuthMiddleware: when multitenancy is disabled, every HTTP request
+            // gets the configured no-auth tenant injected into its context. Route handlers read the
+            // tenant from X-Scope-OrgID, so inject it as a header (and ignore any client-provided
+            // value, matching Go, which overrides the context org ID unconditionally).
+            if !cfg.multitenancy_enabled {
+                let no_auth_tenant = cfg.no_auth_tenant.clone();
+                http_router = http_router.layer(axum::middleware::from_fn(
+                    move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+                        let tenant = no_auth_tenant.clone();
+                        async move {
+                            if let Ok(value) = tenant.parse() {
+                                req.headers_mut()
+                                    .insert(mimir_common::tenant::ORG_ID_HEADER_NAME, value);
+                            }
+                            next.run(req).await
+                        }
+                    },
+                ));
+            }
+            // 7. Start HTTP & gRPC servers BEFORE awaiting ingester.start() so /metrics and /ready (503 -> 200)
+            // are live during WAL replay and Kafka catch-up.
+            let max_recv = cfg.server.grpc_server_max_recv_msg_size.max(0) as usize;
+            let max_send = cfg.server.grpc_server_max_send_msg_size.max(0) as usize;
 
-    let health_svc = GrpcCompressionEchoService::new_with_limits(
-        SnappyDecompressService::new(
-            HealthService::new(Arc::clone(&shutdown_requested), Arc::clone(&modules))
-                .max_decoding_message_size(usize::MAX)
-                .max_encoding_message_size(usize::MAX),
-            max_recv,
-        ),
-        max_recv,
-        max_send,
-    );
+            let http_grpc_svc = GrpcCompressionEchoService::new_with_limits(
+                HttpGrpcStatusFixService::new(SnappyDecompressService::new(
+                    HttpServer::new(HttpGrpcBridge::new(http_router.clone()))
+                        .max_decoding_message_size(usize::MAX)
+                        .max_encoding_message_size(usize::MAX),
+                    max_recv,
+                )),
+                max_recv,
+                max_send,
+            );
 
-    let mut grpc_routes = tonic::service::Routes::new(health_svc).add_service(http_grpc_svc);
-    grpc_routes = targets_runtime::add_grpc_services(&wave_targets, grpc_routes)?;
+            let health_svc = GrpcCompressionEchoService::new_with_limits(
+                SnappyDecompressService::new(
+                    HealthService::new(Arc::clone(&shutdown_requested), Arc::clone(&modules))
+                        .max_decoding_message_size(usize::MAX)
+                        .max_encoding_message_size(usize::MAX),
+                    max_recv,
+                ),
+                max_recv,
+                max_send,
+            );
 
-    if ingester_enabled {
-        if let Some(ref ing) = ingester_opt {
-            server.set_grpc_tap_ingester(Arc::clone(ing));
-            let ing_inner = IngesterService::new(Arc::clone(ing))
-                .into_server()
-                .max_decoding_message_size(usize::MAX)
-                .max_encoding_message_size(usize::MAX)
-                .accept_compressed(CompressionEncoding::Gzip)
-                .accept_compressed(CompressionEncoding::Zstd);
-            let ing_svc =
-                GrpcCompressionEchoService::new_with_limits(ing_inner, max_recv, max_send);
-            grpc_routes = grpc_routes.add_service(ing_svc);
+            let mut grpc_routes =
+                tonic::service::Routes::new(health_svc).add_service(http_grpc_svc);
+            grpc_routes = targets_runtime::add_grpc_services(&wave_targets, grpc_routes)?;
+
+            if ingester_enabled {
+                if let Some(ref ing) = ingester_opt {
+                    server.set_grpc_tap_ingester(Arc::clone(ing));
+                    let ing_inner = IngesterService::new(Arc::clone(ing))
+                        .into_server()
+                        .max_decoding_message_size(usize::MAX)
+                        .max_encoding_message_size(usize::MAX)
+                        .accept_compressed(CompressionEncoding::Gzip)
+                        .accept_compressed(CompressionEncoding::Zstd);
+                    let ing_svc =
+                        GrpcCompressionEchoService::new_with_limits(ing_inner, max_recv, max_send);
+                    grpc_routes = grpc_routes.add_service(ing_svc);
+                }
+            }
+
+            log_module_starting(&*logger, "server");
+            let servers = server.start(http_router, grpc_routes)?;
+            rust_metrics_handle.register_runtime("rpc", servers.runtime_handle());
+            server_state.set(State::Running);
+
+            Ok::<_, anyhow::Error>((
+                memberlist_module,
+                memberlist_kv,
+                memberlist_svc,
+                memberlist_state,
+                ring_svc,
+                watcher_svc,
+                cost_attribution_mgr,
+                cost_attribution_state,
+                ingester_opt,
+                servers,
+                wave_targets,
+            ))
         }
-    }
-
-    log_module_starting(&*logger, "server");
-    let servers = server.start(http_router, grpc_routes)?;
-    rust_metrics_handle.register_runtime("rpc", servers.runtime_handle());
-    server_state.set(State::Running);
-
-    Ok::<_, anyhow::Error>((
-        memberlist_module,
-        memberlist_kv,
-        memberlist_svc,
-        memberlist_state,
-        ring_svc,
-        watcher_svc,
-        cost_attribution_mgr,
-        cost_attribution_state,
-        ingester_opt,
-        servers,
-        wave_targets,
-    ))
-    }
-    .await;
+        .await;
 
     let (
         memberlist_module,
@@ -1108,9 +1154,12 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
     // purging inactive attributions; `IngesterService` depends on it.
     let cost_attribution_timer = cost_attribution_mgr.map(|mgr| {
         log_module_starting(&*logger, "cost-attribution-service");
-        let timer = spawn_timer(go_duration_std(cfg.cost_attribution_cleanup_interval), move || {
-            mgr.purge_inactive_attributions_until(std::time::SystemTime::now());
-        });
+        let timer = spawn_timer(
+            go_duration_std(cfg.cost_attribution_cleanup_interval),
+            move || {
+                mgr.purge_inactive_attributions_until(std::time::SystemTime::now());
+            },
+        );
         cost_attribution_state.set(State::Running);
         timer
     });
@@ -1173,7 +1222,10 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
                 })),
             )));
             if svc.state() == State::Failed {
-                let err_s = svc.failure_case().map(|e| e.to_string()).unwrap_or_default();
+                let err_s = svc
+                    .failure_case()
+                    .map(|e| e.to_string())
+                    .unwrap_or_default();
                 let _ = module_failed_tx.send((name.to_string(), err_s));
             }
         }
@@ -1229,7 +1281,9 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
                         anyhow::anyhow!("starting module ingester-partitions-ring: {e}"),
                     )
                 })?;
-                reached_running_set.lock().insert("ingester-partitions-ring");
+                reached_running_set
+                    .lock()
+                    .insert("ingester-partitions-ring");
             }
             if let Some(ref ing) = serving_ingester {
                 *current_startup_module.lock() = Some("ingester-service");
@@ -1355,7 +1409,11 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         } else {
             logger.log(
                 LogLevel::Error,
-                &[("msg", "module failed"), ("module", module), ("err", &err_s)],
+                &[
+                    ("msg", "module failed"),
+                    ("module", module),
+                    ("err", &err_s),
+                ],
             );
             if let Some(pos) = start_order.iter().position(|m| m == module) {
                 // dskit module_service.go start(): modules waiting for the failed one fail too.
@@ -1367,7 +1425,11 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
                     );
                     logger.log(
                         LogLevel::Error,
-                        &[("msg", "module failed"), ("module", dependent), ("err", &dep_err)],
+                        &[
+                            ("msg", "module failed"),
+                            ("module", dependent),
+                            ("err", &dep_err),
+                        ],
                     );
                 }
             }
@@ -1389,7 +1451,12 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
     // Wave 0/1 targets stop before the modules they depend on (rings/server).
     targets_runtime::stop(&wave_targets, logger.as_ref()).await;
     if let Some(timer) = active_groups_timer {
-        stop_timer_module(&*logger, "active-groups-cleanup-service", &active_groups_state, timer);
+        stop_timer_module(
+            &*logger,
+            "active-groups-cleanup-service",
+            &active_groups_state,
+            timer,
+        );
     }
     let mut ingester_failed = false;
     if let Some(ref ing) = serving_ingester {
@@ -1416,7 +1483,12 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         }
     }
     if let Some(timer) = cost_attribution_timer {
-        stop_timer_module(&*logger, "cost-attribution-service", &cost_attribution_state, timer);
+        stop_timer_module(
+            &*logger,
+            "cost-attribution-service",
+            &cost_attribution_state,
+            timer,
+        );
     }
 
     for (name, svc) in [
@@ -1448,7 +1520,11 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
     let memberlist_failure = memberlist_svc
         .as_ref()
         .filter(|svc| svc.state() == State::Failed)
-        .map(|svc| svc.failure_case().map(|e| e.to_string()).unwrap_or_default());
+        .map(|svc| {
+            svc.failure_case()
+                .map(|e| e.to_string())
+                .unwrap_or_default()
+        });
     if let Some(ml) = memberlist_kv {
         ml.shutdown().await;
     }
@@ -1461,7 +1537,11 @@ pub async fn run_mimir(outcome: CliOutcome) -> Result<()> {
         match memberlist_failure {
             Some(err_s) => logger.log(
                 LogLevel::Warn,
-                &[("msg", "module failed with error"), ("module", "memberlist-kv"), ("err", &err_s)],
+                &[
+                    ("msg", "module failed with error"),
+                    ("module", "memberlist-kv"),
+                    ("err", &err_s),
+                ],
             ),
             None => log_module_stopped(&*logger, "memberlist-kv"),
         }
@@ -1544,10 +1624,17 @@ async fn stop_module_service(
     let _ = svc.await_terminated().await;
     if failed_before_stop {
         if reached_running {
-            let err_s = svc.failure_case().map(|e| e.to_string()).unwrap_or_default();
+            let err_s = svc
+                .failure_case()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
             logger.log(
                 LogLevel::Warn,
-                &[("msg", "module failed with error"), ("module", module), ("err", &err_s)],
+                &[
+                    ("msg", "module failed with error"),
+                    ("module", module),
+                    ("err", &err_s),
+                ],
             );
         }
     } else if reached_running {
@@ -1658,7 +1745,10 @@ fn log_module_starting(logger: &dyn Logger, module: &str) {
 
 /// dskit modules/module_service.go stop().
 fn log_module_stopped(logger: &dyn Logger, module: &str) {
-    logger.log(LogLevel::Info, &[("msg", "module stopped"), ("module", module)]);
+    logger.log(
+        LogLevel::Info,
+        &[("msg", "module stopped"), ("module", module)],
+    );
 }
 
 fn go_duration_std(d: mimir_config::GoDuration) -> Duration {
@@ -1748,14 +1838,15 @@ impl Drop for SecondSignalGuard {
 
 type ShutdownSignalFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 
-fn install_shutdown_signal(logger: Arc<LogSink>) -> Result<(ShutdownSignalFuture, SecondSignalGuard)> {
+fn install_shutdown_signal(
+    logger: Arc<LogSink>,
+) -> Result<(ShutdownSignalFuture, SecondSignalGuard)> {
     let second_task = Arc::new(parking_lot::Mutex::new(None));
 
     #[cfg(unix)]
     {
-        let mut sigterm =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                .context("install SIGTERM handler")?;
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .context("install SIGTERM handler")?;
         let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
             .context("install SIGINT handler")?;
         // dskit signals/signals.go Handler.Loop(): catch SIGQUIT, log, and continue running
@@ -1826,7 +1917,6 @@ fn install_shutdown_signal(logger: Arc<LogSink>) -> Result<(ShutdownSignalFuture
     }
 }
 
-
 fn span_attr_to_otlp_json(a: &mimir_common::tracing::SpanAttribute) -> serde_json::Value {
     let v = match &a.value {
         SpanAttrValue::String(s) => serde_json::json!({ "stringValue": s }),
@@ -1879,7 +1969,10 @@ pub fn span_to_otlp_json_with_resource(
     }
     if let Some(pid) = span.parent_span_id {
         if let Some(obj) = span_obj.as_object_mut() {
-            obj.insert("parentSpanId".to_string(), serde_json::json!(hex_bytes(&pid)));
+            obj.insert(
+                "parentSpanId".to_string(),
+                serde_json::json!(hex_bytes(&pid)),
+            );
         }
     }
     let links = span.links();
@@ -2070,9 +2163,7 @@ fn build_otlp_http_client(
     http2_prior_knowledge: bool,
 ) -> Result<reqwest::Client, String> {
     let timeout = otlp_timeout_from_env().unwrap_or(Duration::from_secs(10));
-    let mut builder = reqwest::Client::builder()
-        .use_rustls_tls()
-        .timeout(timeout);
+    let mut builder = reqwest::Client::builder().use_rustls_tls().timeout(timeout);
     if http2_prior_knowledge {
         builder = builder.http2_prior_knowledge();
     }
@@ -2116,9 +2207,12 @@ fn build_otlp_http_client(
         })?;
         builder = builder.identity(id);
     }
-    builder
-        .build()
-        .map_err(|e| format!("building OTLP/Jaeger HTTP client: {:#}", anyhow::Error::new(e)))
+    builder.build().map_err(|e| {
+        format!(
+            "building OTLP/Jaeger HTTP client: {:#}",
+            anyhow::Error::new(e)
+        )
+    })
 }
 
 pub fn try_build_span_exporter_with_handle(
@@ -2166,7 +2260,11 @@ pub fn try_build_span_exporter_with_handle(
                         .ok_or_else(|| {
                             format!("no address resolved for Jaeger agent {host}:{port}")
                         })?;
-                    let bind_addr = if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+                    let bind_addr = if addr.is_ipv6() {
+                        "[::]:0"
+                    } else {
+                        "0.0.0.0:0"
+                    };
                     let std_sock = std::net::UdpSocket::bind(bind_addr)
                         .map_err(|e| format!("binding Jaeger UDP socket: {e}"))?;
                     std_sock
@@ -2279,7 +2377,11 @@ async fn await_startup_with_shutdown<F, S>(
     module_failed_rx: &mut tokio::sync::mpsc::UnboundedReceiver<(String, String)>,
     service_ctx: &ServiceContext,
     current_module: Option<&parking_lot::Mutex<Option<&'static str>>>,
-) -> (bool, Option<(String, anyhow::Error)>, Option<(String, String)>)
+) -> (
+    bool,
+    Option<(String, anyhow::Error)>,
+    Option<(String, String)>,
+)
 where
     F: std::future::Future<Output = std::result::Result<(), (String, anyhow::Error)>>,
     S: std::future::Future<Output = ()> + Unpin,
@@ -2371,7 +2473,10 @@ mod tests {
             "ruler",
         ] {
             let cfg = with_targets(&[target]);
-            assert!(cfg.validate_targets().is_ok(), "{target} should be targetable");
+            assert!(
+                cfg.validate_targets().is_ok(),
+                "{target} should be targetable"
+            );
             assert!(cfg.is_module_explicitly_targeted(target));
         }
         let err = with_targets(&["definitely-not-a-module"])
@@ -2403,7 +2508,9 @@ mod tests {
             let err = run_mimir(outcome).await.unwrap_err();
             let chain = format!("{err:#}");
             assert!(
-                chain.contains(&format!("ReplicationFactor must be greater than zero: {rf}")),
+                chain.contains(&format!(
+                    "ReplicationFactor must be greater than zero: {rf}"
+                )),
                 "expected replication factor error for {rf}, got: {chain}"
             );
         }
@@ -2460,7 +2567,8 @@ mod tests {
         let shutdown_requested = AtomicBool::new(false);
         let shutdown_delay = Duration::from_millis(200);
         let current_module = parking_lot::Mutex::new(None::<&'static str>);
-        let reached_running_set = parking_lot::Mutex::new(std::collections::HashSet::<&'static str>::new());
+        let reached_running_set =
+            parking_lot::Mutex::new(std::collections::HashSet::<&'static str>::new());
 
         let startup_fut = async {
             *current_module.lock() = Some("memberlist-kv");
@@ -2505,7 +2613,8 @@ mod tests {
         let shutdown_requested = AtomicBool::new(false);
         let shutdown_delay = Duration::from_millis(30);
         let current_module = parking_lot::Mutex::new(None::<&'static str>);
-        let reached_running_set = parking_lot::Mutex::new(std::collections::HashSet::<&'static str>::new());
+        let reached_running_set =
+            parking_lot::Mutex::new(std::collections::HashSet::<&'static str>::new());
 
         let startup_fut = async {
             *current_module.lock() = Some("memberlist-kv");
@@ -2585,7 +2694,10 @@ mod tests {
                 "server stopped unexpectedly".to_string()
             ))
         );
-        assert!(service_ctx.is_canceled(), "service_ctx must be canceled on background failure");
+        assert!(
+            service_ctx.is_canceled(),
+            "service_ctx must be canceled on background failure"
+        );
         assert!(start.elapsed() < Duration::from_millis(500));
     }
 

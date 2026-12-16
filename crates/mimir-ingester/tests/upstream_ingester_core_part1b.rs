@@ -135,12 +135,24 @@ fn generate_test_histogram(i: i64) -> Histogram {
         count: (12 + i * 9) as u64,
         sum: 18.4 * (i + 1) as f64,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         negative_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![i + 1, 1, -1, 0],
         negative_buckets: vec![i + 1, 1, -1, 0],
@@ -157,8 +169,14 @@ fn generate_test_custom_buckets_histogram(i: i64) -> Histogram {
         count: (5 + i * 4) as u64,
         sum: 18.4 * (i + 1) as f64,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         negative_spans: Vec::new(),
         positive_buckets: vec![i + 1, 1, -1, 0],
@@ -374,7 +392,9 @@ fn parse_expected_metrics(text: &str) -> ParsedMetricsMap {
             ((name, BTreeMap::new()), val)
         };
         let value: f64 = val_str.parse().expect("parse metric value");
-        out.entry(metric_part.0).or_default().push((metric_part.1, value));
+        out.entry(metric_part.0)
+            .or_default()
+            .push((metric_part.1, value));
     }
     out
 }
@@ -428,10 +448,7 @@ fn assert_metrics_match(reg: &Registry, expected_text: &str, checked_names: &[&s
                     "[{label}] metric {name} series count mismatch:\nexpected: {e:?}\nactual:   {a:?}"
                 );
                 for (es, as_) in e.iter().zip(a.iter()) {
-                    assert_eq!(
-                        es.0, as_.0,
-                        "[{label}] metric {name} labels mismatch"
-                    );
+                    assert_eq!(es.0, as_.0, "[{label}] metric {name} labels mismatch");
                     assert!(
                         (es.1 - as_.1).abs() <= 1e-9,
                         "[{label}] metric {name} value mismatch for {:?}: expected {}, got {}",
@@ -442,7 +459,9 @@ fn assert_metrics_match(reg: &Registry, expected_text: &str, checked_names: &[&s
                 }
             }
             (e, a) => {
-                panic!("[{label}] metric {name} presence mismatch:\nexpected: {e:?}\nactual:   {a:?}");
+                panic!(
+                    "[{label}] metric {name} presence mismatch:\nexpected: {e:?}\nactual:   {a:?}"
+                );
             }
         }
     }
@@ -480,7 +499,8 @@ async fn run_push_case(tc: &PushTestCase, mode: PushMode) {
         ..Default::default()
     };
     if !tc.past_grace_period.is_zero() {
-        limits.past_grace_period = ModelDuration::from_nanos(tc.past_grace_period.as_nanos() as i64);
+        limits.past_grace_period =
+            ModelDuration::from_nanos(tc.past_grace_period.as_nanos() as i64);
     }
     let ooo_time_window_secs = if tc.allow_ooo {
         limits.out_of_order_time_window = ModelDuration::from_nanos(3_600_000_000_000);
@@ -528,13 +548,17 @@ async fn run_push_case(tc: &PushTestCase, mode: PushMode) {
                 exp.code,
                 "[{case_label}] unexpected gRPC status code: {status:?}"
             );
-            let details = grpcutilpb::extract_cortex_error_details(&status)
-                .unwrap_or_else(|| panic!("[{case_label}] missing cortex ErrorDetails on status: {status:?}"));
+            let details = grpcutilpb::extract_cortex_error_details(&status).unwrap_or_else(|| {
+                panic!("[{case_label}] missing cortex ErrorDetails on status: {status:?}")
+            });
             assert_eq!(
                 details.cause, exp.cause as i32,
                 "[{case_label}] unexpected ErrorCause"
             );
-            assert_eq!(details.soft, exp.soft, "[{case_label}] unexpected soft flag");
+            assert_eq!(
+                details.soft, exp.soft,
+                "[{case_label}] unexpected soft flag"
+            );
             assert_eq!(
                 details.rejected_samples, exp.rejected_samples,
                 "[{case_label}] unexpected rejected_samples"
@@ -574,8 +598,14 @@ async fn run_push_case(tc: &PushTestCase, mode: PushMode) {
         "[{case_label}] ingested series count mismatch"
     );
     for (act, exp) in actual_ingested.iter().zip(tc.expected_ingested.iter()) {
-        assert_eq!(act.labels, exp.labels, "[{case_label}] series labels mismatch");
-        assert_eq!(act.samples, exp.samples, "[{case_label}] float samples mismatch");
+        assert_eq!(
+            act.labels, exp.labels,
+            "[{case_label}] series labels mismatch"
+        );
+        assert_eq!(
+            act.samples, exp.samples,
+            "[{case_label}] float samples mismatch"
+        );
         assert_eq!(
             act.histograms.len(),
             exp.histograms.len(),
@@ -620,7 +650,10 @@ async fn run_push_case(tc: &PushTestCase, mode: PushMode) {
         .iter()
         .zip(tc.expected_exemplars_ingested.iter())
     {
-        assert_eq!(act.labels, exp.labels, "[{case_label}] exemplar series labels mismatch");
+        assert_eq!(
+            act.labels, exp.labels,
+            "[{case_label}] exemplar series labels mismatch"
+        );
         assert_eq!(
             act.exemplars, exp.exemplars,
             "[{case_label}] exemplars mismatch"
@@ -657,7 +690,11 @@ async fn run_push_case(tc: &PushTestCase, mode: PushMode) {
     assert_metrics_match(&registry, &tc.expected_metrics, &all_checked, &case_label);
 
     // 6. Check anonymous usage stats
-    let expected_tenants_count = if tc.expected_ingested.is_empty() { 0 } else { 1 };
+    let expected_tenants_count = if tc.expected_ingested.is_empty() {
+        0
+    } else {
+        1
+    };
     let expected_samples_count: i64 = tc
         .expected_ingested
         .iter()
@@ -731,7 +768,9 @@ fn build_push_cases(now_ms: i64) -> Vec<PushTestCase> {
     let histogram_with_custom_buckets = generate_test_custom_buckets_histogram(1);
 
     let mut histogram_with_custom_buckets_mismatch = generate_test_custom_buckets_histogram(1);
-    histogram_with_custom_buckets_mismatch.custom_values.truncate(1);
+    histogram_with_custom_buckets_mismatch
+        .custom_values
+        .truncate(1);
 
     let mut histogram_with_custom_buckets_invalid = generate_test_custom_buckets_histogram(1);
     histogram_with_custom_buckets_invalid.custom_values[0] = 100.0;

@@ -133,7 +133,10 @@ pub fn grpc_client_settings(cfg: &GRPCClientConfig) -> Result<GrpcClientSettings
         tls_min_version: cfg.tls_min_version.clone(),
         connect_timeout: cfg.connect_timeout.as_std().unwrap_or(d.connect_timeout),
         keepalive_time: cfg.keepalive_time.as_std().unwrap_or(d.keepalive_time),
-        keepalive_timeout: cfg.keepalive_timeout.as_std().unwrap_or(d.keepalive_timeout),
+        keepalive_timeout: cfg
+            .keepalive_timeout
+            .as_std()
+            .unwrap_or(d.keepalive_timeout),
     };
     if settings.tls_enabled {
         settings.connector()?;
@@ -164,7 +167,12 @@ impl UsageTrackerClientFactory for ChannelClientFactory {
         let channel = self
             .settings
             .connect(&instance.addr)
-            .map_err(|e| format!("failed to dial usage-tracker {} {}: {e}", instance.id, instance.addr))?
+            .map_err(|e| {
+                format!(
+                    "failed to dial usage-tracker {} {}: {e}",
+                    instance.id, instance.addr
+                )
+            })?
             .connect_lazy();
         let client = UsageTrackerClient::new(self.settings.compression_channel(channel))
             .max_decoding_message_size(usize::MAX)

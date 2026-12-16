@@ -48,13 +48,19 @@ fn classic_queryable(storage: &MemoryStorage) -> Arc<dyn mimir_promql::engine::Q
                 .iter()
                 .map(|sample| match sample {
                     mimir_streamingpromql::operators::selectors::StorageSample::Float(p) => {
-                        ClassicSample { t: p.t, f: p.f, ..Default::default() }
+                        ClassicSample {
+                            t: p.t,
+                            f: p.f,
+                            ..Default::default()
+                        }
                     }
-                    mimir_streamingpromql::operators::selectors::StorageSample::Histogram(p) => ClassicSample {
-                        t: p.t,
-                        fh: p.h.as_ref().map(|h| (**h).clone()),
-                        ..Default::default()
-                    },
+                    mimir_streamingpromql::operators::selectors::StorageSample::Histogram(p) => {
+                        ClassicSample {
+                            t: p.t,
+                            fh: p.h.as_ref().map(|h| (**h).clone()),
+                            ..Default::default()
+                        }
+                    }
                 })
                 .collect();
             Box::new(StorageSeries::new(s.labels().clone(), samples)) as Box<dyn StorageSeriesTrait>
@@ -66,7 +72,13 @@ fn classic_queryable(storage: &MemoryStorage) -> Arc<dyn mimir_promql::engine::Q
 #[derive(Debug)]
 enum Point {
     Float(f64),
-    Histogram { count: f64, sum: f64, schema: i32, zero_count: f64, buckets: Vec<f64> },
+    Histogram {
+        count: f64,
+        sum: f64,
+        schema: i32,
+        zero_count: f64,
+        buckets: Vec<f64>,
+    },
 }
 
 type Normalized = Vec<(String, Vec<(i64, Point)>)>;
@@ -87,15 +99,22 @@ fn normalize_mqe(result: &mimir_streamingpromql::result::QueryResult) -> Normali
         Value::Vector(v) => v
             .iter()
             .map(|s| {
-                let point = s.h.as_ref().map_or(Point::Float(s.f), |h| point_from_histogram(h));
+                let point =
+                    s.h.as_ref()
+                        .map_or(Point::Float(s.f), |h| point_from_histogram(h));
                 (s.metric.to_string(), vec![(s.t, point)])
             })
             .collect(),
         Value::Matrix(m) => m
             .iter()
             .map(|s| {
-                let mut points: Vec<_> = s.floats.iter().map(|p| (p.t, Point::Float(p.f))).collect();
-                points.extend(s.histograms.iter().filter_map(|p| p.h.as_ref().map(|h| (p.t, point_from_histogram(h)))));
+                let mut points: Vec<_> =
+                    s.floats.iter().map(|p| (p.t, Point::Float(p.f))).collect();
+                points.extend(
+                    s.histograms
+                        .iter()
+                        .filter_map(|p| p.h.as_ref().map(|h| (p.t, point_from_histogram(h)))),
+                );
                 points.sort_by_key(|(t, _)| *t);
                 (s.metric.to_string(), points)
             })
@@ -120,8 +139,13 @@ fn normalize_classic(value: &mimir_promql::engine::Value) -> Normalized {
         Value::Matrix(m) => m
             .iter()
             .map(|s| {
-                let mut points: Vec<_> = s.floats.iter().map(|p| (p.t, Point::Float(p.f))).collect();
-                points.extend(s.histograms.iter().map(|p| (p.t, point_from_histogram(&p.h))));
+                let mut points: Vec<_> =
+                    s.floats.iter().map(|p| (p.t, Point::Float(p.f))).collect();
+                points.extend(
+                    s.histograms
+                        .iter()
+                        .map(|p| (p.t, point_from_histogram(&p.h))),
+                );
                 points.sort_by_key(|(t, _)| *t);
                 (s.metric.to_string(), points)
             })
@@ -144,19 +168,44 @@ fn assert_same(what: &str, mqe: &Normalized, classic: &Normalized) {
         "{what}: series"
     );
     for ((labels, want), (_, got)) in classic.iter().zip(mqe) {
-        assert_eq!(want.len(), got.len(), "{what}: number of points of {labels}");
+        assert_eq!(
+            want.len(),
+            got.len(),
+            "{what}: number of points of {labels}"
+        );
         for ((wt, w), (gt, g)) in want.iter().zip(got) {
             assert_eq!(wt, gt, "{what}: timestamp in {labels}");
             match (w, g) {
-                (Point::Float(w), Point::Float(g)) => assert!(close(*w, *g), "{what}: {labels} at {wt}: classic {w} mqe {g}"),
+                (Point::Float(w), Point::Float(g)) => assert!(
+                    close(*w, *g),
+                    "{what}: {labels} at {wt}: classic {w} mqe {g}"
+                ),
                 (
-                    Point::Histogram { count: wc, sum: ws, schema: wsch, zero_count: wz, buckets: wb },
-                    Point::Histogram { count: gc, sum: gs, schema: gsch, zero_count: gz, buckets: gb },
+                    Point::Histogram {
+                        count: wc,
+                        sum: ws,
+                        schema: wsch,
+                        zero_count: wz,
+                        buckets: wb,
+                    },
+                    Point::Histogram {
+                        count: gc,
+                        sum: gs,
+                        schema: gsch,
+                        zero_count: gz,
+                        buckets: gb,
+                    },
                 ) => {
                     assert_eq!(wsch, gsch, "{what}: schema in {labels} at {wt}");
-                    assert!(close(*wc, *gc) && close(*ws, *gs) && close(*wz, *gz), "{what}: {labels} at {wt}: classic {w:?} mqe {g:?}");
+                    assert!(
+                        close(*wc, *gc) && close(*ws, *gs) && close(*wz, *gz),
+                        "{what}: {labels} at {wt}: classic {w:?} mqe {g:?}"
+                    );
                     assert_eq!(wb.len(), gb.len(), "{what}: buckets in {labels} at {wt}");
-                    assert!(wb.iter().zip(gb).all(|(a, b)| close(*a, *b)), "{what}: buckets in {labels} at {wt}: classic {w:?} mqe {g:?}");
+                    assert!(
+                        wb.iter().zip(gb).all(|(a, b)| close(*a, *b)),
+                        "{what}: buckets in {labels} at {wt}: classic {w:?} mqe {g:?}"
+                    );
                 }
                 (w, g) => panic!("{what}: {labels} at {wt}: classic {w:?} mqe {g:?}"),
             }
@@ -222,7 +271,14 @@ fn test_both_engines_return_same_results_for_benchmark_queries() {
             require_success(&mqe_result);
 
             let classic_query = if range {
-                classic.new_range_query(classic_storage.clone(), None, expr, start_ms, end_ms, INTERVAL_MS * 6)
+                classic.new_range_query(
+                    classic_storage.clone(),
+                    None,
+                    expr,
+                    start_ms,
+                    end_ms,
+                    INTERVAL_MS * 6,
+                )
             } else {
                 classic.new_instant_query(classic_storage.clone(), None, expr, instant_ms)
             }
@@ -234,13 +290,27 @@ fn test_both_engines_return_same_results_for_benchmark_queries() {
             }
             let classic_value = classic_result.value.take().expect("classic value");
 
-            let (mqe_points, classic_points) = (normalize_mqe(&mqe_result), normalize_classic(&classic_value));
-            assert!(!classic_points.is_empty(), "{what}: the benchmark query must return data");
+            let (mqe_points, classic_points) = (
+                normalize_mqe(&mqe_result),
+                normalize_classic(&classic_value),
+            );
+            assert!(
+                !classic_points.is_empty(),
+                "{what}: the benchmark query must return data"
+            );
             assert_same(&what, &mqe_points, &classic_points);
 
             let (warnings, infos) = classic_result.warnings.as_strings(expr, 0, 0);
-            assert_eq!(sorted(warnings), sorted(mqe_result.warnings.clone()), "{what}: warnings");
-            assert_eq!(sorted(infos), sorted(mqe_result.infos.clone()), "{what}: infos");
+            assert_eq!(
+                sorted(warnings),
+                sorted(mqe_result.warnings.clone()),
+                "{what}: warnings"
+            );
+            assert_eq!(
+                sorted(infos),
+                sorted(mqe_result.infos.clone()),
+                "{what}: infos"
+            );
             compared += 1;
         }
     }

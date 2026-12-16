@@ -13,10 +13,10 @@ use mimir_storage::lazyquery::{
 use mimir_storage::series::{ConcreteSeriesSet, Series, SeriesIterator, SeriesSet, ValueType};
 use mimir_tsdb::matcher::LabelMatcher;
 
-use super::*;
 use super::querier_propagation_e2e_tests::{
     build_mqe_any_payload, test_module_with_queryable, BoundedRendezvous, NoopWriter, TestNopLogger,
 };
+use super::*;
 
 // =========================================================================
 // 3. Real WorkerHttpHandler & WorkerProtobufHandler trace precedence
@@ -134,9 +134,24 @@ async fn worker_http_and_protobuf_handlers_enforce_trace_precedence_and_deadline
 
     // --- Real WorkerHttpHandler precedence: B-only, baggage-only B, A+B -> A, None -> None ---
     for (label, active, worker_tc, expected) in [
-        ("worker-only B", None, Some(tc_b.clone()), Some(tc_b.clone())),
-        ("worker-only baggage B", None, Some(tc_baggage_only.clone()), Some(tc_baggage_only.clone())),
-        ("active A beats worker B", Some(tc_a.clone()), Some(tc_b.clone()), Some(tc_a.clone())),
+        (
+            "worker-only B",
+            None,
+            Some(tc_b.clone()),
+            Some(tc_b.clone()),
+        ),
+        (
+            "worker-only baggage B",
+            None,
+            Some(tc_baggage_only.clone()),
+            Some(tc_baggage_only.clone()),
+        ),
+        (
+            "active A beats worker B",
+            Some(tc_a.clone()),
+            Some(tc_b.clone()),
+            Some(tc_a.clone()),
+        ),
         ("untraced", None, None, None),
     ] {
         *seen.lock() = Seen::default();
@@ -146,7 +161,11 @@ async fn worker_http_and_protobuf_handlers_enforce_trace_precedence_and_deadline
         }
         let req = make_http_req("/prometheus/api/v1/query?query=up&time=1");
         let resp = match active.clone() {
-            Some(a) => mimir_common::tracing::with_trace_context(a, http_handler.handle(&wctx, &req)).await.unwrap(),
+            Some(a) => {
+                mimir_common::tracing::with_trace_context(a, http_handler.handle(&wctx, &req))
+                    .await
+                    .unwrap()
+            }
             None => http_handler.handle(&wctx, &req).await.unwrap(),
         };
         assert_eq!(resp.code, 200, "WorkerHttpHandler {label}");
@@ -191,12 +210,18 @@ async fn worker_http_and_protobuf_handlers_enforce_trace_precedence_and_deadline
         .with_org_id("tenant-a")
         .with_deadline(tight_worker_dl);
     let resp = http_handler
-        .handle(&wctx_tight, &make_http_req("/prometheus/api/v1/query?query=up&time=1&timeout=120s"))
+        .handle(
+            &wctx_tight,
+            &make_http_req("/prometheus/api/v1/query?query=up&time=1&timeout=120s"),
+        )
         .await
         .unwrap();
     assert_eq!(resp.code, 200);
     assert_eq!(seen.lock().stream_dl, Some(tight_worker_dl));
-    assert_eq!(seen.lock().ring_dl, Some(tokio::time::Instant::from_std(tight_worker_dl)));
+    assert_eq!(
+        seen.lock().ring_dl,
+        Some(tokio::time::Instant::from_std(tight_worker_dl))
+    );
 
     // Ordering 2: ?timeout=30s < worker deadline (180s) -> bracketed lower + upper bound around now + 30s.
     *seen.lock() = Seen::default();
@@ -206,16 +231,28 @@ async fn worker_http_and_protobuf_handlers_enforce_trace_precedence_and_deadline
         .with_deadline(loose_worker_dl);
     let before = Instant::now();
     let resp = http_handler
-        .handle(&wctx_loose, &make_http_req("/prometheus/api/v1/query?query=up&time=1&timeout=30s"))
+        .handle(
+            &wctx_loose,
+            &make_http_req("/prometheus/api/v1/query?query=up&time=1&timeout=30s"),
+        )
         .await
         .unwrap();
     let after = Instant::now();
     assert_eq!(resp.code, 200);
     let param_dl = seen.lock().stream_dl.expect("param deadline seeded");
-    assert!(param_dl >= before + Duration::from_secs(30), "lower bound: {param_dl:?} vs {before:?}");
-    assert!(param_dl <= after + Duration::from_secs(30), "upper bound: {param_dl:?} vs {after:?}");
+    assert!(
+        param_dl >= before + Duration::from_secs(30),
+        "lower bound: {param_dl:?} vs {before:?}"
+    );
+    assert!(
+        param_dl <= after + Duration::from_secs(30),
+        "upper bound: {param_dl:?} vs {after:?}"
+    );
     assert!(param_dl < loose_worker_dl);
-    assert_eq!(seen.lock().ring_dl, Some(tokio::time::Instant::from_std(param_dl)));
+    assert_eq!(
+        seen.lock().ring_dl,
+        Some(tokio::time::Instant::from_std(param_dl))
+    );
 }
 
 // =========================================================================
@@ -396,7 +433,10 @@ async fn remote_read_xor_and_samples_propagate_worker_deadline_and_never_adopt_p
 
     // (a) Bounded XOR remote read with WorkerContext deadline + captured A, polled under unrelated poller B.
     let probe = Arc::new(parking_lot::Mutex::new(RrProbe::default()));
-    let module = test_module_with_queryable(Arc::new(RrQueryable(Arc::clone(&probe))), Duration::from_secs(60));
+    let module = test_module_with_queryable(
+        Arc::new(RrQueryable(Arc::clone(&probe))),
+        Duration::from_secs(60),
+    );
     let worker_dl = Instant::now() + Duration::from_secs(45);
     let worker_ctx = WorkerContext::background().with_deadline(worker_dl);
     let resp_a = mimir_common::tracing::with_trace_context(
@@ -428,11 +468,26 @@ async fn remote_read_xor_and_samples_propagate_worker_deadline_and_never_adopt_p
     .await
     .unwrap();
     assert!(!bytes_a.is_empty());
-    assert_eq!(probe.lock().select_dl, Some(worker_dl), "XOR remote read must receive WorkerContext deadline at Select");
-    assert_eq!(probe.lock().select_prop.as_ref(), Some(&tc_a), "XOR remote read must see Trace A at Select");
-    assert!(!probe.lock().next_props.is_empty(), "XOR body poll must iterate SeriesSet");
+    assert_eq!(
+        probe.lock().select_dl,
+        Some(worker_dl),
+        "XOR remote read must receive WorkerContext deadline at Select"
+    );
+    assert_eq!(
+        probe.lock().select_prop.as_ref(),
+        Some(&tc_a),
+        "XOR remote read must see Trace A at Select"
+    );
     assert!(
-        probe.lock().next_props.iter().all(|p| p.as_ref() == Some(&tc_a)),
+        !probe.lock().next_props.is_empty(),
+        "XOR body poll must iterate SeriesSet"
+    );
+    assert!(
+        probe
+            .lock()
+            .next_props
+            .iter()
+            .all(|p| p.as_ref() == Some(&tc_a)),
         "every XOR body poll under poller B must retain Trace A, got: {:?}",
         probe.lock().next_props
     );
@@ -466,7 +521,10 @@ async fn remote_read_xor_and_samples_propagate_worker_deadline_and_never_adopt_p
     .unwrap();
     assert!(!bytes_none.is_empty());
     assert_eq!(probe.lock().select_prop, None);
-    assert!(!probe.lock().next_props.is_empty(), "untraced XOR body poll must iterate SeriesSet");
+    assert!(
+        !probe.lock().next_props.is_empty(),
+        "untraced XOR body poll must iterate SeriesSet"
+    );
     assert!(
         probe.lock().next_props.iter().all(Option::is_none),
         "untraced XOR response polled inside unrelated trace/baggage scope must NEVER adopt poller baggage, got: {:?}",
@@ -586,14 +644,12 @@ async fn block_on_current_thread_bridge_propagates_trace_and_baggage_to_scoped_t
                 })
                 .await
             }
-            None => {
-                block_on(async {
-                    (
-                        std::thread::current().id(),
-                        mimir_common::tracing::current_propagation_context(),
-                    )
-                })
-            }
+            None => block_on(async {
+                (
+                    std::thread::current().id(),
+                    mimir_common::tracing::current_propagation_context(),
+                )
+            }),
         };
         assert_ne!(
             worker_tid, caller_tid,
@@ -705,10 +761,20 @@ fn querier_fan_out_pool_propagates_trace_and_baggage_to_reused_helper_without_le
         ..TraceContext::default()
     };
     let (res2, htid2) = run_batch(Some(baggage_only.clone()), "baggage-only fan-out batch");
-    assert_eq!(htid2, htid1, "1-helper pool must reuse the same helper thread");
+    assert_eq!(
+        htid2, htid1,
+        "1-helper pool must reuse the same helper thread"
+    );
     assert_eq!(res2, vec![Some(baggage_only.clone()), Some(baggage_only)]);
 
     let (res3, htid3) = run_batch(None, "untraced fan-out batch");
-    assert_eq!(htid3, htid1, "1-helper pool must reuse the same helper thread");
-    assert_eq!(res3, vec![None, None], "reused fan-out helper must not leak prior trace/baggage");
+    assert_eq!(
+        htid3, htid1,
+        "1-helper pool must reuse the same helper thread"
+    );
+    assert_eq!(
+        res3,
+        vec![None, None],
+        "reused fan-out helper must not leak prior trace/baggage"
+    );
 }

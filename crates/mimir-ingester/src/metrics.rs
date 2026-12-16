@@ -7,9 +7,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use prometheus::core::{Collector, Desc};
 use prometheus::proto::MetricFamily;
-use prometheus::{
-    Counter, CounterVec, Gauge, GaugeVec, Histogram, HistogramOpts, Opts, Registry,
-};
+use prometheus::{Counter, CounterVec, Gauge, GaugeVec, Histogram, HistogramOpts, Opts, Registry};
 
 use mimir_common::errors::discard_reasons;
 use mimir_common::native_histogram::{
@@ -34,7 +32,12 @@ struct FnGaugeCollector {
 }
 
 impl FnGaugeCollector {
-    fn new(name: &str, help: &str, const_labels: Vec<(&str, &str)>, f: impl Fn() -> f64 + Send + Sync + 'static) -> Self {
+    fn new(
+        name: &str,
+        help: &str,
+        const_labels: Vec<(&str, &str)>,
+        f: impl Fn() -> f64 + Send + Sync + 'static,
+    ) -> Self {
         let labels = const_labels
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -158,7 +161,10 @@ impl DiscardedMetrics {
             for mf in cv.collect() {
                 for m in mf.get_metric() {
                     let lp = m.get_label();
-                    let user = lp.iter().find(|l| l.get_name() == "user").map(|l| l.get_value());
+                    let user = lp
+                        .iter()
+                        .find(|l| l.get_name() == "user")
+                        .map(|l| l.get_value());
                     if user == Some(user_id) {
                         let group = lp
                             .iter()
@@ -295,7 +301,11 @@ impl IngesterMetrics {
         inflight_requests: Arc<AtomicI64>,
         inflight_requests_bytes: Arc<AtomicI64>,
         ingestion_rate_fn: impl Fn() -> f64 + Send + Sync + 'static,
-        instance_limits_fn: impl Fn() -> Option<mimir_config::InstanceLimits> + Send + Sync + Clone + 'static,
+        instance_limits_fn: impl Fn() -> Option<mimir_config::InstanceLimits>
+            + Send
+            + Sync
+            + Clone
+            + 'static,
         head_min_ts_fn: impl Fn() -> f64 + Send + Sync + 'static,
         head_max_ts_fn: impl Fn() -> f64 + Send + Sync + 'static,
         oldest_unshipped_fn: impl Fn() -> f64 + Send + Sync + 'static,
@@ -339,7 +349,10 @@ impl IngesterMetrics {
 
         let max_local_series_per_user = {
             let mut cl = HashMap::new();
-            cl.insert("limit".to_string(), "max_global_series_per_user".to_string());
+            cl.insert(
+                "limit".to_string(),
+                "max_global_series_per_user".to_string(),
+            );
             let gv = GaugeVec::new(
                 Opts::new(
                     "cortex_ingester_local_limits",
@@ -797,7 +810,9 @@ impl IngesterMetrics {
         let _ = self
             .discarded_metadata_per_metric_limit
             .remove_label_values(&[user_id]);
-        let _ = self.max_local_series_per_user.remove_label_values(&[user_id]);
+        let _ = self
+            .max_local_series_per_user
+            .remove_label_values(&[user_id]);
         let _ = self.owned_series_per_user.remove_label_values(&[user_id]);
         let _ = self
             .early_compaction_non_owned_series_triggered

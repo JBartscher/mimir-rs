@@ -80,7 +80,10 @@ impl ModuleStates {
 
     /// Registers (or replaces) the module `name`.
     pub fn add(&self, name: &str, state: StateFn) {
-        let mut m = self.modules.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut m = self
+            .modules
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(e) = m.iter_mut().find(|(n, _)| n == name) {
             e.1 = state;
         } else {
@@ -243,7 +246,12 @@ impl ModuleManager {
             if !self.modules.contains_key(new_dep) {
                 return Err(format!("no such module: {new_dep}"));
             }
-            if new_dep == name || self.dependencies_for_module(new_dep).iter().any(|d| d == name) {
+            if new_dep == name
+                || self
+                    .dependencies_for_module(new_dep)
+                    .iter()
+                    .any(|d| d == name)
+            {
                 return Err(format!(
                     "found a circular dependency: {new_dep} depends on {name}"
                 ));
@@ -256,10 +264,7 @@ impl ModuleManager {
         Ok(())
     }
 
-    pub fn init_module_services(
-        &self,
-        modules: &[&str],
-    ) -> Result<ModuleServicesResult, String> {
+    pub fn init_module_services(&self, modules: &[&str]) -> Result<ModuleServicesResult, String> {
         let services_map: Arc<RwLock<HashMap<String, Arc<dyn Service>>>> =
             Arc::new(RwLock::new(HashMap::new()));
         let mut init_map: HashMap<String, bool> = HashMap::new();
@@ -417,7 +422,11 @@ impl ModuleManager {
     pub fn inverse_dependencies_for_module(&self, mod_name: &str) -> Vec<String> {
         let mut result = Vec::new();
         for n in self.modules.keys() {
-            if self.dependencies_for_module(n).iter().any(|d| d == mod_name) {
+            if self
+                .dependencies_for_module(n)
+                .iter()
+                .any(|d| d == mod_name)
+            {
                 result.push(n.clone());
             }
         }
@@ -483,10 +492,7 @@ pub fn new_module_service(
                 }
             }
 
-            logger.log(
-                LogLevel::Info,
-                &[("msg", "starting"), ("module", &name)],
-            );
+            logger.log(LogLevel::Info, &[("msg", "starting"), ("module", &name)]);
             if let Err(err) = svc.start_async(ServiceContext::background()).await {
                 return Err(ServiceError::failure(format!(
                     "error starting module: {name}: {err}"
@@ -541,10 +547,7 @@ pub fn new_module_service(
                     );
                     let _ = s.await_terminated().await;
                 }
-                logger.log(
-                    LogLevel::Debug,
-                    &[("msg", "stopping"), ("module", &name)],
-                );
+                logger.log(LogLevel::Debug, &[("msg", "stopping"), ("module", &name)]);
                 stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await
             } else {
                 match svc.failure_case() {
@@ -597,7 +600,10 @@ mod tests {
         m.add("ingester-service", ingester.state_fn());
         assert!(!m.is_healthy());
         assert!(!m.is_serving());
-        assert_eq!(m.not_running(), vec!["ingester-service: Starting".to_string()]);
+        assert_eq!(
+            m.not_running(),
+            vec!["ingester-service: Starting".to_string()]
+        );
 
         ingester.set(State::Running);
         assert!(m.is_healthy());

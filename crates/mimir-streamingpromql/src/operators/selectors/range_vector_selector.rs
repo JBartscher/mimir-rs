@@ -6,21 +6,19 @@ use mimir_promql::posrange::PositionRange;
 use mimir_proto::client::streaming::MemoryConsumptionTracker;
 
 use crate::types::{
-    FSlices, HSlices,
-    Annotations, Error, FPoint, FPointRingBuffer, HPoint, HPointRingBuffer, Operator,
-    OperatorEvaluationStats, PrepareParams, RangeVectorOperator, RangeVectorStepData,
-    RangeVectorStepView,
-    SeriesMetadata, SeriesOperator, EOS,
+    Annotations, Error, FPoint, FPointRingBuffer, FSlices, HPoint, HPointRingBuffer, HSlices,
+    Operator, OperatorEvaluationStats, PrepareParams, RangeVectorOperator, RangeVectorStepData,
+    RangeVectorStepView, SeriesMetadata, SeriesOperator, EOS,
 };
 
 use crate::operators::functions::range_vectors::avg_floats;
 use crate::operators::functions::rate_increase::{
     calculate_float_delta_slice, calculate_float_rate_fast,
 };
-use crate::types::pool::{get_fpoint_slice, F_POINT_SIZE};
-use mimir_proto::client::streaming::MemoryConsumptionSource;
 use crate::types::operator::FastFloatRangeFunc;
+use crate::types::pool::{get_fpoint_slice, F_POINT_SIZE};
 use crate::types::InstantVectorSeriesData;
+use mimir_proto::client::streaming::MemoryConsumptionSource;
 
 use super::extend_range_vector::{ExtendedPointsMode, RevertibleExtendedPointsState};
 use super::iterator::{SeriesIterator, ValueType};
@@ -60,10 +58,8 @@ fn reserve_tracked<T>(
 fn release_tracked<T>(vec: &mut Vec<T>, charged: &mut u64, tracker: &MemoryConsumptionTracker) {
     *vec = Vec::new();
     if *charged > 0 {
-        tracker.decrease_memory_consumption_by_source(
-            *charged,
-            MemoryConsumptionSource::FPointSlices,
-        );
+        tracker
+            .decrease_memory_consumption_by_source(*charged, MemoryConsumptionSource::FPointSlices);
         *charged = 0;
     }
 }
@@ -148,8 +144,16 @@ impl RangeVectorSelector {
 
     fn release_scratch(&mut self) {
         let tracker = &self.selector.tracker;
-        release_tracked(&mut self.scratch_floats, &mut self.scratch_floats_charged, tracker);
-        release_tracked(&mut self.scratch_counts, &mut self.scratch_counts_charged, tracker);
+        release_tracked(
+            &mut self.scratch_floats,
+            &mut self.scratch_floats_charged,
+            tracker,
+        );
+        release_tracked(
+            &mut self.scratch_counts,
+            &mut self.scratch_counts_charged,
+            tracker,
+        );
         self.replaying = false;
         self.replay_pos = 0;
     }

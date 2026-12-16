@@ -84,10 +84,19 @@ pub fn multi_partition_owner_instance_id(instance_id: &str, partition_id: i32) -
 pub fn is_partition_state_change_allowed(from: PartitionState, to: PartitionState) -> bool {
     matches!(
         (from, to),
-        (PartitionState::PartitionPending, PartitionState::PartitionActive)
-            | (PartitionState::PartitionPending, PartitionState::PartitionInactive)
-            | (PartitionState::PartitionActive, PartitionState::PartitionInactive)
-            | (PartitionState::PartitionInactive, PartitionState::PartitionActive)
+        (
+            PartitionState::PartitionPending,
+            PartitionState::PartitionActive
+        ) | (
+            PartitionState::PartitionPending,
+            PartitionState::PartitionInactive
+        ) | (
+            PartitionState::PartitionActive,
+            PartitionState::PartitionInactive
+        ) | (
+            PartitionState::PartitionInactive,
+            PartitionState::PartitionActive
+        )
     )
 }
 
@@ -277,11 +286,15 @@ impl PartitionInstanceLifecycler {
         to_state: PartitionState,
     ) -> Result<(), PartitionRingError> {
         if !self.running.load(Ordering::Acquire) {
-            return Err(PartitionRingError::Other("lifecycler not running".to_string()));
+            return Err(PartitionRingError::Other(
+                "lifecycler not running".to_string(),
+            ));
         }
         let op = self.op_lock.lock().await;
         if !self.running.load(Ordering::Acquire) {
-            return Err(PartitionRingError::Other("lifecycler not running".to_string()));
+            return Err(PartitionRingError::Other(
+                "lifecycler not running".to_string(),
+            ));
         }
         let pid = self.cfg.partition_id;
         self.update_ring_locked(&op, move |ring| {
@@ -402,7 +415,14 @@ impl PartitionInstanceLifecycler {
         }
         let owner_id = self.partition_owner_id();
         self.update_ring(move |ring| {
-            Ok(ring.add_or_update_owner(&owner_id, OwnerState::OwnerActive, pid, SystemTime::now()))
+            Ok(
+                ring.add_or_update_owner(
+                    &owner_id,
+                    OwnerState::OwnerActive,
+                    pid,
+                    SystemTime::now(),
+                ),
+            )
         })
         .await
     }
@@ -811,7 +831,8 @@ mod tests {
             fn get<'a>(
                 &'a self,
                 _k: &'a str,
-            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>> {
+            ) -> BoxFuture<'a, Result<Option<Box<dyn std::any::Any + Send + Sync>>, KvError>>
+            {
                 Box::pin(async { Ok(None) })
             }
             fn delete<'a>(&'a self, _k: &'a str) -> BoxFuture<'a, Result<(), KvError>> {

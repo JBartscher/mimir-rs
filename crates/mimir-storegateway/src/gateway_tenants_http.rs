@@ -11,7 +11,11 @@ pub struct TenantsPageContents {
 pub fn tenants_page(tenants: &[String], now: SystemTime) -> String {
     let mut out = String::new();
     out.push_str("<!DOCTYPE html>\n<html>\n<head>\n    <meta charset=\"UTF-8\">\n    <title>Store-gateway: bucket tenants</title>\n</head>\n<body>\n<h1>Store-gateway: bucket tenants</h1>\n");
-    let _ = writeln!(out, "<p>Current time: {}</p>", html_escape(&go_time_string(now)));
+    let _ = writeln!(
+        out,
+        "<p>Current time: {}</p>",
+        html_escape(&go_time_string(now))
+    );
     out.push_str("<table border=\"1\" cellpadding=\"5\" style=\"border-collapse: collapse\">\n    <thead>\n    <tr>\n        <th>Tenant</th>\n    </tr>\n    </thead>\n    <tbody style=\"font-family: monospace;\">\n");
     for tenant in tenants {
         let _ = writeln!(
@@ -87,10 +91,11 @@ pub fn url_normalize(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for (i, &b) in bytes.iter().enumerate() {
         match b {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(b as char),
-            b'!' | b'#' | b'$' | b'&' | b'*' | b'+' | b',' | b'/' | b':' | b';' | b'=' | b'?' | b'@' | b'[' | b']' => {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
                 out.push(b as char)
             }
+            b'!' | b'#' | b'$' | b'&' | b'*' | b'+' | b',' | b'/' | b':' | b';' | b'=' | b'?'
+            | b'@' | b'[' | b']' => out.push(b as char),
             b'%' if i + 2 < bytes.len()
                 && bytes[i + 1].is_ascii_hexdigit()
                 && bytes[i + 2].is_ascii_hexdigit() =>
@@ -122,8 +127,14 @@ mod tests {
     #[test]
     fn tenants_are_escaped_like_html_template() {
         let page = tenants_page(&["a<b>'(c)".to_string()], UNIX_EPOCH);
-        assert!(page.contains(r#"<a href="tenant/a%3cb%3e%27%28c%29/blocks">a&lt;b&gt;&#39;(c)</a>"#), "{page}");
-        assert!(page.contains("<p>Current time: 1970-01-01 00:00:00 &#43;0000 UTC</p>"), "{page}");
+        assert!(
+            page.contains(r#"<a href="tenant/a%3cb%3e%27%28c%29/blocks">a&lt;b&gt;&#39;(c)</a>"#),
+            "{page}"
+        );
+        assert!(
+            page.contains("<p>Current time: 1970-01-01 00:00:00 &#43;0000 UTC</p>"),
+            "{page}"
+        );
         assert!(!page.contains("SystemTime"));
     }
 }

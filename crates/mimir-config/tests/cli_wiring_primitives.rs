@@ -34,7 +34,10 @@ fn eager_loading_persist_interval_is_accepted_hidden_and_not_in_yaml() {
     assert!(!yaml.contains("eager_loading"), "{yaml}");
     for a in ["-help", "-help-all"] {
         let help = parse_cli_and_load_config("mimir", &args(&[a])).unwrap();
-        assert!(!help.usage_text.unwrap().contains("eager-loading-persist-interval"));
+        assert!(!help
+            .usage_text
+            .unwrap()
+            .contains("eager-loading-persist-interval"));
     }
 }
 
@@ -42,13 +45,17 @@ fn eager_loading_persist_interval_is_accepted_hidden_and_not_in_yaml() {
 fn common_client_cluster_validation_label_reaches_usage_tracker_client() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("c.yaml");
-    std::fs::write(&p, "common:\n  client_cluster_validation:\n    label: cluster-a\n").unwrap();
-    let loaded = parse_cli_and_load_config(
-        "mimir",
-        &args(&[&format!("-config.file={}", p.display())]),
+    std::fs::write(
+        &p,
+        "common:\n  client_cluster_validation:\n    label: cluster-a\n",
     )
     .unwrap();
-    let v = loaded.config.effective_section_value_unmasked("distributor");
+    let loaded =
+        parse_cli_and_load_config("mimir", &args(&[&format!("-config.file={}", p.display())]))
+            .unwrap();
+    let v = loaded
+        .config
+        .effective_section_value_unmasked("distributor");
     let s = format!("{:?}", v);
     assert!(s.contains("cluster-a"), "{s}");
     let raw = format!("{:?}", loaded.config.extra_sections.get("distributor"));

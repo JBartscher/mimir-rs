@@ -133,7 +133,11 @@ async fn spawn_mock_gcs_server(expected_bearer: &'static str) -> (String, Arc<At
                     return;
                 };
                 hits_c.fetch_add(1, Ordering::SeqCst);
-                let auth = req.headers.get("authorization").cloned().unwrap_or_default();
+                let auth = req
+                    .headers
+                    .get("authorization")
+                    .cloned()
+                    .unwrap_or_default();
                 if auth != format!("Bearer {expected_bearer}") {
                     write_http_resp(
                         &mut s,
@@ -152,8 +156,19 @@ async fn spawn_mock_gcs_server(expected_bearer: &'static str) -> (String, Arc<At
                     "GET" => {
                         let data = objects.lock().get(&req.path).cloned();
                         match data {
-                            Some(d) => write_http_resp(&mut s, "200 OK", "application/octet-stream", &d).await,
-                            None => write_http_resp(&mut s, "404 Not Found", "application/xml", b"<Error/>").await,
+                            Some(d) => {
+                                write_http_resp(&mut s, "200 OK", "application/octet-stream", &d)
+                                    .await
+                            }
+                            None => {
+                                write_http_resp(
+                                    &mut s,
+                                    "404 Not Found",
+                                    "application/xml",
+                                    b"<Error/>",
+                                )
+                                .await
+                            }
                         }
                     }
                     _ => write_http_resp(&mut s, "405 Method Not Allowed", "text/plain", b"").await,
@@ -250,7 +265,11 @@ async fn gcs_service_account_exchanges_jwt_for_oauth2_access_token_and_caches() 
     assert_eq!(got1.as_ref(), b"hello-gcs");
     assert_eq!(got2.as_ref(), b"hello-gcs");
     assert_eq!(gcs_hits.load(Ordering::SeqCst), 3);
-    assert_eq!(token_hits.load(Ordering::SeqCst), 1, "OAuth2 access token must be cached");
+    assert_eq!(
+        token_hits.load(Ordering::SeqCst),
+        1,
+        "OAuth2 access token must be cached"
+    );
 }
 
 #[tokio::test]
@@ -322,7 +341,9 @@ async fn gcs_external_account_file_sts_and_impersonation_flow() {
                 );
                 let body_json: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
                 let scopes = body_json["scope"].as_array().unwrap();
-                assert!(scopes.iter().any(|v| v == "https://www.googleapis.com/auth/devstorage.full_control"));
+                assert!(scopes
+                    .iter()
+                    .any(|v| v == "https://www.googleapis.com/auth/devstorage.full_control"));
                 write_http_resp(
                     &mut s,
                     "200 OK",
@@ -356,7 +377,10 @@ async fn gcs_external_account_file_sts_and_impersonation_flow() {
     })
     .unwrap();
     let p = ObjectPath::from("wif/obj");
-    store.put(&p, PutPayload::from_static(b"wif-ok")).await.unwrap();
+    store
+        .put(&p, PutPayload::from_static(b"wif-ok"))
+        .await
+        .unwrap();
     let got = store.get(&p).await.unwrap().bytes().await.unwrap();
     assert_eq!(got.as_ref(), b"wif-ok");
 }
@@ -370,7 +394,10 @@ async fn gcs_external_account_url_source_direct_sts_and_impersonated_sa_flows() 
         let (mut s, _) = oidc_listener.accept().await.unwrap();
         let req = read_http_req(&mut s).await.unwrap();
         assert_eq!(req.method, "GET");
-        assert_eq!(req.headers.get("metadata").map(String::as_str), Some("true"));
+        assert_eq!(
+            req.headers.get("metadata").map(String::as_str),
+            Some("true")
+        );
         write_http_resp(
             &mut s,
             "200 OK",
@@ -386,7 +413,10 @@ async fn gcs_external_account_url_source_direct_sts_and_impersonated_sa_flows() 
         let (mut s, _) = sts_listener.accept().await.unwrap();
         let req = read_http_req(&mut s).await.unwrap();
         let form = form_decode(&req.body);
-        assert_eq!(form.get("subject_token").map(String::as_str), Some("url_subj_tok"));
+        assert_eq!(
+            form.get("subject_token").map(String::as_str),
+            Some("url_subj_tok")
+        );
         assert!(
             req.headers
                 .get("authorization")
@@ -427,7 +457,10 @@ async fn gcs_external_account_url_source_direct_sts_and_impersonated_sa_flows() 
     })
     .unwrap();
     let p1 = ObjectPath::from("url/obj");
-    store1.put(&p1, PutPayload::from_static(b"url-ok")).await.unwrap();
+    store1
+        .put(&p1, PutPayload::from_static(b"url-ok"))
+        .await
+        .unwrap();
 
     // 2. impersonated_service_account wrapping authorized_user source_credentials
     let au_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -486,8 +519,21 @@ async fn gcs_external_account_url_source_direct_sts_and_impersonated_sa_flows() 
     })
     .unwrap();
     let p2 = ObjectPath::from("imp/obj");
-    store2.put(&p2, PutPayload::from_static(b"imp-ok")).await.unwrap();
-    assert_eq!(store2.get(&p2).await.unwrap().bytes().await.unwrap().as_ref(), b"imp-ok");
+    store2
+        .put(&p2, PutPayload::from_static(b"imp-ok"))
+        .await
+        .unwrap();
+    assert_eq!(
+        store2
+            .get(&p2)
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+            .as_ref(),
+        b"imp-ok"
+    );
 }
 
 #[tokio::test]
@@ -695,7 +741,8 @@ async fn kafka_producer_and_writer_client_drop_without_close_do_not_leak_and_tic
     };
 
     let reg = Registry::new();
-    let client = KafkaWriterClient::new(&cfg, 2, None, KafkaWriterClientOptions::default()).unwrap();
+    let client =
+        KafkaWriterClient::new(&cfg, 2, None, KafkaWriterClientOptions::default()).unwrap();
     let client_weak = Arc::downgrade(&client);
     let producer = KafkaProducer::new_with_prefix(client, 0, "test_", Some(&reg));
     let producer_weak = Arc::downgrade(&producer);

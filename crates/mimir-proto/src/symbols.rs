@@ -392,7 +392,12 @@ mod tests {
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|pair| (syms[pair[0] as usize].as_str(), syms[pair[1] as usize].as_str()))
+            .map(|pair| {
+                (
+                    syms[pair[0] as usize].as_str(),
+                    syms[pair[1] as usize].as_str(),
+                )
+            })
             .collect();
         assert_eq!(decoded, vec![("__name__", "qwer"), ("zxcv", "1234")]);
     }
@@ -492,11 +497,22 @@ mod tests {
         assert_eq!(V2_COMMON_SYMBOLS_LIST.len(), 36);
         let slow = CommonSymbols::from_static(V2_COMMON_SYMBOLS_LIST);
         for (idx, sym) in V2_COMMON_SYMBOLS_LIST.iter().enumerate() {
-            assert_eq!(v2_common_symbol_ref(sym.as_bytes()), Some(idx as u32), "{sym}");
+            assert_eq!(
+                v2_common_symbol_ref(sym.as_bytes()),
+                Some(idx as u32),
+                "{sym}"
+            );
             assert_eq!(v2_common_symbols().get_ref(sym), Some(idx as u32));
             assert_eq!(slow.get_ref(sym), Some(idx as u32));
         }
-        for miss in ["x", "__name", "__name__x", "Cluster", "default/kubernetes ", "\u{ff}"] {
+        for miss in [
+            "x",
+            "__name",
+            "__name__x",
+            "Cluster",
+            "default/kubernetes ",
+            "\u{ff}",
+        ] {
             assert_eq!(v2_common_symbol_ref(miss.as_bytes()), None, "{miss}");
             assert_eq!(v2_common_symbols().get_ref(miss), None);
         }

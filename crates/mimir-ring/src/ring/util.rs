@@ -102,7 +102,15 @@ pub async fn wait_ring_stability(
     min_stability: Duration,
     max_waiting: Duration,
 ) -> Result<(), ServiceError> {
-    wait_stability(ctx, r, op, min_stability, max_waiting, has_replication_set_changed).await
+    wait_stability(
+        ctx,
+        r,
+        op,
+        min_stability,
+        max_waiting,
+        has_replication_set_changed,
+    )
+    .await
 }
 
 /// Waits until the ring topology (ignoring instance state transitions) stays stable for `min_stability`.
@@ -238,7 +246,8 @@ mod tests {
         let got = get_instance_addr_with("1.2.3.4", false, |_| panic!("must not auto-detect"));
         assert_eq!(got, Ok("1.2.3.4".to_string()));
         // Configured addresses are returned verbatim (no validation, like Go).
-        let got = get_instance_addr_with("ingester-0.svc", true, |_| panic!("must not auto-detect"));
+        let got =
+            get_instance_addr_with("ingester-0.svc", true, |_| panic!("must not auto-detect"));
         assert_eq!(got, Ok("ingester-0.svc".to_string()));
     }
 

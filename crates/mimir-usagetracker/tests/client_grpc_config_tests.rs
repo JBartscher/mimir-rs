@@ -169,7 +169,9 @@ async fn max_recv_msg_size_is_enforced() {
     let mut cfg = tls_config("ca_a.pem");
     cfg.max_recv_msg_size = 128;
     let c = client(&cfg, &instance);
-    let err = close_to_limit(&c).await.expect_err("response above the limit");
+    let err = close_to_limit(&c)
+        .await
+        .expect_err("response above the limit");
     assert!(err.contains("received message larger than max"), "{err}");
 
     cfg.max_recv_msg_size = 1 << 20;
@@ -187,7 +189,10 @@ async fn max_send_msg_size_is_enforced() {
         .track_series_batch(big_request(), CALL_TIMEOUT)
         .await
         .expect_err("request above the limit");
-    assert!(err.contains("trying to send message larger than max"), "{err}");
+    assert!(
+        err.contains("trying to send message larger than max"),
+        "{err}"
+    );
     assert_eq!(0, calls.load(Ordering::SeqCst));
 
     cfg.max_send_msg_size = 1 << 20;

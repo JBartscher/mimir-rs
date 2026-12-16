@@ -976,7 +976,11 @@ mod tests {
                 3 => 5_000_000,
                 _ => 15_000,
             };
-            let st = if i < 20 { 1_699_999_000_000 } else { 1_700_000_000_000 + (i as i64 / 50) * 100 };
+            let st = if i < 20 {
+                1_699_999_000_000
+            } else {
+                1_700_000_000_000 + (i as i64 / 50) * 100
+            };
             let v = match i % 4 {
                 0 => 10.5,
                 1 => 10.5,
@@ -1000,12 +1004,18 @@ mod tests {
 
         let mut c_ref_partial = Xor2Chunk::new();
         for &(st, ts, val) in &samples[..100] {
-            c_ref_partial.appender().unwrap().append(st, ts, val).unwrap();
+            c_ref_partial
+                .appender()
+                .unwrap()
+                .append(st, ts, val)
+                .unwrap();
         }
         let mut c_cold = Xor2Chunk::from_bytes(c_ref_partial.as_bytes().to_vec());
         let mut cold_state = Xor2AppendState::default();
         for &(st, ts, val) in &samples[100..] {
-            c_cold.append_with_state(&mut cold_state, st, ts, val).unwrap();
+            c_cold
+                .append_with_state(&mut cold_state, st, ts, val)
+                .unwrap();
             assert!(cold_state.valid);
         }
         assert_eq!(c_cold.as_bytes(), c_ref.as_bytes());
@@ -1017,7 +1027,7 @@ mod tests {
         bs.write_byte(0);
         bs.write_byte(2); // num_samples = 2
         bs.write_byte(0); // st_header (1 byte: first_st_known = false, first_st_change_on = 0)
-        // Sample 0
+                          // Sample 0
         bs.write_varint(100);
         bs.write_bits(1.0f64.to_bits(), 64);
         // Sample 1: t_delta = 10, value ctrl = '110', nl = 31, sigbits = 63 (31 + 63 > 64)

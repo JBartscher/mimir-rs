@@ -278,47 +278,48 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
         out.child_uber_trace_id.clear();
         out
     };
-    let rust_extract_out = |headers: &[OracleHeader], props: &PropagatorSet| -> ExtractedCarrierOut {
-        let req = HttpRequest {
-            method: "GET".to_string(),
-            url: "/prometheus/api/v1/metadata".to_string(),
-            headers: headers
-                .iter()
-                .map(|h| Header {
-                    key: h.key.clone(),
-                    values: h.values.clone(),
-                })
-                .collect(),
-            body: Default::default(),
-        };
-        let tc = extract_from_httpgrpc_request(&req, props);
-        if !tc.is_valid() {
-            return ExtractedCarrierOut {
-                valid: false,
-                trace_id: String::new(),
-                span_id: String::new(),
-                sampled: false,
-                tracestate: String::new(),
+    let rust_extract_out =
+        |headers: &[OracleHeader], props: &PropagatorSet| -> ExtractedCarrierOut {
+            let req = HttpRequest {
+                method: "GET".to_string(),
+                url: "/prometheus/api/v1/metadata".to_string(),
+                headers: headers
+                    .iter()
+                    .map(|h| Header {
+                        key: h.key.clone(),
+                        values: h.values.clone(),
+                    })
+                    .collect(),
+                body: Default::default(),
+            };
+            let tc = extract_from_httpgrpc_request(&req, props);
+            if !tc.is_valid() {
+                return ExtractedCarrierOut {
+                    valid: false,
+                    trace_id: String::new(),
+                    span_id: String::new(),
+                    sampled: false,
+                    tracestate: String::new(),
+                    baggage: normalize_baggage(&tc.baggage.unwrap_or_default()),
+                    jaeger_debug_id: tc.jaeger_debug_id.unwrap_or_default(),
+                    child_sampled: false,
+                    child_traceparent: String::new(),
+                    child_uber_trace_id: String::new(),
+                };
+            }
+            ExtractedCarrierOut {
+                valid: true,
+                trace_id: tc.trace_id_hex(),
+                span_id: tc.span_id_hex(),
+                sampled: tc.is_sampled(),
+                tracestate: tc.tracestate.unwrap_or_default(),
                 baggage: normalize_baggage(&tc.baggage.unwrap_or_default()),
                 jaeger_debug_id: tc.jaeger_debug_id.unwrap_or_default(),
                 child_sampled: false,
                 child_traceparent: String::new(),
                 child_uber_trace_id: String::new(),
-            };
-        }
-        ExtractedCarrierOut {
-            valid: true,
-            trace_id: tc.trace_id_hex(),
-            span_id: tc.span_id_hex(),
-            sampled: tc.is_sampled(),
-            tracestate: tc.tracestate.unwrap_or_default(),
-            baggage: normalize_baggage(&tc.baggage.unwrap_or_default()),
-            jaeger_debug_id: tc.jaeger_debug_id.unwrap_or_default(),
-            child_sampled: false,
-            child_traceparent: String::new(),
-            child_uber_trace_id: String::new(),
-        }
-    };
+            }
+        };
 
     for (env_prop, prop_set) in modes {
         let rust_headers = rust_enqueue_headers(
@@ -379,7 +380,10 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
             assert!(rust_carrier.iter().all(|h| h.key == "uber-trace-id"));
         } else if env_prop == "jaeger,tracecontext" {
             let carrier_keys: Vec<&str> = rust_carrier.iter().map(|h| h.key.as_str()).collect();
-            assert_eq!(carrier_keys, vec!["uber-trace-id", "tracestate", "traceparent"]);
+            assert_eq!(
+                carrier_keys,
+                vec!["uber-trace-id", "tracestate", "traceparent"]
+            );
             assert_eq!(go_out.rust_extracted.span_id, active.span_id_hex());
             assert_eq!(go_out.rust_extracted.tracestate, "vendor=1");
         } else if env_prop == "none" {
@@ -551,7 +555,10 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
         "scheduler reinjection must match Go append-only HttpgrpcHeadersCarrier.Set"
     );
     assert_eq!(
-        rust_extract_out(&rust_sched_headers, &PropagatorSet::from_spec("tracecontext")),
+        rust_extract_out(
+            &rust_sched_headers,
+            &PropagatorSet::from_spec("tracecontext")
+        ),
         strip_probe(&go_raw_out.go_extracted)
     );
 
@@ -559,9 +566,21 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
     // dropped, and invalid baggage members are discarded while valid members survive.
     for (case_name, ts, bag) in [
         ("invalid_both", "not-a-member", "missing-equals"),
-        ("partial_baggage", "vendor=ok,BadKey=1", "missing-equals,a=1,a=2"),
-        ("truncated_utf8_baggage", "vendor=ok,vendor=dup", "x=%E2%82,ok=1"),
-        ("exact_oversize_padded_baggage", "vendor=ok", &format!("{}a=1", " ".repeat(8190))),
+        (
+            "partial_baggage",
+            "vendor=ok,BadKey=1",
+            "missing-equals,a=1,a=2",
+        ),
+        (
+            "truncated_utf8_baggage",
+            "vendor=ok,vendor=dup",
+            "x=%E2%82,ok=1",
+        ),
+        (
+            "exact_oversize_padded_baggage",
+            "vendor=ok",
+            &format!("{}a=1", " ".repeat(8190)),
+        ),
     ] {
         let malformed_raw = vec![
             OracleHeader {
@@ -597,10 +616,7 @@ fn oracle_httpgrpc_trace_carrier_parity_across_propagator_modes() {
     }
 
     // Go JaegerDebuggingPropagator reads literal "Jaeger-Debug-Id", not lowercase "jaeger-debug-id".
-    for (hdr_key, expected_dbg) in [
-        ("Jaeger-Debug-Id", "dbg-oracle-1"),
-        ("jaeger-debug-id", ""),
-    ] {
+    for (hdr_key, expected_dbg) in [("Jaeger-Debug-Id", "dbg-oracle-1"), ("jaeger-debug-id", "")] {
         let dbg_raw = vec![OracleHeader {
             key: hdr_key.to_string(),
             values: vec!["dbg-oracle-1".to_string()],
@@ -664,7 +680,7 @@ fn oracle_jaeger_debug_flag_vs_jaeger_debug_id_and_legacy_sampler_parity() {
                 OracleHeader {
                     key: "traceparent".to_string(),
                     values: vec![
-                        "00-000000000000100100000000000000ce-1122334455667788-00".to_string(),
+                        "00-000000000000100100000000000000ce-1122334455667788-00".to_string()
                     ],
                 },
                 OracleHeader {
@@ -681,7 +697,7 @@ fn oracle_jaeger_debug_flag_vs_jaeger_debug_id_and_legacy_sampler_parity() {
                 OracleHeader {
                     key: "traceparent".to_string(),
                     values: vec![
-                        "00-000000000000100100000000000000cf-1122334455667788-00".to_string(),
+                        "00-000000000000100100000000000000cf-1122334455667788-00".to_string()
                     ],
                 },
                 OracleHeader {
@@ -698,7 +714,7 @@ fn oracle_jaeger_debug_flag_vs_jaeger_debug_id_and_legacy_sampler_parity() {
                 OracleHeader {
                     key: "traceparent".to_string(),
                     values: vec![
-                        "00-000000000000100100000000000000d1-1122334455667788-01".to_string(),
+                        "00-000000000000100100000000000000d1-1122334455667788-01".to_string()
                     ],
                 },
                 OracleHeader {
@@ -715,7 +731,7 @@ fn oracle_jaeger_debug_flag_vs_jaeger_debug_id_and_legacy_sampler_parity() {
                 OracleHeader {
                     key: "traceparent".to_string(),
                     values: vec![
-                        "00-000000000000100100000000000000d0-1122334455667788-00".to_string(),
+                        "00-000000000000100100000000000000d0-1122334455667788-00".to_string()
                     ],
                 },
                 OracleHeader {
@@ -793,7 +809,8 @@ fn oracle_jaeger_debug_flag_vs_jaeger_debug_id_and_legacy_sampler_parity() {
             body: Default::default(),
         };
         let extracted = extract_from_httpgrpc_request(&req, &props);
-        let (child, parent_span_id) = start_server_span_context_with_runtime(&rt, &extracted, false);
+        let (child, parent_span_id) =
+            start_server_span_context_with_runtime(&rt, &extracted, false);
         if child.is_sampled() {
             let mut span = ExportedSpan {
                 service_name: "oracle".to_string(),
@@ -850,13 +867,23 @@ fn oracle_jaeger_debug_flag_vs_jaeger_debug_id_and_legacy_sampler_parity() {
         // Compare flags suffixes (span IDs are random per run).
         assert_eq!(
             rust_tp.rsplit('-').next().unwrap_or(""),
-            go_out.go_extracted.child_traceparent.rsplit('-').next().unwrap_or(""),
+            go_out
+                .go_extracted
+                .child_traceparent
+                .rsplit('-')
+                .next()
+                .unwrap_or(""),
             "{name}: traceparent flags mismatch (rust={rust_tp:?}, go={:?})",
             go_out.go_extracted.child_traceparent
         );
         assert_eq!(
             rust_utid.rsplit(':').next().unwrap_or(""),
-            go_out.go_extracted.child_uber_trace_id.rsplit(':').next().unwrap_or(""),
+            go_out
+                .go_extracted
+                .child_uber_trace_id
+                .rsplit(':')
+                .next()
+                .unwrap_or(""),
             "{name}: uber-trace-id flags mismatch (rust={rust_utid:?}, go={:?})",
             go_out.go_extracted.child_uber_trace_id
         );

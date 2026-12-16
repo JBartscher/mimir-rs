@@ -24,8 +24,7 @@ use crate::user_tsdb::UserTsdb;
 pub const RECOMPUTE_OWNED_SERIES_REASON_EARLY_COMPACTION: &str = "early compaction";
 pub const RECOMPUTE_OWNED_SERIES_REASON_COMPACTION: &str = "compaction";
 pub const RECOMPUTE_OWNED_SERIES_REASON_NEW_USER: &str = "new user";
-pub const RECOMPUTE_OWNED_SERIES_REASON_GET_TOKEN_RANGES_FAILED: &str =
-    "token ranges check failed";
+pub const RECOMPUTE_OWNED_SERIES_REASON_GET_TOKEN_RANGES_FAILED: &str = "token ranges check failed";
 pub const RECOMPUTE_OWNED_SERIES_REASON_RING_CHANGED: &str = "ring changed";
 pub const RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED: &str = "shard size changed";
 pub const RECOMPUTE_OWNED_SERIES_REASON_LOCAL_LIMIT_CHANGED: &str = "local series limit changed";
@@ -190,12 +189,15 @@ impl OwnedSeriesRingStrategy for OwnedSeriesPartitionRingStrategy {
 
     fn shard_size_for_user(&self, tenant: &str) -> usize {
         let l = self.overrides.for_tenant(tenant);
-        l.effective_ingestion_partitions_tenant_write_shard_size().max(0) as usize
+        l.effective_ingestion_partitions_tenant_write_shard_size()
+            .max(0) as usize
     }
 
     fn token_ranges_for_user(&self, user_id: &str, shard_size: usize) -> Result<Vec<u32>, String> {
         let r = self.watcher.partition_ring();
-        let sr = r.shuffle_shard(user_id, shard_size).map_err(|e| e.to_string())?;
+        let sr = r
+            .shuffle_shard(user_id, shard_size)
+            .map_err(|e| e.to_string())?;
         match sr.get_token_ranges_for_partition(self.partition_id) {
             Ok(ranges) => Ok(ranges),
             Err(mimir_ring::partition_ring::PartitionRingError::PartitionDoesNotExist) => {
@@ -272,7 +274,8 @@ impl OwnedSeriesService {
                 Box::pin(async move {
                     match s.ring_strategy.check_ring_for_changes() {
                         Ok(_) => {
-                            s.initial_ring_check_succeeded.store(true, Ordering::Release);
+                            s.initial_ring_check_succeeded
+                                .store(true, Ordering::Release);
                             let s_upd = Arc::clone(&s);
                             let ctx_upd = ctx.clone();
                             let _ = tokio::task::spawn_blocking(move || {
@@ -296,11 +299,12 @@ impl OwnedSeriesService {
             Some(Box::new(move |ctx: ServiceContext| {
                 let s = Arc::clone(&s_run);
                 Box::pin(async move {
-                    let mut ticker_interval = if s.initial_ring_check_succeeded.load(Ordering::Acquire) {
-                        s.interval
-                    } else {
-                        DEFAULT_OWNED_SERIES_INITIAL_RETRY_INTERVAL
-                    };
+                    let mut ticker_interval =
+                        if s.initial_ring_check_succeeded.load(Ordering::Acquire) {
+                            s.interval
+                        } else {
+                            DEFAULT_OWNED_SERIES_INITIAL_RETRY_INTERVAL
+                        };
                     loop {
                         tokio::select! {
                             _ = ctx.canceled() => return Ok(()),

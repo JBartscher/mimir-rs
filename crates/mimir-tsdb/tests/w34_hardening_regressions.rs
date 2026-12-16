@@ -19,11 +19,17 @@ use mimir_tsdb::labels::size_of_labels;
 use mimir_tsdb::matcher::{LabelMatcher, MatchType};
 use mimir_tsdb::querier::TsdbQuerier;
 use mimir_tsdb::wlog::{
-    SegmentTracker, WlogError, WlogReader, MAX_WAL_RECORD_DECOMPRESSED_BYTES, PAGE_SIZE, REC_FIRST,
-    REC_MIDDLE, REC_PAGE_TERM, RECORD_HEADER_SIZE,
+    SegmentTracker, WlogError, WlogReader, MAX_WAL_RECORD_DECOMPRESSED_BYTES, PAGE_SIZE,
+    RECORD_HEADER_SIZE, REC_FIRST, REC_MIDDLE, REC_PAGE_TERM,
 };
 
-fn append_float(app: &mut HeadAppender<'_>, ref_opt: Option<u64>, pairs: &[(&str, &str)], t: i64, v: f64) -> u64 {
+fn append_float(
+    app: &mut HeadAppender<'_>,
+    ref_opt: Option<u64>,
+    pairs: &[(&str, &str)],
+    t: i64,
+    v: f64,
+) -> u64 {
     app.append_v2(ref_opt, pairs, 0, t, v, None, None, false, None, &[])
         .unwrap()
 }
@@ -118,7 +124,10 @@ fn w34_chunk_snapshot_flushes_sealed_chunks_and_attaches_mmapped_in_order_and_oo
         ..opts
     };
     let h2 = Head::open_with_snapshot(dir.path(), opts_reopen, i64::MIN, true).unwrap();
-    assert_eq!(metric_val(&reg, "prometheus_tsdb_snapshot_replay_error_total"), 0.0);
+    assert_eq!(
+        metric_val(&reg, "prometheus_tsdb_snapshot_replay_error_total"),
+        0.0
+    );
 
     // Every in-order chunk (mmapped + snapshot active) AND OOO mmapped chunk must be present!
     let got = query_series(&h2, 0, 20_000, "snap_m");
@@ -187,8 +196,14 @@ fn w34_snapshot_active_chunk_superseded_by_later_mmapped_chunk_drops_without_dup
         true,
     )
     .unwrap();
-    assert_eq!(metric_val(&reg, "prometheus_tsdb_mmap_chunk_corruptions_total"), 0.0);
-    assert_eq!(metric_val(&reg, "prometheus_tsdb_snapshot_replay_error_total"), 0.0);
+    assert_eq!(
+        metric_val(&reg, "prometheus_tsdb_mmap_chunk_corruptions_total"),
+        0.0
+    );
+    assert_eq!(
+        metric_val(&reg, "prometheus_tsdb_snapshot_replay_error_total"),
+        0.0
+    );
 
     let got = query_series(&h2, 0, 10_000, "superseded_m");
     assert_eq!(got, vec![(1000, 1.0), (3000, 2.0)]);
@@ -213,7 +228,9 @@ fn w34_head_chunks_reader_uses_active_pread_across_writes_rollback_and_cut() {
     let chunk3 = make_xor_chunk(3, 2);
 
     let mut writer = HeadChunksWriter::with_options(dir.path(), 4096, 64).unwrap();
-    let r1 = writer.write_chunk(10, 10_000, 10_015, &chunk1, false).unwrap();
+    let r1 = writer
+        .write_chunk(10, 10_000, 10_015, &chunk1, false)
+        .unwrap();
     writer.flush().unwrap();
 
     // Open reader knowing seq=1 is active: it must read via ActiveReadFile, not Mmap.
@@ -225,13 +242,17 @@ fn w34_head_chunks_reader_uses_active_pread_across_writes_rollback_and_cut() {
     assert_eq!(reader.chunk(r1).unwrap(), chunk1);
 
     // Write chunk2 into the same active seq=1, flush, and read via ActiveReadFile without remapping.
-    let r2 = writer.write_chunk(10, 20_000, 20_015, &chunk2, false).unwrap();
+    let r2 = writer
+        .write_chunk(10, 20_000, 20_015, &chunk2, false)
+        .unwrap();
     writer.flush().unwrap();
     assert_eq!(reader.chunk(r2).unwrap(), chunk2);
 
     // Cut new file seq=2 (sealing seq=1), write chunk3 in seq=2, then refresh with new active seq.
     writer.cut_new_file().unwrap();
-    let r3 = writer.write_chunk(10, 30_000, 30_015, &chunk3, false).unwrap();
+    let r3 = writer
+        .write_chunk(10, 30_000, 30_015, &chunk3, false)
+        .unwrap();
     writer.flush().unwrap();
 
     reader
@@ -253,7 +274,9 @@ fn w34_active_file_corrupt_uvarint_returns_corruption_without_oom() {
         let dir = tempfile::tempdir().unwrap();
         let mut writer = HeadChunksWriter::with_options(dir.path(), 4096, 64).unwrap();
         let valid = make_xor_chunk(1, 2);
-        let r1 = writer.write_chunk(1, 10_000, 10_015, &valid, false).unwrap();
+        let r1 = writer
+            .write_chunk(1, 10_000, 10_015, &valid, false)
+            .unwrap();
         writer.flush().unwrap();
 
         let reader =
@@ -339,19 +362,31 @@ fn w34_fast_regex_matcher_repeat_leading_zeros_posix_unicode_and_surrogates() {
     let posix_cases: &[(&str, &[&str], &[&str])] = &[
         ("[[:digit:]]", &["0", "9"], &["a", " "]),
         ("[[:^digit:]]", &["a", " ", "~"], &["0", "5", "9"]),
-        ("[[:xdigit:]]", &["0", "9", "a", "f", "A", "F"], &["g", "G", " ", "~"]),
+        (
+            "[[:xdigit:]]",
+            &["0", "9", "a", "f", "A", "F"],
+            &["g", "G", " ", "~"],
+        ),
         ("[[:^xdigit:]]", &["g", "G", " ", "~"], &["0", "a", "F"]),
         ("[[:word:]]", &["0", "A", "_", "z"], &["-", " ", "!"]),
         ("[[:^word:]]", &["-", " ", "!"], &["0", "A", "_", "z"]),
         ("[[:blank:]]", &[" ", "\t"], &["\n", "a", "0"]),
         ("[[:^blank:]]", &["\n", "a", "0"], &[" ", "\t"]),
-        ("[[:punct:]]", &["!", "/", ":", "@", "[", "`", "{", "~"], &["a", "0", " "]),
+        (
+            "[[:punct:]]",
+            &["!", "/", ":", "@", "[", "`", "{", "~"],
+            &["a", "0", " "],
+        ),
         ("[[:^punct:]]", &["a", "0", " "], &["!", "~", "["]),
         ("[[:cntrl:]]", &["\x00", "\x1f", "\x7f"], &[" ", "a"]),
         ("[[:^cntrl:]]", &[" ", "a", "~"], &["\x00", "\x1f", "\x7f"]),
         ("[[:graph:]]", &["!", "a", "~"], &[" ", "\x00", "\x7f"]),
         ("[[:^graph:]]", &[" ", "\x00", "\x7f"], &["!", "a", "~"]),
-        ("[[:print:]]", &[" ", "!", "a", "~"], &["\x00", "\x1f", "\x7f"]),
+        (
+            "[[:print:]]",
+            &[" ", "!", "a", "~"],
+            &["\x00", "\x1f", "\x7f"],
+        ),
         ("[[:^print:]]", &["\x00", "\x1f", "\x7f"], &[" ", "a", "~"]),
         ("[[:alpha:]]", &["A", "z"], &["0", "_", " "]),
         ("[[:^alpha:]]", &["0", "_", " "], &["A", "z"]),
@@ -466,10 +501,7 @@ fn w34_wlog_reader_rejects_oversized_fragment_and_incremental_128mib_cap() {
         hdr.extend_from_slice(&((PAGE_SIZE - RECORD_HEADER_SIZE + 1) as u16).to_be_bytes());
         hdr.extend_from_slice(&0u32.to_be_bytes());
 
-        let mut reader = WlogReader::from_reader(MemSegmentReader {
-            data: hdr,
-            pos: 0,
-        });
+        let mut reader = WlogReader::from_reader(MemSegmentReader { data: hdr, pos: 0 });
         let err = reader.next_raw_record().unwrap_err();
         assert!(
             matches!(err, WlogError::Corruption { .. }),
@@ -560,7 +592,18 @@ fn w34_truncate_memory_does_not_overshoot_concurrent_append_sample() {
             let name = format!("conc_low_{i}");
             let mut app = h1.appender();
             if app
-                .append_v2(None, &[("__name__", name.as_str())], 0, t, i as f64, None, None, false, None, &[])
+                .append_v2(
+                    None,
+                    &[("__name__", name.as_str())],
+                    0,
+                    t,
+                    i as f64,
+                    None,
+                    None,
+                    false,
+                    None,
+                    &[],
+                )
                 .is_ok()
                 && app.commit().is_ok()
             {
@@ -673,7 +716,10 @@ fn w34_mmap_head_chunks_partial_failure_rolls_back_without_duplicate_chunks() {
         i64::MIN,
     )
     .unwrap();
-    assert_eq!(metric_val(&reg, "prometheus_tsdb_mmap_chunk_corruptions_total"), 0.0);
+    assert_eq!(
+        metric_val(&reg, "prometheus_tsdb_mmap_chunk_corruptions_total"),
+        0.0
+    );
     for s in 0..4 {
         let m = format!("mmap_fail_s_{s}");
         assert_eq!(

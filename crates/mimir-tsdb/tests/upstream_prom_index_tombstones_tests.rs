@@ -23,9 +23,9 @@ use mimir_tsdb::matcher::{LabelMatcher, MatchType};
 use mimir_tsdb::postings::{
     expand_postings, find_intersecting_postings, intersect_iters, merge_iters, without_iters,
     BigEndianPostings, ContextCheck, EmptyPostingsIter, ErrPostingsIter, LabelHints, ListPostings,
-    MemPostings, PostingsCloner, PostingsError, PostingsIter, PostingsSource,
-    PostingsStatMaxHeap, PostingsWithIndex, PostingsWithIndexHeap, RemovedPostings, Stat,
-    ALL_POSTINGS_KEY, CHECK_CONTEXT_EVERY_N_ITERATIONS, LABEL_VALUE_BYTES_MIN_LENGTH,
+    MemPostings, PostingsCloner, PostingsError, PostingsIter, PostingsSource, PostingsStatMaxHeap,
+    PostingsWithIndex, PostingsWithIndexHeap, RemovedPostings, Stat, ALL_POSTINGS_KEY,
+    CHECK_CONTEXT_EVERY_N_ITERATIONS, LABEL_VALUE_BYTES_MIN_LENGTH,
 };
 use mimir_tsdb::symbols::SymbolTable;
 use mimir_tsdb::tombstones::{
@@ -166,7 +166,8 @@ fn create_file_reader(
 fn find_20k_series_path() -> Option<PathBuf> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let ref_mimir = manifest_dir.join("../../.ref/mimir");
-    let vendored = ref_mimir.join("vendor/github.com/prometheus/prometheus/tsdb/testdata/20kseries.json");
+    let vendored =
+        ref_mimir.join("vendor/github.com/prometheus/prometheus/tsdb/testdata/20kseries.json");
     if vendored.exists() {
         return Some(vendored);
     }
@@ -274,7 +275,8 @@ fn test_index_rw_postings() {
 
         for shard_index in 0..SHARD_COUNT {
             let mut p = ir.postings_iter("a", &["1"]).unwrap();
-            let mut sharded = ir.sharded_postings(&mut *p, shard_index, SHARD_COUNT, cache.as_ref());
+            let mut sharded =
+                ir.sharded_postings(&mut *p, shard_index, SHARD_COUNT, cache.as_ref());
             while sharded.next() {
                 let r = sharded.at();
                 actual_shards.entry(shard_index).or_default().push(r);
@@ -317,7 +319,10 @@ fn test_postings_many() {
     let mut input = Vec::new();
     for i in 1..1000 {
         let v = format!("{i:03}");
-        input.push((Labels::from_pairs([("i", v.as_str()), ("foo", "bar")]), vec![]));
+        input.push((
+            Labels::from_pairs([("i", v.as_str()), ("foo", "bar")]),
+            vec![],
+        ));
     }
     let (ir, _, symbols) = create_file_reader(dir.path(), &input);
 
@@ -392,7 +397,11 @@ fn test_persistence_index_e2e() {
                 let m = format!("metric_{:03}", i % 500);
                 let inst = format!("inst_{i:05}");
                 let job = format!("job_{:02}", i % 20);
-                Labels::from_pairs([("__name__", m.as_str()), ("instance", inst.as_str()), ("job", job.as_str())])
+                Labels::from_pairs([
+                    ("__name__", m.as_str()),
+                    ("instance", inst.as_str()),
+                    ("job", job.as_str()),
+                ])
             })
             .collect()
     };
@@ -907,11 +916,26 @@ fn test_reader_label_values_excluding() {
 fn test_mem_postings_label_values_for() {
     let mut syms = SymbolTable::new();
     let mp = MemPostings::new();
-    mp.add(1, &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "1")]));
-    mp.add(2, &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "2")]));
-    mp.add(3, &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "3")]));
-    mp.add(4, &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "4")]));
-    mp.add(5, &SymbolLabels::from_pairs(&mut syms, [("a", "2"), ("b", "5")]));
+    mp.add(
+        1,
+        &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "1")]),
+    );
+    mp.add(
+        2,
+        &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "2")]),
+    );
+    mp.add(
+        3,
+        &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "3")]),
+    );
+    mp.add(
+        4,
+        &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "4")]),
+    );
+    mp.add(
+        5,
+        &SymbolLabels::from_pairs(&mut syms, [("a", "2"), ("b", "5")]),
+    );
     mp.add(6, &SymbolLabels::from_pairs(&mut syms, [("d", "1")]));
 
     {
@@ -941,12 +965,30 @@ fn test_mem_postings_label_values_for() {
 fn test_mem_postings_label_values_excluding() {
     let mut syms = SymbolTable::new();
     let mp = MemPostings::new();
-    mp.add(1, &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "1")]));
-    mp.add(2, &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "2")]));
-    mp.add(3, &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "3")]));
-    mp.add(4, &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "4")]));
-    mp.add(5, &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "5")]));
-    mp.add(6, &SymbolLabels::from_pairs(&mut syms, [("a", "2"), ("b", "5")]));
+    mp.add(
+        1,
+        &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "1")]),
+    );
+    mp.add(
+        2,
+        &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "2")]),
+    );
+    mp.add(
+        3,
+        &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "3")]),
+    );
+    mp.add(
+        4,
+        &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "4")]),
+    );
+    mp.add(
+        5,
+        &SymbolLabels::from_pairs(&mut syms, [("a", "1"), ("b", "5")]),
+    );
+    mp.add(
+        6,
+        &SymbolLabels::from_pairs(&mut syms, [("a", "2"), ("b", "5")]),
+    );
     mp.add(7, &SymbolLabels::from_pairs(&mut syms, [("d", "1")]));
 
     {
@@ -989,7 +1031,12 @@ fn test_scan_empty_matchers_lookup_planner() {
     let m = |t: MatchType, n: &str, v: &str| LabelMatcher::new(t, n, v).unwrap();
     let planner = ScanEmptyMatchersLookupPlanner;
 
-    type PlannerCase<'a> = (&'a str, Vec<LabelMatcher>, Vec<LabelMatcher>, Vec<LabelMatcher>);
+    type PlannerCase<'a> = (
+        &'a str,
+        Vec<LabelMatcher>,
+        Vec<LabelMatcher>,
+        Vec<LabelMatcher>,
+    );
     let cases: Vec<PlannerCase<'_>> = vec![
         (
             "splits matchers between index and scan",
@@ -1206,10 +1253,22 @@ fn test_postings_cloner() {
 fn test_mem_postings_postings_list_accessors() {
     let mut syms = SymbolTable::new();
     let mp = MemPostings::new();
-    mp.add(5, &SymbolLabels::from_pairs(&mut syms, [("pod", "a"), ("job", "z")]));
-    mp.add(1, &SymbolLabels::from_pairs(&mut syms, [("pod", "a"), ("job", "x")]));
-    mp.add(2, &SymbolLabels::from_pairs(&mut syms, [("pod", "a"), ("job", "y")]));
-    mp.add(3, &SymbolLabels::from_pairs(&mut syms, [("pod", "b"), ("job", "y")]));
+    mp.add(
+        5,
+        &SymbolLabels::from_pairs(&mut syms, [("pod", "a"), ("job", "z")]),
+    );
+    mp.add(
+        1,
+        &SymbolLabels::from_pairs(&mut syms, [("pod", "a"), ("job", "x")]),
+    );
+    mp.add(
+        2,
+        &SymbolLabels::from_pairs(&mut syms, [("pod", "a"), ("job", "y")]),
+    );
+    mp.add(
+        3,
+        &SymbolLabels::from_pairs(&mut syms, [("pod", "b"), ("job", "y")]),
+    );
 
     let cases: &[(&str, &str, &[u64])] = &[
         ("pod", "a", &[1, 2, 5]),
@@ -1339,12 +1398,30 @@ fn test_intersect() {
     type IterCase = (Vec<Box<dyn PostingsIter>>, Option<Vec<u64>>);
     let cases: Vec<IterCase> = vec![
         (vec![], None),
-        (vec![lp(&[1, 2, 3]), lp(&[2, 3, 4]), Box::new(EmptyPostingsIter)], None),
-        (vec![lp(&[2, 3, 4]), lp(&[1, 2, 3]), Box::new(EmptyPostingsIter)], None),
-        (vec![Box::new(EmptyPostingsIter), lp(&[2, 3, 4]), lp(&[1, 2, 3])], None),
-        (vec![Box::new(EmptyPostingsIter), lp(&[1, 2, 3]), lp(&[2, 3, 4])], None),
-        (vec![lp(&[1, 2, 3]), Box::new(EmptyPostingsIter), lp(&[2, 3, 4])], None),
-        (vec![lp(&[2, 3, 4]), Box::new(EmptyPostingsIter), lp(&[1, 2, 3])], None),
+        (
+            vec![lp(&[1, 2, 3]), lp(&[2, 3, 4]), Box::new(EmptyPostingsIter)],
+            None,
+        ),
+        (
+            vec![lp(&[2, 3, 4]), lp(&[1, 2, 3]), Box::new(EmptyPostingsIter)],
+            None,
+        ),
+        (
+            vec![Box::new(EmptyPostingsIter), lp(&[2, 3, 4]), lp(&[1, 2, 3])],
+            None,
+        ),
+        (
+            vec![Box::new(EmptyPostingsIter), lp(&[1, 2, 3]), lp(&[2, 3, 4])],
+            None,
+        ),
+        (
+            vec![lp(&[1, 2, 3]), Box::new(EmptyPostingsIter), lp(&[2, 3, 4])],
+            None,
+        ),
+        (
+            vec![lp(&[2, 3, 4]), Box::new(EmptyPostingsIter), lp(&[1, 2, 3])],
+            None,
+        ),
         (
             vec![
                 lp(&[2, 3, 4]),
@@ -1358,8 +1435,14 @@ fn test_intersect() {
             ],
             None,
         ),
-        (vec![lp(&[1, 2, 3, 4, 5]), lp(&[6, 7, 8, 9, 10])], Some(vec![])),
-        (vec![lp(&[1, 2, 3, 4, 5]), lp(&[4, 5, 6, 7, 8])], Some(vec![4, 5])),
+        (
+            vec![lp(&[1, 2, 3, 4, 5]), lp(&[6, 7, 8, 9, 10])],
+            Some(vec![]),
+        ),
+        (
+            vec![lp(&[1, 2, 3, 4, 5]), lp(&[4, 5, 6, 7, 8])],
+            Some(vec![4, 5]),
+        ),
         (
             vec![lp(&[1, 2, 3, 4, 9, 10]), lp(&[1, 4, 5, 6, 7, 8, 10, 11])],
             Some(vec![1, 4, 10]),
@@ -1485,10 +1568,28 @@ fn test_merged_postings() {
 fn test_merged_postings_seek() {
     type SeekCase<'a> = (&'a [u64], &'a [u64], u64, bool, &'a [u64]);
     let cases: &[SeekCase<'_>] = &[
-        (&[2, 3, 4, 5], &[6, 7, 8, 9, 10], 1, true, &[2, 3, 4, 5, 6, 7, 8, 9, 10]),
-        (&[1, 2, 3, 4, 5], &[6, 7, 8, 9, 10], 2, true, &[2, 3, 4, 5, 6, 7, 8, 9, 10]),
+        (
+            &[2, 3, 4, 5],
+            &[6, 7, 8, 9, 10],
+            1,
+            true,
+            &[2, 3, 4, 5, 6, 7, 8, 9, 10],
+        ),
+        (
+            &[1, 2, 3, 4, 5],
+            &[6, 7, 8, 9, 10],
+            2,
+            true,
+            &[2, 3, 4, 5, 6, 7, 8, 9, 10],
+        ),
         (&[1, 2, 3, 4, 5], &[4, 5, 6, 7, 8], 9, false, &[]),
-        (&[1, 2, 3, 4, 9, 10], &[1, 4, 5, 6, 7, 8, 10, 11], 10, true, &[10, 11]),
+        (
+            &[1, 2, 3, 4, 9, 10],
+            &[1, 4, 5, 6, 7, 8, 10, 11],
+            10,
+            true,
+            &[10, 11],
+        ),
     ];
 
     for &(a, b, seek, success, res) in cases {
@@ -1515,8 +1616,16 @@ fn test_removed_postings() {
         (&[], &[1, 2, 3, 4], &[]),
         (&[1, 2, 3, 4, 5], &[6, 7, 8, 9, 10], &[1, 2, 3, 4, 5]),
         (&[1, 2, 3, 4, 5], &[4, 5, 6, 7, 8], &[1, 2, 3]),
-        (&[1, 2, 3, 4, 9, 10], &[1, 4, 5, 6, 7, 8, 10, 11], &[2, 3, 9]),
-        (&[1, 2, 3, 4, 9, 10], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], &[]),
+        (
+            &[1, 2, 3, 4, 9, 10],
+            &[1, 4, 5, 6, 7, 8, 10, 11],
+            &[2, 3, 9],
+        ),
+        (
+            &[1, 2, 3, 4, 9, 10],
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            &[],
+        ),
     ];
 
     for &(a, b, expected) in cases {
@@ -1556,10 +1665,34 @@ fn test_removed_postings_seek() {
         (&[2, 3, 4, 5], &[6, 7, 8, 9, 10], 1, true, &[2, 3, 4, 5]),
         (&[1, 2, 3, 4, 5], &[6, 7, 8, 9, 10], 2, true, &[2, 3, 4, 5]),
         (&[1, 2, 3, 4, 5], &[4, 5, 6, 7, 8], 9, false, &[]),
-        (&[1, 2, 3, 4, 9, 10], &[1, 4, 5, 6, 7, 8, 10, 11], 10, false, &[]),
-        (&[1, 2, 3, 4, 9, 10], &[1, 4, 5, 6, 7, 8, 11], 4, true, &[9, 10]),
-        (&[1, 2, 3, 4, 9, 10], &[1, 4, 5, 6, 7, 8, 11], 5, true, &[9, 10]),
-        (&[1, 2, 3, 4, 9, 10], &[1, 4, 5, 6, 7, 8, 11], 10, true, &[10]),
+        (
+            &[1, 2, 3, 4, 9, 10],
+            &[1, 4, 5, 6, 7, 8, 10, 11],
+            10,
+            false,
+            &[],
+        ),
+        (
+            &[1, 2, 3, 4, 9, 10],
+            &[1, 4, 5, 6, 7, 8, 11],
+            4,
+            true,
+            &[9, 10],
+        ),
+        (
+            &[1, 2, 3, 4, 9, 10],
+            &[1, 4, 5, 6, 7, 8, 11],
+            5,
+            true,
+            &[9, 10],
+        ),
+        (
+            &[1, 2, 3, 4, 9, 10],
+            &[1, 4, 5, 6, 7, 8, 11],
+            10,
+            true,
+            &[10],
+        ),
     ];
 
     for &(a, b, seek, success, res) in cases {
@@ -1662,9 +1795,17 @@ fn test_intersect_with_merge() {
 fn test_without_postings() {
     let lp = |xs: &[u64]| -> Box<dyn PostingsIter> { Box::new(ListPostings::new(xs.to_vec())) };
 
-    type WithoutCase = (Box<dyn PostingsIter>, Box<dyn PostingsIter>, Option<Vec<u64>>);
+    type WithoutCase = (
+        Box<dyn PostingsIter>,
+        Box<dyn PostingsIter>,
+        Option<Vec<u64>>,
+    );
     let cases: Vec<WithoutCase> = vec![
-        (Box::new(EmptyPostingsIter), Box::new(EmptyPostingsIter), None),
+        (
+            Box::new(EmptyPostingsIter),
+            Box::new(EmptyPostingsIter),
+            None,
+        ),
         (Box::new(EmptyPostingsIter), lp(&[1, 2]), None),
         (lp(&[1, 2]), Box::new(EmptyPostingsIter), Some(vec![1, 2])),
         (lp(&[]), lp(&[]), Some(vec![])),
@@ -1691,10 +1832,22 @@ fn test_without_postings() {
 fn test_mem_postings_stats() {
     let mut syms = SymbolTable::new();
     let p = MemPostings::new();
-    p.add(1, &SymbolLabels::from_pairs(&mut syms, [("label", "value1")]));
-    p.add(1, &SymbolLabels::from_pairs(&mut syms, [("label", "value2")]));
-    p.add(1, &SymbolLabels::from_pairs(&mut syms, [("label", "value3")]));
-    p.add(2, &SymbolLabels::from_pairs(&mut syms, [("label", "value1")]));
+    p.add(
+        1,
+        &SymbolLabels::from_pairs(&mut syms, [("label", "value1")]),
+    );
+    p.add(
+        1,
+        &SymbolLabels::from_pairs(&mut syms, [("label", "value2")]),
+    );
+    p.add(
+        1,
+        &SymbolLabels::from_pairs(&mut syms, [("label", "value3")]),
+    );
+    p.add(
+        2,
+        &SymbolLabels::from_pairs(&mut syms, [("label", "value1")]),
+    );
 
     let stats = p.stats(&syms, "label", 10, |name, value, n| {
         ((name.len() + value.len()) as u64) * n
@@ -1776,8 +1929,7 @@ fn test_find_intersecting_postings() {
     // p is ErrPostings
     {
         let mut p = ErrPostingsIter::new(PostingsError::ContextCanceled("canceled".to_string()));
-        let mut candidates: Vec<Box<dyn PostingsIter>> =
-            vec![Box::new(ListPostings::new(vec![1]))];
+        let mut candidates: Vec<Box<dyn PostingsIter>> = vec![Box::new(ListPostings::new(vec![1]))];
         assert!(find_intersecting_postings(&mut p, &mut candidates).is_err());
     }
     // one of the candidates is ErrPostings
@@ -2232,10 +2384,7 @@ fn test_mem_postings_label_values_bytes() {
         1001,
         &SymbolLabels::from_pairs(&mut syms, [("lbl1", long2.as_str())]),
     );
-    let expected1 = HashMap::from([
-        ("lbl1".to_string(), 500u64),
-        ("lbl2".to_string(), 300u64),
-    ]);
+    let expected1 = HashMap::from([("lbl1".to_string(), 500u64), ("lbl2".to_string(), 300u64)]);
     assert_eq!(expected1, p.label_values_bytes(&syms));
 
     // Repeating a value on another series must not count it again.
@@ -2253,10 +2402,7 @@ fn test_mem_postings_label_values_bytes() {
     let long1_id = syms.intern(&long1);
     let long2_id = syms.intern(&long2);
     p.delete(&del1001, &[(lbl1_id, long2_id)]);
-    let expected2 = HashMap::from([
-        ("lbl1".to_string(), 200u64),
-        ("lbl2".to_string(), 300u64),
-    ]);
+    let expected2 = HashMap::from([("lbl1".to_string(), 200u64), ("lbl2".to_string(), 300u64)]);
     assert_eq!(expected2, p.label_values_bytes(&syms));
 
     // Deleting every series carrying lbl2 drops the label name entirely.
@@ -2421,18 +2567,38 @@ fn test_adding_new_intervals() {
         (&[], (1, 2), &[(1, 2)]),
         (&[(1, 2)], (1, 2), &[(1, 2)]),
         (&[(1, 4), (6, 6)], (5, 6), &[(1, 6)]),
-        (&[(1, 10), (12, 20), (25, 30)], (21, 25), &[(1, 10), (12, 30)]),
+        (
+            &[(1, 10), (12, 20), (25, 30)],
+            (21, 25),
+            &[(1, 10), (12, 30)],
+        ),
         (
             &[(1, 10), (12, 20), (25, 30)],
             (22, 23),
             &[(1, 10), (12, 20), (22, 23), (25, 30)],
         ),
         (&[(1, 2), (3, 5), (7, 7)], (6, 7), &[(1, 2), (3, 7)]),
-        (&[(1, 10), (12, 20), (25, 30)], (18, 23), &[(1, 10), (12, 23), (25, 30)]),
-        (&[(1, 10), (12, 20), (25, 30)], (9, 23), &[(1, 23), (25, 30)]),
+        (
+            &[(1, 10), (12, 20), (25, 30)],
+            (18, 23),
+            &[(1, 10), (12, 23), (25, 30)],
+        ),
+        (
+            &[(1, 10), (12, 20), (25, 30)],
+            (9, 23),
+            &[(1, 23), (25, 30)],
+        ),
         (&[(1, 10), (12, 20), (25, 30)], (9, 230), &[(1, 230)]),
-        (&[(5, 10), (12, 20), (25, 30)], (1, 4), &[(1, 10), (12, 20), (25, 30)]),
-        (&[(5, 10), (12, 20), (25, 30)], (11, 14), &[(5, 20), (25, 30)]),
+        (
+            &[(5, 10), (12, 20), (25, 30)],
+            (1, 4),
+            &[(1, 10), (12, 20), (25, 30)],
+        ),
+        (
+            &[(5, 10), (12, 20), (25, 30)],
+            (11, 14),
+            &[(5, 20), (25, 30)],
+        ),
         (
             &[(5, 10), (12, 20), (25, 30)],
             (1, 3),
@@ -2444,15 +2610,27 @@ fn test_adding_new_intervals() {
             &[(5, 10), (12, 20), (25, 30), (35, 40)],
         ),
         (&[], (i64::MIN, 2), &[(i64::MIN, 2)]),
-        (&[(i64::MIN, 2)], (9, i64::MAX), &[(i64::MIN, 2), (9, i64::MAX)]),
-        (&[(9, i64::MAX)], (i64::MIN, 2), &[(i64::MIN, 2), (9, i64::MAX)]),
+        (
+            &[(i64::MIN, 2)],
+            (9, i64::MAX),
+            &[(i64::MIN, 2), (9, i64::MAX)],
+        ),
+        (
+            &[(9, i64::MAX)],
+            (i64::MIN, 2),
+            &[(i64::MIN, 2), (9, i64::MAX)],
+        ),
         (&[(9, i64::MAX)], (i64::MIN, 10), &[(i64::MIN, i64::MAX)]),
         (&[(9, 10)], (i64::MIN, 7), &[(i64::MIN, 7), (9, 10)]),
         (&[(9, 10)], (12, i64::MAX), &[(9, 10), (12, i64::MAX)]),
         (&[(9, 10)], (i64::MIN, 8), &[(i64::MIN, 10)]),
         (&[(9, 10)], (11, i64::MAX), &[(9, i64::MAX)]),
         (&[(1, 2), (5, 6)], (5, i64::MAX), &[(1, 2), (5, i64::MAX)]),
-        (&[(1, 2), (5, 6), (10, 11)], (4, i64::MAX), &[(1, 2), (4, i64::MAX)]),
+        (
+            &[(1, 2), (5, 6), (10, 11)],
+            (4, i64::MAX),
+            &[(1, 2), (4, i64::MAX)],
+        ),
     ];
 
     for &(exist, new_itv, exp) in cases {

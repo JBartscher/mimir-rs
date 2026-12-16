@@ -35,7 +35,8 @@ impl IterCodec for JSONIterCodec {
     }
 
     fn decode(&self, data: &[u8]) -> Result<Vec<String>, String> {
-        let decoded: Option<Vec<String>> = serde_json::from_slice(data).map_err(|e| e.to_string())?;
+        let decoded: Option<Vec<String>> =
+            serde_json::from_slice(data).map_err(|e| e.to_string())?;
         Ok(decoded.unwrap_or_default())
     }
 }
@@ -85,8 +86,8 @@ impl<C: IterCodec> IterCodec for SnappyIterCodec<C> {
     }
 
     fn decode(&self, data: &[u8]) -> Result<Vec<String>, String> {
-        let decompressed_len = snap::raw::decompress_len(data)
-            .map_err(|e| format!("SnappyIterCodec: {e}"))?;
+        let decompressed_len =
+            snap::raw::decompress_len(data).map_err(|e| format!("SnappyIterCodec: {e}"))?;
         if decompressed_len > self.max_uncompressed_bytes {
             return Err(format!(
                 "SnappyIterCodec: uncompressed length {decompressed_len} exceeds max {}",

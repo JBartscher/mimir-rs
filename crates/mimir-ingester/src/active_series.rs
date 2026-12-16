@@ -12,7 +12,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI64, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering,
+};
 use std::sync::Arc;
 #[cfg(all(
     target_os = "linux",
@@ -24,12 +26,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 
+pub use crate::costattribution::ActiveSeriesTracker as CostAttributionTracker;
 use mimir_tsdb::labels::{Labels, METRIC_NAME};
 use mimir_tsdb::matcher::{LabelMatcher, MatchType};
 use mimir_tsdb::postings::MemPostings;
 use mimir_tsdb::symbols::SymbolTable;
 use parking_lot::{Mutex, RwLock};
-pub use crate::costattribution::ActiveSeriesTracker as CostAttributionTracker;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 const NUM_STRIPES: usize = if cfg!(miri) { 16 } else { 4096 };
@@ -108,7 +110,10 @@ impl AmMatcher {
     ) -> Result<Self, String> {
         let name = name.into();
         let value = value.into();
-        if matches!(match_type, AmMatchType::RegexMatch | AmMatchType::RegexNotMatch) {
+        if matches!(
+            match_type,
+            AmMatchType::RegexMatch | AmMatchType::RegexNotMatch
+        ) {
             // Validate regex compilation via LabelMatcher
             LabelMatcher::new(match_type.to_prom(), &name, &value).map_err(|e| e.to_string())?;
         }
@@ -513,7 +518,9 @@ impl PreAllocDynamicSlice {
             self.arr_len += 1;
             return;
         }
-        self.rest.get_or_insert_with(Default::default).push(val as u16);
+        self.rest
+            .get_or_insert_with(Default::default)
+            .push(val as u16);
     }
 
     pub fn get(&self, idx: usize) -> u16 {
@@ -642,8 +649,12 @@ impl Matchers {
 
         let mut label_names: Vec<String> = values_matched_per_label_name.keys().cloned().collect();
         label_names.sort_by(|a, b| {
-            let ca = values_matched_per_label_name.get(a).map_or(0, BTreeSet::len);
-            let cb = values_matched_per_label_name.get(b).map_or(0, BTreeSet::len);
+            let ca = values_matched_per_label_name
+                .get(a)
+                .map_or(0, BTreeSet::len);
+            let cb = values_matched_per_label_name
+                .get(b)
+                .map_or(0, BTreeSet::len);
             cb.cmp(&ca).then_with(|| a.cmp(b))
         });
 
@@ -659,7 +670,8 @@ impl Matchers {
                     if m.name != name {
                         continue;
                     }
-                    let sm: Vec<String> = if m.match_type == MatchType::Equal && !m.value.is_empty() {
+                    let sm: Vec<String> = if m.match_type == MatchType::Equal && !m.value.is_empty()
+                    {
                         vec![m.value.clone()]
                     } else if m.match_type == MatchType::RegexMatch {
                         match m.set_matches() {
@@ -880,9 +892,7 @@ pub fn build_custom_trackers_config(raw: &BTreeMap<String, String>) -> CustomTra
 }
 
 /// Parses `LimitsConfig.active_series_custom_trackers` (`map[name]promql_matchers`) into `CustomTrackerMatcher`s.
-pub fn parse_custom_tracker_matchers(
-    raw: &BTreeMap<String, String>,
-) -> Vec<CustomTrackerMatcher> {
+pub fn parse_custom_tracker_matchers(raw: &BTreeMap<String, String>) -> Vec<CustomTrackerMatcher> {
     let mut out = Vec::new();
     for (name, expr) in raw {
         if let Ok(ams) = am_parse_matchers(expr) {
@@ -953,20 +963,13 @@ const CACHE_FLAG_PLAIN_FLOAT: u8 = 1 << 0;
 const CACHE_FLAG_IS_OTLP: u8 = 1 << 1;
 
 #[inline(always)]
-const fn pack_active_cache(
-    epoch: u16,
-    is_plain_float: bool,
-    is_otlp: bool,
-    slot: u32,
-) -> u64 {
+const fn pack_active_cache(epoch: u16, is_plain_float: bool, is_otlp: bool, slot: u32) -> u64 {
     let flags = (if is_plain_float {
         CACHE_FLAG_PLAIN_FLOAT
     } else {
         0
     }) | (if is_otlp { CACHE_FLAG_IS_OTLP } else { 0 });
-    ((epoch as u64) << 48)
-        | ((flags as u64) << 32)
-        | (slot as u64)
+    ((epoch as u64) << 48) | ((flags as u64) << 32) | (slot as u64)
 }
 
 #[inline(always)]
@@ -1013,7 +1016,12 @@ mod slab_mmap {
     pub(super) const MAP_PRIVATE: std::ffi::c_int = 2;
     #[cfg(target_os = "linux")]
     pub(super) const MAP_ANONYMOUS: std::ffi::c_int = 0x20;
-    #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
     pub(super) const MAP_ANONYMOUS: std::ffi::c_int = 0x1000;
     pub(super) const MAP_FAILED: *mut c_void = (!0usize) as *mut c_void;
 
@@ -1121,7 +1129,11 @@ fn madvise_dontneed_page(page_ptr: *mut SlabPage) -> bool {
     let os_page_size = *OS_PAGE_SIZE.get_or_init(|| {
         // SAFETY: standard POSIX `sysconf(_SC_PAGESIZE)` query.
         let ps = unsafe { sysconf(SC_PAGESIZE) };
-        if ps > 0 { ps as usize } else { 0 }
+        if ps > 0 {
+            ps as usize
+        } else {
+            0
+        }
     });
     let size = std::mem::size_of::<SlabPage>();
     if os_page_size > 0
@@ -1267,12 +1279,17 @@ impl NanosSlab {
     fn write_nanos_if_active(&self, ref_id: u32, now_ns: i64) -> Option<bool> {
         let encoded_now = encode_nanos(sanitize_nanos(now_ns));
         let (slot_atomic, state_atomic) = self.slot_and_state(ref_id)?;
-        if (state_atomic.load(Ordering::Acquire) & (PAGE_STATE_RECLAIMING | PAGE_STATE_RECLAIMED)) != 0 {
+        if (state_atomic.load(Ordering::Acquire) & (PAGE_STATE_RECLAIMING | PAGE_STATE_RECLAIMED))
+            != 0
+        {
             return None;
         }
         let mut cur = slot_atomic.load(Ordering::Acquire);
         while cur != SLOT_INACTIVE_RAW && encoded_now > cur {
-            if (state_atomic.load(Ordering::Acquire) & (PAGE_STATE_RECLAIMING | PAGE_STATE_RECLAIMED)) != 0 {
+            if (state_atomic.load(Ordering::Acquire)
+                & (PAGE_STATE_RECLAIMING | PAGE_STATE_RECLAIMED))
+                != 0
+            {
                 return None;
             }
             match slot_atomic.compare_exchange_weak(
@@ -1294,9 +1311,8 @@ impl NanosSlab {
 
     #[inline(always)]
     fn load(&self, ref_id: u32) -> i64 {
-        self.slot_ref(ref_id).map_or(SLOT_INACTIVE, |a| {
-            decode_nanos(a.load(Ordering::Acquire))
-        })
+        self.slot_ref(ref_id)
+            .map_or(SLOT_INACTIVE, |a| decode_nanos(a.load(Ordering::Acquire)))
     }
 
     #[inline(always)]
@@ -1665,9 +1681,7 @@ impl SeriesStripeInner {
         if let Ok(r32) = u32::try_from(ref_id) {
             self.refs.get_mut(&r32)
         } else {
-            self.overflow
-                .as_mut()
-                .and_then(|o| o.refs.get_mut(&ref_id))
+            self.overflow.as_mut().and_then(|o| o.refs.get_mut(&ref_id))
         }
     }
 
@@ -1686,9 +1700,7 @@ impl SeriesStripeInner {
         if let Ok(r32) = u32::try_from(ref_id) {
             self.refs.remove(&r32)
         } else {
-            self.overflow
-                .as_mut()
-                .and_then(|o| o.refs.remove(&ref_id))
+            self.overflow.as_mut().and_then(|o| o.refs.remove(&ref_id))
         }
     }
 
@@ -1771,7 +1783,11 @@ impl SeriesStripeInner {
             .insert(matches)
     }
 
-    fn replace_matches_handle(&mut self, old_handle: u32, new_matches: PreAllocDynamicSlice) -> u32 {
+    fn replace_matches_handle(
+        &mut self,
+        old_handle: u32,
+        new_matches: PreAllocDynamicSlice,
+    ) -> u32 {
         if new_matches.is_empty() {
             self.free_matches_handle(old_handle);
             return 0;
@@ -1850,7 +1866,8 @@ impl SeriesStripe {
         head_entry: Option<&mimir_tsdb::head::SeriesEntry>,
     ) -> bool {
         let now_ns = sanitize_nanos(now_ns);
-        let buckets_i32 = num_native_histogram_buckets.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        let buckets_i32 =
+            num_native_histogram_buckets.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
         let mut need_write = false;
         let mut created = false;
         let mut entry_time_set = false;
@@ -1997,7 +2014,8 @@ impl SeriesStripe {
                         let lbls = match series_labels {
                             Some(l) => l,
                             None => {
-                                lbls_owned = Labels::from_pairs(pairs.unwrap_or(&[]).iter().copied());
+                                lbls_owned =
+                                    Labels::from_pairs(pairs.unwrap_or(&[]).iter().copied());
                                 &lbls_owned
                             }
                         };
@@ -2071,12 +2089,7 @@ impl SeriesStripe {
                 guard.store_nanos_new_or_update(ref_id, slab, now_ns);
                 if let Some(he) = head_entry {
                     if buckets_i32 < 0 && ref_id < SLAB_MAX_SLOTS as u64 {
-                        he.set_active_cache(pack_active_cache(
-                            epoch,
-                            true,
-                            is_otlp,
-                            ref_id as u32,
-                        ));
+                        he.set_active_cache(pack_active_cache(epoch, true, is_otlp, ref_id as u32));
                     } else {
                         he.set_active_cache(0);
                     }
@@ -2176,8 +2189,9 @@ impl SeriesStripe {
             if let Some(cm) = guard_ref.custom_matches.as_ref() {
                 if let Some(matches) = cm.get(entry.matches_handle) {
                     for match_idx in matches.iter() {
-                        if let Some(v) =
-                            guard_ref.active_matching_native_histograms.get_mut(match_idx)
+                        if let Some(v) = guard_ref
+                            .active_matching_native_histograms
+                            .get_mut(match_idx)
                         {
                             *v = v.saturating_sub(1);
                         }
@@ -2322,11 +2336,13 @@ impl SeriesStripe {
                             *v += 1;
                         }
                         if buckets >= 0 {
-                            if let Some(v) = guard.active_matching_native_histograms.get_mut(m_idx) {
+                            if let Some(v) = guard.active_matching_native_histograms.get_mut(m_idx)
+                            {
                                 *v += 1;
                             }
-                            if let Some(v) =
-                                guard.active_matching_native_histogram_buckets.get_mut(m_idx)
+                            if let Some(v) = guard
+                                .active_matching_native_histogram_buckets
+                                .get_mut(m_idx)
                             {
                                 *v += buckets as u32;
                             }
@@ -2415,7 +2431,9 @@ impl SeriesStripe {
                 guard.free_matches_handle(entry.matches_handle);
                 if let Some(ref cat) = guard.cat {
                     match idx.and_then(|r| r.series_labels(ref_id)) {
-                        Some(lbls) => cat.decrement(&lbls, entry.num_native_histogram_buckets as i64),
+                        Some(lbls) => {
+                            cat.decrement(&lbls, entry.num_native_histogram_buckets as i64)
+                        }
                         None => guard.attribution_failures += 1.0,
                     }
                 }
@@ -2439,44 +2457,47 @@ impl SeriesStripe {
             ..
         } = &mut *guard;
 
-        let tally_entry = |entry: &SeriesEntry,
-                           active: &mut u32,
-                           active_otlp: &mut u32,
-                           active_matching: &mut Vec<u32>,
-                           active_native_histograms: &mut u32,
-                           active_matching_native_histograms: &mut Vec<u32>,
-                           active_native_histogram_buckets: &mut u32,
-                           active_matching_native_histogram_buckets: &mut Vec<u32>| {
-            *active += 1;
-            if entry.is_otlp() {
-                *active_otlp += 1;
-            }
-            let buckets = entry.num_native_histogram_buckets;
-            if buckets >= 0 {
-                *active_native_histograms += 1;
-                *active_native_histogram_buckets =
-                    active_native_histogram_buckets.wrapping_add(buckets as u32);
-            }
-            if let Some(cm) = custom_matches.as_deref() {
-                if let Some(matches) = cm.get(entry.matches_handle) {
-                    for match_idx in matches.iter() {
-                        if let Some(v) = active_matching.get_mut(match_idx) {
-                            *v += 1;
-                        }
-                        if buckets >= 0 {
-                            if let Some(v) = active_matching_native_histograms.get_mut(match_idx) {
+        let tally_entry =
+            |entry: &SeriesEntry,
+             active: &mut u32,
+             active_otlp: &mut u32,
+             active_matching: &mut Vec<u32>,
+             active_native_histograms: &mut u32,
+             active_matching_native_histograms: &mut Vec<u32>,
+             active_native_histogram_buckets: &mut u32,
+             active_matching_native_histogram_buckets: &mut Vec<u32>| {
+                *active += 1;
+                if entry.is_otlp() {
+                    *active_otlp += 1;
+                }
+                let buckets = entry.num_native_histogram_buckets;
+                if buckets >= 0 {
+                    *active_native_histograms += 1;
+                    *active_native_histogram_buckets =
+                        active_native_histogram_buckets.wrapping_add(buckets as u32);
+                }
+                if let Some(cm) = custom_matches.as_deref() {
+                    if let Some(matches) = cm.get(entry.matches_handle) {
+                        for match_idx in matches.iter() {
+                            if let Some(v) = active_matching.get_mut(match_idx) {
                                 *v += 1;
                             }
-                            if let Some(v) =
-                                active_matching_native_histogram_buckets.get_mut(match_idx)
-                            {
-                                *v = v.wrapping_add(buckets as u32);
+                            if buckets >= 0 {
+                                if let Some(v) =
+                                    active_matching_native_histograms.get_mut(match_idx)
+                                {
+                                    *v += 1;
+                                }
+                                if let Some(v) =
+                                    active_matching_native_histogram_buckets.get_mut(match_idx)
+                                {
+                                    *v = v.wrapping_add(buckets as u32);
+                                }
                             }
                         }
                     }
                 }
-            }
-        };
+            };
 
         for entry in refs.values() {
             tally_entry(
@@ -2758,8 +2779,9 @@ impl ActiveSeries {
         let series_labels = match entry {
             Some(e) => &e.labels,
             None => {
-                owned_labels =
-                    Labels::from_raw_stringlabels_bytes(bytes::Bytes::copy_from_slice(encoded_labels));
+                owned_labels = Labels::from_raw_stringlabels_bytes(bytes::Bytes::copy_from_slice(
+                    encoded_labels,
+                ));
                 &owned_labels
             }
         };
@@ -2870,11 +2892,7 @@ impl ActiveSeries {
             let ts = self.slab.load(ref_id as u32);
             return ts != SLOT_INACTIVE && ts >= cutoff_ns;
         }
-        self.stripes[(ref_id as usize) & STRIPE_MASK].contains_ref_at(
-            ref_id,
-            cutoff_ns,
-            &self.slab,
-        )
+        self.stripes[(ref_id as usize) & STRIPE_MASK].contains_ref_at(ref_id, cutoff_ns, &self.slab)
     }
 
     #[inline]
@@ -2993,7 +3011,11 @@ impl ActiveSeries {
                     matching_histograms[i] += *v as usize;
                 }
             }
-            for (i, v) in g.active_matching_native_histogram_buckets.iter().enumerate() {
+            for (i, v) in g
+                .active_matching_native_histogram_buckets
+                .iter()
+                .enumerate()
+            {
                 if i < n {
                     matching_buckets[i] += *v as usize;
                 }
@@ -3583,7 +3605,7 @@ mod tests {
         let zero_t = UNIX_EPOCH;
         let ref_neg = 50_000_001u64;
         let ref_zero = 268_435_455u64; // last paged slot before overflow
-        let ref_ov = 268_435_456u64;   // first overflow slot
+        let ref_ov = 268_435_456u64; // first overflow slot
 
         tracker.update_series(&p, 1, ref_neg, neg_t, -1, false);
         tracker.update_series(&p, 2, ref_zero, zero_t, -1, false);
@@ -3607,7 +3629,10 @@ mod tests {
         ))]
         {
             let stats = tracker.debug_slab_stats();
-            assert!(stats == (2, 0, 2) || stats == (2, 2, 0), "unexpected slab stats: {stats:?}");
+            assert!(
+                stats == (2, 0, 2) || stats == (2, 2, 0),
+                "unexpected slab stats: {stats:?}"
+            );
         }
         #[cfg(not(all(
             target_os = "linux",

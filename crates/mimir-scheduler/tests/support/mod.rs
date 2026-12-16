@@ -123,7 +123,11 @@ pub async fn setup_scheduler_with_transport(
 }
 
 pub async fn setup_scheduler_with_trace_recording(
-    registry: Option<Arc<Registry>>, logger: Arc<dyn Logger>, opts: impl FnOnce(&mut Config), server: Option<&mimir_config::ServerConfig>, enabled: bool,
+    registry: Option<Arc<Registry>>,
+    logger: Arc<dyn Logger>,
+    opts: impl FnOnce(&mut Config),
+    server: Option<&mimir_config::ServerConfig>,
+    enabled: bool,
 ) -> TestScheduler {
     let mut cfg = Config {
         max_outstanding_per_tenant: TEST_MAX_OUTSTANDING_PER_TENANT,
@@ -137,7 +141,12 @@ pub async fn setup_scheduler_with_trace_recording(
         Arc::new(TestLimits { queriers: 2 }),
         logger,
         registry.as_deref(),
-        mimir_common::tracing::TracingRuntime { enabled, propagators: Default::default(), exporter: Some(Arc::new(move |span| captured.lock().push(span))), ..Default::default() },
+        mimir_common::tracing::TracingRuntime {
+            enabled,
+            propagators: Default::default(),
+            exporter: Some(Arc::new(move |span| captured.lock().push(span))),
+            ..Default::default()
+        },
     )
     .unwrap();
     mimir_common::services::start_and_await_running(
@@ -832,7 +841,10 @@ where
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(predicate().await, "condition was not met within {timeout:?}");
+    assert!(
+        predicate().await,
+        "condition was not met within {timeout:?}"
+    );
 }
 
 pub fn histogram_sample_count(registry: &Registry, name: &str) -> u64 {

@@ -55,9 +55,7 @@ static BLOCK_0_FIELDS: &[SchemaField] = &[
     SchemaField { name: "response_compression_level", flag: "http.response-compression-level", kind: FieldKind::Int, default_str: "-1", usage: "Compression level for HTTP responses when gzip compression is requested by the client. Valid values are 1 (fastest) to 9 (best compression), or -1 for the default compression level." },
 ];
 
-static BLOCK_0_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_0_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_1_FIELDS: &[SchemaField] = &[
     SchemaField { name: "client_cleanup_period", flag: "distributor.client-cleanup-period", kind: FieldKind::Duration, default_str: "15000000000", usage: "How frequently to clean up clients for ingesters that have gone away." },
@@ -65,9 +63,7 @@ static BLOCK_1_FIELDS: &[SchemaField] = &[
     SchemaField { name: "ingester_health_check_grace_period", flag: "distributor.ingester-health-check-grace-period", kind: FieldKind::Duration, default_str: "0", usage: "The grace period for ingester health checks. If an ingester connection consistently fails health checks for this period, any open connections are closed. The distributor or querier will attempt to reconnect to the ingester if a subsequent request is made to the ingester. Set to 0 to immediately remove ingester connections on the first health check failure." },
 ];
 
-static BLOCK_1_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_1_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_2_FIELDS: &[SchemaField] = &[
     SchemaField { name: "enabled", flag: "distributor.retry-after-header.enabled", kind: FieldKind::Bool, default_str: "true", usage: "Enables inclusion of the Retry-After header in the response: true includes it for client retry guidance, false omits it." },
@@ -75,9 +71,7 @@ static BLOCK_2_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_backoff", flag: "distributor.retry-after-header.max-backoff", kind: FieldKind::Duration, default_str: "96000000000", usage: "Maximum duration of the Retry-After HTTP header in responses to 429/5xx errors. Must be greater than or equal to 1s. Backoff is calculated as MinBackoff*2^(RetryAttempt-1) seconds with random jitter of 50% in either direction. RetryAttempt is the value of the Retry-Attempt HTTP header." },
 ];
 
-static BLOCK_2_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_2_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_3_FIELDS: &[SchemaField] = &[
     SchemaField { name: "host", flag: "distributor.ha-tracker.consul.hostname", kind: FieldKind::String, default_str: "localhost:8500", usage: "Hostname and port of Consul." },
@@ -89,9 +83,7 @@ static BLOCK_3_FIELDS: &[SchemaField] = &[
     SchemaField { name: "cas_retry_delay", flag: "distributor.ha-tracker.consul.cas-retry-delay", kind: FieldKind::Duration, default_str: "1000000000", usage: "Maximum duration to wait before retrying a Compare And Swap (CAS) operation." },
 ];
 
-static BLOCK_3_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_3_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_4_FIELDS: &[SchemaField] = &[
     SchemaField { name: "endpoints", flag: "distributor.ha-tracker.etcd.endpoints", kind: FieldKind::StringList, default_str: "", usage: "The etcd endpoints to connect to." },
@@ -109,20 +101,40 @@ static BLOCK_4_FIELDS: &[SchemaField] = &[
     SchemaField { name: "password", flag: "distributor.ha-tracker.etcd.password", kind: FieldKind::Secret, default_str: "", usage: "Etcd password." },
 ];
 
-static BLOCK_4_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_4_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_5_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "primary", flag: "distributor.ha-tracker.multi.primary", kind: FieldKind::String, default_str: "", usage: "Primary backend storage used by multi-client." },
-    SchemaField { name: "secondary", flag: "distributor.ha-tracker.multi.secondary", kind: FieldKind::String, default_str: "", usage: "Secondary backend storage used by multi-client." },
-    SchemaField { name: "mirror_enabled", flag: "distributor.ha-tracker.multi.mirror-enabled", kind: FieldKind::Bool, default_str: "false", usage: "Mirror writes to the secondary store." },
-    SchemaField { name: "mirror_timeout", flag: "distributor.ha-tracker.multi.mirror-timeout", kind: FieldKind::Duration, default_str: "2000000000", usage: "Timeout for storing a value to the secondary store." },
+    SchemaField {
+        name: "primary",
+        flag: "distributor.ha-tracker.multi.primary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Primary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "secondary",
+        flag: "distributor.ha-tracker.multi.secondary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Secondary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "mirror_enabled",
+        flag: "distributor.ha-tracker.multi.mirror-enabled",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "Mirror writes to the secondary store.",
+    },
+    SchemaField {
+        name: "mirror_timeout",
+        flag: "distributor.ha-tracker.multi.mirror-timeout",
+        kind: FieldKind::Duration,
+        default_str: "2000000000",
+        usage: "Timeout for storing a value to the secondary store.",
+    },
 ];
 
-static BLOCK_5_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_5_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_6_FIELDS: &[SchemaField] = &[
     SchemaField { name: "store", flag: "distributor.ha-tracker.store", kind: FieldKind::String, default_str: "memberlist", usage: "Backend storage to use for the ring. Supported values are: consul, etcd, inmemory, memberlist, multi." },
@@ -130,9 +142,21 @@ static BLOCK_6_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_6_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "consul", fields: BLOCK_3_FIELDS, blocks: BLOCK_3_BLOCKS },
-    SchemaBlock { name: "etcd", fields: BLOCK_4_FIELDS, blocks: BLOCK_4_BLOCKS },
-    SchemaBlock { name: "multi", fields: BLOCK_5_FIELDS, blocks: BLOCK_5_BLOCKS },
+    SchemaBlock {
+        name: "consul",
+        fields: BLOCK_3_FIELDS,
+        blocks: BLOCK_3_BLOCKS,
+    },
+    SchemaBlock {
+        name: "etcd",
+        fields: BLOCK_4_FIELDS,
+        blocks: BLOCK_4_BLOCKS,
+    },
+    SchemaBlock {
+        name: "multi",
+        fields: BLOCK_5_FIELDS,
+        blocks: BLOCK_5_BLOCKS,
+    },
 ];
 
 static BLOCK_7_FIELDS: &[SchemaField] = &[
@@ -140,9 +164,11 @@ static BLOCK_7_FIELDS: &[SchemaField] = &[
     SchemaField { name: "enable_elected_replica_metric", flag: "distributor.ha-tracker.enable-elected-replica-metric", kind: FieldKind::Bool, default_str: "false", usage: "Enable the elected_replica_status metric, which shows the current elected replica. It is disabled by default due to the possible high cardinality of the metric." },
 ];
 
-static BLOCK_7_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "kvstore", fields: BLOCK_6_FIELDS, blocks: BLOCK_6_BLOCKS },
-];
+static BLOCK_7_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "kvstore",
+    fields: BLOCK_6_FIELDS,
+    blocks: BLOCK_6_BLOCKS,
+}];
 
 static BLOCK_8_FIELDS: &[SchemaField] = &[
     SchemaField { name: "host", flag: "distributor.ring.consul.hostname", kind: FieldKind::String, default_str: "localhost:8500", usage: "Hostname and port of Consul." },
@@ -154,9 +180,7 @@ static BLOCK_8_FIELDS: &[SchemaField] = &[
     SchemaField { name: "cas_retry_delay", flag: "distributor.ring.consul.cas-retry-delay", kind: FieldKind::Duration, default_str: "1000000000", usage: "Maximum duration to wait before retrying a Compare And Swap (CAS) operation." },
 ];
 
-static BLOCK_8_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_8_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_9_FIELDS: &[SchemaField] = &[
     SchemaField { name: "endpoints", flag: "distributor.ring.etcd.endpoints", kind: FieldKind::StringList, default_str: "", usage: "The etcd endpoints to connect to." },
@@ -174,20 +198,40 @@ static BLOCK_9_FIELDS: &[SchemaField] = &[
     SchemaField { name: "password", flag: "distributor.ring.etcd.password", kind: FieldKind::Secret, default_str: "", usage: "Etcd password." },
 ];
 
-static BLOCK_9_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_9_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_10_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "primary", flag: "distributor.ring.multi.primary", kind: FieldKind::String, default_str: "", usage: "Primary backend storage used by multi-client." },
-    SchemaField { name: "secondary", flag: "distributor.ring.multi.secondary", kind: FieldKind::String, default_str: "", usage: "Secondary backend storage used by multi-client." },
-    SchemaField { name: "mirror_enabled", flag: "distributor.ring.multi.mirror-enabled", kind: FieldKind::Bool, default_str: "false", usage: "Mirror writes to the secondary store." },
-    SchemaField { name: "mirror_timeout", flag: "distributor.ring.multi.mirror-timeout", kind: FieldKind::Duration, default_str: "2000000000", usage: "Timeout for storing a value to the secondary store." },
+    SchemaField {
+        name: "primary",
+        flag: "distributor.ring.multi.primary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Primary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "secondary",
+        flag: "distributor.ring.multi.secondary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Secondary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "mirror_enabled",
+        flag: "distributor.ring.multi.mirror-enabled",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "Mirror writes to the secondary store.",
+    },
+    SchemaField {
+        name: "mirror_timeout",
+        flag: "distributor.ring.multi.mirror-timeout",
+        kind: FieldKind::Duration,
+        default_str: "2000000000",
+        usage: "Timeout for storing a value to the secondary store.",
+    },
 ];
 
-static BLOCK_10_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_10_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_11_FIELDS: &[SchemaField] = &[
     SchemaField { name: "store", flag: "distributor.ring.store", kind: FieldKind::String, default_str: "memberlist", usage: "Backend storage to use for the ring. Supported values are: consul, etcd, inmemory, memberlist, multi." },
@@ -195,9 +239,21 @@ static BLOCK_11_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_11_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "consul", fields: BLOCK_8_FIELDS, blocks: BLOCK_8_BLOCKS },
-    SchemaBlock { name: "etcd", fields: BLOCK_9_FIELDS, blocks: BLOCK_9_BLOCKS },
-    SchemaBlock { name: "multi", fields: BLOCK_10_FIELDS, blocks: BLOCK_10_BLOCKS },
+    SchemaBlock {
+        name: "consul",
+        fields: BLOCK_8_FIELDS,
+        blocks: BLOCK_8_BLOCKS,
+    },
+    SchemaBlock {
+        name: "etcd",
+        fields: BLOCK_9_FIELDS,
+        blocks: BLOCK_9_BLOCKS,
+    },
+    SchemaBlock {
+        name: "multi",
+        fields: BLOCK_10_FIELDS,
+        blocks: BLOCK_10_BLOCKS,
+    },
 ];
 
 static BLOCK_12_FIELDS: &[SchemaField] = &[
@@ -212,9 +268,11 @@ static BLOCK_12_FIELDS: &[SchemaField] = &[
     SchemaField { name: "auto_forget_unhealthy_periods", flag: "distributor.ring.auto-forget-unhealthy-periods", kind: FieldKind::Int, default_str: "10", usage: "Number of consecutive timeout periods after which Mimir automatically removes an unhealthy instance in the ring. Set to 0 to disable auto-forget." },
 ];
 
-static BLOCK_12_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "kvstore", fields: BLOCK_11_FIELDS, blocks: BLOCK_11_BLOCKS },
-];
+static BLOCK_12_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "kvstore",
+    fields: BLOCK_11_FIELDS,
+    blocks: BLOCK_11_BLOCKS,
+}];
 
 static BLOCK_13_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_ingestion_rate", flag: "distributor.instance-limits.max-ingestion-rate", kind: FieldKind::Float, default_str: "0", usage: "Max ingestion rate (samples/sec) that this distributor will accept. This limit is per-distributor, not per-tenant. Additional push requests will be rejected. Current ingestion rate is computed as exponentially weighted moving average, updated every second. 0 = unlimited." },
@@ -222,9 +280,7 @@ static BLOCK_13_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_inflight_push_requests_bytes", flag: "distributor.instance-limits.max-inflight-push-requests-bytes", kind: FieldKind::Int, default_str: "0", usage: "The sum of the request sizes in bytes of inflight push requests that this distributor can handle. This limit is per-distributor, not per-tenant. Additional requests will be rejected. 0 = unlimited." },
 ];
 
-static BLOCK_13_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_13_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_14_FIELDS: &[SchemaField] = &[
     SchemaField { name: "enabled", flag: "distributor.reactive-limiter.enabled", kind: FieldKind::Bool, default_str: "false", usage: "Enable reactive limiting when making requests to a service" },
@@ -244,9 +300,7 @@ static BLOCK_14_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_rejection_factor", flag: "distributor.reactive-limiter.max-rejection-factor", kind: FieldKind::Float, default_str: "2", usage: "The number of allowed queued requests, as a multiple of current inflight requests, after which all requests are rejected" },
 ];
 
-static BLOCK_14_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_14_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_15_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_recv_msg_size", flag: "distributor.max-recv-msg-size", kind: FieldKind::Int, default_str: "104857600", usage: "Max message size in bytes that the distributors will accept for incoming push requests to the remote write API. If exceeded, the request will be rejected." },
@@ -262,97 +316,433 @@ static BLOCK_15_FIELDS: &[SchemaField] = &[
 ];
 
 static USAGE_TRACKER_GRPC_BACKOFF_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "min_period", flag: "distributor.usage-tracker-client.grpc-client-config.backoff-min-period", kind: FieldKind::Duration, default_str: "100ms", usage: "" },
-    SchemaField { name: "max_period", flag: "distributor.usage-tracker-client.grpc-client-config.backoff-max-period", kind: FieldKind::Duration, default_str: "10s", usage: "" },
-    SchemaField { name: "max_retries", flag: "distributor.usage-tracker-client.grpc-client-config.backoff-retries", kind: FieldKind::Int, default_str: "10", usage: "" },
+    SchemaField {
+        name: "min_period",
+        flag: "distributor.usage-tracker-client.grpc-client-config.backoff-min-period",
+        kind: FieldKind::Duration,
+        default_str: "100ms",
+        usage: "",
+    },
+    SchemaField {
+        name: "max_period",
+        flag: "distributor.usage-tracker-client.grpc-client-config.backoff-max-period",
+        kind: FieldKind::Duration,
+        default_str: "10s",
+        usage: "",
+    },
+    SchemaField {
+        name: "max_retries",
+        flag: "distributor.usage-tracker-client.grpc-client-config.backoff-retries",
+        kind: FieldKind::Int,
+        default_str: "10",
+        usage: "",
+    },
 ];
 pub use crate::schema_hidden::HIDDEN_TOP_BLOCKS;
 
-static USAGE_TRACKER_GRPC_CCV_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "label", flag: "distributor.usage-tracker-client.grpc-client-config.cluster-validation.label", kind: FieldKind::String, default_str: "", usage: "" },
-];
+static USAGE_TRACKER_GRPC_CCV_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "label",
+    flag: "distributor.usage-tracker-client.grpc-client-config.cluster-validation.label",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "",
+}];
 static USAGE_TRACKER_GRPC_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "backoff_config", fields: USAGE_TRACKER_GRPC_BACKOFF_FIELDS, blocks: &[] },
-    SchemaBlock { name: "cluster_validation", fields: USAGE_TRACKER_GRPC_CCV_FIELDS, blocks: &[] },
+    SchemaBlock {
+        name: "backoff_config",
+        fields: USAGE_TRACKER_GRPC_BACKOFF_FIELDS,
+        blocks: &[],
+    },
+    SchemaBlock {
+        name: "cluster_validation",
+        fields: USAGE_TRACKER_GRPC_CCV_FIELDS,
+        blocks: &[],
+    },
 ];
 static USAGE_TRACKER_GRPC_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "max_recv_msg_size", flag: "distributor.usage-tracker-client.grpc-client-config.grpc-max-recv-msg-size", kind: FieldKind::Int, default_str: "104857600", usage: "" },
-    SchemaField { name: "max_send_msg_size", flag: "distributor.usage-tracker-client.grpc-client-config.grpc-max-send-msg-size", kind: FieldKind::Int, default_str: "104857600", usage: "" },
-    SchemaField { name: "grpc_compression", flag: "distributor.usage-tracker-client.grpc-client-config.grpc-compression", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "rate_limit", flag: "distributor.usage-tracker-client.grpc-client-config.grpc-client-rate-limit", kind: FieldKind::Float, default_str: "0", usage: "" },
-    SchemaField { name: "rate_limit_burst", flag: "distributor.usage-tracker-client.grpc-client-config.grpc-client-rate-limit-burst", kind: FieldKind::Int, default_str: "0", usage: "" },
-    SchemaField { name: "backoff_on_ratelimits", flag: "distributor.usage-tracker-client.grpc-client-config.backoff-on-ratelimits", kind: FieldKind::Bool, default_str: "false", usage: "" },
-    SchemaField { name: "initial_stream_window_size", flag: "distributor.usage-tracker-client.grpc-client-config.initial-stream-window-size", kind: FieldKind::Bytes, default_str: "63KiB1023B", usage: "" },
-    SchemaField { name: "initial_connection_window_size", flag: "distributor.usage-tracker-client.grpc-client-config.initial-connection-window-size", kind: FieldKind::Bytes, default_str: "63KiB1023B", usage: "" },
-    SchemaField { name: "tls_enabled", flag: "distributor.usage-tracker-client.grpc-client-config.tls-enabled", kind: FieldKind::Bool, default_str: "false", usage: "" },
-    SchemaField { name: "tls_cert_path", flag: "distributor.usage-tracker-client.grpc-client-config.tls-cert-path", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "tls_key_path", flag: "distributor.usage-tracker-client.grpc-client-config.tls-key-path", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "tls_ca_path", flag: "distributor.usage-tracker-client.grpc-client-config.tls-ca-path", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "tls_server_name", flag: "distributor.usage-tracker-client.grpc-client-config.tls-server-name", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "tls_insecure_skip_verify", flag: "distributor.usage-tracker-client.grpc-client-config.tls-insecure-skip-verify", kind: FieldKind::Bool, default_str: "false", usage: "" },
-    SchemaField { name: "tls_cipher_suites", flag: "distributor.usage-tracker-client.grpc-client-config.tls-cipher-suites", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "tls_min_version", flag: "distributor.usage-tracker-client.grpc-client-config.tls-min-version", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "connect_timeout", flag: "distributor.usage-tracker-client.grpc-client-config.connect-timeout", kind: FieldKind::Duration, default_str: "5s", usage: "" },
-    SchemaField { name: "connect_backoff_base_delay", flag: "distributor.usage-tracker-client.grpc-client-config.connect-backoff-base-delay", kind: FieldKind::Duration, default_str: "1s", usage: "" },
-    SchemaField { name: "connect_backoff_max_delay", flag: "distributor.usage-tracker-client.grpc-client-config.connect-backoff-max-delay", kind: FieldKind::Duration, default_str: "5s", usage: "" },
-    SchemaField { name: "keepalive_time", flag: "distributor.usage-tracker-client.grpc-client-config.keepalive-time", kind: FieldKind::Duration, default_str: "20s", usage: "" },
-    SchemaField { name: "keepalive_timeout", flag: "distributor.usage-tracker-client.grpc-client-config.keepalive-timeout", kind: FieldKind::Duration, default_str: "10s", usage: "" },
-    SchemaField { name: "health_check_grace_period", flag: "distributor.usage-tracker-client.grpc-client-config.health-check-grace-period", kind: FieldKind::Duration, default_str: "0s", usage: "" },
+    SchemaField {
+        name: "max_recv_msg_size",
+        flag: "distributor.usage-tracker-client.grpc-client-config.grpc-max-recv-msg-size",
+        kind: FieldKind::Int,
+        default_str: "104857600",
+        usage: "",
+    },
+    SchemaField {
+        name: "max_send_msg_size",
+        flag: "distributor.usage-tracker-client.grpc-client-config.grpc-max-send-msg-size",
+        kind: FieldKind::Int,
+        default_str: "104857600",
+        usage: "",
+    },
+    SchemaField {
+        name: "grpc_compression",
+        flag: "distributor.usage-tracker-client.grpc-client-config.grpc-compression",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "rate_limit",
+        flag: "distributor.usage-tracker-client.grpc-client-config.grpc-client-rate-limit",
+        kind: FieldKind::Float,
+        default_str: "0",
+        usage: "",
+    },
+    SchemaField {
+        name: "rate_limit_burst",
+        flag: "distributor.usage-tracker-client.grpc-client-config.grpc-client-rate-limit-burst",
+        kind: FieldKind::Int,
+        default_str: "0",
+        usage: "",
+    },
+    SchemaField {
+        name: "backoff_on_ratelimits",
+        flag: "distributor.usage-tracker-client.grpc-client-config.backoff-on-ratelimits",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "",
+    },
+    SchemaField {
+        name: "initial_stream_window_size",
+        flag: "distributor.usage-tracker-client.grpc-client-config.initial-stream-window-size",
+        kind: FieldKind::Bytes,
+        default_str: "63KiB1023B",
+        usage: "",
+    },
+    SchemaField {
+        name: "initial_connection_window_size",
+        flag: "distributor.usage-tracker-client.grpc-client-config.initial-connection-window-size",
+        kind: FieldKind::Bytes,
+        default_str: "63KiB1023B",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_enabled",
+        flag: "distributor.usage-tracker-client.grpc-client-config.tls-enabled",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_cert_path",
+        flag: "distributor.usage-tracker-client.grpc-client-config.tls-cert-path",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_key_path",
+        flag: "distributor.usage-tracker-client.grpc-client-config.tls-key-path",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_ca_path",
+        flag: "distributor.usage-tracker-client.grpc-client-config.tls-ca-path",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_server_name",
+        flag: "distributor.usage-tracker-client.grpc-client-config.tls-server-name",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_insecure_skip_verify",
+        flag: "distributor.usage-tracker-client.grpc-client-config.tls-insecure-skip-verify",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_cipher_suites",
+        flag: "distributor.usage-tracker-client.grpc-client-config.tls-cipher-suites",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_min_version",
+        flag: "distributor.usage-tracker-client.grpc-client-config.tls-min-version",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "connect_timeout",
+        flag: "distributor.usage-tracker-client.grpc-client-config.connect-timeout",
+        kind: FieldKind::Duration,
+        default_str: "5s",
+        usage: "",
+    },
+    SchemaField {
+        name: "connect_backoff_base_delay",
+        flag: "distributor.usage-tracker-client.grpc-client-config.connect-backoff-base-delay",
+        kind: FieldKind::Duration,
+        default_str: "1s",
+        usage: "",
+    },
+    SchemaField {
+        name: "connect_backoff_max_delay",
+        flag: "distributor.usage-tracker-client.grpc-client-config.connect-backoff-max-delay",
+        kind: FieldKind::Duration,
+        default_str: "5s",
+        usage: "",
+    },
+    SchemaField {
+        name: "keepalive_time",
+        flag: "distributor.usage-tracker-client.grpc-client-config.keepalive-time",
+        kind: FieldKind::Duration,
+        default_str: "20s",
+        usage: "",
+    },
+    SchemaField {
+        name: "keepalive_timeout",
+        flag: "distributor.usage-tracker-client.grpc-client-config.keepalive-timeout",
+        kind: FieldKind::Duration,
+        default_str: "10s",
+        usage: "",
+    },
+    SchemaField {
+        name: "health_check_grace_period",
+        flag: "distributor.usage-tracker-client.grpc-client-config.health-check-grace-period",
+        kind: FieldKind::Duration,
+        default_str: "0s",
+        usage: "",
+    },
 ];
 static USAGE_TRACKER_CLIENT_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "ignore_rejected_series", flag: "distributor.usage-tracker-client.ignore-rejected-series", kind: FieldKind::Bool, default_str: "false", usage: "" },
-    SchemaField { name: "ignore_errors", flag: "distributor.usage-tracker-client.ignore-errors", kind: FieldKind::Bool, default_str: "false", usage: "" },
-    SchemaField { name: "prefer_availability_zone", flag: "distributor.usage-tracker-client.prefer-availability-zone", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "requests_hedging_delay", flag: "distributor.usage-tracker-client.requests-hedging-delay", kind: FieldKind::Duration, default_str: "100ms", usage: "" },
-    SchemaField { name: "reusable_workers", flag: "distributor.usage-tracker-client.reusable-workers", kind: FieldKind::Int, default_str: "500", usage: "" },
-    SchemaField { name: "tls_enabled", flag: "", kind: FieldKind::Bool, default_str: "false", usage: "" },
-    SchemaField { name: "tls_cert_path", flag: "", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "tls_key_path", flag: "", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "tls_ca_path", flag: "", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "tls_server_name", flag: "", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "tls_insecure_skip_verify", flag: "", kind: FieldKind::Bool, default_str: "false", usage: "" },
-    SchemaField { name: "tls_cipher_suites", flag: "", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "tls_min_version", flag: "", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "users_close_to_limit_poll_interval", flag: "distributor.usage-tracker-client.users-close-to-limit-poll-interval", kind: FieldKind::Duration, default_str: "1s", usage: "" },
-    SchemaField { name: "users_close_to_limit_cache_startup_retries", flag: "distributor.usage-tracker-client.users-close-to-limit-cache-startup-retries", kind: FieldKind::Int, default_str: "3", usage: "" },
-    SchemaField { name: "min_series_limit_for_async_tracking", flag: "distributor.usage-tracker-client.min-series-limit-for-async-tracking", kind: FieldKind::Int, default_str: "0", usage: "" },
-    SchemaField { name: "batch_delay", flag: "distributor.usage-tracker-client.batch-delay", kind: FieldKind::Duration, default_str: "750ms", usage: "" },
-    SchemaField { name: "max_batch_series", flag: "distributor.usage-tracker-client.max-batch-series", kind: FieldKind::Int, default_str: "1000000", usage: "" },
-    SchemaField { name: "track_series_batch_timeout", flag: "distributor.usage-tracker-client.track-series-batch-timeout", kind: FieldKind::Duration, default_str: "2s", usage: "" },
-    SchemaField { name: "sync_batch_delay", flag: "distributor.usage-tracker-client.sync-batch-delay", kind: FieldKind::Duration, default_str: "50ms", usage: "" },
-    SchemaField { name: "sync_batch_independent_partition_timeouts", flag: "distributor.usage-tracker-client.sync-batch-independent-partition-timeouts", kind: FieldKind::Bool, default_str: "false", usage: "" },
+    SchemaField {
+        name: "ignore_rejected_series",
+        flag: "distributor.usage-tracker-client.ignore-rejected-series",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "",
+    },
+    SchemaField {
+        name: "ignore_errors",
+        flag: "distributor.usage-tracker-client.ignore-errors",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "",
+    },
+    SchemaField {
+        name: "prefer_availability_zone",
+        flag: "distributor.usage-tracker-client.prefer-availability-zone",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "requests_hedging_delay",
+        flag: "distributor.usage-tracker-client.requests-hedging-delay",
+        kind: FieldKind::Duration,
+        default_str: "100ms",
+        usage: "",
+    },
+    SchemaField {
+        name: "reusable_workers",
+        flag: "distributor.usage-tracker-client.reusable-workers",
+        kind: FieldKind::Int,
+        default_str: "500",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_enabled",
+        flag: "",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_cert_path",
+        flag: "",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_key_path",
+        flag: "",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_ca_path",
+        flag: "",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_server_name",
+        flag: "",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_insecure_skip_verify",
+        flag: "",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_cipher_suites",
+        flag: "",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "tls_min_version",
+        flag: "",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "users_close_to_limit_poll_interval",
+        flag: "distributor.usage-tracker-client.users-close-to-limit-poll-interval",
+        kind: FieldKind::Duration,
+        default_str: "1s",
+        usage: "",
+    },
+    SchemaField {
+        name: "users_close_to_limit_cache_startup_retries",
+        flag: "distributor.usage-tracker-client.users-close-to-limit-cache-startup-retries",
+        kind: FieldKind::Int,
+        default_str: "3",
+        usage: "",
+    },
+    SchemaField {
+        name: "min_series_limit_for_async_tracking",
+        flag: "distributor.usage-tracker-client.min-series-limit-for-async-tracking",
+        kind: FieldKind::Int,
+        default_str: "0",
+        usage: "",
+    },
+    SchemaField {
+        name: "batch_delay",
+        flag: "distributor.usage-tracker-client.batch-delay",
+        kind: FieldKind::Duration,
+        default_str: "750ms",
+        usage: "",
+    },
+    SchemaField {
+        name: "max_batch_series",
+        flag: "distributor.usage-tracker-client.max-batch-series",
+        kind: FieldKind::Int,
+        default_str: "1000000",
+        usage: "",
+    },
+    SchemaField {
+        name: "track_series_batch_timeout",
+        flag: "distributor.usage-tracker-client.track-series-batch-timeout",
+        kind: FieldKind::Duration,
+        default_str: "2s",
+        usage: "",
+    },
+    SchemaField {
+        name: "sync_batch_delay",
+        flag: "distributor.usage-tracker-client.sync-batch-delay",
+        kind: FieldKind::Duration,
+        default_str: "50ms",
+        usage: "",
+    },
+    SchemaField {
+        name: "sync_batch_independent_partition_timeouts",
+        flag: "distributor.usage-tracker-client.sync-batch-independent-partition-timeouts",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "",
+    },
 ];
-static USAGE_TRACKER_CLIENT_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "grpc", fields: USAGE_TRACKER_GRPC_FIELDS, blocks: USAGE_TRACKER_GRPC_BLOCKS },
-];
+static USAGE_TRACKER_CLIENT_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "grpc",
+    fields: USAGE_TRACKER_GRPC_FIELDS,
+    blocks: USAGE_TRACKER_GRPC_BLOCKS,
+}];
 
 static BLOCK_15_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "pool", fields: BLOCK_1_FIELDS, blocks: BLOCK_1_BLOCKS },
-    SchemaBlock { name: "retry_after_header", fields: BLOCK_2_FIELDS, blocks: BLOCK_2_BLOCKS },
-    SchemaBlock { name: "ha_tracker", fields: BLOCK_7_FIELDS, blocks: BLOCK_7_BLOCKS },
-    SchemaBlock { name: "ring", fields: BLOCK_12_FIELDS, blocks: BLOCK_12_BLOCKS },
-    SchemaBlock { name: "instance_limits", fields: BLOCK_13_FIELDS, blocks: BLOCK_13_BLOCKS },
-    SchemaBlock { name: "reactive_limiter", fields: BLOCK_14_FIELDS, blocks: BLOCK_14_BLOCKS },
-    SchemaBlock { name: "usage_tracker_client", fields: USAGE_TRACKER_CLIENT_FIELDS, blocks: USAGE_TRACKER_CLIENT_BLOCKS },
+    SchemaBlock {
+        name: "pool",
+        fields: BLOCK_1_FIELDS,
+        blocks: BLOCK_1_BLOCKS,
+    },
+    SchemaBlock {
+        name: "retry_after_header",
+        fields: BLOCK_2_FIELDS,
+        blocks: BLOCK_2_BLOCKS,
+    },
+    SchemaBlock {
+        name: "ha_tracker",
+        fields: BLOCK_7_FIELDS,
+        blocks: BLOCK_7_BLOCKS,
+    },
+    SchemaBlock {
+        name: "ring",
+        fields: BLOCK_12_FIELDS,
+        blocks: BLOCK_12_BLOCKS,
+    },
+    SchemaBlock {
+        name: "instance_limits",
+        fields: BLOCK_13_FIELDS,
+        blocks: BLOCK_13_BLOCKS,
+    },
+    SchemaBlock {
+        name: "reactive_limiter",
+        fields: BLOCK_14_FIELDS,
+        blocks: BLOCK_14_BLOCKS,
+    },
+    SchemaBlock {
+        name: "usage_tracker_client",
+        fields: USAGE_TRACKER_CLIENT_FIELDS,
+        blocks: USAGE_TRACKER_CLIENT_BLOCKS,
+    },
 ];
 
 static BLOCK_16_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "min_period", flag: "querier.store-gateway-client.backoff-min-period", kind: FieldKind::Duration, default_str: "100000000", usage: "Minimum delay when backing off." },
-    SchemaField { name: "max_period", flag: "querier.store-gateway-client.backoff-max-period", kind: FieldKind::Duration, default_str: "10000000000", usage: "Maximum delay when backing off." },
-    SchemaField { name: "max_retries", flag: "querier.store-gateway-client.backoff-retries", kind: FieldKind::Int, default_str: "10", usage: "Number of times to backoff and retry before failing." },
+    SchemaField {
+        name: "min_period",
+        flag: "querier.store-gateway-client.backoff-min-period",
+        kind: FieldKind::Duration,
+        default_str: "100000000",
+        usage: "Minimum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_period",
+        flag: "querier.store-gateway-client.backoff-max-period",
+        kind: FieldKind::Duration,
+        default_str: "10000000000",
+        usage: "Maximum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_retries",
+        flag: "querier.store-gateway-client.backoff-retries",
+        kind: FieldKind::Int,
+        default_str: "10",
+        usage: "Number of times to backoff and retry before failing.",
+    },
 ];
 
-static BLOCK_16_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_16_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_17_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "label",
+    flag: "querier.store-gateway-client.cluster-validation.label",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Primary cluster validation label.",
+}];
 
-static BLOCK_17_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "label", flag: "querier.store-gateway-client.cluster-validation.label", kind: FieldKind::String, default_str: "", usage: "Primary cluster validation label." },
-];
-
-static BLOCK_17_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_17_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_18_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_recv_msg_size", flag: "querier.store-gateway-client.grpc-max-recv-msg-size", kind: FieldKind::Int, default_str: "104857600", usage: "gRPC client max receive message size (bytes)." },
@@ -380,8 +770,16 @@ static BLOCK_18_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_18_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "backoff_config", fields: BLOCK_16_FIELDS, blocks: BLOCK_16_BLOCKS },
-    SchemaBlock { name: "cluster_validation", fields: BLOCK_17_FIELDS, blocks: BLOCK_17_BLOCKS },
+    SchemaBlock {
+        name: "backoff_config",
+        fields: BLOCK_16_FIELDS,
+        blocks: BLOCK_16_BLOCKS,
+    },
+    SchemaBlock {
+        name: "cluster_validation",
+        fields: BLOCK_17_FIELDS,
+        blocks: BLOCK_17_BLOCKS,
+    },
 ];
 
 static BLOCK_19_FIELDS: &[SchemaField] = &[
@@ -408,18 +806,30 @@ static BLOCK_19_FIELDS: &[SchemaField] = &[
     SchemaField { name: "tls_min_version", flag: "querier.mimir-query-engine.range-vector-splitting.memcached.tls-min-version", kind: FieldKind::String, default_str: "", usage: "Override the default minimum TLS version. Allowed values: VersionTLS10, VersionTLS11, VersionTLS12, VersionTLS13" },
 ];
 
-static BLOCK_19_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_19_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_20_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "backend", flag: "querier.mimir-query-engine.range-vector-splitting.backend", kind: FieldKind::String, default_str: "", usage: "Backend for intermediate results cache, if not empty. Supported values: memcached." },
-    SchemaField { name: "compression", flag: "querier.mimir-query-engine.range-vector-splitting.compression", kind: FieldKind::String, default_str: "", usage: "Enable cache compression, if not empty. Supported values are: snappy." },
+    SchemaField {
+        name: "backend",
+        flag: "querier.mimir-query-engine.range-vector-splitting.backend",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Backend for intermediate results cache, if not empty. Supported values: memcached.",
+    },
+    SchemaField {
+        name: "compression",
+        flag: "querier.mimir-query-engine.range-vector-splitting.compression",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Enable cache compression, if not empty. Supported values are: snappy.",
+    },
 ];
 
-static BLOCK_20_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "memcached", fields: BLOCK_19_FIELDS, blocks: BLOCK_19_BLOCKS },
-];
+static BLOCK_20_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "memcached",
+    fields: BLOCK_19_FIELDS,
+    blocks: BLOCK_19_BLOCKS,
+}];
 
 static BLOCK_21_FIELDS: &[SchemaField] = &[
     SchemaField { name: "enabled", flag: "querier.mimir-query-engine.range-vector-splitting.enabled", kind: FieldKind::Bool, default_str: "false", usage: "Enable splitting function over range vectors queries into smaller blocks for caching." },
@@ -427,17 +837,17 @@ static BLOCK_21_FIELDS: &[SchemaField] = &[
     SchemaField { name: "enable_subquery_splitting", flag: "querier.mimir-query-engine.range-vector-splitting.enable-subquery-splitting", kind: FieldKind::Bool, default_str: "false", usage: "Enable splitting subqueries, in addition to range vector selectors. Requires -querier.mimir-query-engine.range-vector-splitting.enabled and -querier.mimir-query-engine.enable-common-subexpression-elimination to also be enabled." },
 ];
 
-static BLOCK_21_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "intermediate_results_cache", fields: BLOCK_20_FIELDS, blocks: BLOCK_20_BLOCKS },
-];
+static BLOCK_21_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "intermediate_results_cache",
+    fields: BLOCK_20_FIELDS,
+    blocks: BLOCK_20_BLOCKS,
+}];
 
 static BLOCK_22_FIELDS: &[SchemaField] = &[
     SchemaField { name: "cache_unconsumed_results", flag: "querier.mimir-query-engine.time-splitting-and-caching.cache-unconsumed-results", kind: FieldKind::Bool, default_str: "true", usage: "Enable caching of query results that were not fully consumed by the query. When enabled, if a query stops reading before all series have been read, the remaining series are read and buffered so that the complete set of results can be cached." },
 ];
 
-static BLOCK_22_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_22_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_23_FIELDS: &[SchemaField] = &[
     SchemaField { name: "bucket_size", flag: "querier.mimir-query-engine.cardinality-estimation.bucket-size", kind: FieldKind::Duration, default_str: "14400000000000", usage: "The duration of each bucket used to store cardinality estimates per selector. Only applies if running splitting and caching inside MQE is enabled with -query-frontend.use-mimir-query-engine-for-splitting-and-caching-results=true." },
@@ -447,9 +857,7 @@ static BLOCK_23_FIELDS: &[SchemaField] = &[
     SchemaField { name: "use_cryptographic_hash", flag: "querier.mimir-query-engine.cardinality-estimation.use-cryptographic-hash", kind: FieldKind::Bool, default_str: "false", usage: "If true, use a cryptographic hash function to generate hash keys, and don't store the unhashed version of the cache key in each entry. Only applies if running splitting and caching inside MQE is enabled with -query-frontend.use-mimir-query-engine-for-splitting-and-caching-results=true." },
 ];
 
-static BLOCK_23_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_23_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_24_FIELDS: &[SchemaField] = &[
     SchemaField { name: "enable_common_subexpression_elimination", flag: "querier.mimir-query-engine.enable-common-subexpression-elimination", kind: FieldKind::Bool, default_str: "true", usage: "Enable common subexpression elimination when evaluating queries." },
@@ -464,9 +872,21 @@ static BLOCK_24_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_24_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "range_vector_splitting", fields: BLOCK_21_FIELDS, blocks: BLOCK_21_BLOCKS },
-    SchemaBlock { name: "time_splitting_and_caching", fields: BLOCK_22_FIELDS, blocks: BLOCK_22_BLOCKS },
-    SchemaBlock { name: "cardinality_estimation", fields: BLOCK_23_FIELDS, blocks: BLOCK_23_BLOCKS },
+    SchemaBlock {
+        name: "range_vector_splitting",
+        fields: BLOCK_21_FIELDS,
+        blocks: BLOCK_21_BLOCKS,
+    },
+    SchemaBlock {
+        name: "time_splitting_and_caching",
+        fields: BLOCK_22_FIELDS,
+        blocks: BLOCK_22_BLOCKS,
+    },
+    SchemaBlock {
+        name: "cardinality_estimation",
+        fields: BLOCK_23_FIELDS,
+        blocks: BLOCK_23_BLOCKS,
+    },
 ];
 
 static BLOCK_25_FIELDS: &[SchemaField] = &[
@@ -479,9 +899,7 @@ static BLOCK_25_FIELDS: &[SchemaField] = &[
     SchemaField { name: "cas_retry_delay", flag: "querier.ring.consul.cas-retry-delay", kind: FieldKind::Duration, default_str: "1000000000", usage: "Maximum duration to wait before retrying a Compare And Swap (CAS) operation." },
 ];
 
-static BLOCK_25_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_25_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_26_FIELDS: &[SchemaField] = &[
     SchemaField { name: "endpoints", flag: "querier.ring.etcd.endpoints", kind: FieldKind::StringList, default_str: "", usage: "The etcd endpoints to connect to." },
@@ -499,20 +917,40 @@ static BLOCK_26_FIELDS: &[SchemaField] = &[
     SchemaField { name: "password", flag: "querier.ring.etcd.password", kind: FieldKind::Secret, default_str: "", usage: "Etcd password." },
 ];
 
-static BLOCK_26_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_26_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_27_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "primary", flag: "querier.ring.multi.primary", kind: FieldKind::String, default_str: "", usage: "Primary backend storage used by multi-client." },
-    SchemaField { name: "secondary", flag: "querier.ring.multi.secondary", kind: FieldKind::String, default_str: "", usage: "Secondary backend storage used by multi-client." },
-    SchemaField { name: "mirror_enabled", flag: "querier.ring.multi.mirror-enabled", kind: FieldKind::Bool, default_str: "false", usage: "Mirror writes to the secondary store." },
-    SchemaField { name: "mirror_timeout", flag: "querier.ring.multi.mirror-timeout", kind: FieldKind::Duration, default_str: "2000000000", usage: "Timeout for storing a value to the secondary store." },
+    SchemaField {
+        name: "primary",
+        flag: "querier.ring.multi.primary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Primary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "secondary",
+        flag: "querier.ring.multi.secondary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Secondary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "mirror_enabled",
+        flag: "querier.ring.multi.mirror-enabled",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "Mirror writes to the secondary store.",
+    },
+    SchemaField {
+        name: "mirror_timeout",
+        flag: "querier.ring.multi.mirror-timeout",
+        kind: FieldKind::Duration,
+        default_str: "2000000000",
+        usage: "Timeout for storing a value to the secondary store.",
+    },
 ];
 
-static BLOCK_27_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_27_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_28_FIELDS: &[SchemaField] = &[
     SchemaField { name: "store", flag: "querier.ring.store", kind: FieldKind::String, default_str: "memberlist", usage: "Backend storage to use for the ring. Supported values are: consul, etcd, inmemory, memberlist, multi." },
@@ -520,9 +958,21 @@ static BLOCK_28_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_28_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "consul", fields: BLOCK_25_FIELDS, blocks: BLOCK_25_BLOCKS },
-    SchemaBlock { name: "etcd", fields: BLOCK_26_FIELDS, blocks: BLOCK_26_BLOCKS },
-    SchemaBlock { name: "multi", fields: BLOCK_27_FIELDS, blocks: BLOCK_27_BLOCKS },
+    SchemaBlock {
+        name: "consul",
+        fields: BLOCK_25_FIELDS,
+        blocks: BLOCK_25_BLOCKS,
+    },
+    SchemaBlock {
+        name: "etcd",
+        fields: BLOCK_26_FIELDS,
+        blocks: BLOCK_26_BLOCKS,
+    },
+    SchemaBlock {
+        name: "multi",
+        fields: BLOCK_27_FIELDS,
+        blocks: BLOCK_27_BLOCKS,
+    },
 ];
 
 static BLOCK_29_FIELDS: &[SchemaField] = &[
@@ -536,9 +986,11 @@ static BLOCK_29_FIELDS: &[SchemaField] = &[
     SchemaField { name: "auto_forget_unhealthy_periods", flag: "querier.ring.auto-forget-unhealthy-periods", kind: FieldKind::Int, default_str: "10", usage: "Number of consecutive timeout periods after which Mimir automatically removes an unhealthy instance in the ring. Set to 0 to disable auto-forget." },
 ];
 
-static BLOCK_29_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "kvstore", fields: BLOCK_28_FIELDS, blocks: BLOCK_28_BLOCKS },
-];
+static BLOCK_29_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "kvstore",
+    fields: BLOCK_28_FIELDS,
+    blocks: BLOCK_28_BLOCKS,
+}];
 
 static BLOCK_30_FIELDS: &[SchemaField] = &[
     SchemaField { name: "query_store_after", flag: "querier.query-store-after", kind: FieldKind::Duration, default_str: "43200000000000", usage: "The time after which a metric should be queried from storage and not just ingesters. 0 means all queries are sent to store. If this option is enabled, the time range of the query sent to the store-gateway will be manipulated to ensure the query end is not more recent than 'now - query-store-after'." },
@@ -561,28 +1013,58 @@ static BLOCK_30_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_30_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "store_gateway_client", fields: BLOCK_18_FIELDS, blocks: BLOCK_18_BLOCKS },
-    SchemaBlock { name: "mimir_query_engine", fields: BLOCK_24_FIELDS, blocks: BLOCK_24_BLOCKS },
-    SchemaBlock { name: "ring", fields: BLOCK_29_FIELDS, blocks: BLOCK_29_BLOCKS },
+    SchemaBlock {
+        name: "store_gateway_client",
+        fields: BLOCK_18_FIELDS,
+        blocks: BLOCK_18_BLOCKS,
+    },
+    SchemaBlock {
+        name: "mimir_query_engine",
+        fields: BLOCK_24_FIELDS,
+        blocks: BLOCK_24_BLOCKS,
+    },
+    SchemaBlock {
+        name: "ring",
+        fields: BLOCK_29_FIELDS,
+        blocks: BLOCK_29_BLOCKS,
+    },
 ];
 
 static BLOCK_31_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "min_period", flag: "querier.frontend-client.backoff-min-period", kind: FieldKind::Duration, default_str: "100000000", usage: "Minimum delay when backing off." },
-    SchemaField { name: "max_period", flag: "querier.frontend-client.backoff-max-period", kind: FieldKind::Duration, default_str: "10000000000", usage: "Maximum delay when backing off." },
-    SchemaField { name: "max_retries", flag: "querier.frontend-client.backoff-retries", kind: FieldKind::Int, default_str: "10", usage: "Number of times to backoff and retry before failing." },
+    SchemaField {
+        name: "min_period",
+        flag: "querier.frontend-client.backoff-min-period",
+        kind: FieldKind::Duration,
+        default_str: "100000000",
+        usage: "Minimum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_period",
+        flag: "querier.frontend-client.backoff-max-period",
+        kind: FieldKind::Duration,
+        default_str: "10000000000",
+        usage: "Maximum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_retries",
+        flag: "querier.frontend-client.backoff-retries",
+        kind: FieldKind::Int,
+        default_str: "10",
+        usage: "Number of times to backoff and retry before failing.",
+    },
 ];
 
-static BLOCK_31_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_31_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_32_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "label",
+    flag: "querier.frontend-client.cluster-validation.label",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Primary cluster validation label.",
+}];
 
-static BLOCK_32_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "label", flag: "querier.frontend-client.cluster-validation.label", kind: FieldKind::String, default_str: "", usage: "Primary cluster validation label." },
-];
-
-static BLOCK_32_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_32_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_33_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_recv_msg_size", flag: "querier.frontend-client.grpc-max-recv-msg-size", kind: FieldKind::Int, default_str: "104857600", usage: "gRPC client max receive message size (bytes)." },
@@ -610,27 +1092,53 @@ static BLOCK_33_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_33_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "backoff_config", fields: BLOCK_31_FIELDS, blocks: BLOCK_31_BLOCKS },
-    SchemaBlock { name: "cluster_validation", fields: BLOCK_32_FIELDS, blocks: BLOCK_32_BLOCKS },
+    SchemaBlock {
+        name: "backoff_config",
+        fields: BLOCK_31_FIELDS,
+        blocks: BLOCK_31_BLOCKS,
+    },
+    SchemaBlock {
+        name: "cluster_validation",
+        fields: BLOCK_32_FIELDS,
+        blocks: BLOCK_32_BLOCKS,
+    },
 ];
 
 static BLOCK_34_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "min_period", flag: "querier.scheduler-client.backoff-min-period", kind: FieldKind::Duration, default_str: "100000000", usage: "Minimum delay when backing off." },
-    SchemaField { name: "max_period", flag: "querier.scheduler-client.backoff-max-period", kind: FieldKind::Duration, default_str: "10000000000", usage: "Maximum delay when backing off." },
-    SchemaField { name: "max_retries", flag: "querier.scheduler-client.backoff-retries", kind: FieldKind::Int, default_str: "10", usage: "Number of times to backoff and retry before failing." },
+    SchemaField {
+        name: "min_period",
+        flag: "querier.scheduler-client.backoff-min-period",
+        kind: FieldKind::Duration,
+        default_str: "100000000",
+        usage: "Minimum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_period",
+        flag: "querier.scheduler-client.backoff-max-period",
+        kind: FieldKind::Duration,
+        default_str: "10000000000",
+        usage: "Maximum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_retries",
+        flag: "querier.scheduler-client.backoff-retries",
+        kind: FieldKind::Int,
+        default_str: "10",
+        usage: "Number of times to backoff and retry before failing.",
+    },
 ];
 
-static BLOCK_34_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_34_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_35_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "label",
+    flag: "querier.scheduler-client.cluster-validation.label",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Primary cluster validation label.",
+}];
 
-static BLOCK_35_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "label", flag: "querier.scheduler-client.cluster-validation.label", kind: FieldKind::String, default_str: "", usage: "Primary cluster validation label." },
-];
-
-static BLOCK_35_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_35_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_36_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_recv_msg_size", flag: "querier.scheduler-client.grpc-max-recv-msg-size", kind: FieldKind::Int, default_str: "104857600", usage: "gRPC client max receive message size (bytes)." },
@@ -657,8 +1165,16 @@ static BLOCK_36_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_36_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "backoff_config", fields: BLOCK_34_FIELDS, blocks: BLOCK_34_BLOCKS },
-    SchemaBlock { name: "cluster_validation", fields: BLOCK_35_FIELDS, blocks: BLOCK_35_BLOCKS },
+    SchemaBlock {
+        name: "backoff_config",
+        fields: BLOCK_34_FIELDS,
+        blocks: BLOCK_34_BLOCKS,
+    },
+    SchemaBlock {
+        name: "cluster_validation",
+        fields: BLOCK_35_FIELDS,
+        blocks: BLOCK_35_BLOCKS,
+    },
 ];
 
 static BLOCK_37_FIELDS: &[SchemaField] = &[
@@ -668,27 +1184,53 @@ static BLOCK_37_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_37_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "grpc_client_config", fields: BLOCK_33_FIELDS, blocks: BLOCK_33_BLOCKS },
-    SchemaBlock { name: "query_scheduler_grpc_client_config", fields: BLOCK_36_FIELDS, blocks: BLOCK_36_BLOCKS },
+    SchemaBlock {
+        name: "grpc_client_config",
+        fields: BLOCK_33_FIELDS,
+        blocks: BLOCK_33_BLOCKS,
+    },
+    SchemaBlock {
+        name: "query_scheduler_grpc_client_config",
+        fields: BLOCK_36_FIELDS,
+        blocks: BLOCK_36_BLOCKS,
+    },
 ];
 
 static BLOCK_38_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "min_period", flag: "query-frontend.grpc-client-config.backoff-min-period", kind: FieldKind::Duration, default_str: "100000000", usage: "Minimum delay when backing off." },
-    SchemaField { name: "max_period", flag: "query-frontend.grpc-client-config.backoff-max-period", kind: FieldKind::Duration, default_str: "10000000000", usage: "Maximum delay when backing off." },
-    SchemaField { name: "max_retries", flag: "query-frontend.grpc-client-config.backoff-retries", kind: FieldKind::Int, default_str: "10", usage: "Number of times to backoff and retry before failing." },
+    SchemaField {
+        name: "min_period",
+        flag: "query-frontend.grpc-client-config.backoff-min-period",
+        kind: FieldKind::Duration,
+        default_str: "100000000",
+        usage: "Minimum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_period",
+        flag: "query-frontend.grpc-client-config.backoff-max-period",
+        kind: FieldKind::Duration,
+        default_str: "10000000000",
+        usage: "Maximum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_retries",
+        flag: "query-frontend.grpc-client-config.backoff-retries",
+        kind: FieldKind::Int,
+        default_str: "10",
+        usage: "Number of times to backoff and retry before failing.",
+    },
 ];
 
-static BLOCK_38_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_38_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_39_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "label",
+    flag: "query-frontend.grpc-client-config.cluster-validation.label",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Primary cluster validation label.",
+}];
 
-static BLOCK_39_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "label", flag: "query-frontend.grpc-client-config.cluster-validation.label", kind: FieldKind::String, default_str: "", usage: "Primary cluster validation label." },
-];
-
-static BLOCK_39_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_39_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_40_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_recv_msg_size", flag: "query-frontend.grpc-client-config.grpc-max-recv-msg-size", kind: FieldKind::Int, default_str: "104857600", usage: "gRPC client max receive message size (bytes)." },
@@ -715,8 +1257,16 @@ static BLOCK_40_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_40_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "backoff_config", fields: BLOCK_38_FIELDS, blocks: BLOCK_38_BLOCKS },
-    SchemaBlock { name: "cluster_validation", fields: BLOCK_39_FIELDS, blocks: BLOCK_39_BLOCKS },
+    SchemaBlock {
+        name: "backoff_config",
+        fields: BLOCK_38_FIELDS,
+        blocks: BLOCK_38_BLOCKS,
+    },
+    SchemaBlock {
+        name: "cluster_validation",
+        fields: BLOCK_39_FIELDS,
+        blocks: BLOCK_39_BLOCKS,
+    },
 ];
 
 static BLOCK_41_FIELDS: &[SchemaField] = &[
@@ -743,18 +1293,31 @@ static BLOCK_41_FIELDS: &[SchemaField] = &[
     SchemaField { name: "tls_min_version", flag: "query-frontend.results-cache.memcached.tls-min-version", kind: FieldKind::String, default_str: "", usage: "Override the default minimum TLS version. Allowed values: VersionTLS10, VersionTLS11, VersionTLS12, VersionTLS13" },
 ];
 
-static BLOCK_41_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_41_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_42_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "backend", flag: "query-frontend.results-cache.backend", kind: FieldKind::String, default_str: "", usage: "Backend for query-frontend results cache, if not empty. Supported values: memcached." },
-    SchemaField { name: "compression", flag: "query-frontend.results-cache.compression", kind: FieldKind::String, default_str: "", usage: "Enable cache compression, if not empty. Supported values are: snappy." },
+    SchemaField {
+        name: "backend",
+        flag: "query-frontend.results-cache.backend",
+        kind: FieldKind::String,
+        default_str: "",
+        usage:
+            "Backend for query-frontend results cache, if not empty. Supported values: memcached.",
+    },
+    SchemaField {
+        name: "compression",
+        flag: "query-frontend.results-cache.compression",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Enable cache compression, if not empty. Supported values are: snappy.",
+    },
 ];
 
-static BLOCK_42_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "memcached", fields: BLOCK_41_FIELDS, blocks: BLOCK_41_BLOCKS },
-];
+static BLOCK_42_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "memcached",
+    fields: BLOCK_41_FIELDS,
+    blocks: BLOCK_41_BLOCKS,
+}];
 
 static BLOCK_43_FIELDS: &[SchemaField] = &[
     SchemaField { name: "addresses", flag: "query-frontend.cardinality-estimation-cache.memcached.addresses", kind: FieldKind::String, default_str: "", usage: "Comma-separated list of memcached addresses. Each address can be an IP address, hostname, or an entry specified in the DNS Service Discovery format." },
@@ -780,25 +1343,27 @@ static BLOCK_43_FIELDS: &[SchemaField] = &[
     SchemaField { name: "tls_min_version", flag: "query-frontend.cardinality-estimation-cache.memcached.tls-min-version", kind: FieldKind::String, default_str: "", usage: "Override the default minimum TLS version. Allowed values: VersionTLS10, VersionTLS11, VersionTLS12, VersionTLS13" },
 ];
 
-static BLOCK_43_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_43_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_44_FIELDS: &[SchemaField] = &[
     SchemaField { name: "backend", flag: "query-frontend.cardinality-estimation-cache.backend", kind: FieldKind::String, default_str: "", usage: "Backend for the query-frontend cardinality estimation cache, if not empty. If empty, cardinality estimates are stored in the results cache. Supported values: memcached." },
 ];
 
-static BLOCK_44_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "memcached", fields: BLOCK_43_FIELDS, blocks: BLOCK_43_BLOCKS },
-];
+static BLOCK_44_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "memcached",
+    fields: BLOCK_43_FIELDS,
+    blocks: BLOCK_43_BLOCKS,
+}];
 
-static BLOCK_45_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "label", flag: "query-frontend.client-cluster-validation.label", kind: FieldKind::String, default_str: "", usage: "Primary cluster validation label." },
-];
+static BLOCK_45_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "label",
+    flag: "query-frontend.client-cluster-validation.label",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Primary cluster validation label.",
+}];
 
-static BLOCK_45_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_45_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_46_FIELDS: &[SchemaField] = &[
     SchemaField { name: "log_queries_longer_than", flag: "query-frontend.log-queries-longer-than", kind: FieldKind::Duration, default_str: "0", usage: "(use query-frontend.query-stats-enabled instead) Log queries that are slower than the specified duration. Set to 0 to disable. Set to < 0 to enable on all queries." },
@@ -840,10 +1405,26 @@ static BLOCK_46_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_46_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "grpc_client_config", fields: BLOCK_40_FIELDS, blocks: BLOCK_40_BLOCKS },
-    SchemaBlock { name: "results_cache", fields: BLOCK_42_FIELDS, blocks: BLOCK_42_BLOCKS },
-    SchemaBlock { name: "cardinality_estimation_cache", fields: BLOCK_44_FIELDS, blocks: BLOCK_44_BLOCKS },
-    SchemaBlock { name: "client_cluster_validation", fields: BLOCK_45_FIELDS, blocks: BLOCK_45_BLOCKS },
+    SchemaBlock {
+        name: "grpc_client_config",
+        fields: BLOCK_40_FIELDS,
+        blocks: BLOCK_40_BLOCKS,
+    },
+    SchemaBlock {
+        name: "results_cache",
+        fields: BLOCK_42_FIELDS,
+        blocks: BLOCK_42_BLOCKS,
+    },
+    SchemaBlock {
+        name: "cardinality_estimation_cache",
+        fields: BLOCK_44_FIELDS,
+        blocks: BLOCK_44_BLOCKS,
+    },
+    SchemaBlock {
+        name: "client_cluster_validation",
+        fields: BLOCK_45_FIELDS,
+        blocks: BLOCK_45_BLOCKS,
+    },
 ];
 
 static BLOCK_47_FIELDS: &[SchemaField] = &[
@@ -856,9 +1437,7 @@ static BLOCK_47_FIELDS: &[SchemaField] = &[
     SchemaField { name: "cas_retry_delay", flag: "compactor.ring.consul.cas-retry-delay", kind: FieldKind::Duration, default_str: "1000000000", usage: "Maximum duration to wait before retrying a Compare And Swap (CAS) operation." },
 ];
 
-static BLOCK_47_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_47_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_48_FIELDS: &[SchemaField] = &[
     SchemaField { name: "endpoints", flag: "compactor.ring.etcd.endpoints", kind: FieldKind::StringList, default_str: "", usage: "The etcd endpoints to connect to." },
@@ -876,20 +1455,40 @@ static BLOCK_48_FIELDS: &[SchemaField] = &[
     SchemaField { name: "password", flag: "compactor.ring.etcd.password", kind: FieldKind::Secret, default_str: "", usage: "Etcd password." },
 ];
 
-static BLOCK_48_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_48_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_49_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "primary", flag: "compactor.ring.multi.primary", kind: FieldKind::String, default_str: "", usage: "Primary backend storage used by multi-client." },
-    SchemaField { name: "secondary", flag: "compactor.ring.multi.secondary", kind: FieldKind::String, default_str: "", usage: "Secondary backend storage used by multi-client." },
-    SchemaField { name: "mirror_enabled", flag: "compactor.ring.multi.mirror-enabled", kind: FieldKind::Bool, default_str: "false", usage: "Mirror writes to the secondary store." },
-    SchemaField { name: "mirror_timeout", flag: "compactor.ring.multi.mirror-timeout", kind: FieldKind::Duration, default_str: "2000000000", usage: "Timeout for storing a value to the secondary store." },
+    SchemaField {
+        name: "primary",
+        flag: "compactor.ring.multi.primary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Primary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "secondary",
+        flag: "compactor.ring.multi.secondary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Secondary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "mirror_enabled",
+        flag: "compactor.ring.multi.mirror-enabled",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "Mirror writes to the secondary store.",
+    },
+    SchemaField {
+        name: "mirror_timeout",
+        flag: "compactor.ring.multi.mirror-timeout",
+        kind: FieldKind::Duration,
+        default_str: "2000000000",
+        usage: "Timeout for storing a value to the secondary store.",
+    },
 ];
 
-static BLOCK_49_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_49_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_50_FIELDS: &[SchemaField] = &[
     SchemaField { name: "store", flag: "compactor.ring.store", kind: FieldKind::String, default_str: "memberlist", usage: "Backend storage to use for the ring. Supported values are: consul, etcd, inmemory, memberlist, multi." },
@@ -897,9 +1496,21 @@ static BLOCK_50_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_50_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "consul", fields: BLOCK_47_FIELDS, blocks: BLOCK_47_BLOCKS },
-    SchemaBlock { name: "etcd", fields: BLOCK_48_FIELDS, blocks: BLOCK_48_BLOCKS },
-    SchemaBlock { name: "multi", fields: BLOCK_49_FIELDS, blocks: BLOCK_49_BLOCKS },
+    SchemaBlock {
+        name: "consul",
+        fields: BLOCK_47_FIELDS,
+        blocks: BLOCK_47_BLOCKS,
+    },
+    SchemaBlock {
+        name: "etcd",
+        fields: BLOCK_48_FIELDS,
+        blocks: BLOCK_48_BLOCKS,
+    },
+    SchemaBlock {
+        name: "multi",
+        fields: BLOCK_49_FIELDS,
+        blocks: BLOCK_49_BLOCKS,
+    },
 ];
 
 static BLOCK_51_FIELDS: &[SchemaField] = &[
@@ -916,27 +1527,47 @@ static BLOCK_51_FIELDS: &[SchemaField] = &[
     SchemaField { name: "auto_forget_unhealthy_periods", flag: "compactor.ring.auto-forget-unhealthy-periods", kind: FieldKind::Int, default_str: "10", usage: "Number of consecutive timeout periods after which Mimir automatically removes an unhealthy instance in the ring. Set to 0 to disable auto-forget." },
 ];
 
-static BLOCK_51_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "kvstore", fields: BLOCK_50_FIELDS, blocks: BLOCK_50_BLOCKS },
-];
+static BLOCK_51_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "kvstore",
+    fields: BLOCK_50_FIELDS,
+    blocks: BLOCK_50_BLOCKS,
+}];
 
 static BLOCK_52_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "min_period", flag: "compactor.scheduler-client.grpc-client-config.backoff-min-period", kind: FieldKind::Duration, default_str: "100000000", usage: "Minimum delay when backing off." },
-    SchemaField { name: "max_period", flag: "compactor.scheduler-client.grpc-client-config.backoff-max-period", kind: FieldKind::Duration, default_str: "10000000000", usage: "Maximum delay when backing off." },
-    SchemaField { name: "max_retries", flag: "compactor.scheduler-client.grpc-client-config.backoff-retries", kind: FieldKind::Int, default_str: "10", usage: "Number of times to backoff and retry before failing." },
+    SchemaField {
+        name: "min_period",
+        flag: "compactor.scheduler-client.grpc-client-config.backoff-min-period",
+        kind: FieldKind::Duration,
+        default_str: "100000000",
+        usage: "Minimum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_period",
+        flag: "compactor.scheduler-client.grpc-client-config.backoff-max-period",
+        kind: FieldKind::Duration,
+        default_str: "10000000000",
+        usage: "Maximum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_retries",
+        flag: "compactor.scheduler-client.grpc-client-config.backoff-retries",
+        kind: FieldKind::Int,
+        default_str: "10",
+        usage: "Number of times to backoff and retry before failing.",
+    },
 ];
 
-static BLOCK_52_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_52_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_53_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "label",
+    flag: "compactor.scheduler-client.grpc-client-config.cluster-validation.label",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Primary cluster validation label.",
+}];
 
-static BLOCK_53_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "label", flag: "compactor.scheduler-client.grpc-client-config.cluster-validation.label", kind: FieldKind::String, default_str: "", usage: "Primary cluster validation label." },
-];
-
-static BLOCK_53_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_53_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_54_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_recv_msg_size", flag: "compactor.scheduler-client.grpc-client-config.grpc-max-recv-msg-size", kind: FieldKind::Int, default_str: "104857600", usage: "gRPC client max receive message size (bytes)." },
@@ -963,8 +1594,16 @@ static BLOCK_54_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_54_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "backoff_config", fields: BLOCK_52_FIELDS, blocks: BLOCK_52_BLOCKS },
-    SchemaBlock { name: "cluster_validation", fields: BLOCK_53_FIELDS, blocks: BLOCK_53_BLOCKS },
+    SchemaBlock {
+        name: "backoff_config",
+        fields: BLOCK_52_FIELDS,
+        blocks: BLOCK_52_BLOCKS,
+    },
+    SchemaBlock {
+        name: "cluster_validation",
+        fields: BLOCK_53_FIELDS,
+        blocks: BLOCK_53_BLOCKS,
+    },
 ];
 
 static BLOCK_55_FIELDS: &[SchemaField] = &[
@@ -991,18 +1630,30 @@ static BLOCK_55_FIELDS: &[SchemaField] = &[
     SchemaField { name: "tls_min_version", flag: "compactor.scheduler-client.metadata-cache.memcached.tls-min-version", kind: FieldKind::String, default_str: "", usage: "Override the default minimum TLS version. Allowed values: VersionTLS10, VersionTLS11, VersionTLS12, VersionTLS13" },
 ];
 
-static BLOCK_55_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_55_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_56_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "backend", flag: "compactor.scheduler-client.metadata-cache.backend", kind: FieldKind::String, default_str: "", usage: "Backend for metadata cache, if not empty. Supported values: memcached." },
-    SchemaField { name: "metafile_content_ttl", flag: "compactor.scheduler-client.metadata-cache.metafile-content-ttl", kind: FieldKind::Duration, default_str: "86400000000000", usage: "How long to cache block metadata content." },
+    SchemaField {
+        name: "backend",
+        flag: "compactor.scheduler-client.metadata-cache.backend",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Backend for metadata cache, if not empty. Supported values: memcached.",
+    },
+    SchemaField {
+        name: "metafile_content_ttl",
+        flag: "compactor.scheduler-client.metadata-cache.metafile-content-ttl",
+        kind: FieldKind::Duration,
+        default_str: "86400000000000",
+        usage: "How long to cache block metadata content.",
+    },
 ];
 
-static BLOCK_56_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "memcached", fields: BLOCK_55_FIELDS, blocks: BLOCK_55_BLOCKS },
-];
+static BLOCK_56_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "memcached",
+    fields: BLOCK_55_FIELDS,
+    blocks: BLOCK_55_BLOCKS,
+}];
 
 static BLOCK_57_FIELDS: &[SchemaField] = &[
     SchemaField { name: "enabled", flag: "compactor.scheduler-client.enabled", kind: FieldKind::Bool, default_str: "false", usage: "Controls whether compactors should contact a scheduler to request work." },
@@ -1020,8 +1671,16 @@ static BLOCK_57_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_57_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "grpc_client_config", fields: BLOCK_54_FIELDS, blocks: BLOCK_54_BLOCKS },
-    SchemaBlock { name: "metadata_cache", fields: BLOCK_56_FIELDS, blocks: BLOCK_56_BLOCKS },
+    SchemaBlock {
+        name: "grpc_client_config",
+        fields: BLOCK_54_FIELDS,
+        blocks: BLOCK_54_BLOCKS,
+    },
+    SchemaBlock {
+        name: "metadata_cache",
+        fields: BLOCK_56_FIELDS,
+        blocks: BLOCK_56_BLOCKS,
+    },
 ];
 
 static BLOCK_58_FIELDS: &[SchemaField] = &[
@@ -1054,36 +1713,73 @@ static BLOCK_58_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_58_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "sharding_ring", fields: BLOCK_51_FIELDS, blocks: BLOCK_51_BLOCKS },
-    SchemaBlock { name: "scheduler_client", fields: BLOCK_57_FIELDS, blocks: BLOCK_57_BLOCKS },
+    SchemaBlock {
+        name: "sharding_ring",
+        fields: BLOCK_51_FIELDS,
+        blocks: BLOCK_51_BLOCKS,
+    },
+    SchemaBlock {
+        name: "scheduler_client",
+        fields: BLOCK_57_FIELDS,
+        blocks: BLOCK_57_BLOCKS,
+    },
 ];
 
 static BLOCK_59_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "min_period", flag: "compactor-scheduler.tenant-discovery-backoff.backoff-min-period", kind: FieldKind::Duration, default_str: "100000000", usage: "Minimum delay when backing off." },
-    SchemaField { name: "max_period", flag: "compactor-scheduler.tenant-discovery-backoff.backoff-max-period", kind: FieldKind::Duration, default_str: "10000000000", usage: "Maximum delay when backing off." },
-    SchemaField { name: "max_retries", flag: "compactor-scheduler.tenant-discovery-backoff.backoff-retries", kind: FieldKind::Int, default_str: "10", usage: "Number of times to backoff and retry before failing." },
+    SchemaField {
+        name: "min_period",
+        flag: "compactor-scheduler.tenant-discovery-backoff.backoff-min-period",
+        kind: FieldKind::Duration,
+        default_str: "100000000",
+        usage: "Minimum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_period",
+        flag: "compactor-scheduler.tenant-discovery-backoff.backoff-max-period",
+        kind: FieldKind::Duration,
+        default_str: "10000000000",
+        usage: "Maximum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_retries",
+        flag: "compactor-scheduler.tenant-discovery-backoff.backoff-retries",
+        kind: FieldKind::Int,
+        default_str: "10",
+        usage: "Number of times to backoff and retry before failing.",
+    },
 ];
 
-static BLOCK_59_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_59_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_60_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "dir", flag: "compactor-scheduler.bbolt.dir", kind: FieldKind::String, default_str: "./data-compactor-scheduler", usage: "The directory where bbolt shard database files are stored for the compactor scheduler." },
-    SchemaField { name: "shard_count", flag: "compactor-scheduler.bbolt.shard-count", kind: FieldKind::Int, default_str: "16", usage: "The target number of bbolt database shards for the compactor scheduler." },
+    SchemaField {
+        name: "dir",
+        flag: "compactor-scheduler.bbolt.dir",
+        kind: FieldKind::String,
+        default_str: "./data-compactor-scheduler",
+        usage:
+            "The directory where bbolt shard database files are stored for the compactor scheduler.",
+    },
+    SchemaField {
+        name: "shard_count",
+        flag: "compactor-scheduler.bbolt.shard-count",
+        kind: FieldKind::Int,
+        default_str: "16",
+        usage: "The target number of bbolt database shards for the compactor scheduler.",
+    },
 ];
 
-static BLOCK_60_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_60_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_61_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "policy",
+    flag: "compactor-scheduler.lane-policy.policy",
+    kind: FieldKind::String,
+    default_str: "simple",
+    usage: "The lane policy the compactor scheduler should use. Valid values: simple",
+}];
 
-static BLOCK_61_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "policy", flag: "compactor-scheduler.lane-policy.policy", kind: FieldKind::String, default_str: "simple", usage: "The lane policy the compactor scheduler should use. Valid values: simple" },
-];
-
-static BLOCK_61_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_61_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_62_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_leases", flag: "compactor-scheduler.max-leases", kind: FieldKind::Int, default_str: "3", usage: "The maximum number of times a compaction job can be retried before it is removed. Leases that are reassigned due to an interrupted worker do not count against this limit. 0 for no limit." },
@@ -1098,9 +1794,21 @@ static BLOCK_62_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_62_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "tenant_discovery_backoff", fields: BLOCK_59_FIELDS, blocks: BLOCK_59_BLOCKS },
-    SchemaBlock { name: "bbolt", fields: BLOCK_60_FIELDS, blocks: BLOCK_60_BLOCKS },
-    SchemaBlock { name: "lane_policy", fields: BLOCK_61_FIELDS, blocks: BLOCK_61_BLOCKS },
+    SchemaBlock {
+        name: "tenant_discovery_backoff",
+        fields: BLOCK_59_FIELDS,
+        blocks: BLOCK_59_BLOCKS,
+    },
+    SchemaBlock {
+        name: "bbolt",
+        fields: BLOCK_60_FIELDS,
+        blocks: BLOCK_60_BLOCKS,
+    },
+    SchemaBlock {
+        name: "lane_policy",
+        fields: BLOCK_61_FIELDS,
+        blocks: BLOCK_61_BLOCKS,
+    },
 ];
 
 static BLOCK_63_FIELDS: &[SchemaField] = &[
@@ -1113,9 +1821,7 @@ static BLOCK_63_FIELDS: &[SchemaField] = &[
     SchemaField { name: "cas_retry_delay", flag: "store-gateway.sharding-ring.consul.cas-retry-delay", kind: FieldKind::Duration, default_str: "1000000000", usage: "Maximum duration to wait before retrying a Compare And Swap (CAS) operation." },
 ];
 
-static BLOCK_63_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_63_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_64_FIELDS: &[SchemaField] = &[
     SchemaField { name: "endpoints", flag: "store-gateway.sharding-ring.etcd.endpoints", kind: FieldKind::StringList, default_str: "", usage: "The etcd endpoints to connect to." },
@@ -1133,20 +1839,40 @@ static BLOCK_64_FIELDS: &[SchemaField] = &[
     SchemaField { name: "password", flag: "store-gateway.sharding-ring.etcd.password", kind: FieldKind::Secret, default_str: "", usage: "Etcd password." },
 ];
 
-static BLOCK_64_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_64_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_65_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "primary", flag: "store-gateway.sharding-ring.multi.primary", kind: FieldKind::String, default_str: "", usage: "Primary backend storage used by multi-client." },
-    SchemaField { name: "secondary", flag: "store-gateway.sharding-ring.multi.secondary", kind: FieldKind::String, default_str: "", usage: "Secondary backend storage used by multi-client." },
-    SchemaField { name: "mirror_enabled", flag: "store-gateway.sharding-ring.multi.mirror-enabled", kind: FieldKind::Bool, default_str: "false", usage: "Mirror writes to the secondary store." },
-    SchemaField { name: "mirror_timeout", flag: "store-gateway.sharding-ring.multi.mirror-timeout", kind: FieldKind::Duration, default_str: "2000000000", usage: "Timeout for storing a value to the secondary store." },
+    SchemaField {
+        name: "primary",
+        flag: "store-gateway.sharding-ring.multi.primary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Primary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "secondary",
+        flag: "store-gateway.sharding-ring.multi.secondary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Secondary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "mirror_enabled",
+        flag: "store-gateway.sharding-ring.multi.mirror-enabled",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "Mirror writes to the secondary store.",
+    },
+    SchemaField {
+        name: "mirror_timeout",
+        flag: "store-gateway.sharding-ring.multi.mirror-timeout",
+        kind: FieldKind::Duration,
+        default_str: "2000000000",
+        usage: "Timeout for storing a value to the secondary store.",
+    },
 ];
 
-static BLOCK_65_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_65_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_66_FIELDS: &[SchemaField] = &[
     SchemaField { name: "store", flag: "store-gateway.sharding-ring.store", kind: FieldKind::String, default_str: "memberlist", usage: "Backend storage to use for the ring. Supported values are: consul, etcd, inmemory, memberlist, multi." },
@@ -1154,9 +1880,21 @@ static BLOCK_66_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_66_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "consul", fields: BLOCK_63_FIELDS, blocks: BLOCK_63_BLOCKS },
-    SchemaBlock { name: "etcd", fields: BLOCK_64_FIELDS, blocks: BLOCK_64_BLOCKS },
-    SchemaBlock { name: "multi", fields: BLOCK_65_FIELDS, blocks: BLOCK_65_BLOCKS },
+    SchemaBlock {
+        name: "consul",
+        fields: BLOCK_63_FIELDS,
+        blocks: BLOCK_63_BLOCKS,
+    },
+    SchemaBlock {
+        name: "etcd",
+        fields: BLOCK_64_FIELDS,
+        blocks: BLOCK_64_BLOCKS,
+    },
+    SchemaBlock {
+        name: "multi",
+        fields: BLOCK_65_FIELDS,
+        blocks: BLOCK_65_BLOCKS,
+    },
 ];
 
 static BLOCK_67_FIELDS: &[SchemaField] = &[
@@ -1180,9 +1918,11 @@ static BLOCK_67_FIELDS: &[SchemaField] = &[
     SchemaField { name: "unregister_on_shutdown", flag: "store-gateway.sharding-ring.unregister-on-shutdown", kind: FieldKind::Bool, default_str: "true", usage: "Unregister from the ring upon clean shutdown." },
 ];
 
-static BLOCK_67_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "kvstore", fields: BLOCK_66_FIELDS, blocks: BLOCK_66_BLOCKS },
-];
+static BLOCK_67_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "kvstore",
+    fields: BLOCK_66_FIELDS,
+    blocks: BLOCK_66_BLOCKS,
+}];
 
 static BLOCK_68_FIELDS: &[SchemaField] = &[
     SchemaField { name: "enabled", flag: "store-gateway.dynamic-replication.enabled", kind: FieldKind::Bool, default_str: "false", usage: "Use a higher number of replicas for recent blocks. Useful to spread query load more evenly at the cost of slightly higher disk usage." },
@@ -1190,9 +1930,7 @@ static BLOCK_68_FIELDS: &[SchemaField] = &[
     SchemaField { name: "multiple", flag: "store-gateway.dynamic-replication.multiple", kind: FieldKind::Int, default_str: "5", usage: "Multiple of the default replication factor that should be used for recent blocks. Minimum value is 2" },
 ];
 
-static BLOCK_68_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_68_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_69_FIELDS: &[SchemaField] = &[
     SchemaField { name: "enabled_tenants", flag: "store-gateway.enabled-tenants", kind: FieldKind::String, default_str: "", usage: "Comma separated list of tenants that can be loaded by the store-gateway. If specified, only blocks for these tenants will be loaded by the store-gateway, otherwise all tenants can be loaded. Subject to sharding." },
@@ -1201,8 +1939,16 @@ static BLOCK_69_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_69_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "sharding_ring", fields: BLOCK_67_FIELDS, blocks: BLOCK_67_BLOCKS },
-    SchemaBlock { name: "dynamic_replication", fields: BLOCK_68_FIELDS, blocks: BLOCK_68_BLOCKS },
+    SchemaBlock {
+        name: "sharding_ring",
+        fields: BLOCK_67_FIELDS,
+        blocks: BLOCK_67_BLOCKS,
+    },
+    SchemaBlock {
+        name: "dynamic_replication",
+        fields: BLOCK_68_FIELDS,
+        blocks: BLOCK_68_BLOCKS,
+    },
 ];
 
 static BLOCK_70_FIELDS: &[SchemaField] = &[
@@ -1211,20 +1957,40 @@ static BLOCK_70_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_tenants", flag: "tenant-federation.max-tenants", kind: FieldKind::Int, default_str: "0", usage: "The max number of tenant IDs that may be supplied for a federated query if enabled. 0 to disable the limit." },
 ];
 
-static BLOCK_70_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_70_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_71_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "role_id", flag: "vault.auth.approle.role-id", kind: FieldKind::String, default_str: "", usage: "Role ID of the AppRole" },
-    SchemaField { name: "secret_id", flag: "vault.auth.approle.secret-id", kind: FieldKind::Secret, default_str: "", usage: "Secret ID issued against the AppRole" },
-    SchemaField { name: "wrapping_token", flag: "vault.auth.approle.wrapping-token", kind: FieldKind::Bool, default_str: "false", usage: "Response wrapping token if the Secret ID is response wrapped" },
-    SchemaField { name: "mount_path", flag: "vault.auth.approle.mount-path", kind: FieldKind::String, default_str: "", usage: "Path if the Vault backend was mounted using a non-default path" },
+    SchemaField {
+        name: "role_id",
+        flag: "vault.auth.approle.role-id",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Role ID of the AppRole",
+    },
+    SchemaField {
+        name: "secret_id",
+        flag: "vault.auth.approle.secret-id",
+        kind: FieldKind::Secret,
+        default_str: "",
+        usage: "Secret ID issued against the AppRole",
+    },
+    SchemaField {
+        name: "wrapping_token",
+        flag: "vault.auth.approle.wrapping-token",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "Response wrapping token if the Secret ID is response wrapped",
+    },
+    SchemaField {
+        name: "mount_path",
+        flag: "vault.auth.approle.mount-path",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Path if the Vault backend was mounted using a non-default path",
+    },
 ];
 
-static BLOCK_71_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_71_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_72_FIELDS: &[SchemaField] = &[
     SchemaField { name: "role_name", flag: "vault.auth.kubernetes.role-name", kind: FieldKind::String, default_str: "", usage: "The Kubernetes named role" },
@@ -1233,66 +1999,140 @@ static BLOCK_72_FIELDS: &[SchemaField] = &[
     SchemaField { name: "mount_path", flag: "vault.auth.kubernetes.mount-path", kind: FieldKind::String, default_str: "", usage: "Path if the Vault backend was mounted using a non-default path" },
 ];
 
-static BLOCK_72_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_72_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_73_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "username", flag: "vault.auth.userpass.username", kind: FieldKind::String, default_str: "", usage: "The userpass auth method username" },
-    SchemaField { name: "password", flag: "vault.auth.userpass.password", kind: FieldKind::Secret, default_str: "", usage: "The userpass auth method password" },
-    SchemaField { name: "mount_path", flag: "vault.auth.userpass.mount-path", kind: FieldKind::String, default_str: "", usage: "Path if the Vault backend was mounted using a non-default path" },
+    SchemaField {
+        name: "username",
+        flag: "vault.auth.userpass.username",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "The userpass auth method username",
+    },
+    SchemaField {
+        name: "password",
+        flag: "vault.auth.userpass.password",
+        kind: FieldKind::Secret,
+        default_str: "",
+        usage: "The userpass auth method password",
+    },
+    SchemaField {
+        name: "mount_path",
+        flag: "vault.auth.userpass.mount-path",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Path if the Vault backend was mounted using a non-default path",
+    },
 ];
 
-static BLOCK_73_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_73_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_74_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "token",
+    flag: "vault.auth.token",
+    kind: FieldKind::Secret,
+    default_str: "",
+    usage: "The token used to authenticate against Vault",
+}];
 
-static BLOCK_74_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "token", flag: "vault.auth.token", kind: FieldKind::Secret, default_str: "", usage: "The token used to authenticate against Vault" },
-];
+static BLOCK_74_BLOCKS: &[SchemaBlock] = &[];
 
-static BLOCK_74_BLOCKS: &[SchemaBlock] = &[
-
-];
-
-static BLOCK_75_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "type", flag: "vault.auth.type", kind: FieldKind::String, default_str: "", usage: "Authentication type to use. Supported types are: approle, kubernetes, userpass, token" },
-];
+static BLOCK_75_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "type",
+    flag: "vault.auth.type",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Authentication type to use. Supported types are: approle, kubernetes, userpass, token",
+}];
 
 static BLOCK_75_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "approle", fields: BLOCK_71_FIELDS, blocks: BLOCK_71_BLOCKS },
-    SchemaBlock { name: "kubernetes", fields: BLOCK_72_FIELDS, blocks: BLOCK_72_BLOCKS },
-    SchemaBlock { name: "userpass", fields: BLOCK_73_FIELDS, blocks: BLOCK_73_BLOCKS },
-    SchemaBlock { name: "token", fields: BLOCK_74_FIELDS, blocks: BLOCK_74_BLOCKS },
+    SchemaBlock {
+        name: "approle",
+        fields: BLOCK_71_FIELDS,
+        blocks: BLOCK_71_BLOCKS,
+    },
+    SchemaBlock {
+        name: "kubernetes",
+        fields: BLOCK_72_FIELDS,
+        blocks: BLOCK_72_BLOCKS,
+    },
+    SchemaBlock {
+        name: "userpass",
+        fields: BLOCK_73_FIELDS,
+        blocks: BLOCK_73_BLOCKS,
+    },
+    SchemaBlock {
+        name: "token",
+        fields: BLOCK_74_FIELDS,
+        blocks: BLOCK_74_BLOCKS,
+    },
 ];
 
 static BLOCK_76_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "enabled", flag: "vault.enabled", kind: FieldKind::Bool, default_str: "false", usage: "Enables fetching of keys and certificates from Vault" },
-    SchemaField { name: "url", flag: "vault.url", kind: FieldKind::String, default_str: "", usage: "Location of the Vault server" },
-    SchemaField { name: "mount_path", flag: "vault.mount-path", kind: FieldKind::String, default_str: "", usage: "Location of secrets engine within Vault" },
+    SchemaField {
+        name: "enabled",
+        flag: "vault.enabled",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "Enables fetching of keys and certificates from Vault",
+    },
+    SchemaField {
+        name: "url",
+        flag: "vault.url",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Location of the Vault server",
+    },
+    SchemaField {
+        name: "mount_path",
+        flag: "vault.mount-path",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Location of secrets engine within Vault",
+    },
 ];
 
-static BLOCK_76_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "auth", fields: BLOCK_75_FIELDS, blocks: BLOCK_75_BLOCKS },
-];
+static BLOCK_76_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "auth",
+    fields: BLOCK_75_FIELDS,
+    blocks: BLOCK_75_BLOCKS,
+}];
 
 static BLOCK_77_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "min_period", flag: "ruler.client.backoff-min-period", kind: FieldKind::Duration, default_str: "100000000", usage: "Minimum delay when backing off." },
-    SchemaField { name: "max_period", flag: "ruler.client.backoff-max-period", kind: FieldKind::Duration, default_str: "10000000000", usage: "Maximum delay when backing off." },
-    SchemaField { name: "max_retries", flag: "ruler.client.backoff-retries", kind: FieldKind::Int, default_str: "10", usage: "Number of times to backoff and retry before failing." },
+    SchemaField {
+        name: "min_period",
+        flag: "ruler.client.backoff-min-period",
+        kind: FieldKind::Duration,
+        default_str: "100000000",
+        usage: "Minimum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_period",
+        flag: "ruler.client.backoff-max-period",
+        kind: FieldKind::Duration,
+        default_str: "10000000000",
+        usage: "Maximum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_retries",
+        flag: "ruler.client.backoff-retries",
+        kind: FieldKind::Int,
+        default_str: "10",
+        usage: "Number of times to backoff and retry before failing.",
+    },
 ];
 
-static BLOCK_77_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_77_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_78_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "label",
+    flag: "ruler.client.cluster-validation.label",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Primary cluster validation label.",
+}];
 
-static BLOCK_78_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "label", flag: "ruler.client.cluster-validation.label", kind: FieldKind::String, default_str: "", usage: "Primary cluster validation label." },
-];
-
-static BLOCK_78_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_78_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_79_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_recv_msg_size", flag: "ruler.client.grpc-max-recv-msg-size", kind: FieldKind::Int, default_str: "104857600", usage: "gRPC client max receive message size (bytes)." },
@@ -1320,21 +2160,57 @@ static BLOCK_79_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_79_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "backoff_config", fields: BLOCK_77_FIELDS, blocks: BLOCK_77_BLOCKS },
-    SchemaBlock { name: "cluster_validation", fields: BLOCK_78_FIELDS, blocks: BLOCK_78_BLOCKS },
+    SchemaBlock {
+        name: "backoff_config",
+        fields: BLOCK_77_FIELDS,
+        blocks: BLOCK_77_BLOCKS,
+    },
+    SchemaBlock {
+        name: "cluster_validation",
+        fields: BLOCK_78_FIELDS,
+        blocks: BLOCK_78_BLOCKS,
+    },
 ];
 
 static BLOCK_80_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "client_id", flag: "", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "client_secret", flag: "", kind: FieldKind::Secret, default_str: "", usage: "" },
-    SchemaField { name: "token_url", flag: "", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "scopes", flag: "", kind: FieldKind::String, default_str: "", usage: "" },
-    SchemaField { name: "endpoint_params", flag: "", kind: FieldKind::Other, default_str: "{}", usage: "" },
+    SchemaField {
+        name: "client_id",
+        flag: "",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "client_secret",
+        flag: "",
+        kind: FieldKind::Secret,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "token_url",
+        flag: "",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "scopes",
+        flag: "",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "",
+    },
+    SchemaField {
+        name: "endpoint_params",
+        flag: "",
+        kind: FieldKind::Other,
+        default_str: "{}",
+        usage: "",
+    },
 ];
 
-static BLOCK_80_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_80_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_81_FIELDS: &[SchemaField] = &[
     SchemaField { name: "tls_enabled", flag: "", kind: FieldKind::Bool, default_str: "false", usage: "" },
@@ -1350,9 +2226,11 @@ static BLOCK_81_FIELDS: &[SchemaField] = &[
     SchemaField { name: "proxy_url", flag: "", kind: FieldKind::String, default_str: "", usage: "" },
 ];
 
-static BLOCK_81_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "oauth2", fields: BLOCK_80_FIELDS, blocks: BLOCK_80_BLOCKS },
-];
+static BLOCK_81_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "oauth2",
+    fields: BLOCK_80_FIELDS,
+    blocks: BLOCK_80_BLOCKS,
+}];
 
 static BLOCK_82_FIELDS: &[SchemaField] = &[
     SchemaField { name: "host", flag: "ruler.ring.consul.hostname", kind: FieldKind::String, default_str: "localhost:8500", usage: "Hostname and port of Consul." },
@@ -1364,9 +2242,7 @@ static BLOCK_82_FIELDS: &[SchemaField] = &[
     SchemaField { name: "cas_retry_delay", flag: "ruler.ring.consul.cas-retry-delay", kind: FieldKind::Duration, default_str: "1000000000", usage: "Maximum duration to wait before retrying a Compare And Swap (CAS) operation." },
 ];
 
-static BLOCK_82_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_82_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_83_FIELDS: &[SchemaField] = &[
     SchemaField { name: "endpoints", flag: "ruler.ring.etcd.endpoints", kind: FieldKind::StringList, default_str: "", usage: "The etcd endpoints to connect to." },
@@ -1384,20 +2260,40 @@ static BLOCK_83_FIELDS: &[SchemaField] = &[
     SchemaField { name: "password", flag: "ruler.ring.etcd.password", kind: FieldKind::Secret, default_str: "", usage: "Etcd password." },
 ];
 
-static BLOCK_83_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_83_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_84_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "primary", flag: "ruler.ring.multi.primary", kind: FieldKind::String, default_str: "", usage: "Primary backend storage used by multi-client." },
-    SchemaField { name: "secondary", flag: "ruler.ring.multi.secondary", kind: FieldKind::String, default_str: "", usage: "Secondary backend storage used by multi-client." },
-    SchemaField { name: "mirror_enabled", flag: "ruler.ring.multi.mirror-enabled", kind: FieldKind::Bool, default_str: "false", usage: "Mirror writes to the secondary store." },
-    SchemaField { name: "mirror_timeout", flag: "ruler.ring.multi.mirror-timeout", kind: FieldKind::Duration, default_str: "2000000000", usage: "Timeout for storing a value to the secondary store." },
+    SchemaField {
+        name: "primary",
+        flag: "ruler.ring.multi.primary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Primary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "secondary",
+        flag: "ruler.ring.multi.secondary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Secondary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "mirror_enabled",
+        flag: "ruler.ring.multi.mirror-enabled",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "Mirror writes to the secondary store.",
+    },
+    SchemaField {
+        name: "mirror_timeout",
+        flag: "ruler.ring.multi.mirror-timeout",
+        kind: FieldKind::Duration,
+        default_str: "2000000000",
+        usage: "Timeout for storing a value to the secondary store.",
+    },
 ];
 
-static BLOCK_84_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_84_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_85_FIELDS: &[SchemaField] = &[
     SchemaField { name: "store", flag: "ruler.ring.store", kind: FieldKind::String, default_str: "memberlist", usage: "Backend storage to use for the ring. Supported values are: consul, etcd, inmemory, memberlist, multi." },
@@ -1405,9 +2301,21 @@ static BLOCK_85_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_85_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "consul", fields: BLOCK_82_FIELDS, blocks: BLOCK_82_BLOCKS },
-    SchemaBlock { name: "etcd", fields: BLOCK_83_FIELDS, blocks: BLOCK_83_BLOCKS },
-    SchemaBlock { name: "multi", fields: BLOCK_84_FIELDS, blocks: BLOCK_84_BLOCKS },
+    SchemaBlock {
+        name: "consul",
+        fields: BLOCK_82_FIELDS,
+        blocks: BLOCK_82_BLOCKS,
+    },
+    SchemaBlock {
+        name: "etcd",
+        fields: BLOCK_83_FIELDS,
+        blocks: BLOCK_83_BLOCKS,
+    },
+    SchemaBlock {
+        name: "multi",
+        fields: BLOCK_84_FIELDS,
+        blocks: BLOCK_84_BLOCKS,
+    },
 ];
 
 static BLOCK_86_FIELDS: &[SchemaField] = &[
@@ -1422,27 +2330,47 @@ static BLOCK_86_FIELDS: &[SchemaField] = &[
     SchemaField { name: "num_tokens", flag: "ruler.ring.num-tokens", kind: FieldKind::Int, default_str: "128", usage: "Number of tokens for each ruler." },
 ];
 
-static BLOCK_86_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "kvstore", fields: BLOCK_85_FIELDS, blocks: BLOCK_85_BLOCKS },
-];
+static BLOCK_86_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "kvstore",
+    fields: BLOCK_85_FIELDS,
+    blocks: BLOCK_85_BLOCKS,
+}];
 
 static BLOCK_87_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "min_period", flag: "ruler.query-frontend.grpc-client-config.backoff-min-period", kind: FieldKind::Duration, default_str: "100000000", usage: "Minimum delay when backing off." },
-    SchemaField { name: "max_period", flag: "ruler.query-frontend.grpc-client-config.backoff-max-period", kind: FieldKind::Duration, default_str: "10000000000", usage: "Maximum delay when backing off." },
-    SchemaField { name: "max_retries", flag: "ruler.query-frontend.grpc-client-config.backoff-retries", kind: FieldKind::Int, default_str: "10", usage: "Number of times to backoff and retry before failing." },
+    SchemaField {
+        name: "min_period",
+        flag: "ruler.query-frontend.grpc-client-config.backoff-min-period",
+        kind: FieldKind::Duration,
+        default_str: "100000000",
+        usage: "Minimum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_period",
+        flag: "ruler.query-frontend.grpc-client-config.backoff-max-period",
+        kind: FieldKind::Duration,
+        default_str: "10000000000",
+        usage: "Maximum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_retries",
+        flag: "ruler.query-frontend.grpc-client-config.backoff-retries",
+        kind: FieldKind::Int,
+        default_str: "10",
+        usage: "Number of times to backoff and retry before failing.",
+    },
 ];
 
-static BLOCK_87_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_87_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_88_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "label",
+    flag: "ruler.query-frontend.grpc-client-config.cluster-validation.label",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Primary cluster validation label.",
+}];
 
-static BLOCK_88_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "label", flag: "ruler.query-frontend.grpc-client-config.cluster-validation.label", kind: FieldKind::String, default_str: "", usage: "Primary cluster validation label." },
-];
-
-static BLOCK_88_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_88_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_89_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_recv_msg_size", flag: "ruler.query-frontend.grpc-client-config.grpc-max-recv-msg-size", kind: FieldKind::Int, default_str: "104857600", usage: "gRPC client max receive message size (bytes)." },
@@ -1469,17 +2397,27 @@ static BLOCK_89_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_89_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "backoff_config", fields: BLOCK_87_FIELDS, blocks: BLOCK_87_BLOCKS },
-    SchemaBlock { name: "cluster_validation", fields: BLOCK_88_FIELDS, blocks: BLOCK_88_BLOCKS },
+    SchemaBlock {
+        name: "backoff_config",
+        fields: BLOCK_87_FIELDS,
+        blocks: BLOCK_87_BLOCKS,
+    },
+    SchemaBlock {
+        name: "cluster_validation",
+        fields: BLOCK_88_FIELDS,
+        blocks: BLOCK_88_BLOCKS,
+    },
 ];
 
-static BLOCK_90_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "connect_timeout", flag: "ruler.query-frontend.http-client-config.connect-timeout", kind: FieldKind::Duration, default_str: "30000000000", usage: "Timeout for establishing a connection to the query-frontend." },
-];
+static BLOCK_90_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "connect_timeout",
+    flag: "ruler.query-frontend.http-client-config.connect-timeout",
+    kind: FieldKind::Duration,
+    default_str: "30000000000",
+    usage: "Timeout for establishing a connection to the query-frontend.",
+}];
 
-static BLOCK_90_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_90_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_91_FIELDS: &[SchemaField] = &[
     SchemaField { name: "address", flag: "ruler.query-frontend.address", kind: FieldKind::String, default_str: "", usage: "Can be either the GRPC listen address of the query-frontend(s) or the HTTP/HTTPS address of a Prometheus-compatible server. Must be a DNS address (prefixed with dns:///) to enable GRPC client side load balancing." },
@@ -1489,27 +2427,53 @@ static BLOCK_91_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_91_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "grpc_client_config", fields: BLOCK_89_FIELDS, blocks: BLOCK_89_BLOCKS },
-    SchemaBlock { name: "http_client_config", fields: BLOCK_90_FIELDS, blocks: BLOCK_90_BLOCKS },
+    SchemaBlock {
+        name: "grpc_client_config",
+        fields: BLOCK_89_FIELDS,
+        blocks: BLOCK_89_BLOCKS,
+    },
+    SchemaBlock {
+        name: "http_client_config",
+        fields: BLOCK_90_FIELDS,
+        blocks: BLOCK_90_BLOCKS,
+    },
 ];
 
 static BLOCK_92_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "min_period", flag: "ruler.distributor.grpc-client-config.backoff-min-period", kind: FieldKind::Duration, default_str: "100000000", usage: "Minimum delay when backing off." },
-    SchemaField { name: "max_period", flag: "ruler.distributor.grpc-client-config.backoff-max-period", kind: FieldKind::Duration, default_str: "10000000000", usage: "Maximum delay when backing off." },
-    SchemaField { name: "max_retries", flag: "ruler.distributor.grpc-client-config.backoff-retries", kind: FieldKind::Int, default_str: "10", usage: "Number of times to backoff and retry before failing." },
+    SchemaField {
+        name: "min_period",
+        flag: "ruler.distributor.grpc-client-config.backoff-min-period",
+        kind: FieldKind::Duration,
+        default_str: "100000000",
+        usage: "Minimum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_period",
+        flag: "ruler.distributor.grpc-client-config.backoff-max-period",
+        kind: FieldKind::Duration,
+        default_str: "10000000000",
+        usage: "Maximum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_retries",
+        flag: "ruler.distributor.grpc-client-config.backoff-retries",
+        kind: FieldKind::Int,
+        default_str: "10",
+        usage: "Number of times to backoff and retry before failing.",
+    },
 ];
 
-static BLOCK_92_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_92_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_93_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "label",
+    flag: "ruler.distributor.grpc-client-config.cluster-validation.label",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Primary cluster validation label.",
+}];
 
-static BLOCK_93_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "label", flag: "ruler.distributor.grpc-client-config.cluster-validation.label", kind: FieldKind::String, default_str: "", usage: "Primary cluster validation label." },
-];
-
-static BLOCK_93_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_93_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_94_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_recv_msg_size", flag: "ruler.distributor.grpc-client-config.grpc-max-recv-msg-size", kind: FieldKind::Int, default_str: "104857600", usage: "gRPC client max receive message size (bytes)." },
@@ -1536,8 +2500,16 @@ static BLOCK_94_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_94_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "backoff_config", fields: BLOCK_92_FIELDS, blocks: BLOCK_92_BLOCKS },
-    SchemaBlock { name: "cluster_validation", fields: BLOCK_93_FIELDS, blocks: BLOCK_93_BLOCKS },
+    SchemaBlock {
+        name: "backoff_config",
+        fields: BLOCK_92_FIELDS,
+        blocks: BLOCK_92_BLOCKS,
+    },
+    SchemaBlock {
+        name: "cluster_validation",
+        fields: BLOCK_93_FIELDS,
+        blocks: BLOCK_93_BLOCKS,
+    },
 ];
 
 static BLOCK_95_FIELDS: &[SchemaField] = &[
@@ -1549,17 +2521,17 @@ static BLOCK_95_FIELDS: &[SchemaField] = &[
     SchemaField { name: "start_time_quiet_zero", flag: "distributor.otel-start-time-quiet-zero", kind: FieldKind::Bool, default_str: "false", usage: "" },
 ];
 
-static BLOCK_95_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "grpc_client_config", fields: BLOCK_94_FIELDS, blocks: BLOCK_94_BLOCKS },
-];
+static BLOCK_95_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "grpc_client_config",
+    fields: BLOCK_94_FIELDS,
+    blocks: BLOCK_94_BLOCKS,
+}];
 
 static BLOCK_96_FIELDS: &[SchemaField] = &[
     SchemaField { name: "enabled", flag: "ruler.tenant-federation.enabled", kind: FieldKind::Bool, default_str: "false", usage: "Enable rule groups to query against multiple tenants. The tenant IDs involved need to be in the rule group's 'source_tenants' field. If this flag is set to 'false' when there are federated rule groups that already exist, then these rules groups will be skipped during evaluations." },
 ];
 
-static BLOCK_96_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_96_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_97_FIELDS: &[SchemaField] = &[
     SchemaField { name: "external_url", flag: "ruler.external.url", kind: FieldKind::Other, default_str: "", usage: "URL of alerts return path." },
@@ -1588,23 +2560,64 @@ static BLOCK_97_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_97_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "ruler_client", fields: BLOCK_79_FIELDS, blocks: BLOCK_79_BLOCKS },
-    SchemaBlock { name: "alertmanager_client", fields: BLOCK_81_FIELDS, blocks: BLOCK_81_BLOCKS },
-    SchemaBlock { name: "ring", fields: BLOCK_86_FIELDS, blocks: BLOCK_86_BLOCKS },
-    SchemaBlock { name: "query_frontend", fields: BLOCK_91_FIELDS, blocks: BLOCK_91_BLOCKS },
-    SchemaBlock { name: "distributor", fields: BLOCK_95_FIELDS, blocks: BLOCK_95_BLOCKS },
-    SchemaBlock { name: "tenant_federation", fields: BLOCK_96_FIELDS, blocks: BLOCK_96_BLOCKS },
+    SchemaBlock {
+        name: "ruler_client",
+        fields: BLOCK_79_FIELDS,
+        blocks: BLOCK_79_BLOCKS,
+    },
+    SchemaBlock {
+        name: "alertmanager_client",
+        fields: BLOCK_81_FIELDS,
+        blocks: BLOCK_81_BLOCKS,
+    },
+    SchemaBlock {
+        name: "ring",
+        fields: BLOCK_86_FIELDS,
+        blocks: BLOCK_86_BLOCKS,
+    },
+    SchemaBlock {
+        name: "query_frontend",
+        fields: BLOCK_91_FIELDS,
+        blocks: BLOCK_91_BLOCKS,
+    },
+    SchemaBlock {
+        name: "distributor",
+        fields: BLOCK_95_FIELDS,
+        blocks: BLOCK_95_BLOCKS,
+    },
+    SchemaBlock {
+        name: "tenant_federation",
+        fields: BLOCK_96_FIELDS,
+        blocks: BLOCK_96_BLOCKS,
+    },
 ];
 
 static BLOCK_98_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "type", flag: "ruler-storage.s3.sse.type", kind: FieldKind::String, default_str: "", usage: "Enable AWS Server Side Encryption. Supported values: SSE-KMS, SSE-S3." },
-    SchemaField { name: "kms_key_id", flag: "ruler-storage.s3.sse.kms-key-id", kind: FieldKind::String, default_str: "", usage: "KMS Key ID used to encrypt objects in S3" },
-    SchemaField { name: "kms_encryption_context", flag: "ruler-storage.s3.sse.kms-encryption-context", kind: FieldKind::String, default_str: "", usage: "KMS Encryption Context used for object encryption. It expects JSON formatted string." },
+    SchemaField {
+        name: "type",
+        flag: "ruler-storage.s3.sse.type",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Enable AWS Server Side Encryption. Supported values: SSE-KMS, SSE-S3.",
+    },
+    SchemaField {
+        name: "kms_key_id",
+        flag: "ruler-storage.s3.sse.kms-key-id",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "KMS Key ID used to encrypt objects in S3",
+    },
+    SchemaField {
+        name: "kms_encryption_context",
+        flag: "ruler-storage.s3.sse.kms-encryption-context",
+        kind: FieldKind::String,
+        default_str: "",
+        usage:
+            "KMS Encryption Context used for object encryption. It expects JSON formatted string.",
+    },
 ];
 
-static BLOCK_98_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_98_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_99_FIELDS: &[SchemaField] = &[
     SchemaField { name: "idle_conn_timeout", flag: "ruler-storage.s3.http.idle-conn-timeout", kind: FieldKind::Duration, default_str: "90000000000", usage: "The time an idle connection remains idle before closing." },
@@ -1622,17 +2635,17 @@ static BLOCK_99_FIELDS: &[SchemaField] = &[
     SchemaField { name: "tls_server_name", flag: "ruler-storage.s3.http.tls-server-name", kind: FieldKind::String, default_str: "", usage: "Override the expected name on the server certificate." },
 ];
 
-static BLOCK_99_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_99_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_100_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "enabled",
+    flag: "ruler-storage.s3.trace.enabled",
+    kind: FieldKind::Bool,
+    default_str: "false",
+    usage: "When enabled, low-level S3 HTTP operation information is logged at the debug level.",
+}];
 
-static BLOCK_100_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "enabled", flag: "ruler-storage.s3.trace.enabled", kind: FieldKind::Bool, default_str: "false", usage: "When enabled, low-level S3 HTTP operation information is logged at the debug level." },
-];
-
-static BLOCK_100_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_100_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_101_FIELDS: &[SchemaField] = &[
     SchemaField { name: "endpoint", flag: "ruler-storage.s3.endpoint", kind: FieldKind::String, default_str: "", usage: "The S3 bucket endpoint. It could be an AWS S3 endpoint listed at https://docs.aws.amazon.com/general/latest/gr/s3.html or the address of an S3-compatible service in hostname:port format." },
@@ -1654,9 +2667,21 @@ static BLOCK_101_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_101_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "sse", fields: BLOCK_98_FIELDS, blocks: BLOCK_98_BLOCKS },
-    SchemaBlock { name: "http", fields: BLOCK_99_FIELDS, blocks: BLOCK_99_BLOCKS },
-    SchemaBlock { name: "trace", fields: BLOCK_100_FIELDS, blocks: BLOCK_100_BLOCKS },
+    SchemaBlock {
+        name: "sse",
+        fields: BLOCK_98_FIELDS,
+        blocks: BLOCK_98_BLOCKS,
+    },
+    SchemaBlock {
+        name: "http",
+        fields: BLOCK_99_FIELDS,
+        blocks: BLOCK_99_BLOCKS,
+    },
+    SchemaBlock {
+        name: "trace",
+        fields: BLOCK_100_FIELDS,
+        blocks: BLOCK_100_BLOCKS,
+    },
 ];
 
 static BLOCK_102_FIELDS: &[SchemaField] = &[
@@ -1675,9 +2700,7 @@ static BLOCK_102_FIELDS: &[SchemaField] = &[
     SchemaField { name: "tls_server_name", flag: "ruler-storage.gcs.http.tls-server-name", kind: FieldKind::String, default_str: "", usage: "Override the expected name on the server certificate." },
 ];
 
-static BLOCK_102_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_102_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_103_FIELDS: &[SchemaField] = &[
     SchemaField { name: "bucket_name", flag: "ruler-storage.gcs.bucket-name", kind: FieldKind::String, default_str: "", usage: "GCS bucket name" },
@@ -1686,9 +2709,11 @@ static BLOCK_103_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_retries", flag: "ruler-storage.gcs.max-retries", kind: FieldKind::Int, default_str: "20", usage: "Maximum number of attempts for GCS operations (0 = unlimited, 1 = no retries). Applies to both regular and upload retry modes." },
 ];
 
-static BLOCK_103_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "http", fields: BLOCK_102_FIELDS, blocks: BLOCK_102_BLOCKS },
-];
+static BLOCK_103_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "http",
+    fields: BLOCK_102_FIELDS,
+    blocks: BLOCK_102_BLOCKS,
+}];
 
 static BLOCK_104_FIELDS: &[SchemaField] = &[
     SchemaField { name: "idle_conn_timeout", flag: "ruler-storage.azure.http.idle-conn-timeout", kind: FieldKind::Duration, default_str: "90000000000", usage: "The time an idle connection remains idle before closing." },
@@ -1706,9 +2731,7 @@ static BLOCK_104_FIELDS: &[SchemaField] = &[
     SchemaField { name: "tls_server_name", flag: "ruler-storage.azure.http.tls-server-name", kind: FieldKind::String, default_str: "", usage: "Override the expected name on the server certificate." },
 ];
 
-static BLOCK_104_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_104_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_105_FIELDS: &[SchemaField] = &[
     SchemaField { name: "account_name", flag: "ruler-storage.azure.account-name", kind: FieldKind::String, default_str: "", usage: "Azure storage account name" },
@@ -1720,9 +2743,11 @@ static BLOCK_105_FIELDS: &[SchemaField] = &[
     SchemaField { name: "user_assigned_id", flag: "ruler-storage.azure.user-assigned-id", kind: FieldKind::String, default_str: "", usage: "User assigned managed identity. If empty, then System assigned identity is used." },
 ];
 
-static BLOCK_105_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "http", fields: BLOCK_104_FIELDS, blocks: BLOCK_104_BLOCKS },
-];
+static BLOCK_105_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "http",
+    fields: BLOCK_104_FIELDS,
+    blocks: BLOCK_104_BLOCKS,
+}];
 
 static BLOCK_106_FIELDS: &[SchemaField] = &[
     SchemaField { name: "application_credential_id", flag: "ruler-storage.swift.application-credential-id", kind: FieldKind::String, default_str: "", usage: "OpenStack Swift application credential id" },
@@ -1748,25 +2773,27 @@ static BLOCK_106_FIELDS: &[SchemaField] = &[
     SchemaField { name: "request_timeout", flag: "ruler-storage.swift.request-timeout", kind: FieldKind::Duration, default_str: "5000000000", usage: "Time after which an idle request is aborted. The timeout watchdog is reset each time some data is received, so the timeout triggers after X time no data is received on a request." },
 ];
 
-static BLOCK_106_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_106_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_107_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "dir",
+    flag: "ruler-storage.filesystem.dir",
+    kind: FieldKind::String,
+    default_str: "ruler",
+    usage: "Local filesystem storage directory.",
+}];
 
-static BLOCK_107_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "dir", flag: "ruler-storage.filesystem.dir", kind: FieldKind::String, default_str: "ruler", usage: "Local filesystem storage directory." },
-];
+static BLOCK_107_BLOCKS: &[SchemaBlock] = &[];
 
-static BLOCK_107_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_108_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "directory",
+    flag: "ruler-storage.local.directory",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Directory to scan for rules",
+}];
 
-];
-
-static BLOCK_108_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "directory", flag: "ruler-storage.local.directory", kind: FieldKind::String, default_str: "", usage: "Directory to scan for rules" },
-];
-
-static BLOCK_108_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_108_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_109_FIELDS: &[SchemaField] = &[
     SchemaField { name: "addresses", flag: "ruler-storage.cache.memcached.addresses", kind: FieldKind::String, default_str: "", usage: "Comma-separated list of memcached addresses. Each address can be an IP address, hostname, or an entry specified in the DNS Service Discovery format." },
@@ -1792,17 +2819,17 @@ static BLOCK_109_FIELDS: &[SchemaField] = &[
     SchemaField { name: "tls_min_version", flag: "ruler-storage.cache.memcached.tls-min-version", kind: FieldKind::String, default_str: "", usage: "Override the default minimum TLS version. Allowed values: VersionTLS10, VersionTLS11, VersionTLS12, VersionTLS13" },
 ];
 
-static BLOCK_109_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_109_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_110_FIELDS: &[SchemaField] = &[
     SchemaField { name: "backend", flag: "ruler-storage.cache.backend", kind: FieldKind::String, default_str: "", usage: "Backend for ruler storage cache, if not empty. The cache is supported for any storage backend except \"local\". Supported values: memcached." },
 ];
 
-static BLOCK_110_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "memcached", fields: BLOCK_109_FIELDS, blocks: BLOCK_109_BLOCKS },
-];
+static BLOCK_110_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "memcached",
+    fields: BLOCK_109_FIELDS,
+    blocks: BLOCK_109_BLOCKS,
+}];
 
 static BLOCK_111_FIELDS: &[SchemaField] = &[
     SchemaField { name: "backend", flag: "ruler-storage.backend", kind: FieldKind::String, default_str: "filesystem", usage: "Backend storage to use. Supported backends are: s3, gcs, azure, swift, filesystem, local." },
@@ -1810,13 +2837,41 @@ static BLOCK_111_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_111_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "s3", fields: BLOCK_101_FIELDS, blocks: BLOCK_101_BLOCKS },
-    SchemaBlock { name: "gcs", fields: BLOCK_103_FIELDS, blocks: BLOCK_103_BLOCKS },
-    SchemaBlock { name: "azure", fields: BLOCK_105_FIELDS, blocks: BLOCK_105_BLOCKS },
-    SchemaBlock { name: "swift", fields: BLOCK_106_FIELDS, blocks: BLOCK_106_BLOCKS },
-    SchemaBlock { name: "filesystem", fields: BLOCK_107_FIELDS, blocks: BLOCK_107_BLOCKS },
-    SchemaBlock { name: "local", fields: BLOCK_108_FIELDS, blocks: BLOCK_108_BLOCKS },
-    SchemaBlock { name: "cache", fields: BLOCK_110_FIELDS, blocks: BLOCK_110_BLOCKS },
+    SchemaBlock {
+        name: "s3",
+        fields: BLOCK_101_FIELDS,
+        blocks: BLOCK_101_BLOCKS,
+    },
+    SchemaBlock {
+        name: "gcs",
+        fields: BLOCK_103_FIELDS,
+        blocks: BLOCK_103_BLOCKS,
+    },
+    SchemaBlock {
+        name: "azure",
+        fields: BLOCK_105_FIELDS,
+        blocks: BLOCK_105_BLOCKS,
+    },
+    SchemaBlock {
+        name: "swift",
+        fields: BLOCK_106_FIELDS,
+        blocks: BLOCK_106_BLOCKS,
+    },
+    SchemaBlock {
+        name: "filesystem",
+        fields: BLOCK_107_FIELDS,
+        blocks: BLOCK_107_BLOCKS,
+    },
+    SchemaBlock {
+        name: "local",
+        fields: BLOCK_108_FIELDS,
+        blocks: BLOCK_108_BLOCKS,
+    },
+    SchemaBlock {
+        name: "cache",
+        fields: BLOCK_110_FIELDS,
+        blocks: BLOCK_110_BLOCKS,
+    },
 ];
 
 static BLOCK_112_FIELDS: &[SchemaField] = &[
@@ -1829,9 +2884,7 @@ static BLOCK_112_FIELDS: &[SchemaField] = &[
     SchemaField { name: "cas_retry_delay", flag: "alertmanager.sharding-ring.consul.cas-retry-delay", kind: FieldKind::Duration, default_str: "1000000000", usage: "Maximum duration to wait before retrying a Compare And Swap (CAS) operation." },
 ];
 
-static BLOCK_112_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_112_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_113_FIELDS: &[SchemaField] = &[
     SchemaField { name: "endpoints", flag: "alertmanager.sharding-ring.etcd.endpoints", kind: FieldKind::StringList, default_str: "", usage: "The etcd endpoints to connect to." },
@@ -1849,20 +2902,40 @@ static BLOCK_113_FIELDS: &[SchemaField] = &[
     SchemaField { name: "password", flag: "alertmanager.sharding-ring.etcd.password", kind: FieldKind::Secret, default_str: "", usage: "Etcd password." },
 ];
 
-static BLOCK_113_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_113_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_114_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "primary", flag: "alertmanager.sharding-ring.multi.primary", kind: FieldKind::String, default_str: "", usage: "Primary backend storage used by multi-client." },
-    SchemaField { name: "secondary", flag: "alertmanager.sharding-ring.multi.secondary", kind: FieldKind::String, default_str: "", usage: "Secondary backend storage used by multi-client." },
-    SchemaField { name: "mirror_enabled", flag: "alertmanager.sharding-ring.multi.mirror-enabled", kind: FieldKind::Bool, default_str: "false", usage: "Mirror writes to the secondary store." },
-    SchemaField { name: "mirror_timeout", flag: "alertmanager.sharding-ring.multi.mirror-timeout", kind: FieldKind::Duration, default_str: "2000000000", usage: "Timeout for storing a value to the secondary store." },
+    SchemaField {
+        name: "primary",
+        flag: "alertmanager.sharding-ring.multi.primary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Primary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "secondary",
+        flag: "alertmanager.sharding-ring.multi.secondary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Secondary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "mirror_enabled",
+        flag: "alertmanager.sharding-ring.multi.mirror-enabled",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "Mirror writes to the secondary store.",
+    },
+    SchemaField {
+        name: "mirror_timeout",
+        flag: "alertmanager.sharding-ring.multi.mirror-timeout",
+        kind: FieldKind::Duration,
+        default_str: "2000000000",
+        usage: "Timeout for storing a value to the secondary store.",
+    },
 ];
 
-static BLOCK_114_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_114_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_115_FIELDS: &[SchemaField] = &[
     SchemaField { name: "store", flag: "alertmanager.sharding-ring.store", kind: FieldKind::String, default_str: "memberlist", usage: "Backend storage to use for the ring. Supported values are: consul, etcd, inmemory, memberlist, multi." },
@@ -1870,9 +2943,21 @@ static BLOCK_115_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_115_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "consul", fields: BLOCK_112_FIELDS, blocks: BLOCK_112_BLOCKS },
-    SchemaBlock { name: "etcd", fields: BLOCK_113_FIELDS, blocks: BLOCK_113_BLOCKS },
-    SchemaBlock { name: "multi", fields: BLOCK_114_FIELDS, blocks: BLOCK_114_BLOCKS },
+    SchemaBlock {
+        name: "consul",
+        fields: BLOCK_112_FIELDS,
+        blocks: BLOCK_112_BLOCKS,
+    },
+    SchemaBlock {
+        name: "etcd",
+        fields: BLOCK_113_FIELDS,
+        blocks: BLOCK_113_BLOCKS,
+    },
+    SchemaBlock {
+        name: "multi",
+        fields: BLOCK_114_FIELDS,
+        blocks: BLOCK_114_BLOCKS,
+    },
 ];
 
 static BLOCK_116_FIELDS: &[SchemaField] = &[
@@ -1888,27 +2973,47 @@ static BLOCK_116_FIELDS: &[SchemaField] = &[
     SchemaField { name: "instance_availability_zone", flag: "alertmanager.sharding-ring.instance-availability-zone", kind: FieldKind::String, default_str: "", usage: "The availability zone where this instance is running. Required if zone-awareness is enabled." },
 ];
 
-static BLOCK_116_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "kvstore", fields: BLOCK_115_FIELDS, blocks: BLOCK_115_BLOCKS },
-];
+static BLOCK_116_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "kvstore",
+    fields: BLOCK_115_FIELDS,
+    blocks: BLOCK_115_BLOCKS,
+}];
 
 static BLOCK_117_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "min_period", flag: "alertmanager.alertmanager-client.backoff-min-period", kind: FieldKind::Duration, default_str: "100000000", usage: "Minimum delay when backing off." },
-    SchemaField { name: "max_period", flag: "alertmanager.alertmanager-client.backoff-max-period", kind: FieldKind::Duration, default_str: "10000000000", usage: "Maximum delay when backing off." },
-    SchemaField { name: "max_retries", flag: "alertmanager.alertmanager-client.backoff-retries", kind: FieldKind::Int, default_str: "10", usage: "Number of times to backoff and retry before failing." },
+    SchemaField {
+        name: "min_period",
+        flag: "alertmanager.alertmanager-client.backoff-min-period",
+        kind: FieldKind::Duration,
+        default_str: "100000000",
+        usage: "Minimum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_period",
+        flag: "alertmanager.alertmanager-client.backoff-max-period",
+        kind: FieldKind::Duration,
+        default_str: "10000000000",
+        usage: "Maximum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_retries",
+        flag: "alertmanager.alertmanager-client.backoff-retries",
+        kind: FieldKind::Int,
+        default_str: "10",
+        usage: "Number of times to backoff and retry before failing.",
+    },
 ];
 
-static BLOCK_117_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_117_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_118_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "label",
+    flag: "alertmanager.alertmanager-client.cluster-validation.label",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Primary cluster validation label.",
+}];
 
-static BLOCK_118_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "label", flag: "alertmanager.alertmanager-client.cluster-validation.label", kind: FieldKind::String, default_str: "", usage: "Primary cluster validation label." },
-];
-
-static BLOCK_118_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_118_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_119_FIELDS: &[SchemaField] = &[
     SchemaField { name: "remote_timeout", flag: "alertmanager.alertmanager-client.remote-timeout", kind: FieldKind::Duration, default_str: "2000000000", usage: "Timeout for downstream alertmanagers." },
@@ -1937,8 +3042,16 @@ static BLOCK_119_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_119_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "backoff_config", fields: BLOCK_117_FIELDS, blocks: BLOCK_117_BLOCKS },
-    SchemaBlock { name: "cluster_validation", fields: BLOCK_118_FIELDS, blocks: BLOCK_118_BLOCKS },
+    SchemaBlock {
+        name: "backoff_config",
+        fields: BLOCK_117_FIELDS,
+        blocks: BLOCK_117_BLOCKS,
+    },
+    SchemaBlock {
+        name: "cluster_validation",
+        fields: BLOCK_118_FIELDS,
+        blocks: BLOCK_118_BLOCKS,
+    },
 ];
 
 static BLOCK_120_FIELDS: &[SchemaField] = &[
@@ -1964,19 +3077,44 @@ static BLOCK_120_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_120_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "sharding_ring", fields: BLOCK_116_FIELDS, blocks: BLOCK_116_BLOCKS },
-    SchemaBlock { name: "alertmanager_client", fields: BLOCK_119_FIELDS, blocks: BLOCK_119_BLOCKS },
+    SchemaBlock {
+        name: "sharding_ring",
+        fields: BLOCK_116_FIELDS,
+        blocks: BLOCK_116_BLOCKS,
+    },
+    SchemaBlock {
+        name: "alertmanager_client",
+        fields: BLOCK_119_FIELDS,
+        blocks: BLOCK_119_BLOCKS,
+    },
 ];
 
 static BLOCK_121_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "type", flag: "alertmanager-storage.s3.sse.type", kind: FieldKind::String, default_str: "", usage: "Enable AWS Server Side Encryption. Supported values: SSE-KMS, SSE-S3." },
-    SchemaField { name: "kms_key_id", flag: "alertmanager-storage.s3.sse.kms-key-id", kind: FieldKind::String, default_str: "", usage: "KMS Key ID used to encrypt objects in S3" },
-    SchemaField { name: "kms_encryption_context", flag: "alertmanager-storage.s3.sse.kms-encryption-context", kind: FieldKind::String, default_str: "", usage: "KMS Encryption Context used for object encryption. It expects JSON formatted string." },
+    SchemaField {
+        name: "type",
+        flag: "alertmanager-storage.s3.sse.type",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Enable AWS Server Side Encryption. Supported values: SSE-KMS, SSE-S3.",
+    },
+    SchemaField {
+        name: "kms_key_id",
+        flag: "alertmanager-storage.s3.sse.kms-key-id",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "KMS Key ID used to encrypt objects in S3",
+    },
+    SchemaField {
+        name: "kms_encryption_context",
+        flag: "alertmanager-storage.s3.sse.kms-encryption-context",
+        kind: FieldKind::String,
+        default_str: "",
+        usage:
+            "KMS Encryption Context used for object encryption. It expects JSON formatted string.",
+    },
 ];
 
-static BLOCK_121_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_121_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_122_FIELDS: &[SchemaField] = &[
     SchemaField { name: "idle_conn_timeout", flag: "alertmanager-storage.s3.http.idle-conn-timeout", kind: FieldKind::Duration, default_str: "90000000000", usage: "The time an idle connection remains idle before closing." },
@@ -1994,17 +3132,17 @@ static BLOCK_122_FIELDS: &[SchemaField] = &[
     SchemaField { name: "tls_server_name", flag: "alertmanager-storage.s3.http.tls-server-name", kind: FieldKind::String, default_str: "", usage: "Override the expected name on the server certificate." },
 ];
 
-static BLOCK_122_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_122_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_123_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "enabled",
+    flag: "alertmanager-storage.s3.trace.enabled",
+    kind: FieldKind::Bool,
+    default_str: "false",
+    usage: "When enabled, low-level S3 HTTP operation information is logged at the debug level.",
+}];
 
-static BLOCK_123_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "enabled", flag: "alertmanager-storage.s3.trace.enabled", kind: FieldKind::Bool, default_str: "false", usage: "When enabled, low-level S3 HTTP operation information is logged at the debug level." },
-];
-
-static BLOCK_123_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_123_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_124_FIELDS: &[SchemaField] = &[
     SchemaField { name: "endpoint", flag: "alertmanager-storage.s3.endpoint", kind: FieldKind::String, default_str: "", usage: "The S3 bucket endpoint. It could be an AWS S3 endpoint listed at https://docs.aws.amazon.com/general/latest/gr/s3.html or the address of an S3-compatible service in hostname:port format." },
@@ -2026,9 +3164,21 @@ static BLOCK_124_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_124_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "sse", fields: BLOCK_121_FIELDS, blocks: BLOCK_121_BLOCKS },
-    SchemaBlock { name: "http", fields: BLOCK_122_FIELDS, blocks: BLOCK_122_BLOCKS },
-    SchemaBlock { name: "trace", fields: BLOCK_123_FIELDS, blocks: BLOCK_123_BLOCKS },
+    SchemaBlock {
+        name: "sse",
+        fields: BLOCK_121_FIELDS,
+        blocks: BLOCK_121_BLOCKS,
+    },
+    SchemaBlock {
+        name: "http",
+        fields: BLOCK_122_FIELDS,
+        blocks: BLOCK_122_BLOCKS,
+    },
+    SchemaBlock {
+        name: "trace",
+        fields: BLOCK_123_FIELDS,
+        blocks: BLOCK_123_BLOCKS,
+    },
 ];
 
 static BLOCK_125_FIELDS: &[SchemaField] = &[
@@ -2047,9 +3197,7 @@ static BLOCK_125_FIELDS: &[SchemaField] = &[
     SchemaField { name: "tls_server_name", flag: "alertmanager-storage.gcs.http.tls-server-name", kind: FieldKind::String, default_str: "", usage: "Override the expected name on the server certificate." },
 ];
 
-static BLOCK_125_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_125_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_126_FIELDS: &[SchemaField] = &[
     SchemaField { name: "bucket_name", flag: "alertmanager-storage.gcs.bucket-name", kind: FieldKind::String, default_str: "", usage: "GCS bucket name" },
@@ -2058,9 +3206,11 @@ static BLOCK_126_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_retries", flag: "alertmanager-storage.gcs.max-retries", kind: FieldKind::Int, default_str: "20", usage: "Maximum number of attempts for GCS operations (0 = unlimited, 1 = no retries). Applies to both regular and upload retry modes." },
 ];
 
-static BLOCK_126_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "http", fields: BLOCK_125_FIELDS, blocks: BLOCK_125_BLOCKS },
-];
+static BLOCK_126_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "http",
+    fields: BLOCK_125_FIELDS,
+    blocks: BLOCK_125_BLOCKS,
+}];
 
 static BLOCK_127_FIELDS: &[SchemaField] = &[
     SchemaField { name: "idle_conn_timeout", flag: "alertmanager-storage.azure.http.idle-conn-timeout", kind: FieldKind::Duration, default_str: "90000000000", usage: "The time an idle connection remains idle before closing." },
@@ -2078,9 +3228,7 @@ static BLOCK_127_FIELDS: &[SchemaField] = &[
     SchemaField { name: "tls_server_name", flag: "alertmanager-storage.azure.http.tls-server-name", kind: FieldKind::String, default_str: "", usage: "Override the expected name on the server certificate." },
 ];
 
-static BLOCK_127_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_127_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_128_FIELDS: &[SchemaField] = &[
     SchemaField { name: "account_name", flag: "alertmanager-storage.azure.account-name", kind: FieldKind::String, default_str: "", usage: "Azure storage account name" },
@@ -2092,9 +3240,11 @@ static BLOCK_128_FIELDS: &[SchemaField] = &[
     SchemaField { name: "user_assigned_id", flag: "alertmanager-storage.azure.user-assigned-id", kind: FieldKind::String, default_str: "", usage: "User assigned managed identity. If empty, then System assigned identity is used." },
 ];
 
-static BLOCK_128_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "http", fields: BLOCK_127_FIELDS, blocks: BLOCK_127_BLOCKS },
-];
+static BLOCK_128_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "http",
+    fields: BLOCK_127_FIELDS,
+    blocks: BLOCK_127_BLOCKS,
+}];
 
 static BLOCK_129_FIELDS: &[SchemaField] = &[
     SchemaField { name: "application_credential_id", flag: "alertmanager-storage.swift.application-credential-id", kind: FieldKind::String, default_str: "", usage: "OpenStack Swift application credential id" },
@@ -2120,25 +3270,27 @@ static BLOCK_129_FIELDS: &[SchemaField] = &[
     SchemaField { name: "request_timeout", flag: "alertmanager-storage.swift.request-timeout", kind: FieldKind::Duration, default_str: "5000000000", usage: "Time after which an idle request is aborted. The timeout watchdog is reset each time some data is received, so the timeout triggers after X time no data is received on a request." },
 ];
 
-static BLOCK_129_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_129_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_130_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "dir",
+    flag: "alertmanager-storage.filesystem.dir",
+    kind: FieldKind::String,
+    default_str: "alertmanager",
+    usage: "Local filesystem storage directory.",
+}];
 
-static BLOCK_130_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "dir", flag: "alertmanager-storage.filesystem.dir", kind: FieldKind::String, default_str: "alertmanager", usage: "Local filesystem storage directory." },
-];
+static BLOCK_130_BLOCKS: &[SchemaBlock] = &[];
 
-static BLOCK_130_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_131_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "path",
+    flag: "alertmanager-storage.local.path",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Path at which alertmanager configurations are stored.",
+}];
 
-];
-
-static BLOCK_131_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "path", flag: "alertmanager-storage.local.path", kind: FieldKind::String, default_str: "", usage: "Path at which alertmanager configurations are stored." },
-];
-
-static BLOCK_131_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_131_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_132_FIELDS: &[SchemaField] = &[
     SchemaField { name: "backend", flag: "alertmanager-storage.backend", kind: FieldKind::String, default_str: "filesystem", usage: "Backend storage to use. Supported backends are: s3, gcs, azure, swift, filesystem, local." },
@@ -2146,31 +3298,73 @@ static BLOCK_132_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_132_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "s3", fields: BLOCK_124_FIELDS, blocks: BLOCK_124_BLOCKS },
-    SchemaBlock { name: "gcs", fields: BLOCK_126_FIELDS, blocks: BLOCK_126_BLOCKS },
-    SchemaBlock { name: "azure", fields: BLOCK_128_FIELDS, blocks: BLOCK_128_BLOCKS },
-    SchemaBlock { name: "swift", fields: BLOCK_129_FIELDS, blocks: BLOCK_129_BLOCKS },
-    SchemaBlock { name: "filesystem", fields: BLOCK_130_FIELDS, blocks: BLOCK_130_BLOCKS },
-    SchemaBlock { name: "local", fields: BLOCK_131_FIELDS, blocks: BLOCK_131_BLOCKS },
+    SchemaBlock {
+        name: "s3",
+        fields: BLOCK_124_FIELDS,
+        blocks: BLOCK_124_BLOCKS,
+    },
+    SchemaBlock {
+        name: "gcs",
+        fields: BLOCK_126_FIELDS,
+        blocks: BLOCK_126_BLOCKS,
+    },
+    SchemaBlock {
+        name: "azure",
+        fields: BLOCK_128_FIELDS,
+        blocks: BLOCK_128_BLOCKS,
+    },
+    SchemaBlock {
+        name: "swift",
+        fields: BLOCK_129_FIELDS,
+        blocks: BLOCK_129_BLOCKS,
+    },
+    SchemaBlock {
+        name: "filesystem",
+        fields: BLOCK_130_FIELDS,
+        blocks: BLOCK_130_BLOCKS,
+    },
+    SchemaBlock {
+        name: "local",
+        fields: BLOCK_131_FIELDS,
+        blocks: BLOCK_131_BLOCKS,
+    },
 ];
 
 static BLOCK_133_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "min_period", flag: "query-scheduler.grpc-client-config.backoff-min-period", kind: FieldKind::Duration, default_str: "100000000", usage: "Minimum delay when backing off." },
-    SchemaField { name: "max_period", flag: "query-scheduler.grpc-client-config.backoff-max-period", kind: FieldKind::Duration, default_str: "10000000000", usage: "Maximum delay when backing off." },
-    SchemaField { name: "max_retries", flag: "query-scheduler.grpc-client-config.backoff-retries", kind: FieldKind::Int, default_str: "10", usage: "Number of times to backoff and retry before failing." },
+    SchemaField {
+        name: "min_period",
+        flag: "query-scheduler.grpc-client-config.backoff-min-period",
+        kind: FieldKind::Duration,
+        default_str: "100000000",
+        usage: "Minimum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_period",
+        flag: "query-scheduler.grpc-client-config.backoff-max-period",
+        kind: FieldKind::Duration,
+        default_str: "10000000000",
+        usage: "Maximum delay when backing off.",
+    },
+    SchemaField {
+        name: "max_retries",
+        flag: "query-scheduler.grpc-client-config.backoff-retries",
+        kind: FieldKind::Int,
+        default_str: "10",
+        usage: "Number of times to backoff and retry before failing.",
+    },
 ];
 
-static BLOCK_133_BLOCKS: &[SchemaBlock] = &[
+static BLOCK_133_BLOCKS: &[SchemaBlock] = &[];
 
-];
+static BLOCK_134_FIELDS: &[SchemaField] = &[SchemaField {
+    name: "label",
+    flag: "query-scheduler.grpc-client-config.cluster-validation.label",
+    kind: FieldKind::String,
+    default_str: "",
+    usage: "Primary cluster validation label.",
+}];
 
-static BLOCK_134_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "label", flag: "query-scheduler.grpc-client-config.cluster-validation.label", kind: FieldKind::String, default_str: "", usage: "Primary cluster validation label." },
-];
-
-static BLOCK_134_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_134_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_135_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_recv_msg_size", flag: "query-scheduler.grpc-client-config.grpc-max-recv-msg-size", kind: FieldKind::Int, default_str: "104857600", usage: "gRPC client max receive message size (bytes)." },
@@ -2197,8 +3391,16 @@ static BLOCK_135_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_135_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "backoff_config", fields: BLOCK_133_FIELDS, blocks: BLOCK_133_BLOCKS },
-    SchemaBlock { name: "cluster_validation", fields: BLOCK_134_FIELDS, blocks: BLOCK_134_BLOCKS },
+    SchemaBlock {
+        name: "backoff_config",
+        fields: BLOCK_133_FIELDS,
+        blocks: BLOCK_133_BLOCKS,
+    },
+    SchemaBlock {
+        name: "cluster_validation",
+        fields: BLOCK_134_FIELDS,
+        blocks: BLOCK_134_BLOCKS,
+    },
 ];
 
 static BLOCK_136_FIELDS: &[SchemaField] = &[
@@ -2211,9 +3413,7 @@ static BLOCK_136_FIELDS: &[SchemaField] = &[
     SchemaField { name: "cas_retry_delay", flag: "query-scheduler.ring.consul.cas-retry-delay", kind: FieldKind::Duration, default_str: "1000000000", usage: "Maximum duration to wait before retrying a Compare And Swap (CAS) operation." },
 ];
 
-static BLOCK_136_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_136_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_137_FIELDS: &[SchemaField] = &[
     SchemaField { name: "endpoints", flag: "query-scheduler.ring.etcd.endpoints", kind: FieldKind::StringList, default_str: "", usage: "The etcd endpoints to connect to." },
@@ -2231,20 +3431,40 @@ static BLOCK_137_FIELDS: &[SchemaField] = &[
     SchemaField { name: "password", flag: "query-scheduler.ring.etcd.password", kind: FieldKind::Secret, default_str: "", usage: "Etcd password." },
 ];
 
-static BLOCK_137_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_137_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_138_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "primary", flag: "query-scheduler.ring.multi.primary", kind: FieldKind::String, default_str: "", usage: "Primary backend storage used by multi-client." },
-    SchemaField { name: "secondary", flag: "query-scheduler.ring.multi.secondary", kind: FieldKind::String, default_str: "", usage: "Secondary backend storage used by multi-client." },
-    SchemaField { name: "mirror_enabled", flag: "query-scheduler.ring.multi.mirror-enabled", kind: FieldKind::Bool, default_str: "false", usage: "Mirror writes to the secondary store." },
-    SchemaField { name: "mirror_timeout", flag: "query-scheduler.ring.multi.mirror-timeout", kind: FieldKind::Duration, default_str: "2000000000", usage: "Timeout for storing a value to the secondary store." },
+    SchemaField {
+        name: "primary",
+        flag: "query-scheduler.ring.multi.primary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Primary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "secondary",
+        flag: "query-scheduler.ring.multi.secondary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Secondary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "mirror_enabled",
+        flag: "query-scheduler.ring.multi.mirror-enabled",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "Mirror writes to the secondary store.",
+    },
+    SchemaField {
+        name: "mirror_timeout",
+        flag: "query-scheduler.ring.multi.mirror-timeout",
+        kind: FieldKind::Duration,
+        default_str: "2000000000",
+        usage: "Timeout for storing a value to the secondary store.",
+    },
 ];
 
-static BLOCK_138_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_138_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_139_FIELDS: &[SchemaField] = &[
     SchemaField { name: "store", flag: "query-scheduler.ring.store", kind: FieldKind::String, default_str: "memberlist", usage: "Backend storage to use for the ring. Supported values are: consul, etcd, inmemory, memberlist, multi." },
@@ -2252,9 +3472,21 @@ static BLOCK_139_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_139_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "consul", fields: BLOCK_136_FIELDS, blocks: BLOCK_136_BLOCKS },
-    SchemaBlock { name: "etcd", fields: BLOCK_137_FIELDS, blocks: BLOCK_137_BLOCKS },
-    SchemaBlock { name: "multi", fields: BLOCK_138_FIELDS, blocks: BLOCK_138_BLOCKS },
+    SchemaBlock {
+        name: "consul",
+        fields: BLOCK_136_FIELDS,
+        blocks: BLOCK_136_BLOCKS,
+    },
+    SchemaBlock {
+        name: "etcd",
+        fields: BLOCK_137_FIELDS,
+        blocks: BLOCK_137_BLOCKS,
+    },
+    SchemaBlock {
+        name: "multi",
+        fields: BLOCK_138_FIELDS,
+        blocks: BLOCK_138_BLOCKS,
+    },
 ];
 
 static BLOCK_140_FIELDS: &[SchemaField] = &[
@@ -2268,9 +3500,11 @@ static BLOCK_140_FIELDS: &[SchemaField] = &[
     SchemaField { name: "instance_enable_ipv6", flag: "query-scheduler.ring.instance-enable-ipv6", kind: FieldKind::Bool, default_str: "false", usage: "Enable using a IPv6 instance address. (default false)" },
 ];
 
-static BLOCK_140_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "kvstore", fields: BLOCK_139_FIELDS, blocks: BLOCK_139_BLOCKS },
-];
+static BLOCK_140_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "kvstore",
+    fields: BLOCK_139_FIELDS,
+    blocks: BLOCK_139_BLOCKS,
+}];
 
 static BLOCK_141_FIELDS: &[SchemaField] = &[
     SchemaField { name: "max_outstanding_requests_per_tenant", flag: "query-scheduler.max-outstanding-requests-per-tenant", kind: FieldKind::Int, default_str: "100", usage: "Maximum number of outstanding requests per tenant per query-scheduler. In-flight requests above this limit will fail with HTTP response status code 429. When -query-scheduler.queue-reservation-enabled is true, the idle slots of each queue reservation also count against this limit." },
@@ -2284,8 +3518,16 @@ static BLOCK_141_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_141_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "grpc_client_config", fields: BLOCK_135_FIELDS, blocks: BLOCK_135_BLOCKS },
-    SchemaBlock { name: "ring", fields: BLOCK_140_FIELDS, blocks: BLOCK_140_BLOCKS },
+    SchemaBlock {
+        name: "grpc_client_config",
+        fields: BLOCK_135_FIELDS,
+        blocks: BLOCK_135_BLOCKS,
+    },
+    SchemaBlock {
+        name: "ring",
+        fields: BLOCK_140_FIELDS,
+        blocks: BLOCK_140_BLOCKS,
+    },
 ];
 
 static BLOCK_142_FIELDS: &[SchemaField] = &[
@@ -2298,9 +3540,7 @@ static BLOCK_142_FIELDS: &[SchemaField] = &[
     SchemaField { name: "cas_retry_delay", flag: "overrides-exporter.ring.consul.cas-retry-delay", kind: FieldKind::Duration, default_str: "1000000000", usage: "Maximum duration to wait before retrying a Compare And Swap (CAS) operation." },
 ];
 
-static BLOCK_142_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_142_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_143_FIELDS: &[SchemaField] = &[
     SchemaField { name: "endpoints", flag: "overrides-exporter.ring.etcd.endpoints", kind: FieldKind::StringList, default_str: "", usage: "The etcd endpoints to connect to." },
@@ -2318,20 +3558,40 @@ static BLOCK_143_FIELDS: &[SchemaField] = &[
     SchemaField { name: "password", flag: "overrides-exporter.ring.etcd.password", kind: FieldKind::Secret, default_str: "", usage: "Etcd password." },
 ];
 
-static BLOCK_143_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_143_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_144_FIELDS: &[SchemaField] = &[
-    SchemaField { name: "primary", flag: "overrides-exporter.ring.multi.primary", kind: FieldKind::String, default_str: "", usage: "Primary backend storage used by multi-client." },
-    SchemaField { name: "secondary", flag: "overrides-exporter.ring.multi.secondary", kind: FieldKind::String, default_str: "", usage: "Secondary backend storage used by multi-client." },
-    SchemaField { name: "mirror_enabled", flag: "overrides-exporter.ring.multi.mirror-enabled", kind: FieldKind::Bool, default_str: "false", usage: "Mirror writes to the secondary store." },
-    SchemaField { name: "mirror_timeout", flag: "overrides-exporter.ring.multi.mirror-timeout", kind: FieldKind::Duration, default_str: "2000000000", usage: "Timeout for storing a value to the secondary store." },
+    SchemaField {
+        name: "primary",
+        flag: "overrides-exporter.ring.multi.primary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Primary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "secondary",
+        flag: "overrides-exporter.ring.multi.secondary",
+        kind: FieldKind::String,
+        default_str: "",
+        usage: "Secondary backend storage used by multi-client.",
+    },
+    SchemaField {
+        name: "mirror_enabled",
+        flag: "overrides-exporter.ring.multi.mirror-enabled",
+        kind: FieldKind::Bool,
+        default_str: "false",
+        usage: "Mirror writes to the secondary store.",
+    },
+    SchemaField {
+        name: "mirror_timeout",
+        flag: "overrides-exporter.ring.multi.mirror-timeout",
+        kind: FieldKind::Duration,
+        default_str: "2000000000",
+        usage: "Timeout for storing a value to the secondary store.",
+    },
 ];
 
-static BLOCK_144_BLOCKS: &[SchemaBlock] = &[
-
-];
+static BLOCK_144_BLOCKS: &[SchemaBlock] = &[];
 
 static BLOCK_145_FIELDS: &[SchemaField] = &[
     SchemaField { name: "store", flag: "overrides-exporter.ring.store", kind: FieldKind::String, default_str: "memberlist", usage: "Backend storage to use for the ring. Supported values are: consul, etcd, inmemory, memberlist, multi." },
@@ -2339,9 +3599,21 @@ static BLOCK_145_FIELDS: &[SchemaField] = &[
 ];
 
 static BLOCK_145_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "consul", fields: BLOCK_142_FIELDS, blocks: BLOCK_142_BLOCKS },
-    SchemaBlock { name: "etcd", fields: BLOCK_143_FIELDS, blocks: BLOCK_143_BLOCKS },
-    SchemaBlock { name: "multi", fields: BLOCK_144_FIELDS, blocks: BLOCK_144_BLOCKS },
+    SchemaBlock {
+        name: "consul",
+        fields: BLOCK_142_FIELDS,
+        blocks: BLOCK_142_BLOCKS,
+    },
+    SchemaBlock {
+        name: "etcd",
+        fields: BLOCK_143_FIELDS,
+        blocks: BLOCK_143_BLOCKS,
+    },
+    SchemaBlock {
+        name: "multi",
+        fields: BLOCK_144_FIELDS,
+        blocks: BLOCK_144_BLOCKS,
+    },
 ];
 
 static BLOCK_146_FIELDS: &[SchemaField] = &[
@@ -2358,37 +3630,103 @@ static BLOCK_146_FIELDS: &[SchemaField] = &[
     SchemaField { name: "auto_forget_unhealthy_periods", flag: "overrides-exporter.ring.auto-forget-unhealthy-periods", kind: FieldKind::Int, default_str: "4", usage: "Number of consecutive timeout periods after which Mimir automatically removes an unhealthy instance in the ring. Set to 0 to disable auto-forget." },
 ];
 
-static BLOCK_146_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "kvstore", fields: BLOCK_145_FIELDS, blocks: BLOCK_145_BLOCKS },
-];
+static BLOCK_146_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "kvstore",
+    fields: BLOCK_145_FIELDS,
+    blocks: BLOCK_145_BLOCKS,
+}];
 
 static BLOCK_147_FIELDS: &[SchemaField] = &[
     SchemaField { name: "enabled_metrics", flag: "overrides-exporter.enabled-metrics", kind: FieldKind::String, default_str: "ingestion_burst_size,ingestion_rate,max_fetched_chunk_bytes_per_query,max_fetched_chunks_per_query,max_fetched_series_per_query,max_global_exemplars_per_user,max_global_series_per_metric,max_global_series_per_user,ruler_max_rule_groups_per_tenant,ruler_max_rules_per_rule_group", usage: "Comma-separated list of metrics to include in the exporter. Metric names must match yaml tags from the limits section of the configuration." },
 ];
 
-static BLOCK_147_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "ring", fields: BLOCK_146_FIELDS, blocks: BLOCK_146_BLOCKS },
-];
-
-
+static BLOCK_147_BLOCKS: &[SchemaBlock] = &[SchemaBlock {
+    name: "ring",
+    fields: BLOCK_146_FIELDS,
+    blocks: BLOCK_146_BLOCKS,
+}];
 
 pub static EXTRA_TOP_BLOCKS: &[SchemaBlock] = &[
-    SchemaBlock { name: "api", fields: BLOCK_0_FIELDS, blocks: BLOCK_0_BLOCKS },
-    SchemaBlock { name: "distributor", fields: BLOCK_15_FIELDS, blocks: BLOCK_15_BLOCKS },
-    SchemaBlock { name: "querier", fields: BLOCK_30_FIELDS, blocks: BLOCK_30_BLOCKS },
-    SchemaBlock { name: "frontend_worker", fields: BLOCK_37_FIELDS, blocks: BLOCK_37_BLOCKS },
-    SchemaBlock { name: "frontend", fields: BLOCK_46_FIELDS, blocks: BLOCK_46_BLOCKS },
-    SchemaBlock { name: "compactor", fields: BLOCK_58_FIELDS, blocks: BLOCK_58_BLOCKS },
-    SchemaBlock { name: "compactor_scheduler", fields: BLOCK_62_FIELDS, blocks: BLOCK_62_BLOCKS },
-    SchemaBlock { name: "store_gateway", fields: BLOCK_69_FIELDS, blocks: BLOCK_69_BLOCKS },
-    SchemaBlock { name: "tenant_federation", fields: BLOCK_70_FIELDS, blocks: BLOCK_70_BLOCKS },
-    SchemaBlock { name: "vault", fields: BLOCK_76_FIELDS, blocks: BLOCK_76_BLOCKS },
-    SchemaBlock { name: "ruler", fields: BLOCK_97_FIELDS, blocks: BLOCK_97_BLOCKS },
-    SchemaBlock { name: "ruler_storage", fields: BLOCK_111_FIELDS, blocks: BLOCK_111_BLOCKS },
-    SchemaBlock { name: "alertmanager", fields: BLOCK_120_FIELDS, blocks: BLOCK_120_BLOCKS },
-    SchemaBlock { name: "alertmanager_storage", fields: BLOCK_132_FIELDS, blocks: BLOCK_132_BLOCKS },
-    SchemaBlock { name: "query_scheduler", fields: BLOCK_141_FIELDS, blocks: BLOCK_141_BLOCKS },
-    SchemaBlock { name: "overrides_exporter", fields: BLOCK_147_FIELDS, blocks: BLOCK_147_BLOCKS },
+    SchemaBlock {
+        name: "api",
+        fields: BLOCK_0_FIELDS,
+        blocks: BLOCK_0_BLOCKS,
+    },
+    SchemaBlock {
+        name: "distributor",
+        fields: BLOCK_15_FIELDS,
+        blocks: BLOCK_15_BLOCKS,
+    },
+    SchemaBlock {
+        name: "querier",
+        fields: BLOCK_30_FIELDS,
+        blocks: BLOCK_30_BLOCKS,
+    },
+    SchemaBlock {
+        name: "frontend_worker",
+        fields: BLOCK_37_FIELDS,
+        blocks: BLOCK_37_BLOCKS,
+    },
+    SchemaBlock {
+        name: "frontend",
+        fields: BLOCK_46_FIELDS,
+        blocks: BLOCK_46_BLOCKS,
+    },
+    SchemaBlock {
+        name: "compactor",
+        fields: BLOCK_58_FIELDS,
+        blocks: BLOCK_58_BLOCKS,
+    },
+    SchemaBlock {
+        name: "compactor_scheduler",
+        fields: BLOCK_62_FIELDS,
+        blocks: BLOCK_62_BLOCKS,
+    },
+    SchemaBlock {
+        name: "store_gateway",
+        fields: BLOCK_69_FIELDS,
+        blocks: BLOCK_69_BLOCKS,
+    },
+    SchemaBlock {
+        name: "tenant_federation",
+        fields: BLOCK_70_FIELDS,
+        blocks: BLOCK_70_BLOCKS,
+    },
+    SchemaBlock {
+        name: "vault",
+        fields: BLOCK_76_FIELDS,
+        blocks: BLOCK_76_BLOCKS,
+    },
+    SchemaBlock {
+        name: "ruler",
+        fields: BLOCK_97_FIELDS,
+        blocks: BLOCK_97_BLOCKS,
+    },
+    SchemaBlock {
+        name: "ruler_storage",
+        fields: BLOCK_111_FIELDS,
+        blocks: BLOCK_111_BLOCKS,
+    },
+    SchemaBlock {
+        name: "alertmanager",
+        fields: BLOCK_120_FIELDS,
+        blocks: BLOCK_120_BLOCKS,
+    },
+    SchemaBlock {
+        name: "alertmanager_storage",
+        fields: BLOCK_132_FIELDS,
+        blocks: BLOCK_132_BLOCKS,
+    },
+    SchemaBlock {
+        name: "query_scheduler",
+        fields: BLOCK_141_FIELDS,
+        blocks: BLOCK_141_BLOCKS,
+    },
+    SchemaBlock {
+        name: "overrides_exporter",
+        fields: BLOCK_147_FIELDS,
+        blocks: BLOCK_147_BLOCKS,
+    },
 ];
 
 pub fn find_top_block(name: &str) -> Option<&'static SchemaBlock> {
@@ -2404,13 +3742,13 @@ pub fn validate_yaml_block(
     if val.is_null() {
         return Ok(());
     }
-    let map = val.as_mapping().ok_or_else(|| {
-        ConfigError::Yaml(format!("{path}: expected YAML mapping"))
-    })?;
+    let map = val
+        .as_mapping()
+        .ok_or_else(|| ConfigError::Yaml(format!("{path}: expected YAML mapping")))?;
     for (k, v) in map {
-        let key = k.as_str().ok_or_else(|| {
-            ConfigError::Yaml(format!("{path}: non-string YAML key"))
-        })?;
+        let key = k
+            .as_str()
+            .ok_or_else(|| ConfigError::Yaml(format!("{path}: non-string YAML key")))?;
         if let Some(sub) = block.blocks.iter().find(|b| b.name == key) {
             validate_yaml_block(v, sub, &format!("{path}.{key}"))?;
         } else if !block.fields.iter().any(|f| f.name == key) {
@@ -2429,7 +3767,10 @@ pub fn validate_yaml_block(
 pub const STRING_LIST_SEP: char = '\u{1f}';
 
 fn join_string_list_flag(items: &[String]) -> String {
-    items.iter().map(|i| format!("{STRING_LIST_SEP}{i}")).collect()
+    items
+        .iter()
+        .map(|i| format!("{STRING_LIST_SEP}{i}"))
+        .collect()
 }
 
 /// Splits a recorded `FieldKind::StringList` CLI value into its items. Values recorded without
@@ -2518,7 +3859,11 @@ pub fn register_extra_flags<T: 'static>(
                 };
                 let read_default = default.clone();
                 f.register_raw(
-                    field.flag, false, "value", field.default_str, field.usage,
+                    field.flag,
+                    false,
+                    "value",
+                    field.default_str,
+                    field.usage,
                     move |t, s| {
                         let mut node = get_mut(t).extra_sections.entry(top.to_owned()).or_default();
                         for key in &path {
@@ -2530,9 +3875,11 @@ pub fn register_extra_flags<T: 'static>(
                             })?;
                             let entry = map.entry(Value::String((*key).to_owned()));
                             node = if *key == field.name {
-                                entry.or_insert_with(|| Value::Sequence(
-                                    default.iter().cloned().map(Value::String).collect()
-                                ))
+                                entry.or_insert_with(|| {
+                                    Value::Sequence(
+                                        default.iter().cloned().map(Value::String).collect(),
+                                    )
+                                })
                             } else {
                                 entry.or_insert(Value::Null)
                             };
@@ -2540,17 +3887,25 @@ pub fn register_extra_flags<T: 'static>(
                         if node.is_null() {
                             *node = Value::Sequence(Vec::new());
                         }
-                        node.as_sequence_mut().ok_or_else(|| {
-                            ConfigError::Yaml(format!("{}: expected YAML sequence", field.name))
-                        })?.push(Value::String(s.to_owned()));
+                        node.as_sequence_mut()
+                            .ok_or_else(|| {
+                                ConfigError::Yaml(format!("{}: expected YAML sequence", field.name))
+                            })?
+                            .push(Value::String(s.to_owned()));
                         Ok(())
                     },
                     move |t| {
-                        let node = read_path.iter().fold(get(t).extra_sections.get(top), |v, k| {
-                            v.and_then(|n| n.get(*k))
-                        });
+                        let node = read_path
+                            .iter()
+                            .fold(get(t).extra_sections.get(top), |v, k| {
+                                v.and_then(|n| n.get(*k))
+                            });
                         let items = match node {
-                            Some(Value::Sequence(seq)) => seq.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
+                            Some(Value::Sequence(seq)) => seq
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(" "),
                             Some(_) => String::new(),
                             None => read_default.join(" "),
                         };
@@ -2558,7 +3913,11 @@ pub fn register_extra_flags<T: 'static>(
                     },
                 );
                 if field.name == "instance_interface_names" {
-                    f.set_usage_default(field.flag, "string", crate::ingester::PRIVATE_NETWORK_INTERFACES_DOC_DEFAULT);
+                    f.set_usage_default(
+                        field.flag,
+                        "string",
+                        crate::ingester::PRIVATE_NETWORK_INTERFACES_DOC_DEFAULT,
+                    );
                 }
                 continue;
             }
@@ -2643,11 +4002,14 @@ pub fn register_extra_flags<T: 'static>(
                         }
                         return Ok(());
                     }
-                    get_mut(t).extra_cli_flag_values.insert(name_for_set.clone(), s.to_string());
+                    get_mut(t)
+                        .extra_cli_flag_values
+                        .insert(name_for_set.clone(), s.to_string());
                     Ok(())
                 },
                 move |t| {
-                    get(t).extra_cli_flag_values
+                    get(t)
+                        .extra_cli_flag_values
                         .get(&name_for_get)
                         .cloned()
                         .unwrap_or_else(|| def_for_get.clone())
@@ -2664,8 +4026,6 @@ pub fn register_extra_flags<T: 'static>(
         walk(block, f, get, get_mut, &mut Vec::new());
     }
 
-
-
     // `continuoustest.Config` (`yaml:"-"`, pkg/continuoustest/{manager,client,*_test}.go): flags
     // are registered for every target in Go and only consumed by `-target=continuous-test`
     // (not ported), so they are accepted and validated like Go but have no effect elsewhere.
@@ -2679,7 +4039,10 @@ pub fn register_extra_flags<T: 'static>(
         ("tests.ingest-storage-record.enabled", "bool"),
         ("tests.ingest-storage-record.max-jump-size", "int"),
         ("tests.ingest-storage-record.max-records-per-run", "int"),
-        ("tests.ingest-storage-record.records-processed-percent", "int"),
+        (
+            "tests.ingest-storage-record.records-processed-percent",
+            "int",
+        ),
         ("tests.read-endpoint", "url"),
         ("tests.read-timeout", "duration"),
         ("tests.run-interval", "duration"),
@@ -2695,7 +4058,10 @@ pub fn register_extra_flags<T: 'static>(
         ("tests.write-read-ooo-test.num-series", "int"),
         ("tests.write-read-series-test.fan-out-query-enabled", "bool"),
         ("tests.write-read-series-test.float-samples-enabled", "bool"),
-        ("tests.write-read-series-test.histogram-samples-enabled", "bool"),
+        (
+            "tests.write-read-series-test.histogram-samples-enabled",
+            "bool",
+        ),
         ("tests.write-read-series-test.max-query-age", "duration"),
         ("tests.write-read-series-test.num-series", "int"),
         ("tests.write-timeout", "duration"),
@@ -2734,10 +4100,18 @@ pub fn register_extra_flags<T: 'static>(
                     }
                     _ => {}
                 }
-                get_mut(t).extra_cli_flag_values.insert(name_s.clone(), s.to_string());
+                get_mut(t)
+                    .extra_cli_flag_values
+                    .insert(name_s.clone(), s.to_string());
                 Ok(())
             },
-            move |t| get(t).extra_cli_flag_values.get(&name_get).cloned().unwrap_or_default(),
+            move |t| {
+                get(t)
+                    .extra_cli_flag_values
+                    .get(&name_get)
+                    .cloned()
+                    .unwrap_or_default()
+            },
         );
     }
 }

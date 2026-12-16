@@ -96,7 +96,10 @@ impl std::fmt::Display for ClientError {
 pub trait AlertmanagerClient: Send + Sync {
     async fn handle_request(&self, req: &HttpRequest) -> Result<HttpResponse, String>;
     /// `HandleRequest` keeping an httpgrpc error response.
-    async fn handle_request_httpgrpc(&self, req: &HttpRequest) -> Result<HttpResponse, ClientError> {
+    async fn handle_request_httpgrpc(
+        &self,
+        req: &HttpRequest,
+    ) -> Result<HttpResponse, ClientError> {
         self.handle_request(req).await.map_err(ClientError::Other)
     }
     /// `UpdateState` RPC, with `user` injected as the org ID.

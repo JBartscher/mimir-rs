@@ -59,10 +59,14 @@ memberlist:
 
 pub async fn stop(mut proc: Proc) {
     proc.sigterm();
-    let status = proc
-        .wait_exit(Duration::from_secs(30))
-        .unwrap_or_else(|| panic!("{} did not stop:
-{}", proc.name, proc.log()));
+    let status = proc.wait_exit(Duration::from_secs(30)).unwrap_or_else(|| {
+        panic!(
+            "{} did not stop:
+{}",
+            proc.name,
+            proc.log()
+        )
+    });
     assert!(
         status.success(),
         "{} exit {status}:
@@ -102,7 +106,6 @@ pub fn tenant_request<T>(tenant: &str, msg: T) -> tonic::Request<T> {
     );
     req
 }
-
 
 pub async fn http_get_json(
     client: &reqwest::Client,
@@ -144,15 +147,12 @@ pub async fn http_post_bytes(
     (status, headers, body)
 }
 
-
-
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64
 }
-
 
 pub fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -183,4 +183,3 @@ where
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
-

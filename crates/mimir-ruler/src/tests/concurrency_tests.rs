@@ -148,5 +148,8 @@ fn test_group_at_risk() {
     };
     assert!(controller.is_group_at_risk(&group));
     let limits = crate::test_support::TestLimits::new();
-    assert_eq!(limits.ruler_max_independent_rule_evaluation_concurrency_per_tenant("user1"), 0);
+    assert_eq!(
+        limits.ruler_max_independent_rule_evaluation_concurrency_per_tenant("user1"),
+        0
+    );
 }

@@ -228,7 +228,12 @@ async fn start_side(which: Impl, dir: &Path) -> Side {
         Impl::Go,
         &format!("querier-{}", which.name()),
         &dir.join("querier"),
-        &querier_yaml(&querier, ing.memberlist, dir, &format!("querier-{}", which.name())),
+        &querier_yaml(
+            &querier,
+            ing.memberlist,
+            dir,
+            &format!("querier-{}", which.name()),
+        ),
         querier.http,
         Duration::from_secs(60),
     )
@@ -240,7 +245,11 @@ async fn start_side(which: Impl, dir: &Path) -> Side {
             .is_ok_and(|(code, _, body)| code == 200 && body.contains("ACTIVE"))
     })
     .await;
-    assert!(dist_ok, "{} distributor ring did not converge", which.name());
+    assert!(
+        dist_ok,
+        "{} distributor ring did not converge",
+        which.name()
+    );
     let querier_ok = poll_until(Duration::from_secs(30), || async {
         http_get(&q_client, querier.http, "/ingester/ring", true)
             .await
@@ -310,7 +319,10 @@ async fn wait_query_value(
         if let Some(value) = query_value(client, port, tenant, expr).await {
             return Some(value);
         }
-        assert!(Instant::now() < deadline, "query {expr} never returned data");
+        assert!(
+            Instant::now() < deadline,
+            "query {expr} never returned data"
+        );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }

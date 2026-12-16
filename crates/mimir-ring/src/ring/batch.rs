@@ -37,8 +37,7 @@ impl DoBatchRing for Ring {
     }
 }
 
-pub type IsClientErrorFn =
-    Arc<dyn Fn(&(dyn std::error::Error + 'static)) -> bool + Send + Sync>;
+pub type IsClientErrorFn = Arc<dyn Fn(&(dyn std::error::Error + 'static)) -> bool + Send + Sync>;
 pub type CleanupFn = Arc<dyn Fn() + Send + Sync>;
 
 pub fn is_http_status_4xx(err: &(dyn std::error::Error + 'static)) -> bool {
@@ -95,7 +94,13 @@ pub struct BatchTracker {
 }
 
 impl BatchTracker {
-    pub fn new(num_items: i32) -> (Arc<Self>, oneshot::Receiver<()>, oneshot::Receiver<BoxDynError>) {
+    pub fn new(
+        num_items: i32,
+    ) -> (
+        Arc<Self>,
+        oneshot::Receiver<()>,
+        oneshot::Receiver<BoxDynError>,
+    ) {
         let (done_tx, done_rx) = oneshot::channel();
         let (err_tx, err_rx) = oneshot::channel();
         (
@@ -246,11 +251,13 @@ where
             rs.instances.len() as i32,
         ));
         for desc in rs.instances {
-            let entry = instances.entry(desc.addr.clone()).or_insert_with(|| BatchInstance {
-                desc,
-                item_trackers: Vec::with_capacity(expected_per_inst),
-                indexes: Vec::with_capacity(expected_per_inst),
-            });
+            let entry = instances
+                .entry(desc.addr.clone())
+                .or_insert_with(|| BatchInstance {
+                    desc,
+                    item_trackers: Vec::with_capacity(expected_per_inst),
+                    indexes: Vec::with_capacity(expected_per_inst),
+                });
             entry.item_trackers.push(Arc::clone(&it));
             entry.indexes.push(i);
         }
@@ -405,7 +412,8 @@ mod trace_propagation_tests {
                     *bag_entry_cb.lock() = mimir_common::tracing::current_propagation_context();
                     let bag_future_cb = Arc::clone(&bag_future_cb);
                     async move {
-                        *bag_future_cb.lock() = mimir_common::tracing::current_propagation_context();
+                        *bag_future_cb.lock() =
+                            mimir_common::tracing::current_propagation_context();
                         Ok(())
                     }
                 },

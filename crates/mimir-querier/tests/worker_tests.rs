@@ -253,7 +253,8 @@ impl mimir_querier::worker::processor::RequestHandler for NopHandler {
         &self,
         _ctx: &WorkerContext,
         _request: &mimir_proto::httpgrpcpb::HttpRequest,
-    ) -> Result<mimir_proto::httpgrpcpb::HttpResponse, Box<dyn std::error::Error + Send + Sync>> {
+    ) -> Result<mimir_proto::httpgrpcpb::HttpResponse, Box<dyn std::error::Error + Send + Sync>>
+    {
         Ok(mimir_proto::httpgrpcpb::HttpResponse::default())
     }
 }
@@ -283,7 +284,8 @@ async fn test_scheduler_discovery_registers_ring_client_metrics() {
         ..Config::default()
     };
     cfg.query_scheduler_discovery.ring.kvstore.store = "inmemory".into();
-    cfg.query_scheduler_discovery.ring.kvstore.prefix = "test/querier_worker_discovery_metrics/".into();
+    cfg.query_scheduler_discovery.ring.kvstore.prefix =
+        "test/querier_worker_discovery_metrics/".into();
     let registry = prometheus::Registry::new();
     let worker = mimir_querier::worker::worker::new_querier_worker(
         cfg,
@@ -295,20 +297,27 @@ async fn test_scheduler_discovery_registers_ring_client_metrics() {
     )
     .unwrap();
     let ctx = ServiceContext::background();
-    start_and_await_running(ctx.clone(), worker.as_ref()).await.unwrap();
+    start_and_await_running(ctx.clone(), worker.as_ref())
+        .await
+        .unwrap();
     let families = registry.gather();
     let ring_metric = families.iter().find(|f| {
         f.get_name().starts_with("cortex_ring_")
             && f.get_metric().iter().any(|m| {
-                m.get_label()
-                    .iter()
-                    .any(|l| l.get_name() == "name" && l.get_value() == "querier-query-scheduler-client")
+                m.get_label().iter().any(|l| {
+                    l.get_name() == "name" && l.get_value() == "querier-query-scheduler-client"
+                })
             })
     });
     assert!(
         ring_metric.is_some(),
         "no ring client metric registered: {:?}",
-        families.iter().map(|f| f.get_name().to_string()).collect::<Vec<_>>()
+        families
+            .iter()
+            .map(|f| f.get_name().to_string())
+            .collect::<Vec<_>>()
     );
-    stop_and_await_terminated(ctx, worker.as_ref()).await.unwrap();
+    stop_and_await_terminated(ctx, worker.as_ref())
+        .await
+        .unwrap();
 }

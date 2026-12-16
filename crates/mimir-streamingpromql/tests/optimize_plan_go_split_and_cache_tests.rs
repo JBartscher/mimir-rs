@@ -111,7 +111,11 @@ impl CacheBackend for TestCache {
         let entries = self.entries.lock().unwrap();
         Ok(keys
             .iter()
-            .filter_map(|key| entries.get(key).map(|(value, _)| (key.clone(), value.clone())))
+            .filter_map(|key| {
+                entries
+                    .get(key)
+                    .map(|(value, _)| (key.clone(), value.clone()))
+            })
             .collect())
     }
 
@@ -176,7 +180,13 @@ impl QueryPlanOptimizationPass for ReplaceRootPass {
         mut plan: QueryPlan,
         _maximum_supported_query_plan_version: QueryPlanVersion,
     ) -> Result<QueryPlan, String> {
-        plan.root = Some(self.root.lock().unwrap().take().ok_or("Go-encoded root already used")?);
+        plan.root = Some(
+            self.root
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or("Go-encoded root already used")?,
+        );
         Ok(plan)
     }
 }
@@ -186,13 +196,20 @@ struct Run {
     metrics: ResultsCacheMetrics,
 }
 
-fn run(plan: &GoPlan, storage: &Arc<dyn Storage>, tenant: &str, cache: Arc<TestCache>, ttl: Duration) -> Run {
+fn run(
+    plan: &GoPlan,
+    storage: &Arc<dyn Storage>,
+    tenant: &str,
+    cache: Arc<TestCache>,
+    ttl: Duration,
+) -> Run {
     let mut planner = QueryPlanner::new(EngineOptions::default());
     planner.register_query_plan_optimization_pass(Arc::new(ReplaceRootPass {
         root: Mutex::new(decode_plan(plan).root),
     }));
     let engine =
-        Engine::new_with_planner(EngineOptions::default(), QueryLimits::default(), planner).unwrap();
+        Engine::new_with_planner(EngineOptions::default(), QueryLimits::default(), planner)
+            .unwrap();
     let metrics = ResultsCacheMetrics::new("query_range", None).unwrap();
     let prefix = format!("{tenant}:");
     register_split_and_cache_materializers(
@@ -233,7 +250,13 @@ fn run(plan: &GoPlan, storage: &Arc<dyn Storage>, tenant: &str, cache: Arc<TestC
 fn baseline(plan: &GoPlan, storage: &Arc<dyn Storage>) -> QueryResult {
     let engine = Engine::new(EngineOptions::default(), QueryLimits::default()).unwrap();
     let mut query = engine
-        .new_range_query(Arc::clone(storage), &plan.expr, plan.start_ms, plan.end_ms, plan.step_ms)
+        .new_range_query(
+            Arc::clone(storage),
+            &plan.expr,
+            plan.start_ms,
+            plan.end_ms,
+            plan.step_ms,
+        )
         .unwrap();
     let result = query.exec();
     query.close();
@@ -254,7 +277,12 @@ fn normalized(value: &[u8]) -> pb::CacheEntry {
 #[test]
 fn go_split_and_cache_plans_decode_and_print_like_go() {
     for plan in fixture().plans {
-        assert_eq!(plan.description, decode_plan(&plan).to_string(), "{}", plan.expr);
+        assert_eq!(
+            plan.description,
+            decode_plan(&plan).to_string(),
+            "{}",
+            plan.expr
+        );
     }
 }
 
@@ -264,7 +292,9 @@ fn go_cache_entries_reencode_byte_for_byte() {
         for (key, value, _) in &plan.entries {
             assert_eq!(
                 value,
-                &pb::CacheEntry::decode(value.as_slice()).unwrap().encode_to_vec(),
+                &pb::CacheEntry::decode(value.as_slice())
+                    .unwrap()
+                    .encode_to_vec(),
                 "{} {key}",
                 plan.expr
             );
@@ -280,7 +310,12 @@ fn rust_writes_the_cache_entries_go_writes() {
         let cache = Arc::new(TestCache::default());
         let first = run(plan, &storage, &fixture.tenant, Arc::clone(&cache), 7 * DAY);
         let expected = baseline(plan, &storage);
-        assert_eq!(format!("{:?}", expected.value), format!("{:?}", first.result.value), "{}", plan.expr);
+        assert_eq!(
+            format!("{:?}", expected.value),
+            format!("{:?}", first.result.value),
+            "{}",
+            plan.expr
+        );
 
         let written = cache.entries.lock().unwrap().clone();
         let mut written_keys: Vec<&String> = written.keys().collect();
@@ -290,7 +325,12 @@ fn rust_writes_the_cache_entries_go_writes() {
         for (key, go_value, go_ttl_ns) in &plan.entries {
             let (value, ttl) = &written[key];
             assert_eq!(*go_ttl_ns, ttl.as_nanos() as i64, "{} {key}", plan.expr);
-            assert_eq!(normalized(go_value), normalized(value), "{} {key}", plan.expr);
+            assert_eq!(
+                normalized(go_value),
+                normalized(value),
+                "{} {key}",
+                plan.expr
+            );
             assert_eq!(
                 normalized(go_value).encode_to_vec(),
                 normalized(value).encode_to_vec(),
@@ -300,9 +340,19 @@ fn rust_writes_the_cache_entries_go_writes() {
         }
 
         let second = run(plan, &storage, &fixture.tenant, Arc::clone(&cache), 7 * DAY);
-        assert_eq!(plan.second_hits, second.metrics.cache_hits.get(), "{}", plan.expr);
+        assert_eq!(
+            plan.second_hits,
+            second.metrics.cache_hits.get(),
+            "{}",
+            plan.expr
+        );
         assert_eq!(0.0, second.metrics.evaluated_extents.get(), "{}", plan.expr);
-        assert_eq!(format!("{:?}", expected.value), format!("{:?}", second.result.value), "{}", plan.expr);
+        assert_eq!(
+            format!("{:?}", expected.value),
+            format!("{:?}", second.result.value),
+            "{}",
+            plan.expr
+        );
     }
 }
 
@@ -319,18 +369,36 @@ fn rust_reads_the_cache_entries_go_wrote() {
                 .unwrap()
                 .insert(key.clone(), (value.clone(), 7 * DAY));
         }
-        let run = run(plan, &storage, &fixture.tenant, Arc::clone(&cache), 36500 * DAY);
-        assert_eq!(plan.entries.len() as f64, run.metrics.cache_hits.get(), "{}", plan.expr);
+        let run = run(
+            plan,
+            &storage,
+            &fixture.tenant,
+            Arc::clone(&cache),
+            36500 * DAY,
+        );
+        assert_eq!(
+            plan.entries.len() as f64,
+            run.metrics.cache_hits.get(),
+            "{}",
+            plan.expr
+        );
         assert_eq!(0.0, run.metrics.evaluated_extents.get(), "{}", plan.expr);
         let expected = baseline(plan, &storage);
-        assert_eq!(format!("{:?}", expected.value), format!("{:?}", run.result.value), "{}", plan.expr);
+        assert_eq!(
+            format!("{:?}", expected.value),
+            format!("{:?}", run.result.value),
+            "{}",
+            plan.expr
+        );
     }
 }
 
 #[test]
 fn rust_pass_plans_splitting_and_caching_like_go() {
     let attempted = prometheus::Counter::new("attempted", "attempted").unwrap();
-    let skipped = prometheus::CounterVec::new(prometheus::Opts::new("skipped", "skipped"), &["reason"]).unwrap();
+    let skipped =
+        prometheus::CounterVec::new(prometheus::Opts::new("skipped", "skipped"), &["reason"])
+            .unwrap();
     let mut planner = QueryPlanner::new(EngineOptions::default());
     planner.register_query_plan_optimization_pass(Arc::new(OptimizationPass::new(
         true,
@@ -354,12 +422,18 @@ fn rust_pass_plans_splitting_and_caching_like_go() {
             )
             .unwrap();
         if rust.to_string() != plan.description {
-            mismatches.push(format!("{}\n--- go\n{}\n--- rust\n{}", plan.expr, plan.description, rust));
+            mismatches.push(format!(
+                "{}\n--- go\n{}\n--- rust\n{}",
+                plan.expr, plan.description, rust
+            ));
         }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
     assert_eq!(8.0, attempted.get());
-    assert_eq!(1.0, skipped.with_label_values(&["unaligned-time-range"]).get());
+    assert_eq!(
+        1.0,
+        skipped.with_label_values(&["unaligned-time-range"]).get()
+    );
 }
 
 #[test]
@@ -387,14 +461,22 @@ fn go_range_vector_split_plans_run_unsplit_like_a_go_querier_without_splitting()
             parameters: Some(decode_parameters(&encoded)),
             version: QueryPlanVersion(encoded.version),
         };
-        assert_eq!(plan["description"].as_str().unwrap(), decoded.to_string(), "{expr}");
+        assert_eq!(
+            plan["description"].as_str().unwrap(),
+            decoded.to_string(),
+            "{expr}"
+        );
         let mut computed = QueryPlan {
             root: decoded.root.as_ref().map(|root| root.clone_box()),
             parameters: decoded.parameters.clone(),
             version: QueryPlanVersion(0),
         };
         computed.determine_plan_version().unwrap();
-        assert_eq!(plan["version"].as_u64().unwrap(), computed.version.0, "{expr}");
+        assert_eq!(
+            plan["version"].as_u64().unwrap(),
+            computed.version.0,
+            "{expr}"
+        );
 
         let registry = prometheus::Registry::new();
         let options = EngineOptions {
@@ -406,15 +488,22 @@ fn go_range_vector_split_plans_run_unsplit_like_a_go_querier_without_splitting()
             root: Mutex::new(decoded.root),
         }));
         let engine = Engine::new_with_planner(options, QueryLimits::default(), planner).unwrap();
-        let baseline_engine = Engine::new(EngineOptions::default(), QueryLimits::default()).unwrap();
+        let baseline_engine =
+            Engine::new(EngineOptions::default(), QueryLimits::default()).unwrap();
         let (mut query, mut expected) = if plan["instant"].as_bool().unwrap() {
             (
-                engine.new_instant_query(Arc::clone(&storage), expr, start_ms).unwrap(),
-                baseline_engine.new_instant_query(Arc::clone(&storage), expr, start_ms).unwrap(),
+                engine
+                    .new_instant_query(Arc::clone(&storage), expr, start_ms)
+                    .unwrap(),
+                baseline_engine
+                    .new_instant_query(Arc::clone(&storage), expr, start_ms)
+                    .unwrap(),
             )
         } else {
             (
-                engine.new_range_query(Arc::clone(&storage), expr, start_ms, end_ms, step_ms).unwrap(),
+                engine
+                    .new_range_query(Arc::clone(&storage), expr, start_ms, end_ms, step_ms)
+                    .unwrap(),
                 baseline_engine
                     .new_range_query(Arc::clone(&storage), expr, start_ms, end_ms, step_ms)
                     .unwrap(),
@@ -423,7 +512,11 @@ fn go_range_vector_split_plans_run_unsplit_like_a_go_querier_without_splitting()
         let actual = query.exec();
         let expected = expected.exec();
         assert!(actual.error.is_none(), "{expr}: {:?}", actual.error);
-        assert_eq!(format!("{:?}", expected.value), format!("{:?}", actual.value), "{expr}");
+        assert_eq!(
+            format!("{:?}", expected.value),
+            format!("{:?}", actual.value),
+            "{expr}"
+        );
         let splits = encoded
             .nodes
             .iter()

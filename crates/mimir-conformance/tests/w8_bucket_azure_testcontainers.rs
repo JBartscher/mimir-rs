@@ -89,7 +89,9 @@ fn ensure_fresh_rust_binary() {
             .status()
             .map_err(|e| format!("spawn cargo build --release -p mimir-cmd: {e}"))?;
         if !status.success() {
-            return Err(format!("cargo build --release -p mimir-cmd exited with {status}"));
+            return Err(format!(
+                "cargo build --release -p mimir-cmd exited with {status}"
+            ));
         }
         Ok(())
     });
@@ -161,7 +163,9 @@ impl ProcessGuard {
     }
 
     fn try_wait(&mut self) -> Option<ExitStatus> {
-        self.child.as_mut().and_then(|c| c.try_wait().ok().flatten())
+        self.child
+            .as_mut()
+            .and_then(|c| c.try_wait().ok().flatten())
     }
 
     fn log_text(&self) -> String {
@@ -227,21 +231,56 @@ fn gen_pki(dir: &Path) -> Result<Pki> {
         Ok(())
     };
     run(&[
-        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem",
-        "-days", "2", "-subj", "/CN=w8-bucket-azure-ca", "-addext",
-        "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.pem",
+        "-days",
+        "2",
+        "-subj",
+        "/CN=w8-bucket-azure-ca",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
     ])?;
     run(&[
-        "req", "-newkey", "rsa:2048", "-nodes", "-keyout", "server.key", "-out", "server.csr",
-        "-subj", "/CN=devstoreaccount1.blob.localhost",
+        "req",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        "server.key",
+        "-out",
+        "server.csr",
+        "-subj",
+        "/CN=devstoreaccount1.blob.localhost",
     ])?;
     fs::write(
         dir.join("ext.cnf"),
         "subjectAltName=DNS:devstoreaccount1.blob.localhost,DNS:localhost,IP:127.0.0.1,IP:::1\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n",
     )?;
     run(&[
-        "x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
-        "-CAcreateserial", "-out", "server.pem", "-days", "2", "-extfile", "ext.cnf",
+        "x509",
+        "-req",
+        "-in",
+        "server.csr",
+        "-CA",
+        "ca.pem",
+        "-CAkey",
+        "ca.key",
+        "-CAcreateserial",
+        "-out",
+        "server.pem",
+        "-days",
+        "2",
+        "-extfile",
+        "ext.cnf",
     ])?;
     Ok(Pki {
         ca: dir.join("ca.pem"),
@@ -486,7 +525,9 @@ async fn run_ingester(imp: Impl, sc: &AzureScenario, base_ts: i64) -> Result<Out
     }
 
     let r = http
-        .post(format!("http://127.0.0.1:{http_port}/ingester/flush?wait=true"))
+        .post(format!(
+            "http://127.0.0.1:{http_port}/ingester/flush?wait=true"
+        ))
         .send()
         .await?;
     if !r.status().is_success() {
@@ -505,7 +546,10 @@ async fn run_ingester(imp: Impl, sc: &AzureScenario, base_ts: i64) -> Result<Out
         }
         if Instant::now() > deadline {
             bail!(ctx(
-                &format!("no block shipped to container {} within 60s (objects: {names:?})", cfg.container_name),
+                &format!(
+                    "no block shipped to container {} within 60s (objects: {names:?})",
+                    cfg.container_name
+                ),
                 &proc
             ));
         }
@@ -575,7 +619,9 @@ fn w8_azure_azurite_container_create_and_block_shipping_go_rust_parity() {
         let pki_dir = tempfile::tempdir().unwrap();
         let pki = gen_pki(pki_dir.path()).expect("generating test PKI with openssl");
         let plain = Azurite::start(None).await.expect("start Azurite (http)");
-        let tls = Azurite::start(Some(&pki)).await.expect("start Azurite (https)");
+        let tls = Azurite::start(Some(&pki))
+            .await
+            .expect("start Azurite (https)");
 
         let scenarios = vec![
             AzureScenario {

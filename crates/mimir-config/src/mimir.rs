@@ -322,11 +322,8 @@ const CORE_TOP_KEYS: &[&str] = &[
     "instrument_ref_leaks",
 ];
 
-const EXTRA_HIDDEN_TOP_KEYS: &[&str] = &[
-    "block_builder",
-    "block_builder_scheduler",
-    "usage_tracker",
-];
+const EXTRA_HIDDEN_TOP_KEYS: &[&str] =
+    &["block_builder", "block_builder_scheduler", "usage_tracker"];
 
 const COMMON_CLIENT_CLUSTER_VALIDATION_FLAGS: &[&str] = &[
     "ingester.client.cluster-validation.label",
@@ -458,8 +455,11 @@ impl MimirConfig {
             move |t| &mut get_mut(t).include_tenant_id_in_profile_labels,
         );
 
-        self.server
-            .register_flags_into(f, move |t| &get(t).server, move |t| &mut get_mut(t).server);
+        self.server.register_flags_into(
+            f,
+            move |t| &get(t).server,
+            move |t| &mut get_mut(t).server,
+        );
         self.memberlist.register_flags_into(
             f,
             move |t| &get(t).memberlist,
@@ -475,8 +475,11 @@ impl MimirConfig {
             move |t| &get(t).ingester,
             move |t| &mut get_mut(t).ingester,
         );
-        self.limits
-            .register_flags_into(f, move |t| &get(t).limits, move |t| &mut get_mut(t).limits);
+        self.limits.register_flags_into(
+            f,
+            move |t| &get(t).limits,
+            move |t| &mut get_mut(t).limits,
+        );
         self.ingest_storage.register_flags_into(
             f,
             move |t| &get(t).ingest_storage,
@@ -512,8 +515,11 @@ impl MimirConfig {
             move |t| &get(t).instrument_ref_leaks,
             move |t| &mut get_mut(t).instrument_ref_leaks,
         );
-        self.common
-            .register_flags_into(f, move |t| &get(t).common, move |t| &mut get_mut(t).common);
+        self.common.register_flags_into(
+            f,
+            move |t| &get(t).common,
+            move |t| &mut get_mut(t).common,
+        );
 
         register_extra_flags(f, get, get_mut);
 
@@ -567,10 +573,13 @@ impl MimirConfig {
         // Go decodes with yaml.v3 `KnownFields(true)`: reject exactly what it rejects, with its
         // error texts (all decode errors, in document order), and convert scalars according to
         // Go yaml.v3 rules (e.g. int/bool -> string, float -> int, YAML 1.1 bools -> bool).
-        let Some(doc) = crate::yaml_v3::check_config_document(bytes_to_parse).map_err(ConfigError::Yaml)? else {
+        let Some(doc) =
+            crate::yaml_v3::check_config_document(bytes_to_parse).map_err(ConfigError::Yaml)?
+        else {
             return Ok(hash_hex);
         };
-        let mut root: Value = crate::yaml_v3::doc_to_serde_value(&doc).map_err(ConfigError::Yaml)?;
+        let mut root: Value =
+            crate::yaml_v3::doc_to_serde_value(&doc).map_err(ConfigError::Yaml)?;
 
         if root.is_null() {
             return Ok(hash_hex);
@@ -582,9 +591,9 @@ impl MimirConfig {
 
         // 1. Validate every top-level key against known MimirConfig keys.
         for (k, v) in root_map.iter() {
-            let key = k.as_str().ok_or_else(|| {
-                ConfigError::Yaml("non-string top-level key in YAML".to_string())
-            })?;
+            let key = k
+                .as_str()
+                .ok_or_else(|| ConfigError::Yaml("non-string top-level key in YAML".to_string()))?;
             if CORE_TOP_KEYS.contains(&key) {
                 continue;
             }
@@ -603,8 +612,9 @@ impl MimirConfig {
         // 2. Validate `common:` strictly and apply `common:` YAML inheritance before deserializing core sections.
         if let Some(common_val) = root_map.get(Value::String("common".to_string())).cloned() {
             if !common_val.is_null() {
-                let _: CommonConfig = serde_yaml::from_value(common_val.clone())
-                    .map_err(|e| ConfigError::Yaml(format!("can't unmarshal common config: {e}")))?;
+                let _: CommonConfig = serde_yaml::from_value(common_val.clone()).map_err(|e| {
+                    ConfigError::Yaml(format!("can't unmarshal common config: {e}"))
+                })?;
 
                 if let Some(common_map) = common_val.as_mapping() {
                     if let Some(common_storage) =
@@ -679,8 +689,8 @@ impl MimirConfig {
         merge_yaml_onto(&mut merged_core, core_val);
 
         let prev_name_validation_scheme = self.limits.name_validation_scheme;
-        let mut core: CoreMimirConfig = serde_yaml::from_value(merged_core)
-            .map_err(|e| ConfigError::Yaml(e.to_string()))?;
+        let mut core: CoreMimirConfig =
+            serde_yaml::from_value(merged_core).map_err(|e| ConfigError::Yaml(e.to_string()))?;
         // Go fails in CustomTrackersConfig.UnmarshalYAML & Limits.UnmarshalYAML (while parsing the file,
         // BEFORE CLI flag overrides are applied), validating YAML `limits:` against the YAML-decoded
         // `name_validation_scheme` before restoring any pre-existing `prev_name_validation_scheme`
@@ -842,7 +852,9 @@ impl MimirConfig {
 
     /// Returns the CLI-set value for a flag belonging to non-ingester sections, if overridden via CLI or common inheritance.
     pub fn extra_cli_flag_value(&self, flag_name: &str) -> Option<&str> {
-        self.extra_cli_flag_values.get(flag_name).map(String::as_str)
+        self.extra_cli_flag_values
+            .get(flag_name)
+            .map(String::as_str)
     }
 
     /// Validates that `-target` contains at least one valid user-visible module.
@@ -877,13 +889,18 @@ impl MimirConfig {
             })?,
             _ => crate::runtime_config::DistributorInstanceLimits::default(),
         };
-        if let Some(v) = self.extra_cli_flag_value("distributor.instance-limits.max-ingestion-rate") {
+        if let Some(v) = self.extra_cli_flag_value("distributor.instance-limits.max-ingestion-rate")
+        {
             lim.max_ingestion_rate = crate::flags::go_parse_float(v)?;
         }
-        if let Some(v) = self.extra_cli_flag_value("distributor.instance-limits.max-inflight-push-requests") {
+        if let Some(v) =
+            self.extra_cli_flag_value("distributor.instance-limits.max-inflight-push-requests")
+        {
             lim.max_inflight_push_requests = crate::flags::go_parse_int(v)?;
         }
-        if let Some(v) = self.extra_cli_flag_value("distributor.instance-limits.max-inflight-push-requests-bytes") {
+        if let Some(v) = self
+            .extra_cli_flag_value("distributor.instance-limits.max-inflight-push-requests-bytes")
+        {
             lim.max_inflight_push_requests_bytes = crate::flags::go_parse_int(v)?;
         }
         Ok(lim)
@@ -940,15 +957,16 @@ impl MimirConfig {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
         };
-        let max_tenants = if let Some(v) = self.extra_cli_flag_value("tenant-federation.max-tenants") {
-            crate::flags::go_parse_int(v).unwrap_or(0)
-        } else {
-            self.extra_sections
-                .get("tenant_federation")
-                .and_then(|tf| tf.get("max_tenants"))
-                .and_then(Value::as_i64)
-                .unwrap_or(0)
-        };
+        let max_tenants =
+            if let Some(v) = self.extra_cli_flag_value("tenant-federation.max-tenants") {
+                crate::flags::go_parse_int(v).unwrap_or(0)
+            } else {
+                self.extra_sections
+                    .get("tenant_federation")
+                    .and_then(|tf| tf.get("max_tenants"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+            };
         (enabled, max_tenants)
     }
 
@@ -972,7 +990,9 @@ impl MimirConfig {
     }
 
     fn validate_for_action(&mut self, starts_services: bool) -> Result<(), ConfigError> {
-        if self.server.enable_open_metrics_text_created_samples && !self.server.register_instrumentation {
+        if self.server.enable_open_metrics_text_created_samples
+            && !self.server.register_instrumentation
+        {
             return Err(ConfigError::Validation(
                 "server.enable-open-metrics-text-created-samples can only be used if server.register-instrumentation is set to true".to_string(),
             ));
@@ -1247,8 +1267,7 @@ impl MimirConfig {
             &format!("{flag_prefix}.storage-prefix"),
             "",
         );
-        if !storage_prefix.is_empty()
-            && !storage_prefix.bytes().all(|b| b.is_ascii_alphanumeric())
+        if !storage_prefix.is_empty() && !storage_prefix.bytes().all(|b| b.is_ascii_alphanumeric())
         {
             return Err(ConfigError::Validation(
                 "storage prefix contains invalid characters, it may only contain digits and English alphabet letters".to_string(),
@@ -1278,8 +1297,7 @@ impl MimirConfig {
             if let Some(v) = self.extra_cli_flag_value(&format!("{flag_prefix}.s3.sts-endpoint")) {
                 s3.sts_endpoint = v.to_string();
             }
-            if let Some(v) = self.extra_cli_flag_value(&format!("{flag_prefix}.s3.storage-class"))
-            {
+            if let Some(v) = self.extra_cli_flag_value(&format!("{flag_prefix}.s3.storage-class")) {
                 s3.storage_class = v.to_string();
             }
             if let Some(v) = self.extra_cli_flag_value(&format!("{flag_prefix}.s3.sse.type")) {
@@ -1342,36 +1360,35 @@ impl MimirConfig {
     }
 
     fn validate_overrides_exporter_config(&self) -> Result<(), ConfigError> {
-        let metrics: Vec<String> = if let Some(v) =
-            self.extra_cli_flag_value("overrides-exporter.enabled-metrics")
-        {
-            if v.is_empty() {
-                Vec::new()
-            } else {
-                v.split(',').map(str::to_string).collect()
-            }
-        } else if let Some(val) = self
-            .extra_sections
-            .get("overrides_exporter")
-            .and_then(|o| o.get("enabled_metrics"))
-        {
-            match val {
-                Value::String(s) => {
-                    if s.is_empty() {
-                        Vec::new()
-                    } else {
-                        s.split(',').map(str::to_string).collect()
-                    }
+        let metrics: Vec<String> =
+            if let Some(v) = self.extra_cli_flag_value("overrides-exporter.enabled-metrics") {
+                if v.is_empty() {
+                    Vec::new()
+                } else {
+                    v.split(',').map(str::to_string).collect()
                 }
-                Value::Sequence(seq) => seq
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect(),
-                _ => return Ok(()),
-            }
-        } else {
-            return Ok(());
-        };
+            } else if let Some(val) = self
+                .extra_sections
+                .get("overrides_exporter")
+                .and_then(|o| o.get("enabled_metrics"))
+            {
+                match val {
+                    Value::String(s) => {
+                        if s.is_empty() {
+                            Vec::new()
+                        } else {
+                            s.split(',').map(str::to_string).collect()
+                        }
+                    }
+                    Value::Sequence(seq) => seq
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect(),
+                    _ => return Ok(()),
+                }
+            } else {
+                return Ok(());
+            };
         for name in &metrics {
             match limits_field_exportability(name) {
                 Some(true) => {}
@@ -1421,7 +1438,12 @@ impl MimirConfig {
                      section_path: &[&str],
                      flag_prefix: &str,
                      default_backend: &str| {
-            let backend = self.extra_storage_str(section_path, &["backend"], &format!("{flag_prefix}.backend"), default_backend);
+            let backend = self.extra_storage_str(
+                section_path,
+                &["backend"],
+                &format!("{flag_prefix}.backend"),
+                default_backend,
+            );
             if (default_backend == "local" && backend == "local")
                 || (default_backend == "filesystem" && backend == "filesystem")
             {
@@ -1430,34 +1452,73 @@ impl MimirConfig {
             if backend != blocks.backend_cfg.backend {
                 return;
             }
-            let prefix = self.extra_storage_str(section_path, &["storage_prefix"], &format!("{flag_prefix}.storage-prefix"), "");
+            let prefix = self.extra_storage_str(
+                section_path,
+                &["storage_prefix"],
+                &format!("{flag_prefix}.storage-prefix"),
+                "",
+            );
             if prefix != blocks.storage_prefix {
                 return;
             }
             match backend.as_str() {
                 "s3" => {
-                    let b = self.extra_storage_str(section_path, &["s3", "bucket_name"], &format!("{flag_prefix}.s3.bucket-name"), "");
+                    let b = self.extra_storage_str(
+                        section_path,
+                        &["s3", "bucket_name"],
+                        &format!("{flag_prefix}.s3.bucket-name"),
+                        "",
+                    );
                     if b == blocks.backend_cfg.s3.bucket_name {
                         errs.push(format!("{label}: S3 bucket name and storage prefix cannot be the same as the one used in blocks storage config"));
                     }
                 }
                 "gcs" => {
-                    let b = self.extra_storage_str(section_path, &["gcs", "bucket_name"], &format!("{flag_prefix}.gcs.bucket-name"), "");
+                    let b = self.extra_storage_str(
+                        section_path,
+                        &["gcs", "bucket_name"],
+                        &format!("{flag_prefix}.gcs.bucket-name"),
+                        "",
+                    );
                     if b == blocks.backend_cfg.gcs.bucket_name {
                         errs.push(format!("{label}: GCS bucket name and storage prefix cannot be the same as the one used in blocks storage config"));
                     }
                 }
                 "azure" => {
-                    let c = self.extra_storage_str(section_path, &["azure", "container_name"], &format!("{flag_prefix}.azure.container-name"), "");
-                    let a = self.extra_storage_str(section_path, &["azure", "account_name"], &format!("{flag_prefix}.azure.account-name"), "");
-                    if c == blocks.backend_cfg.azure.container_name && a == blocks.backend_cfg.azure.account_name {
+                    let c = self.extra_storage_str(
+                        section_path,
+                        &["azure", "container_name"],
+                        &format!("{flag_prefix}.azure.container-name"),
+                        "",
+                    );
+                    let a = self.extra_storage_str(
+                        section_path,
+                        &["azure", "account_name"],
+                        &format!("{flag_prefix}.azure.account-name"),
+                        "",
+                    );
+                    if c == blocks.backend_cfg.azure.container_name
+                        && a == blocks.backend_cfg.azure.account_name
+                    {
                         errs.push(format!("{label}: Azure container and account names and storage prefix cannot be the same as the ones used in blocks storage config"));
                     }
                 }
                 "swift" => {
-                    let c = self.extra_storage_str(section_path, &["swift", "container_name"], &format!("{flag_prefix}.swift.container-name"), "");
-                    let p = self.extra_storage_str(section_path, &["swift", "project_name"], &format!("{flag_prefix}.swift.project-name"), "");
-                    if c == blocks.backend_cfg.swift.container_name && p == blocks.backend_cfg.swift.project_name {
+                    let c = self.extra_storage_str(
+                        section_path,
+                        &["swift", "container_name"],
+                        &format!("{flag_prefix}.swift.container-name"),
+                        "",
+                    );
+                    let p = self.extra_storage_str(
+                        section_path,
+                        &["swift", "project_name"],
+                        &format!("{flag_prefix}.swift.project-name"),
+                        "",
+                    );
+                    if c == blocks.backend_cfg.swift.container_name
+                        && p == blocks.backend_cfg.swift.project_name
+                    {
                         errs.push(format!("{label}: Swift container and project names and storage prefix cannot be the same as the ones used in blocks storage config"));
                     }
                 }
@@ -1466,20 +1527,42 @@ impl MimirConfig {
         };
 
         if self.is_module_explicitly_targeted("alertmanager") {
-            check(&mut errs, "alertmanager storage", &["alertmanager_storage"], "alertmanager-storage", "local");
+            check(
+                &mut errs,
+                "alertmanager storage",
+                &["alertmanager_storage"],
+                "alertmanager-storage",
+                "local",
+            );
         }
         if self.is_ruler_enabled() {
-            check(&mut errs, "ruler storage", &["ruler_storage"], "ruler-storage", "local");
+            check(
+                &mut errs,
+                "ruler storage",
+                &["ruler_storage"],
+                "ruler-storage",
+                "local",
+            );
         }
         if self.is_module_explicitly_targeted("usage-tracker") {
-            check(&mut errs, "usage-tracker snapshots storage", &["usage_tracker", "snapshots_storage"], "usage-tracker.snapshots-storage", "filesystem");
+            check(
+                &mut errs,
+                "usage-tracker snapshots storage",
+                &["usage_tracker", "snapshots_storage"],
+                "usage-tracker.snapshots-storage",
+                "filesystem",
+            );
         }
 
         if !errs.is_empty() {
             let msg = if errs.len() == 1 {
                 format!("invalid bucket config: {}", errs[0])
             } else {
-                format!("invalid bucket config: {} errors occurred:\n\t* {}\n", errs.len(), errs.join("\n\t* "))
+                format!(
+                    "invalid bucket config: {} errors occurred:\n\t* {}\n",
+                    errs.len(),
+                    errs.join("\n\t* ")
+                )
             };
             return Err(ConfigError::Validation(msg));
         }
@@ -1528,7 +1611,12 @@ impl MimirConfig {
         }
 
         if self.is_compactor_enabled() {
-            let dir = self.extra_storage_str(&["compactor"], &["data_dir"], "compactor.data-dir", "./data-compactor/");
+            let dir = self.extra_storage_str(
+                &["compactor"],
+                &["data_dir"],
+                "compactor.data-dir",
+                "./data-compactor/",
+            );
             entries.push(PathEntry {
                 name: "compactor data directory",
                 cfg_value: dir.clone(),
@@ -1537,15 +1625,30 @@ impl MimirConfig {
         }
 
         if self.is_ruler_enabled() {
-            let rule_path = self.extra_storage_str(&["ruler"], &["rule_path"], "ruler.rule-path", "./data-ruler/");
+            let rule_path = self.extra_storage_str(
+                &["ruler"],
+                &["rule_path"],
+                "ruler.rule-path",
+                "./data-ruler/",
+            );
             entries.push(PathEntry {
                 name: "ruler data directory",
                 cfg_value: rule_path.clone(),
                 check_value: PathBuf::from(&rule_path),
             });
-            let backend = self.extra_storage_str(&["ruler_storage"], &["backend"], "ruler-storage.backend", "filesystem");
+            let backend = self.extra_storage_str(
+                &["ruler_storage"],
+                &["backend"],
+                "ruler-storage.backend",
+                "filesystem",
+            );
             if backend == "filesystem" {
-                let dir = self.extra_storage_str(&["ruler_storage"], &["filesystem", "dir"], "ruler-storage.filesystem.dir", "ruler");
+                let dir = self.extra_storage_str(
+                    &["ruler_storage"],
+                    &["filesystem", "dir"],
+                    "ruler-storage.filesystem.dir",
+                    "ruler",
+                );
                 let check_value = go_filepath_join(&dir, "rules");
                 entries.push(PathEntry {
                     name: "ruler storage filesystem directory",
@@ -1554,7 +1657,12 @@ impl MimirConfig {
                 });
             }
             if backend == "local" {
-                let dir = self.extra_storage_str(&["ruler_storage"], &["local", "directory"], "ruler-storage.local.directory", "");
+                let dir = self.extra_storage_str(
+                    &["ruler_storage"],
+                    &["local", "directory"],
+                    "ruler-storage.local.directory",
+                    "",
+                );
                 entries.push(PathEntry {
                     name: "ruler storage local directory",
                     cfg_value: dir.clone(),
@@ -1564,15 +1672,30 @@ impl MimirConfig {
         }
 
         if self.is_module_explicitly_targeted("alertmanager") {
-            let data_dir = self.extra_storage_str(&["alertmanager"], &["data_dir"], "alertmanager.storage.path", "./data-alertmanager/");
+            let data_dir = self.extra_storage_str(
+                &["alertmanager"],
+                &["data_dir"],
+                "alertmanager.storage.path",
+                "./data-alertmanager/",
+            );
             entries.push(PathEntry {
                 name: "alertmanager data directory",
                 cfg_value: data_dir.clone(),
                 check_value: PathBuf::from(&data_dir),
             });
-            let backend = self.extra_storage_str(&["alertmanager_storage"], &["backend"], "alertmanager-storage.backend", "filesystem");
+            let backend = self.extra_storage_str(
+                &["alertmanager_storage"],
+                &["backend"],
+                "alertmanager-storage.backend",
+                "filesystem",
+            );
             if backend == "filesystem" {
-                let dir = self.extra_storage_str(&["alertmanager_storage"], &["filesystem", "dir"], "alertmanager-storage.filesystem.dir", "alertmanager");
+                let dir = self.extra_storage_str(
+                    &["alertmanager_storage"],
+                    &["filesystem", "dir"],
+                    "alertmanager-storage.filesystem.dir",
+                    "alertmanager",
+                );
                 entries.push(PathEntry {
                     name: "alertmanager storage filesystem directory",
                     cfg_value: dir.clone(),
@@ -1585,7 +1708,12 @@ impl MimirConfig {
                 });
             }
             if backend == "local" {
-                let dir = self.extra_storage_str(&["alertmanager_storage"], &["local", "path"], "alertmanager-storage.local.path", "");
+                let dir = self.extra_storage_str(
+                    &["alertmanager_storage"],
+                    &["local", "path"],
+                    "alertmanager-storage.local.path",
+                    "",
+                );
                 entries.push(PathEntry {
                     name: "alertmanager storage local directory",
                     cfg_value: dir.clone(),
@@ -1595,9 +1723,19 @@ impl MimirConfig {
         }
 
         if self.is_module_explicitly_targeted("usage-tracker") {
-            let backend = self.extra_storage_str(&["usage_tracker", "snapshots_storage"], &["backend"], "usage-tracker.snapshots-storage.backend", "filesystem");
+            let backend = self.extra_storage_str(
+                &["usage_tracker", "snapshots_storage"],
+                &["backend"],
+                "usage-tracker.snapshots-storage.backend",
+                "filesystem",
+            );
             if backend == "filesystem" {
-                let dir = self.extra_storage_str(&["usage_tracker", "snapshots_storage"], &["filesystem", "dir"], "usage-tracker.snapshots-storage.filesystem.dir", "usagetrackersnapshots");
+                let dir = self.extra_storage_str(
+                    &["usage_tracker", "snapshots_storage"],
+                    &["filesystem", "dir"],
+                    "usage-tracker.snapshots-storage.filesystem.dir",
+                    "usagetrackersnapshots",
+                );
                 let check_value = go_filepath_join(&dir, "usage-tracker-snapshots");
                 entries.push(PathEntry {
                     name: "usage tracker snapshot storage filesystem directory",
@@ -1725,9 +1863,9 @@ fn is_core_block_key(key: &str) -> bool {
 fn check_allowed_keys(val: &Value, allowed: &[&str], path: &str) -> Result<(), ConfigError> {
     if let Some(map) = val.as_mapping() {
         for (k, _) in map {
-            let key = k.as_str().ok_or_else(|| {
-                ConfigError::Yaml(format!("{path}: non-string YAML key"))
-            })?;
+            let key = k
+                .as_str()
+                .ok_or_else(|| ConfigError::Yaml(format!("{path}: non-string YAML key")))?;
             if !allowed.contains(&key) {
                 return Err(ConfigError::UnknownField(format!(
                     "field {key} not found in {path}"
@@ -1835,8 +1973,6 @@ fn merge_yaml_onto(dst: &mut Value, src: Value) {
     }
 }
 
-
-
 /// Deep-merges `base` underneath `overlay`: keys in `overlay` win; nested mappings are merged recursively.
 fn merge_yaml_underneath(overlay: &mut Value, base: &Value) {
     if overlay.is_null() {
@@ -1918,8 +2054,16 @@ fn apply_common_cluster_validation_yaml(
     common_ccv: &Value,
 ) -> Result<(), ConfigError> {
     let targets: &[&[&str]] = &[
-        &["ingester_client", "grpc_client_config", "cluster_validation"],
-        &["frontend_worker", "grpc_client_config", "cluster_validation"],
+        &[
+            "ingester_client",
+            "grpc_client_config",
+            "cluster_validation",
+        ],
+        &[
+            "frontend_worker",
+            "grpc_client_config",
+            "cluster_validation",
+        ],
         &[
             "frontend_worker",
             "query_scheduler_grpc_client_config",
@@ -1940,9 +2084,18 @@ fn apply_common_cluster_validation_yaml(
         &["frontend", "grpc_client_config", "cluster_validation"],
         &["querier", "store_gateway_client", "cluster_validation"],
         &["frontend", "client_cluster_validation"],
-        &["query_scheduler", "grpc_client_config", "cluster_validation"],
+        &[
+            "query_scheduler",
+            "grpc_client_config",
+            "cluster_validation",
+        ],
         &["ruler", "ruler_client", "cluster_validation"],
-        &["ruler", "distributor", "grpc_client_config", "cluster_validation"],
+        &[
+            "ruler",
+            "distributor",
+            "grpc_client_config",
+            "cluster_validation",
+        ],
         &[
             "ruler",
             "query_frontend",
@@ -2326,7 +2479,10 @@ mod yaml_defaults_tests {
             .map(str::to_string)
             .collect();
         let missing: Vec<_> = go.difference(&rust).collect();
-        assert!(missing.is_empty(), "Go flags not registered in Rust: {missing:?}");
+        assert!(
+            missing.is_empty(),
+            "Go flags not registered in Rust: {missing:?}"
+        );
         let extra: Vec<_> = rust
             .difference(&go)
             .filter(|n| {
@@ -2336,7 +2492,10 @@ mod yaml_defaults_tests {
                     && !n.starts_with("distributor.usage-tracker-client.")
             })
             .collect();
-        assert!(extra.is_empty(), "Rust flags unknown to Go -help-all: {extra:?}");
+        assert!(
+            extra.is_empty(),
+            "Rust flags unknown to Go -help-all: {extra:?}"
+        );
     }
 
     // The YAML document is merged onto the serialized current config, which therefore must
@@ -2356,13 +2515,19 @@ mod yaml_defaults_tests {
         let mut cfg = MimirConfig::default();
         cfg.load_config_from_bytes(b"blocks_storage:\n  tsdb:\n    dir: /tmp/x\n", false)
             .unwrap();
-        assert_eq!(cfg.blocks_storage.bucket.backend_cfg.filesystem.dir, "blocks");
+        assert_eq!(
+            cfg.blocks_storage.bucket.backend_cfg.filesystem.dir,
+            "blocks"
+        );
         assert_eq!(cfg.blocks_storage.tsdb.dir, "/tmp/x");
 
         let mut cfg = MimirConfig::default();
         cfg.load_config_from_bytes(b"blocks_storage:\n  filesystem: {}\n", false)
             .unwrap();
-        assert_eq!(cfg.blocks_storage.bucket.backend_cfg.filesystem.dir, "blocks");
+        assert_eq!(
+            cfg.blocks_storage.bucket.backend_cfg.filesystem.dir,
+            "blocks"
+        );
     }
 
     #[test]
@@ -2387,7 +2552,10 @@ mod yaml_defaults_tests {
         cfg.blocks_storage.bucket.storage_prefix = "/sub".to_string();
         cfg.blocks_storage.tsdb.dir = "/tmp/bucket/sub".to_string();
         let err = cfg.validate_filesystem_paths().unwrap_err().to_string();
-        assert!(err.contains("cannot overlap"), "expected overlap error, got: {err}");
+        assert!(
+            err.contains("cannot overlap"),
+            "expected overlap error, got: {err}"
+        );
 
         // Non-overlapping when prefix resolves to /tmp/bucket/blocks and tsdb is /tmp/bucket/tsdb.
         cfg.blocks_storage.bucket.storage_prefix = "/blocks".to_string();
@@ -2417,18 +2585,22 @@ compactor:
         };
 
         assert_eq!(
-            validate_yaml("target: ingester
+            validate_yaml(
+                "target: ingester
 vault:
   enabled: true
-"),
+"
+            ),
             "error validating config: invalid vault config: empty vault URL supplied"
         );
         assert_eq!(
-            validate_yaml("target: ingester
+            validate_yaml(
+                "target: ingester
 vault:
   enabled: true
   url: http://vault:8200
-"),
+"
+            ),
             "error validating config: invalid vault config: empty vault mount path supplied"
         );
         assert_eq!(
@@ -2503,9 +2675,18 @@ vault:
         };
 
         // 1. target: null zeroes StringSliceCSV to [].
-        let loaded = write_and_load("target_null.yaml", "target: null
-", &[]).unwrap();
-        assert!(loaded.config.target.0.is_empty(), "target={:?}", loaded.config.target.0);
+        let loaded = write_and_load(
+            "target_null.yaml",
+            "target: null
+",
+            &[],
+        )
+        .unwrap();
+        assert!(
+            loaded.config.target.0.is_empty(),
+            "target={:?}",
+            loaded.config.target.0
+        );
 
         // 2. blocks_storage.tsdb.block_ranges_period: null zeroes DurationList and fails validation.
         let err = write_and_load(
@@ -2543,7 +2724,12 @@ limits:
             &[],
         )
         .unwrap();
-        assert!(loaded.config.ingester.ring.instance_interface_names.is_empty());
+        assert!(loaded
+            .config
+            .ingester
+            .ring
+            .instance_interface_names
+            .is_empty());
         assert_eq!(loaded.config.limits.otel_metric_suffixes_enabled, None);
         assert!(loaded.config.limits.drop_labels.is_empty());
         assert_eq!(loaded.config.limits.max_label_name_length, 1024);
@@ -2557,7 +2743,10 @@ limits: null
             &[],
         )
         .unwrap();
-        assert_eq!(loaded.config.limits.otel_metric_suffixes_enabled, Some(false));
+        assert_eq!(
+            loaded.config.limits.otel_metric_suffixes_enabled,
+            Some(false)
+        );
         assert_eq!(loaded.config.limits.max_label_name_length, 1024);
     }
 
@@ -2722,7 +2911,12 @@ limits: null
         )
         .unwrap();
         assert_eq!(
-            loaded_dis.config.ingest_storage.kafka.sasl_mechanism_raw.as_deref(),
+            loaded_dis
+                .config
+                .ingest_storage
+                .kafka
+                .sasl_mechanism_raw
+                .as_deref(),
             Some("")
         );
 

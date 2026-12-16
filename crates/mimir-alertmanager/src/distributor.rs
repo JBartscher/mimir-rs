@@ -372,7 +372,8 @@ async fn do_request(
 fn respond_from_error(err: &ClientError) -> Response {
     match err {
         ClientError::Http(resp) => Response {
-            status: StatusCode::from_u16(resp.code as u16).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            status: StatusCode::from_u16(resp.code as u16)
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             headers: Distributor::grpc_to_headers(&resp.headers),
             body: Bytes::from(resp.body.clone()),
         },
@@ -436,9 +437,14 @@ mod tests {
     #[async_trait]
     impl AlertmanagerClient for MockAlertmanager {
         async fn handle_request(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
-            self.handle_request_httpgrpc(req).await.map_err(|e| e.to_string())
+            self.handle_request_httpgrpc(req)
+                .await
+                .map_err(|e| e.to_string())
         }
-        async fn handle_request_httpgrpc(&self, req: &HttpRequest) -> Result<HttpResponse, ClientError> {
+        async fn handle_request_httpgrpc(
+            &self,
+            req: &HttpRequest,
+        ) -> Result<HttpResponse, ClientError> {
             let path = req.url.split('?').next().unwrap_or_default().to_string();
             *self.received.lock().entry(path).or_default() += 1;
             self.urls.lock().push(req.url.clone());
@@ -456,7 +462,10 @@ mod tests {
                 code: 500,
                 headers: vec![
                     header("Content-Type", &["it-is-not-ok"]),
-                    header("X-Content-Type-Options", &["not-ok-option-1", "not-ok-option-2"]),
+                    header(
+                        "X-Content-Type-Options",
+                        &["not-ok-option-1", "not-ok-option-2"],
+                    ),
                 ],
                 body: Vec::new(),
             }))
@@ -535,7 +544,15 @@ mod tests {
         response_body: &'static [u8],
     }
 
-    fn case(name: &'static str, num_am: usize, num_happy_am: usize, method: Method, route: &'static str, exp_status_code: u16, expected_total_calls: usize) -> Case {
+    fn case(
+        name: &'static str,
+        num_am: usize,
+        num_happy_am: usize,
+        method: Method,
+        route: &'static str,
+        exp_status_code: u16,
+        expected_total_calls: usize,
+    ) -> Case {
         Case {
             name,
             num_am,
@@ -558,26 +575,171 @@ mod tests {
             c
         };
         let cases = vec![
-            case("Write /alerts, Simple AM request, all AM healthy", 4, 4, Method::POST, "/alerts", 200, 3),
-            case("Write /alerts, no healthy Alertmanagers", 3, 0, Method::POST, "/alerts", 500, 3),
-            case("Write /alerts, 1 healthy Alertmanager out of 3", 3, 1, Method::POST, "/alerts", 200, 3),
-            case("Write /alerts, 3 healthy Alertmanagers out of 5", 5, 3, Method::POST, "/alerts", 200, 3),
-            read_body(case("Read /v2/alerts is sent to 3 AMs", 5, 5, Method::GET, "/v2/alerts", 200, 3), b"[]"),
-            read_body(case("Read /v2/alerts/groups is sent to 3 AMs", 5, 5, Method::GET, "/v2/alerts/groups", 200, 3), b"[]"),
-            case("Write /alerts/groups not supported", 5, 5, Method::POST, "/alerts/groups", 404, 0),
-            read_body(case("Read /v2/silences is sent to 3 AMs", 5, 5, Method::GET, "/v2/silences", 200, 3), b"[]"),
-            case("Write /silences is sent to only 1 AM", 5, 5, Method::POST, "/silences", 200, 1),
+            case(
+                "Write /alerts, Simple AM request, all AM healthy",
+                4,
+                4,
+                Method::POST,
+                "/alerts",
+                200,
+                3,
+            ),
+            case(
+                "Write /alerts, no healthy Alertmanagers",
+                3,
+                0,
+                Method::POST,
+                "/alerts",
+                500,
+                3,
+            ),
+            case(
+                "Write /alerts, 1 healthy Alertmanager out of 3",
+                3,
+                1,
+                Method::POST,
+                "/alerts",
+                200,
+                3,
+            ),
+            case(
+                "Write /alerts, 3 healthy Alertmanagers out of 5",
+                5,
+                3,
+                Method::POST,
+                "/alerts",
+                200,
+                3,
+            ),
             read_body(
-                case("Read /v2/silence/id is sent to 3 AMs", 5, 5, Method::GET, "/v2/silence/id", 200, 3),
+                case(
+                    "Read /v2/alerts is sent to 3 AMs",
+                    5,
+                    5,
+                    Method::GET,
+                    "/v2/alerts",
+                    200,
+                    3,
+                ),
+                b"[]",
+            ),
+            read_body(
+                case(
+                    "Read /v2/alerts/groups is sent to 3 AMs",
+                    5,
+                    5,
+                    Method::GET,
+                    "/v2/alerts/groups",
+                    200,
+                    3,
+                ),
+                b"[]",
+            ),
+            case(
+                "Write /alerts/groups not supported",
+                5,
+                5,
+                Method::POST,
+                "/alerts/groups",
+                404,
+                0,
+            ),
+            read_body(
+                case(
+                    "Read /v2/silences is sent to 3 AMs",
+                    5,
+                    5,
+                    Method::GET,
+                    "/v2/silences",
+                    200,
+                    3,
+                ),
+                b"[]",
+            ),
+            case(
+                "Write /silences is sent to only 1 AM",
+                5,
+                5,
+                Method::POST,
+                "/silences",
+                200,
+                1,
+            ),
+            read_body(
+                case(
+                    "Read /v2/silence/id is sent to 3 AMs",
+                    5,
+                    5,
+                    Method::GET,
+                    "/v2/silence/id",
+                    200,
+                    3,
+                ),
                 br#"{"id":"aaa","updatedAt":"2020-01-01T00:00:00Z"}"#,
             ),
-            case("Write /silence/id not supported", 5, 5, Method::POST, "/silence/id", 404, 0),
-            case("Delete /silence/id is sent to only 1 AM", 5, 5, Method::DELETE, "/silence/id", 200, 1),
-            case("Read /status is sent to only 1 AM", 5, 5, Method::GET, "/status", 200, 1),
-            case("Write /status not supported", 5, 5, Method::POST, "/status", 404, 0),
-            case("Read /some/place/arbitrary is sent to only 1 AM", 5, 5, Method::GET, "/some/place/arbitrary", 200, 1),
-            case("Read /receivers is sent to only 1 AM", 5, 5, Method::GET, "/receivers", 200, 1),
-            case("Write /receivers not supported", 5, 5, Method::POST, "/receivers", 404, 0),
+            case(
+                "Write /silence/id not supported",
+                5,
+                5,
+                Method::POST,
+                "/silence/id",
+                404,
+                0,
+            ),
+            case(
+                "Delete /silence/id is sent to only 1 AM",
+                5,
+                5,
+                Method::DELETE,
+                "/silence/id",
+                200,
+                1,
+            ),
+            case(
+                "Read /status is sent to only 1 AM",
+                5,
+                5,
+                Method::GET,
+                "/status",
+                200,
+                1,
+            ),
+            case(
+                "Write /status not supported",
+                5,
+                5,
+                Method::POST,
+                "/status",
+                404,
+                0,
+            ),
+            case(
+                "Read /some/place/arbitrary is sent to only 1 AM",
+                5,
+                5,
+                Method::GET,
+                "/some/place/arbitrary",
+                200,
+                1,
+            ),
+            case(
+                "Read /receivers is sent to only 1 AM",
+                5,
+                5,
+                Method::GET,
+                "/receivers",
+                200,
+                1,
+            ),
+            case(
+                "Write /receivers not supported",
+                5,
+                5,
+                Method::POST,
+                "/receivers",
+                404,
+                0,
+            ),
         ];
         for c in cases {
             let route = format!("/alertmanager/api/v1{}", c.route);
@@ -597,7 +759,9 @@ mod tests {
                 rf: c.replication_factor,
             });
             let pool = Arc::new(MockPool(
-                ams.iter().map(|a| (a.addr.clone(), Arc::clone(a))).collect(),
+                ams.iter()
+                    .map(|a| (a.addr.clone(), Arc::clone(a)))
+                    .collect(),
             ));
             let d = Distributor::new(ClientConfig::default(), 100 << 20, ring, pool);
             let resp = d
@@ -641,7 +805,11 @@ mod tests {
                 if total == c.expected_total_calls {
                     break;
                 }
-                assert!(tokio::time::Instant::now() < deadline, "{}: {total} calls", c.name);
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "{}: {total} calls",
+                    c.name
+                );
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         }
@@ -671,7 +839,9 @@ mod tests {
             rf: 3,
         });
         let pool = Arc::new(MockPool(
-            ams.iter().map(|a| (a.addr.clone(), Arc::clone(a))).collect(),
+            ams.iter()
+                .map(|a| (a.addr.clone(), Arc::clone(a)))
+                .collect(),
         ));
         Distributor::new(ClientConfig::default(), 100 << 20, ring, pool)
     }
@@ -705,7 +875,11 @@ mod tests {
                 assert_eq!(urls.len(), expected_calls, "{urls:?}");
                 return (resp, urls);
             }
-            assert!(tokio::time::Instant::now() < deadline, "only {} calls", urls.len());
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "only {} calls",
+                urls.len()
+            );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     }
@@ -713,11 +887,20 @@ mod tests {
     #[test]
     fn path_classification_ignores_query_string() {
         assert!(Distributor::is_quorum_write_path("/am/api/v2/alerts?x=y"));
-        assert!(!Distributor::is_quorum_write_path("/am/api/v2/silences?x=/alerts"));
+        assert!(!Distributor::is_quorum_write_path(
+            "/am/api/v2/silences?x=/alerts"
+        ));
         assert!(Distributor::is_unary_write_path("/am/api/v2/silences?x=y"));
-        assert!(Distributor::is_unary_delete_path("/am/api/v2/silence/abc-123?x=y"));
-        assert!(Distributor::is_quorum_read_path("/am/api/v2/alerts?filter=a%3Db&active=true").is_some());
-        assert!(Distributor::is_quorum_read_path("/am/api/v2/alerts/groups?silenced=false").is_some());
+        assert!(Distributor::is_unary_delete_path(
+            "/am/api/v2/silence/abc-123?x=y"
+        ));
+        assert!(
+            Distributor::is_quorum_read_path("/am/api/v2/alerts?filter=a%3Db&active=true")
+                .is_some()
+        );
+        assert!(
+            Distributor::is_quorum_read_path("/am/api/v2/alerts/groups?silenced=false").is_some()
+        );
         assert!(Distributor::is_quorum_read_path("/am/api/v2/silences?filter=foo%3Dbar").is_some());
         assert!(Distributor::is_quorum_read_path("/am/api/v2/silence/abc-123?foo=bar").is_some());
         assert!(Distributor::is_quorum_read_path("/am/api/v2/status?x=/v2/alerts").is_none());
@@ -726,7 +909,8 @@ mod tests {
     #[tokio::test]
     async fn get_alerts_with_query_is_quorum_read_with_failover() {
         let url = "/alertmanager/api/v2/alerts?filter=a%3Db&active=true";
-        let (resp, urls) = run_with_query(Method::GET, url, &[false, true, true, true], b"[]", 3).await;
+        let (resp, urls) =
+            run_with_query(Method::GET, url, &[false, true, true, true], b"[]", 3).await;
         assert_eq!(resp.status, StatusCode::OK);
         assert!(urls.iter().all(|u| u == url), "{urls:?}");
     }

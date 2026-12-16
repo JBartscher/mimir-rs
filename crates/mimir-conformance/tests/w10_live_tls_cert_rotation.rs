@@ -125,8 +125,11 @@ extendedKeyUsage=serverAuth,clientAuth
         }
 
         // Client mTLS Certs #1 (serial 0x0b) and #2 (serial 0x0c)
-        fs::write(p.join("client.ext"), "extendedKeyUsage=clientAuth
-")?;
+        fs::write(
+            p.join("client.ext"),
+            "extendedKeyUsage=clientAuth
+",
+        )?;
         for (idx, serial) in [(1, "0x0b"), (2, "0x0c")] {
             let key = format!("client-{idx}.key");
             let csr = format!("client-{idx}.csr");
@@ -283,12 +286,24 @@ activity_tracker:
             .args([
                 format!("-config.file={}", cfg.display()),
                 "-memberlist.tls-enabled=true".to_string(),
-                format!("-server.http-tls-cert-path={}", pki.live_server_crt().display()),
-                format!("-server.http-tls-key-path={}", pki.live_server_key().display()),
+                format!(
+                    "-server.http-tls-cert-path={}",
+                    pki.live_server_crt().display()
+                ),
+                format!(
+                    "-server.http-tls-key-path={}",
+                    pki.live_server_key().display()
+                ),
                 "-server.http-tls-client-auth=RequireAndVerifyClientCert".to_string(),
                 format!("-server.http-tls-ca-path={}", pki.ca_crt().display()),
-                format!("-server.grpc-tls-cert-path={}", pki.live_server_crt().display()),
-                format!("-server.grpc-tls-key-path={}", pki.live_server_key().display()),
+                format!(
+                    "-server.grpc-tls-cert-path={}",
+                    pki.live_server_crt().display()
+                ),
+                format!(
+                    "-server.grpc-tls-key-path={}",
+                    pki.live_server_key().display()
+                ),
                 "-server.grpc-tls-client-auth=RequireAndVerifyClientCert".to_string(),
                 format!("-server.grpc-tls-ca-path={}", pki.ca_crt().display()),
             ])
@@ -328,8 +343,10 @@ activity_tracker:
     fn log_tail(&self) -> String {
         let s = self.log_text();
         let lines: Vec<&str> = s.lines().collect();
-        lines[lines.len().saturating_sub(40)..].join("
-")
+        lines[lines.len().saturating_sub(40)..].join(
+            "
+",
+        )
     }
 }
 
@@ -468,8 +485,10 @@ fn grpc_ready_mtls(port: u16, pki: &Pki) -> Result<i32> {
             headers: vec![],
             body: Default::default(),
         });
-        req.metadata_mut()
-            .insert("x-scope-orgid", tonic::metadata::MetadataValue::from_static("w10"));
+        req.metadata_mut().insert(
+            "x-scope-orgid",
+            tonic::metadata::MetadataValue::from_static("w10"),
+        );
         let resp = HttpClient::new(ch).handle(req).await?;
         Ok(resp.into_inner().code)
     })
@@ -544,8 +563,13 @@ fn w10_live_tls_cert_rotation_across_http_grpc_and_memberlist() {
             node.assert_alive();
             matches!(https_get_mtls(node.http_port, "/ready", &pki), Ok((200, _)))
         });
-        assert!(ready, "{} did not become ready:
-{}", node.name, node.log_tail());
+        assert!(
+            ready,
+            "{} did not become ready:
+{}",
+            node.name,
+            node.log_tail()
+        );
     }
     for node in [&mut node1, &mut node2] {
         let converged = wait_until(Duration::from_secs(60), || {
@@ -574,15 +598,25 @@ fn w10_live_tls_cert_rotation_across_http_grpc_and_memberlist() {
     let client1 = (pki.live_client_crt(), pki.live_client_key());
     for node in [&node1, &node2] {
         assert_eq!(
-            probe_peer_cert_serial(node.http_port, &pki.ca_crt(), Some((&client1.0, &client1.1)), None)
-                .unwrap(),
+            probe_peer_cert_serial(
+                node.http_port,
+                &pki.ca_crt(),
+                Some((&client1.0, &client1.1)),
+                None
+            )
+            .unwrap(),
             "01",
             "{} HTTPS initial cert",
             node.name
         );
         assert_eq!(
-            probe_peer_cert_serial(node.grpc_port, &pki.ca_crt(), Some((&client1.0, &client1.1)), Some("h2"))
-                .unwrap(),
+            probe_peer_cert_serial(
+                node.grpc_port,
+                &pki.ca_crt(),
+                Some((&client1.0, &client1.1)),
+                Some("h2")
+            )
+            .unwrap(),
             "01",
             "{} gRPC initial cert",
             node.name
@@ -650,10 +684,20 @@ fn w10_live_tls_cert_rotation_across_http_grpc_and_memberlist() {
     // Snapshot memberlist TCP stream & error counters before completing the rotation.
     let m1_pre = https_get_mtls(node1.http_port, "/metrics", &pki).unwrap().1;
     let m2_pre = https_get_mtls(node2.http_port, "/metrics", &pki).unwrap().1;
-    let pre_out_1 = metric_value(&m1_pre, "memberlist_tcp_transport_outgoing_streams_total").unwrap_or(0.0);
-    let pre_in_2 = metric_value(&m2_pre, "memberlist_tcp_transport_incoming_streams_total").unwrap_or(0.0);
-    let pre_err_1 = metric_value(&m1_pre, "memberlist_tcp_transport_outgoing_stream_errors_total").unwrap_or(0.0);
-    let pre_err_2 = metric_value(&m2_pre, "memberlist_tcp_transport_outgoing_stream_errors_total").unwrap_or(0.0);
+    let pre_out_1 =
+        metric_value(&m1_pre, "memberlist_tcp_transport_outgoing_streams_total").unwrap_or(0.0);
+    let pre_in_2 =
+        metric_value(&m2_pre, "memberlist_tcp_transport_incoming_streams_total").unwrap_or(0.0);
+    let pre_err_1 = metric_value(
+        &m1_pre,
+        "memberlist_tcp_transport_outgoing_stream_errors_total",
+    )
+    .unwrap_or(0.0);
+    let pre_err_2 = metric_value(
+        &m2_pre,
+        "memberlist_tcp_transport_outgoing_stream_errors_total",
+    )
+    .unwrap_or(0.0);
 
     // -------------------------------------------------------------------------
     // Phase 3: Complete atomic swap (Key #2 + Client #2) and verify live reload
@@ -667,8 +711,13 @@ fn w10_live_tls_cert_rotation_across_http_grpc_and_memberlist() {
     for node in [&mut node1, &mut node2] {
         node.assert_alive();
         assert_eq!(
-            probe_peer_cert_serial(node.http_port, &pki.ca_crt(), Some((&client2.0, &client2.1)), None)
-                .unwrap(),
+            probe_peer_cert_serial(
+                node.http_port,
+                &pki.ca_crt(),
+                Some((&client2.0, &client2.1)),
+                None
+            )
+            .unwrap(),
             "02",
             "{} HTTPS must serve rotated Cert #2",
             node.name
@@ -712,10 +761,14 @@ fn w10_live_tls_cert_rotation_across_http_grpc_and_memberlist() {
         let Ok((200, m2)) = https_get_mtls(node2.http_port, "/metrics", &pki) else {
             return false;
         };
-        let out1 = metric_value(&m1, "memberlist_tcp_transport_outgoing_streams_total").unwrap_or(0.0);
-        let in2 = metric_value(&m2, "memberlist_tcp_transport_incoming_streams_total").unwrap_or(0.0);
-        let err1 = metric_value(&m1, "memberlist_tcp_transport_outgoing_stream_errors_total").unwrap_or(0.0);
-        let err2 = metric_value(&m2, "memberlist_tcp_transport_outgoing_stream_errors_total").unwrap_or(0.0);
+        let out1 =
+            metric_value(&m1, "memberlist_tcp_transport_outgoing_streams_total").unwrap_or(0.0);
+        let in2 =
+            metric_value(&m2, "memberlist_tcp_transport_incoming_streams_total").unwrap_or(0.0);
+        let err1 = metric_value(&m1, "memberlist_tcp_transport_outgoing_stream_errors_total")
+            .unwrap_or(0.0);
+        let err2 = metric_value(&m2, "memberlist_tcp_transport_outgoing_stream_errors_total")
+            .unwrap_or(0.0);
         let cnt1 = metric_value(&m1, "memberlist_client_cluster_members_count");
         let cnt2 = metric_value(&m2, "memberlist_client_cluster_members_count");
         out1 > pre_out_1
@@ -726,10 +779,20 @@ fn w10_live_tls_cert_rotation_across_http_grpc_and_memberlist() {
             && cnt2 == Some(2.0)
     });
     if !push_pull_ok {
-        let m1 = https_get_mtls(node1.http_port, "/metrics", &pki).map(|r| r.1).unwrap_or_default();
-        let m2 = https_get_mtls(node2.http_port, "/metrics", &pki).map(|r| r.1).unwrap_or_default();
-        let ml1_lines: Vec<&str> = m1.lines().filter(|l| l.contains("memberlist") && !l.starts_with('#')).collect();
-        let ml2_lines: Vec<&str> = m2.lines().filter(|l| l.contains("memberlist") && !l.starts_with('#')).collect();
+        let m1 = https_get_mtls(node1.http_port, "/metrics", &pki)
+            .map(|r| r.1)
+            .unwrap_or_default();
+        let m2 = https_get_mtls(node2.http_port, "/metrics", &pki)
+            .map(|r| r.1)
+            .unwrap_or_default();
+        let ml1_lines: Vec<&str> = m1
+            .lines()
+            .filter(|l| l.contains("memberlist") && !l.starts_with('#'))
+            .collect();
+        let ml2_lines: Vec<&str> = m2
+            .lines()
+            .filter(|l| l.contains("memberlist") && !l.starts_with('#'))
+            .collect();
         panic!(
             "memberlist TCP push/pull over rotated Cert #2 failed (pre_out_1={pre_out_1}, pre_in_2={pre_in_2}):\nnode1 metrics:\n{}\nnode2 metrics:\n{}\nnode1 logs:\n{}\nnode2 logs:\n{}",
             ml1_lines.join("\n"),
@@ -814,6 +877,4 @@ fn w10_client_mtls_cert_live_rotation_and_torn_swap() {
         .resolve(&[], &[])
         .unwrap();
     assert_eq!(cert_serial_from_der(ck2.cert[0].as_ref()), "0C");
-
-
 }

@@ -113,15 +113,24 @@ impl InMemoryKv {
         Self::with_store(Arc::clone(store), codec)
     }
 
-    pub(super) fn shared_with_registerer(codec: Arc<dyn Codec>, reg: Option<&Registerer>) -> Result<Self, KvError> {
-        let Some(reg) = reg else { return Ok(Self::shared_with_codec(codec)); };
+    pub(super) fn shared_with_registerer(
+        codec: Arc<dyn Codec>,
+        reg: Option<&Registerer>,
+    ) -> Result<Self, KvError> {
+        let Some(reg) = reg else {
+            return Ok(Self::shared_with_codec(codec));
+        };
         let mut shared = SHARED.lock();
         let store = match shared.as_ref() {
             Some(store) => Arc::clone(store),
             None => {
                 let histogram = super::consul::new_request_histogram()?;
-                reg.register(Box::new(histogram.clone())).map_err(|e| KvError::Other(e.to_string()))?;
-                let store = Arc::new(InMemoryStore { request_duration: Some(histogram), ..InMemoryStore::new() });
+                reg.register(Box::new(histogram.clone()))
+                    .map_err(|e| KvError::Other(e.to_string()))?;
+                let store = Arc::new(InMemoryStore {
+                    request_duration: Some(histogram),
+                    ..InMemoryStore::new()
+                });
                 *shared = Some(Arc::clone(&store));
                 store
             }
@@ -272,7 +281,9 @@ impl KvClient for InMemoryKv {
             let start = Instant::now();
             let result = self.cas_inner(key, f);
             let code = if result.is_ok() { "200" } else { "500" };
-            histogram.with_label_values(&["CAS loop", code]).observe(start.elapsed().as_secs_f64());
+            histogram
+                .with_label_values(&["CAS loop", code])
+                .observe(start.elapsed().as_secs_f64());
             result
         })
     }
@@ -294,9 +305,7 @@ impl KvClient for InMemoryKv {
                 let _ = rx.borrow_and_update();
                 let snapshot = {
                     let st = self.store.inner.lock();
-                    st.kvps
-                        .get(key)
-                        .map(|e| (e.modify_index, e.value.clone()))
+                    st.kvps.get(key).map(|e| (e.modify_index, e.value.clone()))
                 };
 
                 if let Some((idx, bytes)) = snapshot {

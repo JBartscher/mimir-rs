@@ -60,7 +60,11 @@ async fn test_kafka_partition_broker_offsets_timestamps_produce_and_fetch() {
         Duration::from_millis(200),
     );
 
-    assert_eq!(3, broker.end_offset(0).await.unwrap(), "events end offset is the next offset");
+    assert_eq!(
+        3,
+        broker.end_offset(0).await.unwrap(),
+        "events end offset is the next offset"
+    );
     assert_eq!(3, broker.snapshots_end_offset(0).await.unwrap());
     assert_eq!(0, broker.events_start_offset(0).await.unwrap());
 
@@ -71,8 +75,20 @@ async fn test_kafka_partition_broker_offsets_timestamps_produce_and_fetch() {
         broker.first_offset_after(0, now + 3_600_000).await.unwrap(),
         "no record recent enough falls back to the end offset"
     );
-    assert_eq!(0, broker.snapshots_first_offset_after(0, old - 1).await.unwrap());
-    assert_eq!(1, broker.snapshots_first_offset_after(0, old + 500).await.unwrap());
+    assert_eq!(
+        0,
+        broker
+            .snapshots_first_offset_after(0, old - 1)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        1,
+        broker
+            .snapshots_first_offset_after(0, old + 500)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         3,
         broker
@@ -83,7 +99,13 @@ async fn test_kafka_partition_broker_offsets_timestamps_produce_and_fetch() {
     );
 
     let headers = vec![("event_type".to_string(), b"series_created".to_vec())];
-    assert_eq!(3, broker.produce(0, headers.clone(), b"event".to_vec()).await.unwrap());
+    assert_eq!(
+        3,
+        broker
+            .produce(0, headers.clone(), b"event".to_vec())
+            .await
+            .unwrap()
+    );
     assert_eq!(4, broker.end_offset(0).await.unwrap());
     let batch = broker
         .fetch_batch(0, 3, 10, Duration::from_millis(500))
@@ -101,7 +123,13 @@ async fn test_kafka_partition_broker_offsets_timestamps_produce_and_fetch() {
     assert!(caught_up.records.is_empty());
     assert_eq!(4, caught_up.next_offset);
 
-    assert_eq!(3, broker.produce(-1, Vec::new(), b"snapshot".to_vec()).await.unwrap());
+    assert_eq!(
+        3,
+        broker
+            .produce(-1, Vec::new(), b"snapshot".to_vec())
+            .await
+            .unwrap()
+    );
     assert_eq!(4, broker.snapshots_end_offset(0).await.unwrap());
     let snapshots = broker
         .snapshots_fetch(0, 3, 1, Duration::from_millis(500))

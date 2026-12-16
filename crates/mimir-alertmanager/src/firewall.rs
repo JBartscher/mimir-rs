@@ -84,7 +84,8 @@ impl ReceiverFirewallPolicy {
         if let Some(blocked) = addrs.iter().find(|addr| !self.allows(addr.ip())) {
             return Err(NotifyError::Failed(format!(
                 "{BLOCKED_ADDRESS_ERROR}: {} resolves to {}",
-                host, blocked.ip()
+                host,
+                blocked.ip()
             )));
         }
         Ok(addrs)
@@ -195,7 +196,10 @@ impl FirewallClient {
         Self::with_resolver(provider.clone(), FirewallResolver::new(provider))
     }
 
-    pub fn with_resolver(provider: FirewallPolicyProvider, resolver: FirewallResolver) -> Result<Self> {
+    pub fn with_resolver(
+        provider: FirewallPolicyProvider,
+        resolver: FirewallResolver,
+    ) -> Result<Self> {
         let resolver = Arc::new(resolver);
         let client = reqwest::Client::builder()
             .dns_resolver(resolver)
@@ -315,11 +319,8 @@ mod tests {
             Err(_) => false,
         };
         assert!(!contacted);
-        let accepted = tokio::time::timeout(
-            std::time::Duration::from_millis(100),
-            listener.accept(),
-        )
-        .await;
+        let accepted =
+            tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept()).await;
         assert!(accepted.is_err(), "blocked receiver was contacted");
     }
 
@@ -333,7 +334,11 @@ mod tests {
     #[tokio::test]
     async fn literal_ipv6_hosts_are_blocked_on_initial_request() {
         let firewall = FirewallClient::new(private_policy()).unwrap();
-        for url in ["http://[::1]:8080/", "http://[fe80::1]/", "http://[fc00::1]/"] {
+        for url in [
+            "http://[::1]:8080/",
+            "http://[fe80::1]/",
+            "http://[fc00::1]/",
+        ] {
             let err = match firewall.post(url).await {
                 Ok(_) => panic!("{url} was not blocked"),
                 Err(err) => err.to_string(),
@@ -354,8 +359,18 @@ mod tests {
     #[test]
     fn check_url_inspects_parsed_host_kind() {
         let policy = private_policy();
-        for url in ["http://[::1]/", "http://[fe80::1]/", "http://[fc00::1]/", "http://127.0.0.1/"] {
-            assert!(policy.check_url(&reqwest::Url::parse(url).unwrap()).is_err(), "{url}");
+        for url in [
+            "http://[::1]/",
+            "http://[fe80::1]/",
+            "http://[fc00::1]/",
+            "http://127.0.0.1/",
+        ] {
+            assert!(
+                policy
+                    .check_url(&reqwest::Url::parse(url).unwrap())
+                    .is_err(),
+                "{url}"
+            );
         }
         assert!(policy
             .check_url(&reqwest::Url::parse("http://[2001:4860::8888]/").unwrap())
@@ -411,8 +426,12 @@ mod tests {
         }
         if let Some(listener) = v6_target {
             let accepted =
-                tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept()).await;
-            assert!(accepted.is_err(), "blocked IPv6 redirect target was contacted");
+                tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
+                    .await;
+            assert!(
+                accepted.is_err(),
+                "blocked IPv6 redirect target was contacted"
+            );
         }
     }
 
@@ -439,13 +458,19 @@ mod tests {
         let source = live.clone();
         let firewall =
             FirewallClient::with_provider(Arc::new(move || source.read().clone())).unwrap();
-        for url in [format!("http://{addr}/"), format!("http://localhost:{}/", addr.port())] {
+        for url in [
+            format!("http://{addr}/"),
+            format!("http://localhost:{}/", addr.port()),
+        ] {
             firewall.post(&url).await.unwrap().send().await.unwrap();
         }
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
 
         *live.write() = private_policy();
-        for url in [format!("http://{addr}/"), format!("http://localhost:{}/", addr.port())] {
+        for url in [
+            format!("http://{addr}/"),
+            format!("http://localhost:{}/", addr.port()),
+        ] {
             let blocked = match firewall.post(&url).await {
                 Err(err) => err.to_string(),
                 Ok(request) => format!("{:?}", request.send().await.expect_err(&url)),
@@ -484,7 +509,10 @@ mod tests {
         };
         tightened_tx.send(()).unwrap();
         let err = match resolve.await.unwrap() {
-            Ok(addrs) => panic!("resolved {:?} despite tightened policy", addrs.collect::<Vec<_>>()),
+            Ok(addrs) => panic!(
+                "resolved {:?} despite tightened policy",
+                addrs.collect::<Vec<_>>()
+            ),
             Err(err) => err.to_string(),
         };
         assert!(err.contains(BLOCKED_ADDRESS_ERROR), "{err}");
@@ -500,6 +528,9 @@ mod tests {
             .await
             .unwrap()
             .collect();
-        assert_eq!(addrs, vec!["93.184.216.34:0".parse::<SocketAddr>().unwrap()]);
+        assert_eq!(
+            addrs,
+            vec!["93.184.216.34:0".parse::<SocketAddr>().unwrap()]
+        );
     }
 }

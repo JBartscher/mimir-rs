@@ -15,15 +15,17 @@ use kafka_protocol::messages::fetch_request::{FetchPartition, FetchTopic};
 use kafka_protocol::messages::{BrokerId, FetchRequest, FetchResponse, TopicName};
 use kafka_protocol::protocol::StrBytes;
 use mimir_common::backoff::{Backoff, BackoffConfig};
-use parking_lot::Mutex as SyncMutex;
 use mimir_common::native_histogram::{HistogramOpts, SingleHistogram};
+use parking_lot::Mutex as SyncMutex;
 use prometheus::{Counter, Opts, Registry};
 use thiserror::Error;
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::task::JoinHandle;
 use tracing::{debug, error};
 
-use super::kafka_client::{FetchedRecord, KafkaClient, KafkaClientError, KAFKA_OFFSET_END, KAFKA_OFFSET_START};
+use super::kafka_client::{
+    FetchedRecord, KafkaClient, KafkaClientError, KAFKA_OFFSET_END, KAFKA_OFFSET_START,
+};
 use super::partition_offset_client::PartitionOffsetClient;
 use super::partition_offset_reader::GenericOffsetReader;
 
@@ -54,7 +56,10 @@ impl OffsetRange {
 
 /// Finds offset gaps in a sequence of fetched records relative to `last_seen_offset`.
 /// Ported from `findGapsInRecords` in `pkg/storage/ingest/fetcher.go`.
-pub fn find_gaps_in_records(records: &[FetchedRecord], mut last_seen_offset: i64) -> Vec<OffsetRange> {
+pub fn find_gaps_in_records(
+    records: &[FetchedRecord],
+    mut last_seen_offset: i64,
+) -> Vec<OffsetRange> {
     let mut gaps = Vec::new();
     if last_seen_offset < 0 && !records.is_empty() {
         last_seen_offset = records[0].offset;
@@ -112,14 +117,12 @@ impl FetchWant {
         const OVER_FETCH_BYTES_FACTOR: f64 = 1.05;
         let span = self.end_offset.saturating_sub(self.start_offset).max(0) as f64;
         let expected_f = OVER_FETCH_BYTES_FACTOR * (self.estimated_bytes_per_record as f64) * span;
-        let fetch_bytes: i32 = if !expected_f.is_finite()
-            || expected_f >= i32::MAX as f64
-            || expected_f < 0.0
-        {
-            i32::MAX
-        } else {
-            expected_f as i32
-        };
+        let fetch_bytes: i32 =
+            if !expected_f.is_finite() || expected_f >= i32::MAX as f64 || expected_f < 0.0 {
+                i32::MAX
+            } else {
+                expected_f as i32
+            };
         let max_bytes = fetch_bytes.max(FORCED_MIN_VALUE_FOR_MAX_BYTES);
         max_bytes.min(self.max_bytes_limit)
     }
@@ -280,59 +283,57 @@ async fn handle_kafka_fetch_err_with_log_start(
     };
 
     match err {
-        KafkaFetchError::Broker(ResponseError::OffsetOutOfRange) => {
-            match range_error_policy {
-                RangeErrorPolicy::Abort => return Err(err.clone()),
-                RangeErrorPolicy::ResumeFromStart => {
-                    let cached = partition_start_offset.cached_offset();
-                    let resolved_start = match (response_log_start_offset.filter(|&o| o >= 0), cached) {
-                        (Some(resp_lso), Some(Ok(cached_lso))) => Ok(Some(resp_lso.max(cached_lso))),
-                        (Some(resp_lso), _) => Ok(Some(resp_lso)),
-                        (None, Some(Ok(cached_lso))) => Ok(Some(cached_lso)),
-                        (None, Some(Err(e))) => Err(Some(e)),
-                        (None, None) => Err(None),
-                    };
-                    match resolved_start {
-                        Ok(Some(partition_start)) => {
-                            if fw.start_offset < partition_start {
-                                if partition_start >= fw.end_offset {
-                                    fw.start_offset = fw.end_offset;
-                                    debug!(
-                                        log_start_offset = partition_start,
-                                        start_offset = fw.start_offset,
-                                        end_offset = fw.end_offset,
-                                        "we're too far behind aborting fetch"
-                                    );
-                                } else {
-                                    fw.start_offset = partition_start;
-                                    debug!(
+        KafkaFetchError::Broker(ResponseError::OffsetOutOfRange) => match range_error_policy {
+            RangeErrorPolicy::Abort => return Err(err.clone()),
+            RangeErrorPolicy::ResumeFromStart => {
+                let cached = partition_start_offset.cached_offset();
+                let resolved_start = match (response_log_start_offset.filter(|&o| o >= 0), cached) {
+                    (Some(resp_lso), Some(Ok(cached_lso))) => Ok(Some(resp_lso.max(cached_lso))),
+                    (Some(resp_lso), _) => Ok(Some(resp_lso)),
+                    (None, Some(Ok(cached_lso))) => Ok(Some(cached_lso)),
+                    (None, Some(Err(e))) => Err(Some(e)),
+                    (None, None) => Err(None),
+                };
+                match resolved_start {
+                    Ok(Some(partition_start)) => {
+                        if fw.start_offset < partition_start {
+                            if partition_start >= fw.end_offset {
+                                fw.start_offset = fw.end_offset;
+                                debug!(
+                                    log_start_offset = partition_start,
+                                    start_offset = fw.start_offset,
+                                    end_offset = fw.end_offset,
+                                    "we're too far behind aborting fetch"
+                                );
+                            } else {
+                                fw.start_offset = partition_start;
+                                debug!(
                                         log_start_offset = partition_start,
                                         start_offset = fw.start_offset,
                                         end_offset = fw.end_offset,
                                         "part of fetch want is outside of available offsets, adjusted start offset"
                                     );
-                                }
-                            } else {
-                                debug!(
-                                    log_start_offset = partition_start,
-                                    start_offset = fw.start_offset,
-                                    "offset out of range; waiting for new records to be produced"
-                                );
-                                long_backoff.wait().await;
                             }
-                        }
-                        Err(Some(e)) => {
-                            error!(err = %e, "failed to find start offset to readjust on OffsetOutOfRange; retrying same records range");
-                            long_backoff.wait().await;
-                        }
-                        Err(None) | Ok(None) => {
-                            error!("start offset not yet cached on OffsetOutOfRange; retrying same records range");
+                        } else {
+                            debug!(
+                                log_start_offset = partition_start,
+                                start_offset = fw.start_offset,
+                                "offset out of range; waiting for new records to be produced"
+                            );
                             long_backoff.wait().await;
                         }
                     }
+                    Err(Some(e)) => {
+                        error!(err = %e, "failed to find start offset to readjust on OffsetOutOfRange; retrying same records range");
+                        long_backoff.wait().await;
+                    }
+                    Err(None) | Ok(None) => {
+                        error!("start offset not yet cached on OffsetOutOfRange; retrying same records range");
+                        long_backoff.wait().await;
+                    }
                 }
             }
-        }
+        },
         KafkaFetchError::Broker(
             ResponseError::TopicAuthorizationFailed
             | ResponseError::UnknownTopicOrPartition
@@ -507,9 +508,9 @@ impl MetadataRefresher for PartitionMetadataRefresher {
 pub(crate) fn kafka_fetch_error_from_client(err: KafkaClientError) -> KafkaFetchError {
     match err {
         KafkaClientError::Broker(e) => KafkaFetchError::Broker(e),
-        KafkaClientError::UnknownBroker => KafkaFetchError::Other(format!(
-            "fetching from kafka: {UNKNOWN_BROKER}"
-        )),
+        KafkaClientError::UnknownBroker => {
+            KafkaFetchError::Other(format!("fetching from kafka: {UNKNOWN_BROKER}"))
+        }
         // An established connection died (had prior successes): kgo fails with
         // errChosenBrokerDead for immediate retry on a fresh connection. A freshly dialed
         // connection closing before any successful response is TransientTransport (or
@@ -524,9 +525,7 @@ pub(crate) fn kafka_fetch_error_from_client(err: KafkaClientError) -> KafkaFetch
             KafkaFetchError::Other("fetching from kafka: i/o timeout".to_string())
         }
         KafkaClientError::FirstReadEof(_) => KafkaFetchError::FirstReadEOF,
-        ref dial @ KafkaClientError::Dial(_)
-            if !super::kgo_retry::is_permanent_dial_err(dial) =>
-        {
+        ref dial @ KafkaClientError::Dial(_) if !super::kgo_retry::is_permanent_dial_err(dial) => {
             KafkaFetchError::TransientTransport(format!("fetching from kafka: {dial}"))
         }
         KafkaClientError::Io(ref io_err)
@@ -763,8 +762,11 @@ impl ConcurrentFetchers {
         let coord = tokio::spawn(async move {
             // nextFetch is the next records fetch operation we want to issue to one of the
             // running workers.
-            let mut next_fetch =
-                FetchWant::from_offset(start_offset, max_bytes_per_fetcher, INITIAL_BYTES_PER_RECORD);
+            let mut next_fetch = FetchWant::from_offset(
+                start_offset,
+                max_bytes_per_fetcher,
+                INITIAL_BYTES_PER_RECORD,
+            );
             // inflight: all fetchWants currently in flight, in the order their results must be
             // returned to PollFetches().
             let mut inflight: VecDeque<(FetchWant, mpsc::Receiver<FetchResult>)> = VecDeque::new();
@@ -792,10 +794,14 @@ impl ConcurrentFetchers {
                 // Dispatch only fetches of existing offsets (or when nothing is in flight, so the
                 // HWM can be updated) and without exceeding the buffered bytes limit.
                 let dispatch = inflight.is_empty()
-                    || (!would_exceed && next_fetch.start_offset <= high_watermark.load(Ordering::SeqCst));
+                    || (!would_exceed
+                        && next_fetch.start_offset <= high_watermark.load(Ordering::SeqCst));
 
                 // Periodically update our estimation, so it's exported as a metric.
-                est_bpr.store(next_fetch.estimated_bytes_per_record as i64, Ordering::SeqCst);
+                est_bpr.store(
+                    next_fetch.estimated_bytes_per_record as i64,
+                    Ordering::SeqCst,
+                );
 
                 let front_rx = inflight.front_mut().map(|(_, rx)| rx);
                 tokio::select! {
@@ -901,7 +907,8 @@ impl ConcurrentFetchers {
             f.records.drain(..first_new);
         }
         if let Some(last) = f.records.last() {
-            self.last_returned_offset.store(last.offset, Ordering::SeqCst);
+            self.last_returned_offset
+                .store(last.offset, Ordering::SeqCst);
         }
         Some(f)
     }
@@ -972,7 +979,10 @@ impl WorkerCtx {
             return FetchResult::error(self.partition_id, Some(KafkaFetchError::Broker(err)));
         }
         if leader_id < 0 {
-            return FetchResult::error(self.partition_id, Some(KafkaFetchError::UnknownPartitionLeader));
+            return FetchResult::error(
+                self.partition_id,
+                Some(KafkaFetchError::UnknownPartitionLeader),
+            );
         }
 
         let max_bytes = fw.max_bytes();
@@ -1022,7 +1032,12 @@ impl WorkerCtx {
     }
 
     /// `parseFetchResponse`. Guarantees no record is returned together with an error.
-    fn parse_fetch_response(&self, start_offset: i64, resp: &FetchResponse, version: i16) -> FetchResult {
+    fn parse_fetch_response(
+        &self,
+        start_offset: i64,
+        resp: &FetchResponse,
+        version: i16,
+    ) -> FetchResult {
         // PreferredReadReplica is ignored: no rack is sent, so the broker has no recommended
         // replica for us.
         let pid = self.partition_id;
@@ -1103,7 +1118,14 @@ impl WorkerCtx {
 
 fn uuid_string(b: &[u8; 16]) -> String {
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
 
 /// `fetchResult.logCompletedFetch`.
@@ -1786,9 +1808,8 @@ mod tests {
             std::io::ErrorKind::WouldBlock,
             std::io::ErrorKind::UnexpectedEof,
         ] {
-            let mapped = kafka_fetch_error_from_client(KafkaClientError::Io(
-                std::io::Error::from(io_kind),
-            ));
+            let mapped =
+                kafka_fetch_error_from_client(KafkaClientError::Io(std::io::Error::from(io_kind)));
             assert!(
                 matches!(mapped, KafkaFetchError::TransientTransport(_)),
                 "expected TransientTransport for {io_kind:?}, got {mapped:?}"
@@ -2033,8 +2054,13 @@ mod tests {
             client.partition_leader("ingest", 0),
             (-1, 7, Some(ResponseError::LeaderNotAvailable))
         );
-        let r0 = f.fetch_single(&FetchWant::from_offset(0, 1_000_000, 100)).await;
-        assert_eq!(r0.err, Some(KafkaFetchError::Broker(ResponseError::LeaderNotAvailable)));
+        let r0 = f
+            .fetch_single(&FetchWant::from_offset(0, 1_000_000, 100))
+            .await;
+        assert_eq!(
+            r0.err,
+            Some(KafkaFetchError::Broker(ResponseError::LeaderNotAvailable))
+        );
         assert_eq!(fetch_count.load(Ordering::SeqCst), 0);
 
         // Mode 1: error_code=0, leader_id=-1, leader_epoch=7 synthesizes LEADER_NOT_AVAILABLE.
@@ -2044,22 +2070,32 @@ mod tests {
             client.partition_leader("ingest", 0),
             (-1, 7, Some(ResponseError::LeaderNotAvailable))
         );
-        let r1 = f.fetch_single(&FetchWant::from_offset(0, 1_000_000, 100)).await;
-        assert_eq!(r1.err, Some(KafkaFetchError::Broker(ResponseError::LeaderNotAvailable)));
+        let r1 = f
+            .fetch_single(&FetchWant::from_offset(0, 1_000_000, 100))
+            .await;
+        assert_eq!(
+            r1.err,
+            Some(KafkaFetchError::Broker(ResponseError::LeaderNotAvailable))
+        );
         assert_eq!(fetch_count.load(Ordering::SeqCst), 0);
 
         // Mode 2: leader_id=0, leader_epoch=8 clears partition_load_errors and fetches cleanly.
         mode.store(2, Ordering::SeqCst);
         client.refresh_metadata(&["ingest"]).await.unwrap();
         assert_eq!(client.partition_leader("ingest", 0), (0, 8, None));
-        let r2 = f.fetch_single(&FetchWant::from_offset(0, 1_000_000, 100)).await;
+        let r2 = f
+            .fetch_single(&FetchWant::from_offset(0, 1_000_000, 100))
+            .await;
         assert!(r2.err.is_none());
         assert_eq!(r2.records.len(), 1);
         assert_eq!(fetch_count.load(Ordering::SeqCst), 1);
 
         // Chain B2: broker stale-leader on ListOffsets invalidates leader + epoch.
         list_offsets_stale.store(true, Ordering::SeqCst);
-        let off = client.list_offset_with_timestamp("ingest", 0, -1).await.unwrap();
+        let off = client
+            .list_offset_with_timestamp("ingest", 0, -1)
+            .await
+            .unwrap();
         assert_eq!(off.offset, 0);
         assert_eq!(client.partition_leader("ingest", 0), (0, 8, None));
 
@@ -2068,7 +2104,10 @@ mod tests {
         let _ = srv.await;
         let mut parts = std::collections::HashMap::new();
         parts.insert("ingest".to_string(), vec![0]);
-        let _ = client.list_offset_with_timestamp("ingest", 0, -1).await.unwrap_err();
+        let _ = client
+            .list_offset_with_timestamp("ingest", 0, -1)
+            .await
+            .unwrap_err();
         assert_eq!(
             client.partition_leader("ingest", 0),
             (0, 8, None),

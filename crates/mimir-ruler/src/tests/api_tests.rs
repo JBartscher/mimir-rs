@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use crate::api::{handle_request, API};
 use crate::config::Config;
+use crate::manager::ConfigLimits;
 use crate::manager::DefaultMultiTenantManager;
 use crate::query::NoopRuleQueryStats;
 use crate::ruler::Ruler;
 use crate::test_support::{MemoryRuleStore, ScriptedQueryable, TestLimits};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
-use crate::manager::ConfigLimits;
 use mimir_proto::rulespb::{RuleDesc, RuleGroupDesc};
 
 fn test_api(store: Arc<MemoryRuleStore>, limits: Arc<TestLimits>) -> Arc<API> {
@@ -275,7 +275,10 @@ fn post_rules(api: Arc<API>, payload: &str) -> (StatusCode, String) {
 
 fn default_post_rules(payload: &str) -> (StatusCode, String) {
     post_rules(
-        test_api(Arc::new(MemoryRuleStore::new()), Arc::new(TestLimits::new())),
+        test_api(
+            Arc::new(MemoryRuleStore::new()),
+            Arc::new(TestLimits::new()),
+        ),
         payload,
     )
 }
@@ -292,7 +295,10 @@ rules:
 ",
     );
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.contains("invalid recording rule name: 1bad name"), "{body}");
+    assert!(
+        body.contains("invalid recording rule name: 1bad name"),
+        "{body}"
+    );
 
     let (status, body) = default_post_rules(
         "name: g
@@ -462,11 +468,17 @@ rules:
     );
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(
-        body.contains("group \"g\", rule 0, \"r\": invalid metric type \"bogus\" in recording rule"),
+        body.contains(
+            "group \"g\", rule 0, \"r\": invalid metric type \"bogus\" in recording rule"
+        ),
         "{body}"
     );
 
-    for metadata in ["type: counter", "type: gaugehistogram\n    help: some help\n    unit: seconds", "{}"] {
+    for metadata in [
+        "type: counter",
+        "type: gaugehistogram\n    help: some help\n    unit: seconds",
+        "{}",
+    ] {
         let (status, body) = default_post_rules(&format!(
             "name: g
 rules:
@@ -492,7 +504,10 @@ rules:
 ",
     );
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.contains("non executable command in pipeline stage 2"), "{body}");
+    assert!(
+        body.contains("non executable command in pipeline stage 2"),
+        "{body}"
+    );
 
     let (status, body) = default_post_rules(
         "name: g
@@ -504,7 +519,10 @@ rules:
 ",
     );
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.contains("non executable command in pipeline stage 2"), "{body}");
+    assert!(
+        body.contains("non executable command in pipeline stage 2"),
+        "{body}"
+    );
 
     let (status, body) = default_post_rules(
         "name: g

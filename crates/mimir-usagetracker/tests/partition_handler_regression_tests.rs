@@ -185,7 +185,9 @@ impl PartitionBroker for MockBroker {
             return Ok(empty);
         }
         if offset < self.events_base.load(Ordering::SeqCst) {
-            return Err(format!("OFFSET_OUT_OF_RANGE: offset {offset} is below the log start"));
+            return Err(format!(
+                "OFFSET_OUT_OF_RANGE: offset {offset} is below the log start"
+            ));
         }
         let mut records = Vec::new();
         let mut next_offset = offset;
@@ -309,7 +311,12 @@ struct Snapshot {
 async fn make_snapshot(bucket: &Arc<BucketClient>, user: &str, hashes: &[u64]) -> Snapshot {
     let before = bucket.list_all("").await.unwrap();
     let broker = MockBroker::new(Duration::ZERO);
-    let h = new_handler(broker.clone(), bucket.clone(), "usage-tracker-zone-c-0", |_| {});
+    let h = new_handler(
+        broker.clone(),
+        bucket.clone(),
+        "usage-tracker-zone-c-0",
+        |_| {},
+    );
     h.store()
         .track_series(user, &mut hashes.to_vec(), SystemTime::now())
         .unwrap();
@@ -352,8 +359,18 @@ async fn wait_for(
 async fn test_run_loops_consume_events_and_snapshots_with_slow_broker() {
     let broker = MockBroker::new(Duration::from_millis(50));
     let bucket = Arc::new(BucketClient::new_in_memory("snapshots"));
-    let consumer = new_handler(broker.clone(), bucket.clone(), "usage-tracker-zone-b-0", |_| {});
-    let producer = new_handler(broker.clone(), bucket.clone(), "usage-tracker-zone-a-0", |_| {});
+    let consumer = new_handler(
+        broker.clone(),
+        bucket.clone(),
+        "usage-tracker-zone-b-0",
+        |_| {},
+    );
+    let producer = new_handler(
+        broker.clone(),
+        bucket.clone(),
+        "usage-tracker-zone-a-0",
+        |_| {},
+    );
     consumer.start_and_await_running().await.unwrap();
     producer.start_and_await_running().await.unwrap();
 
@@ -425,7 +442,9 @@ async fn test_startup_without_events_in_idle_window() {
             ],
             series_created_event("tenant-old", &[1, 2]),
         );
-        broker.events_first_after.store(first_after, Ordering::SeqCst);
+        broker
+            .events_first_after
+            .store(first_after, Ordering::SeqCst);
         let bucket = Arc::new(BucketClient::new_in_memory("snapshots"));
         let h = new_handler(broker.clone(), bucket, "usage-tracker-zone-a-0", |_| {});
         h.start_and_await_running().await.unwrap();
@@ -517,8 +536,14 @@ async fn test_skip_snapshot_loading_still_loads_events() {
             header("instance", "usage-tracker-zone-b-0"),
         ]
     };
-    broker.push_event(other("series_created"), series_created_event("user-a", &[1, 2, 3]));
-    broker.push_event(other("series_created"), series_created_event("user-b", &[10, 20]));
+    broker.push_event(
+        other("series_created"),
+        series_created_event("user-a", &[1, 2, 3]),
+    );
+    broker.push_event(
+        other("series_created"),
+        series_created_event("user-b", &[10, 20]),
+    );
     broker.push_event(
         other("snapshot"),
         SnapshotEvent {
@@ -529,9 +554,14 @@ async fn test_skip_snapshot_loading_still_loads_events() {
     );
     broker.events_first_after.store(1, Ordering::SeqCst);
 
-    let h = new_handler(broker.clone(), source_bucket, "usage-tracker-zone-a-0", |cfg| {
-        cfg.skip_snapshot_loading_at_startup = true;
-    });
+    let h = new_handler(
+        broker.clone(),
+        source_bucket,
+        "usage-tracker-zone-a-0",
+        |cfg| {
+            cfg.skip_snapshot_loading_at_startup = true;
+        },
+    );
     h.start_and_await_running().await.unwrap();
     assert_eq!(
         BTreeMap::from([("user-b".to_string(), 2)]),
@@ -539,7 +569,10 @@ async fn test_skip_snapshot_loading_still_loads_events() {
         "the readable snapshot event at or below the startup watermark must be skipped"
     );
     let offsets = broker.fetch_offsets.lock().unwrap().clone();
-    assert!(offsets.iter().all(|o| *o >= 1), "fetched offsets {offsets:?}");
+    assert!(
+        offsets.iter().all(|o| *o >= 1),
+        "fetched offsets {offsets:?}"
+    );
 
     broker.push_event(
         other("snapshot"),
@@ -672,9 +705,17 @@ async fn test_snapshot_waits_for_unconsumed_peer_events_before_checkpointing_pub
     let broker = MockBroker::new(Duration::ZERO);
     let bucket = Arc::new(BucketClient::new_in_memory("snapshots"));
     broker.fetch_closed.store(true, Ordering::SeqCst);
-    let a = new_handler(broker.clone(), bucket.clone(), "usage-tracker-zone-a-0", |_| {});
+    let a = new_handler(
+        broker.clone(),
+        bucket.clone(),
+        "usage-tracker-zone-a-0",
+        |_| {},
+    );
     start_expect_ok(&a).await;
-    broker.push_event(peer("series_created"), series_created_event("peer-tenant", &[1, 2, 3]));
+    broker.push_event(
+        peer("series_created"),
+        series_created_event("peer-tenant", &[1, 2, 3]),
+    );
     a.store()
         .track_series("own-tenant", &mut [10, 11], SystemTime::now())
         .unwrap();
@@ -684,7 +725,11 @@ async fn test_snapshot_waits_for_unconsumed_peer_events_before_checkpointing_pub
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(2, broker.events_len(), "own event must be published at offset 1");
+    assert_eq!(
+        2,
+        broker.events_len(),
+        "own event must be published at offset 1"
+    );
 
     let snapshotting = {
         let a = Arc::clone(&a);
@@ -730,9 +775,17 @@ async fn test_snapshot_waits_for_unconsumed_peer_events_before_checkpointing_pub
 async fn test_snapshot_checkpoint_is_exact_positive_published_offset_after_later_peer_event() {
     let broker = MockBroker::new(Duration::ZERO);
     let bucket = Arc::new(BucketClient::new_in_memory("snapshots"));
-    let a = new_handler(broker.clone(), bucket.clone(), "usage-tracker-zone-a-0", |_| {});
+    let a = new_handler(
+        broker.clone(),
+        bucket.clone(),
+        "usage-tracker-zone-a-0",
+        |_| {},
+    );
     start_expect_ok(&a).await;
-    broker.push_event(peer("series_created"), series_created_event("peer-tenant", &[1, 2]));
+    broker.push_event(
+        peer("series_created"),
+        series_created_event("peer-tenant", &[1, 2]),
+    );
     a.store()
         .track_series("own-tenant", &mut [10, 11], SystemTime::now())
         .unwrap();
@@ -742,9 +795,19 @@ async fn test_snapshot_checkpoint_is_exact_positive_published_offset_after_later
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(2, broker.events_len(), "own event must be published at offset 1");
-    broker.push_event(peer("series_created"), series_created_event("peer-tenant", &[3]));
-    let want = BTreeMap::from([("own-tenant".to_string(), 2), ("peer-tenant".to_string(), 3)]);
+    assert_eq!(
+        2,
+        broker.events_len(),
+        "own event must be published at offset 1"
+    );
+    broker.push_event(
+        peer("series_created"),
+        series_created_event("peer-tenant", &[3]),
+    );
+    let want = BTreeMap::from([
+        ("own-tenant".to_string(), 2),
+        ("peer-tenant".to_string(), 3),
+    ]);
     assert_eq!(want, wait_for(&a, &want).await);
 
     a.publish_snapshot().await.unwrap();
@@ -766,12 +829,18 @@ async fn test_snapshot_checkpoint_is_last_published_event_offset() {
     let broker = MockBroker::new(Duration::ZERO);
     let bucket = Arc::new(BucketClient::new_in_memory("snapshots"));
     for i in 0..3u64 {
-        broker.push_event(peer("series_created"), series_created_event("peer-tenant", &[i]));
+        broker.push_event(
+            peer("series_created"),
+            series_created_event("peer-tenant", &[i]),
+        );
     }
     broker.events_first_after.store(3, Ordering::SeqCst);
     let a = new_handler(broker.clone(), bucket, "usage-tracker-zone-a-0", |_| {});
     start_expect_ok(&a).await;
-    broker.push_event(peer("series_created"), series_created_event("peer-tenant", &[100]));
+    broker.push_event(
+        peer("series_created"),
+        series_created_event("peer-tenant", &[100]),
+    );
     let want = BTreeMap::from([("peer-tenant".to_string(), 1)]);
     assert_eq!(want, wait_for(&a, &want).await);
     a.publish_snapshot().await.unwrap();
@@ -804,7 +873,10 @@ async fn test_replay_cursor_is_bounded_by_log_start() {
         h.store().series_counts_for_tests()
     );
     let offsets = broker.fetch_offsets.lock().unwrap().clone();
-    assert!(offsets.iter().all(|o| *o >= 200), "fetched offsets {offsets:?}");
+    assert!(
+        offsets.iter().all(|o| *o >= 200),
+        "fetched offsets {offsets:?}"
+    );
     stop(&h).await;
 }
 
@@ -812,7 +884,10 @@ async fn test_replay_cursor_is_bounded_by_log_start() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_startup_replay_advances_over_control_only_batches() {
     let broker = MockBroker::new(Duration::ZERO);
-    broker.push_event(peer("series_created"), series_created_event("user-1", &[1, 2]));
+    broker.push_event(
+        peer("series_created"),
+        series_created_event("user-1", &[1, 2]),
+    );
     broker.push_control();
     broker.push_event(peer("series_created"), series_created_event("user-2", &[3]));
     let bucket = Arc::new(BucketClient::new_in_memory("empty"));
@@ -829,7 +904,10 @@ async fn test_startup_replay_advances_over_control_only_batches() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_startup_replay_retries_empty_polls() {
     let broker = MockBroker::new(Duration::ZERO);
-    broker.push_event(peer("series_created"), series_created_event("user-1", &[1, 2]));
+    broker.push_event(
+        peer("series_created"),
+        series_created_event("user-1", &[1, 2]),
+    );
     broker.empty_polls.store(3, Ordering::SeqCst);
     let bucket = Arc::new(BucketClient::new_in_memory("empty"));
     let h = new_handler(broker, bucket, "usage-tracker-zone-a-0", |_| {});
@@ -901,12 +979,23 @@ async fn test_failed_shard_load_does_not_advance_applied_offset() {
     let snap = make_snapshot(&source_bucket, "tenant-1", &[1, 2, 3]).await;
     let broker = MockBroker::new(Duration::ZERO);
     let bucket = Arc::new(BucketClient::new_in_memory("late"));
-    let h = new_handler(broker.clone(), bucket.clone(), "usage-tracker-zone-a-0", |_| {});
+    let h = new_handler(
+        broker.clone(),
+        bucket.clone(),
+        "usage-tracker-zone-a-0",
+        |_| {},
+    );
     start_expect_ok(&h).await;
 
-    broker.push_event(peer("series_created"), series_created_event("peer-tenant", &[1]));
+    broker.push_event(
+        peer("series_created"),
+        series_created_event("peer-tenant", &[1]),
+    );
     broker.push_event(peer("snapshot"), snapshot_event(&snap.filename));
-    broker.push_event(peer("series_created"), series_created_event("peer-tenant", &[2]));
+    broker.push_event(
+        peer("series_created"),
+        series_created_event("peer-tenant", &[2]),
+    );
     let want = BTreeMap::from([("peer-tenant".to_string(), 2)]);
     assert_eq!(want, wait_for(&h, &want).await);
 
@@ -917,7 +1006,10 @@ async fn test_failed_shard_load_does_not_advance_applied_offset() {
         "the failed shard load at offset 1 must stay unapplied although the cursor is at 3"
     );
 
-    bucket.upload(&snap.filename, snap.file.clone()).await.unwrap();
+    bucket
+        .upload(&snap.filename, snap.file.clone())
+        .await
+        .unwrap();
     let want = BTreeMap::from([("peer-tenant".to_string(), 2), ("tenant-1".to_string(), 3)]);
     assert_eq!(want, wait_for(&h, &want).await);
     for _ in 0..250 {
@@ -963,7 +1055,10 @@ async fn test_failed_start_rolls_back_registered_collectors() {
             0,
         )))
         .unwrap();
-    assert_eq!(1, family_sample_count(&registry, "cortex_usage_tracker_active_series"));
+    assert_eq!(
+        1,
+        family_sample_count(&registry, "cortex_usage_tracker_active_series")
+    );
 
     let h = new_handler_with_registry(
         MockBroker::new(Duration::ZERO),
@@ -976,7 +1071,10 @@ async fn test_failed_start_rolls_back_registered_collectors() {
     assert!(err.contains("unable to register tracker store"), "{err}");
     assert_eq!(
         0,
-        family_sample_count(&registry, "cortex_usage_tracker_snapshot_load_failed_at_startup"),
+        family_sample_count(
+            &registry,
+            "cortex_usage_tracker_snapshot_load_failed_at_startup"
+        ),
         "the failed handler's collector must be unregistered"
     );
     assert_eq!(
@@ -1001,7 +1099,10 @@ async fn test_failed_start_rolls_back_registered_collectors() {
     start_expect_ok(&replacement).await;
     assert_eq!(
         1,
-        family_sample_count(&registry, "cortex_usage_tracker_snapshot_load_failed_at_startup")
+        family_sample_count(
+            &registry,
+            "cortex_usage_tracker_snapshot_load_failed_at_startup"
+        )
     );
     stop(&replacement).await;
 }

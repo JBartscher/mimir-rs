@@ -256,9 +256,14 @@ impl SymbolsBatcher {
         if self.buffer.is_empty() {
             return Ok(());
         }
-        let file_path = self.dir.join(format!("symbols_{}", self.symbol_files.len()));
+        let file_path = self
+            .dir
+            .join(format!("symbols_{}", self.symbol_files.len()));
         self.symbol_files.push(file_path.clone());
-        let buf = std::mem::replace(&mut self.buffer, HashSet::with_capacity(self.limit.min(4096)));
+        let buf = std::mem::replace(
+            &mut self.buffer,
+            HashSet::with_capacity(self.limit.min(4096)),
+        );
         self.flushers.flush_symbols(file_path, buf)
     }
 

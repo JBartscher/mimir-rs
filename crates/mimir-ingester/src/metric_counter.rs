@@ -93,9 +93,15 @@ impl MetricCounter {
         let current = guard
             .counts
             .get(&fp)
-            .and_then(|bucket| bucket.iter().find(|(k, _)| k.as_ref() == metric).map(|(_, v)| *v))
+            .and_then(|bucket| {
+                bucket
+                    .iter()
+                    .find(|(k, _)| k.as_ref() == metric)
+                    .map(|(_, v)| *v)
+            })
             .unwrap_or(0);
-        self.limiter.is_within_max_series_per_metric(user_id, current)
+        self.limiter
+            .is_within_max_series_per_metric(user_id, current)
     }
 
     pub fn increase_series_for_metric(&self, metric: &str) {
@@ -154,8 +160,8 @@ fn hash_fp(fp: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimir_config::{LimitsConfig, Overrides};
     use crate::limiter::{Limiter, NoopRingLimiterStrategy};
+    use mimir_config::{LimitsConfig, Overrides};
 
     #[test]
     fn metric_counter_handles_hash_collisions_without_conflation() {
@@ -171,10 +177,10 @@ mod tests {
         // Simulate a 64-bit FNV-1a collision inside the same shard bucket.
         let fp = hash_metric_name("metric_a");
         let shard = &mc.shards[hash_fp(fp) as usize % NUM_METRIC_COUNTER_SHARDS];
-        shard.lock().counts.insert(
-            fp,
-            smallvec::smallvec![("metric_b".into(), 1)],
-        );
+        shard
+            .lock()
+            .counts
+            .insert(fp, smallvec::smallvec![("metric_b".into(), 1)]);
         assert!(mc.can_add_series_for("u1", "metric_a"));
         mc.increase_series_for_metric("metric_a");
         assert!(!mc.can_add_series_for("u1", "metric_a"));

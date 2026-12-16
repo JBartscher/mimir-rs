@@ -78,11 +78,7 @@ pub fn lzw_compress(src: &[u8]) -> Vec<u8> {
     let mut bits: u32 = 0;
     let mut n_bits: u32 = 0;
 
-    let write_lsb = |c: u32,
-                     width: u32,
-                     bits: &mut u32,
-                     n_bits: &mut u32,
-                     out: &mut Vec<u8>| {
+    let write_lsb = |c: u32, width: u32, bits: &mut u32, n_bits: &mut u32, out: &mut Vec<u8>| {
         *bits |= c << *n_bits;
         *n_bits += width;
         while *n_bits >= 8 {

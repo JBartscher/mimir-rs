@@ -66,13 +66,8 @@ async fn test_new_kafka_writer_client_should_support_sasl_plain_authentication()
         cfg.sasl_mechanism = SASLMechanism::Plain;
         cfg.sasl_username = USERNAME.to_string();
         cfg.sasl_password = "wrong".to_string();
-        let client = KafkaWriterClient::new(
-            &cfg,
-            1,
-            None,
-            KafkaWriterClientOptions::default(),
-        )
-        .unwrap();
+        let client =
+            KafkaWriterClient::new(&cfg, 1, None, KafkaWriterClientOptions::default()).unwrap();
         assert!(client.ping().await.is_err());
         client.close();
     }
@@ -83,13 +78,8 @@ async fn test_new_kafka_writer_client_should_support_sasl_plain_authentication()
         cfg.sasl_mechanism = SASLMechanism::Plain;
         cfg.sasl_username = USERNAME.to_string();
         cfg.sasl_password = PASSWORD.to_string();
-        let client = KafkaWriterClient::new(
-            &cfg,
-            1,
-            None,
-            KafkaWriterClientOptions::default(),
-        )
-        .unwrap();
+        let client =
+            KafkaWriterClient::new(&cfg, 1, None, KafkaWriterClientOptions::default()).unwrap();
         client.ping().await.unwrap();
         client.close();
     }
@@ -104,13 +94,8 @@ async fn test_new_kafka_writer_client_should_configure_request_timeout_overhead(
     let mut cfg = create_test_kafka_config(&cluster.addr, "test");
     cfg.write_timeout_overhead = GoDuration::from_secs(1);
 
-    let client = KafkaWriterClient::new(
-        &cfg,
-        1,
-        None,
-        KafkaWriterClientOptions::default(),
-    )
-    .unwrap();
+    let client =
+        KafkaWriterClient::new(&cfg, 1, None, KafkaWriterClientOptions::default()).unwrap();
     assert_eq!(client.request_timeout_overhead(), Duration::from_secs(1));
     client.close();
     cluster.close();
@@ -242,7 +227,10 @@ async fn test_kafka_producer_produce_sync_should_track_buffered_produce_bytes() 
                 break;
             }
         }
-        assert!(Instant::now() < deadline, "timed out waiting for 1st record size");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for 1st record size"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
@@ -272,7 +260,10 @@ async fn test_kafka_producer_produce_sync_should_track_buffered_produce_bytes() 
                 break;
             }
         }
-        assert!(Instant::now() < deadline, "timed out waiting for 2nd record size");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for 2nd record size"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
@@ -369,7 +360,9 @@ async fn test_kafka_producer_produce_sync_should_reject_records_with_timestamp_s
     assert_eq!(res.len(), 2);
     for r in &res {
         let err = r.err.as_ref().expect("expected error");
-        assert!(err.to_string().contains("Kafka record Timestamp must not be set"));
+        assert!(err
+            .to_string()
+            .contains("Kafka record Timestamp must not be set"));
     }
 
     assert_eq!(producer.buffered_produce_records(), 0);
@@ -473,8 +466,8 @@ async fn test_kafka_producer_produce_sync_should_reject_whole_batch_if_buffer_is
 
 // Upstream: pkg/storage/ingest/writer_client_test.go::TestKafkaProducer_ProduceSync_ShouldReturnOneResultPerRecordOnContextCancellation
 #[tokio::test]
-async fn test_kafka_producer_produce_sync_should_return_one_result_per_record_on_context_cancellation()
-{
+async fn test_kafka_producer_produce_sync_should_return_one_result_per_record_on_context_cancellation(
+) {
     // "context is already done before producing"
     {
         let cluster = FakeKafkaCluster::start(1, "test").await;

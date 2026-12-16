@@ -418,7 +418,8 @@ pub fn new_client_metrics(reg: &MetricsRegistry) -> Result<ClientMetrics, promet
         data_size_add: data_size.get_metric_with_label_values(&[OP_ADD])?,
         skipped_set_async_full: skipped
             .get_metric_with_label_values(&[OP_SET, REASON_ASYNC_BUFFER_FULL])?,
-        skipped_set_max_size: skipped.get_metric_with_label_values(&[OP_SET, REASON_MAX_ITEM_SIZE])?,
+        skipped_set_max_size: skipped
+            .get_metric_with_label_values(&[OP_SET, REASON_MAX_ITEM_SIZE])?,
         skipped_data_size_set: skipped_data_size.get_metric_with_label_values(&[OP_SET])?,
         servers_touched_get_multi: servers_touched.get_metric_with_label_values(&[OP_GET_MULTI])?,
         requests,

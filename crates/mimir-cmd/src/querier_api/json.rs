@@ -137,7 +137,10 @@ impl std::fmt::Write for StackBuf {
 
 fn write_float_e(out: &mut String, f: f64) {
     use std::fmt::Write;
-    let mut sb = StackBuf { buf: [0; 64], len: 0 };
+    let mut sb = StackBuf {
+        buf: [0; 64],
+        len: 0,
+    };
     if write!(sb, "{f:e}").is_err() {
         out.push_str(&format_float_e(f));
         return;
@@ -230,7 +233,11 @@ pub(crate) fn write_labels(out: &mut String, labels: &Labels, escape: Escape) {
     out.push('}');
 }
 
-pub(crate) fn write_prom_labels(out: &mut String, labels: &mimir_proto::compat::PromLabels, escape: Escape) {
+pub(crate) fn write_prom_labels(
+    out: &mut String,
+    labels: &mimir_proto::compat::PromLabels,
+    escape: Escape,
+) {
     out.push('{');
     for (idx, l) in labels.labels.iter().enumerate() {
         if idx > 0 {

@@ -79,8 +79,11 @@ async fn call(
             .unwrap_or("")
             .to_string()
     };
-    let (status, content_type, location) =
-        (resp.status().as_u16(), header("content-type"), header("location"));
+    let (status, content_type, location) = (
+        resp.status().as_u16(),
+        header("content-type"),
+        header("location"),
+    );
     Resp {
         status,
         content_type,
@@ -221,8 +224,10 @@ async fn push_one(port: u16, tenant: &str, metric: &str, ts: i64) {
         source: cortexpb::write_request::SourceEnum::Api as i32,
         ..Default::default()
     });
-    req.metadata_mut()
-        .insert(LOWER_ORG_ID_HEADER_NAME, MetadataValue::try_from(tenant).unwrap());
+    req.metadata_mut().insert(
+        LOWER_ORG_ID_HEADER_NAME,
+        MetadataValue::try_from(tenant).unwrap(),
+    );
     client
         .push(req)
         .await
@@ -266,7 +271,11 @@ async fn classic_observations(port: u16, grpc: u16, ts: i64) -> Vec<(String, Str
     ] {
         let headers: Vec<(&str, &str)> = org.map(|o| ("X-Scope-OrgID", o)).into_iter().collect();
         let r = call(&c, port, "GET", "/ingester/tsdb_metrics", &headers, None).await;
-        let body = if r.status == 200 { String::new() } else { r.body.clone() };
+        let body = if r.status == 200 {
+            String::new()
+        } else {
+            r.body.clone()
+        };
         rec(
             &format!("tsdb_metrics[{name}]"),
             format!("{} {} {body:?}", r.status, r.content_type),
@@ -274,35 +283,117 @@ async fn classic_observations(port: u16, grpc: u16, ts: i64) -> Vec<(String, Str
     }
 
     // W2-12: tenants / tenant TSDB pages before any flush.
-    let r = call(&c, port, "GET", "/ingester/tenants", &[("Accept", "application/json")], None).await;
-    rec("tenants.json", format!("{} {} {}", r.status, r.content_type, strip_now(&r.body)));
+    let r = call(
+        &c,
+        port,
+        "GET",
+        "/ingester/tenants",
+        &[("Accept", "application/json")],
+        None,
+    )
+    .await;
+    rec(
+        "tenants.json",
+        format!("{} {} {}", r.status, r.content_type, strip_now(&r.body)),
+    );
     let r = call(&c, port, "GET", "/ingester/tenants", &[], None).await;
-    rec("tenants.html", format!("{} {} {}", r.status, r.content_type, strip_current_time(&r.body)));
+    rec(
+        "tenants.html",
+        format!(
+            "{} {} {}",
+            r.status,
+            r.content_type,
+            strip_current_time(&r.body)
+        ),
+    );
     for t in ["t-keep", "t(1)"] {
-        let r = call(&c, port, "GET", &format!("/ingester/tsdb/{t}"), &[("Accept", "application/json")], None).await;
-        rec(&format!("tsdb[{t}].json"), format!("{} {} {}", r.status, r.content_type, strip_now(&r.body)));
+        let r = call(
+            &c,
+            port,
+            "GET",
+            &format!("/ingester/tsdb/{t}"),
+            &[("Accept", "application/json")],
+            None,
+        )
+        .await;
+        rec(
+            &format!("tsdb[{t}].json"),
+            format!("{} {} {}", r.status, r.content_type, strip_now(&r.body)),
+        );
         let r = call(&c, port, "GET", &format!("/ingester/tsdb/{t}"), &[], None).await;
-        rec(&format!("tsdb[{t}].html"), format!("{} {} {}", r.status, r.content_type, strip_current_time(&r.body)));
+        rec(
+            &format!("tsdb[{t}].html"),
+            format!(
+                "{} {} {}",
+                r.status,
+                r.content_type,
+                strip_current_time(&r.body)
+            ),
+        );
     }
     let r = call(&c, port, "GET", "/ingester/tsdb/t%281%29", &[], None).await;
     rec("tsdb[encoded]", format!("{} {:?}", r.status, r.body));
     let r = call(&c, port, "GET", "/ingester/tsdb/nobody", &[], None).await;
-    rec("tsdb[nobody]", format!("{} {} {:?}", r.status, r.content_type, r.body));
+    rec(
+        "tsdb[nobody]",
+        format!("{} {} {:?}", r.status, r.content_type, r.body),
+    );
 
     // W2-13: POST /ingester/ring with URL params and no Content-Type, and with a form body.
     let r = call(&c, port, "POST", "/ingester/ring?forget=ghost", &[], None).await;
-    rec("ring.forget[query]", format!("{} {:?} {:?}", r.status, r.location, r.body));
-    let r = call(&c, port, "POST", "/ingester/ring", &[("Content-Type", FORM)], Some("forget=ghost2")).await;
-    rec("ring.forget[form]", format!("{} {:?} {:?}", r.status, r.location, r.body));
+    rec(
+        "ring.forget[query]",
+        format!("{} {:?} {:?}", r.status, r.location, r.body),
+    );
+    let r = call(
+        &c,
+        port,
+        "POST",
+        "/ingester/ring",
+        &[("Content-Type", FORM)],
+        Some("forget=ghost2"),
+    )
+    .await;
+    rec(
+        "ring.forget[form]",
+        format!("{} {:?} {:?}", r.status, r.location, r.body),
+    );
 
     // W2-05: /ingester/flush.
-    let r = call(&c, port, "GET", "/ingester/flush?tenant=%ZZ&wait=true", &[], None).await;
+    let r = call(
+        &c,
+        port,
+        "GET",
+        "/ingester/flush?tenant=%ZZ&wait=true",
+        &[],
+        None,
+    )
+    .await;
     rec("flush[%ZZ]", format!("{} {:?}", r.status, r.body));
-    let r = call(&c, port, "POST", "/ingester/flush", &[("Content-Type", FORM)], Some("tenant=%G1&wait=true")).await;
+    let r = call(
+        &c,
+        port,
+        "POST",
+        "/ingester/flush",
+        &[("Content-Type", FORM)],
+        Some("tenant=%G1&wait=true"),
+    )
+    .await;
     rec("flush[body %G1]", format!("{} {:?}", r.status, r.body));
-    let r = call(&c, port, "GET", "/ingester/flush?tenant=&wait=true", &[], None).await;
+    let r = call(
+        &c,
+        port,
+        "GET",
+        "/ingester/flush?tenant=&wait=true",
+        &[],
+        None,
+    )
+    .await;
     rec("flush[empty tenant]", format!("{}", r.status));
-    rec("series[t-flush-2] after empty tenant", head_series(&c, port, "t-flush-2").await.to_string());
+    rec(
+        "series[t-flush-2] after empty tenant",
+        head_series(&c, port, "t-flush-2").await.to_string(),
+    );
 
     let r = call(
         &c,
@@ -315,18 +406,48 @@ async fn classic_observations(port: u16, grpc: u16, ts: i64) -> Vec<(String, Str
     .await;
     rec("flush[form body]", format!("{}", r.status));
     for t in ["t-flush-only", "t-keep", "t-flush-2", "t(1)"] {
-        rec(&format!("series[{t}] after form flush"), head_series(&c, port, t).await.to_string());
+        rec(
+            &format!("series[{t}] after form flush"),
+            head_series(&c, port, t).await.to_string(),
+        );
     }
 
-    let r = call(&c, port, "GET", "/ingester/flush?tenant=t%281%29&wait=true", &[], None).await;
+    let r = call(
+        &c,
+        port,
+        "GET",
+        "/ingester/flush?tenant=t%281%29&wait=true",
+        &[],
+        None,
+    )
+    .await;
     rec("flush[t%281%29]", format!("{}", r.status));
-    rec("series[t(1)] after encoded flush", head_series(&c, port, "t(1)").await.to_string());
+    rec(
+        "series[t(1)] after encoded flush",
+        head_series(&c, port, "t(1)").await.to_string(),
+    );
 
     // W2-12 after flushing: blocks and uploads are listed.
-    let r = call(&c, port, "GET", "/ingester/tsdb/t-flush-only", &[("Accept", "application/json")], None).await;
+    let r = call(
+        &c,
+        port,
+        "GET",
+        "/ingester/tsdb/t-flush-only",
+        &[("Accept", "application/json")],
+        None,
+    )
+    .await;
     let v = normalize_tsdb_json(&r.body);
     rec("tsdb[t-flush-only].json after flush", v.to_string());
-    let r = call(&c, port, "GET", "/ingester/tenants", &[("Accept", "application/json")], None).await;
+    let r = call(
+        &c,
+        port,
+        "GET",
+        "/ingester/tenants",
+        &[("Accept", "application/json")],
+        None,
+    )
+    .await;
     let mut v: Value = serde_json::from_str(&strip_now(&r.body)).unwrap();
     for t in v["Tenants"].as_array_mut().unwrap() {
         // Head bounds after a compaction depend on the flush wall clock.
@@ -346,7 +467,8 @@ async fn twin_process_wave2_admin_http_classic() {
     for which in [Impl::Go, Impl::Rust] {
         let dir = tmp.path().join(which.name());
         let (http, grpc) = (free_test_port(), free_test_port());
-        let mut proc: Proc = start_mimir(which, "classic", &dir, &classic_yaml(&dir, http, grpc), &[]);
+        let mut proc: Proc =
+            start_mimir(which, "classic", &dir, &classic_yaml(&dir, http, grpc), &[]);
         wait_ready(&http_client(), &mut proc, http, Duration::from_secs(60)).await;
         results.push(classic_observations(http, grpc, ts).await);
         drop(proc);
@@ -359,7 +481,11 @@ async fn twin_process_wave2_admin_http_classic() {
             diffs.push(format!("{k}:\n  go:   {g}\n  rust: {r}"));
         }
     }
-    assert!(diffs.is_empty(), "Go vs Rust admin HTTP divergences:\n{}", diffs.join("\n"));
+    assert!(
+        diffs.is_empty(),
+        "Go vs Rust admin HTTP divergences:\n{}",
+        diffs.join("\n")
+    );
 
     // Sanity: the scenario exercised what it claims to (Go reference values).
     let get = |k: &str| go.iter().find(|(n, _)| n == k).unwrap().1.clone();
@@ -403,7 +529,10 @@ async fn twin_process_wave2_partition_ring_editor_inmemory() {
             Some("action=change_state&partition_id=0&partition_state=PartitionInactive"),
         )
         .await;
-        out.push(("change_state".into(), format!("{} {:?} {:?}", r.status, r.location, r.body)));
+        out.push((
+            "change_state".into(),
+            format!("{} {:?} {:?}", r.status, r.location, r.body),
+        ));
         let r = call(
             &c,
             http,
@@ -413,7 +542,10 @@ async fn twin_process_wave2_partition_ring_editor_inmemory() {
             None,
         )
         .await;
-        out.push(("state_change_lock".into(), format!("{} {:?} {:?}", r.status, r.location, r.body)));
+        out.push((
+            "state_change_lock".into(),
+            format!("{} {:?} {:?}", r.status, r.location, r.body),
+        ));
         for (name, path) in [
             ("bad id", "/ingester/partition-ring?action=change_state&partition_id=x"),
             (
@@ -431,7 +563,15 @@ async fn twin_process_wave2_partition_ring_editor_inmemory() {
             out.push((name.into(), format!("{} {} {:?}", r.status, r.content_type, r.body)));
         }
 
-        let r = call(&c, http, "GET", "/ingester/partition-ring", &[("Accept", "application/json")], None).await;
+        let r = call(
+            &c,
+            http,
+            "GET",
+            "/ingester/partition-ring",
+            &[("Accept", "application/json")],
+            None,
+        )
+        .await;
         let mut v: Value = serde_json::from_str(&r.body).unwrap();
         for p in v["partitions"].as_array_mut().unwrap() {
             p["state_timestamp"] = Value::from("<ts>");
@@ -448,7 +588,11 @@ async fn twin_process_wave2_partition_ring_editor_inmemory() {
             diffs.push(format!("{k}:\n  go:   {g}\n  rust: {r}"));
         }
     }
-    assert!(diffs.is_empty(), "Go vs Rust partition-ring HTTP divergences:\n{}", diffs.join("\n"));
+    assert!(
+        diffs.is_empty(),
+        "Go vs Rust partition-ring HTTP divergences:\n{}",
+        diffs.join("\n")
+    );
 
     let get = |k: &str| go.iter().find(|(n, _)| n == k).unwrap().1.clone();
     assert_eq!(get("change_state"), "302 \"#\" \"\"");

@@ -21,10 +21,7 @@ pub enum MatcherError {
     GoSyntax(#[from] crate::go_regexp_syntax::GoSyntaxError),
     /// A pattern Go accepts but the Rust `regex` crate cannot compile.
     #[error("invalid regex pattern {pattern:?}: {reason}")]
-    InvalidRegex {
-        pattern: String,
-        reason: String,
-    },
+    InvalidRegex { pattern: String, reason: String },
 }
 
 /// Label matching operator.
@@ -152,9 +149,7 @@ impl LabelMatcher {
 
 impl PartialEq for LabelMatcher {
     fn eq(&self, other: &Self) -> bool {
-        self.match_type == other.match_type
-            && self.name == other.name
-            && self.value == other.value
+        self.match_type == other.match_type && self.name == other.name && self.value == other.value
     }
 }
 
@@ -175,8 +170,10 @@ fn should_quote_name(name: &str) -> bool {
         return true;
     }
     for (i, c) in name.chars().enumerate() {
-        let valid =
-            c == '_' || c.is_ascii_lowercase() || c.is_ascii_uppercase() || (i > 0 && c.is_ascii_digit());
+        let valid = c == '_'
+            || c.is_ascii_lowercase()
+            || c.is_ascii_uppercase()
+            || (i > 0 && c.is_ascii_digit());
         if !valid {
             return true;
         }
@@ -242,14 +239,12 @@ impl Strategy {
                 values,
                 lengths_mask,
             } => (lengths_mask & length_mask(s)) != 0 && values.contains(s),
-            Self::PrefixExact { prefix, rest } => {
-                s.strip_prefix(prefix.as_str())
-                    .is_some_and(|tail| rest.is_match(tail))
-            }
-            Self::SuffixExact { rest, suffix } => {
-                s.strip_suffix(suffix.as_str())
-                    .is_some_and(|head| rest.is_match(head))
-            }
+            Self::PrefixExact { prefix, rest } => s
+                .strip_prefix(prefix.as_str())
+                .is_some_and(|tail| rest.is_match(tail)),
+            Self::SuffixExact { rest, suffix } => s
+                .strip_suffix(suffix.as_str())
+                .is_some_and(|head| rest.is_match(head)),
             Self::Contains { substrs } => substrs.iter().any(|sub| s.contains(sub.as_str())),
             Self::Regex(re) => re.is_match(s),
         }
@@ -266,7 +261,8 @@ fn is_go_literal(s: &str) -> bool {
     !s.bytes().any(|b| {
         matches!(
             b,
-            b'\\' | b'+'
+            b'\\'
+                | b'+'
                 | b'.'
                 | b'*'
                 | b'?'
@@ -748,8 +744,14 @@ fn strategy_from_hir_inner(hir: &Hir, at_start: bool, at_end: bool) -> Option<St
                 }
             }
             if subs.len() == 3
-                && matches!(strategy_from_hir_inner(&subs[0], at_start, false), Some(Strategy::True))
-                && matches!(strategy_from_hir_inner(&subs[2], false, at_end), Some(Strategy::True))
+                && matches!(
+                    strategy_from_hir_inner(&subs[0], at_start, false),
+                    Some(Strategy::True)
+                )
+                && matches!(
+                    strategy_from_hir_inner(&subs[2], false, at_end),
+                    Some(Strategy::True)
+                )
             {
                 if let Some(mid) = hir_literal_str(&subs[1]) {
                     return Some(Strategy::Contains { substrs: vec![mid] });
@@ -909,7 +911,10 @@ mod tests {
             r"[\x{D800}]",
             r"[\x{D7FF}-\x{E000}]",
         ] {
-            assert!(FastRegexMatcher::new(pat).is_ok(), "pattern {pat:?} must compile");
+            assert!(
+                FastRegexMatcher::new(pat).is_ok(),
+                "pattern {pat:?} must compile"
+            );
         }
         assert!(!FastRegexMatcher::new(r"\p{Cs}").unwrap().is_match("a"));
         assert!(FastRegexMatcher::new(r"\P{Cs}").unwrap().is_match("a"));
@@ -923,7 +928,11 @@ mod tests {
         assert!(!FastRegexMatcher::new(r"\s").unwrap().is_match("\x0b"));
         assert!(!FastRegexMatcher::new(r"[\s]").unwrap().is_match("\x0b"));
         assert!(FastRegexMatcher::new(r"[^\s]").unwrap().is_match("\x0b"));
-        assert!(FastRegexMatcher::new(r"[[:space:]]").unwrap().is_match("\x0b"));
-        assert!(!FastRegexMatcher::new(r"[[:^space:]]").unwrap().is_match("\x0b"));
+        assert!(FastRegexMatcher::new(r"[[:space:]]")
+            .unwrap()
+            .is_match("\x0b"));
+        assert!(!FastRegexMatcher::new(r"[[:^space:]]")
+            .unwrap()
+            .is_match("\x0b"));
     }
 }

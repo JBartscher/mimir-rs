@@ -186,9 +186,7 @@ impl IngestWriter {
         cfg: &KafkaConfig,
         registry: Option<&Registry>,
     ) -> Result<Self, WriterError> {
-        let client = Arc::new(
-            IngestKafkaClient::from_config_for_producer(cfg, None)?.into_inner(),
-        );
+        let client = Arc::new(IngestKafkaClient::from_config_for_producer(cfg, None)?.into_inner());
         let version = RecordVersion::from_i64(cfg.producer_record_version)?;
         let compression: KafkaCompression = if cfg.producer_compression.trim().is_empty() {
             KafkaCompression::Snappy
@@ -306,13 +304,12 @@ impl IngestWriter {
             self.metrics.records_per_request.observe(recs.len() as f64);
             input_bytes += orig_size;
             let entry = by_partition.entry(pr.partition_id).or_default();
-            let start_ns = if active_tc.is_some()
-                && rt.is_some_and(|r| r.enabled && r.exporter.is_some())
-            {
-                mimir_common::tracing::now_unix_nanos()
-            } else {
-                0
-            };
+            let start_ns =
+                if active_tc.is_some() && rt.is_some_and(|r| r.enabled && r.exporter.is_some()) {
+                    mimir_common::tracing::now_unix_nanos()
+                } else {
+                    0
+                };
             for mut r in recs {
                 if let Some(ref tc) = active_tc {
                     r.headers.retain(|(k, _)| {
@@ -325,10 +322,11 @@ impl IngestWriter {
                         );
                     SampledOnlyPropagator.inject_trace_context(Some(&prod_ctx), &mut r.headers);
                     if tracing_enabled && rt.is_some_and(|r| r.exporter.is_some()) {
-                        partition_spans
-                            .entry(pr.partition_id)
-                            .or_default()
-                            .push((prod_ctx, parent_span_id, start_ns));
+                        partition_spans.entry(pr.partition_id).or_default().push((
+                            prod_ctx,
+                            parent_span_id,
+                            start_ns,
+                        ));
                     }
                 }
                 sent_bytes += r.value.len();
@@ -555,93 +553,92 @@ impl IngestWriter {
             })
         };
 
-        let spawn_meta_refresh = |group: Vec<PendingPartition>,
-                                  is_unknown: bool|
-         -> BoxFuture<'static, TaskOutcome> {
-            let client = Arc::clone(&client_arc);
-            let topic_str = topic_owned.clone();
-            Box::pin(async move {
-                let limit = if is_unknown {
-                    write_timeout.min(Duration::from_secs(2))
-                } else {
-                    write_timeout
-                };
-                let meta_remaining = limit.saturating_sub(start.elapsed());
-                if !meta_remaining.is_zero() {
-                    let _ = tokio::time::timeout(
-                        meta_remaining,
-                        client.refresh_metadata(&[topic_str.as_str()]),
-                    )
-                    .await;
-                }
-                if start.elapsed() >= limit {
-                    let settled = group
-                        .into_iter()
-                        .map(|p| {
-                            Err((
-                                p.pid,
-                                WriterError::Kafka(
-                                    p.last_err
-                                        .unwrap_or(KafkaClientError::RequestTimeout(write_timeout)),
-                                ),
-                            ))
-                        })
-                        .collect();
-                    return TaskOutcome::Ready {
-                        settled,
-                        ready: Vec::new(),
-                        allow_unknown_leader: true,
+        let spawn_meta_refresh =
+            |group: Vec<PendingPartition>, is_unknown: bool| -> BoxFuture<'static, TaskOutcome> {
+                let client = Arc::clone(&client_arc);
+                let topic_str = topic_owned.clone();
+                Box::pin(async move {
+                    let limit = if is_unknown {
+                        write_timeout.min(Duration::from_secs(2))
+                    } else {
+                        write_timeout
                     };
-                }
-                let mut ready = group;
-                if is_unknown {
-                    let mut backoff = Duration::from_millis(25);
-                    for p in &mut ready {
-                        backoff = backoff.max(p.retry_backoff);
-                        p.retry_backoff = (p.retry_backoff * 2).min(Duration::from_millis(250));
+                    let meta_remaining = limit.saturating_sub(start.elapsed());
+                    if !meta_remaining.is_zero() {
+                        let _ = tokio::time::timeout(
+                            meta_remaining,
+                            client.refresh_metadata(&[topic_str.as_str()]),
+                        )
+                        .await;
                     }
-                    let rem = limit.saturating_sub(start.elapsed());
-                    if !rem.is_zero() {
-                        tokio::time::sleep(backoff.min(rem)).await;
+                    if start.elapsed() >= limit {
+                        let settled = group
+                            .into_iter()
+                            .map(|p| {
+                                Err((
+                                    p.pid,
+                                    WriterError::Kafka(p.last_err.unwrap_or(
+                                        KafkaClientError::RequestTimeout(write_timeout),
+                                    )),
+                                ))
+                            })
+                            .collect();
+                        return TaskOutcome::Ready {
+                            settled,
+                            ready: Vec::new(),
+                            allow_unknown_leader: true,
+                        };
                     }
-                }
-                TaskOutcome::Ready {
-                    settled: Vec::new(),
-                    ready,
-                    allow_unknown_leader: true,
-                }
-            })
-        };
+                    let mut ready = group;
+                    if is_unknown {
+                        let mut backoff = Duration::from_millis(25);
+                        for p in &mut ready {
+                            backoff = backoff.max(p.retry_backoff);
+                            p.retry_backoff = (p.retry_backoff * 2).min(Duration::from_millis(250));
+                        }
+                        let rem = limit.saturating_sub(start.elapsed());
+                        if !rem.is_zero() {
+                            tokio::time::sleep(backoff.min(rem)).await;
+                        }
+                    }
+                    TaskOutcome::Ready {
+                        settled: Vec::new(),
+                        ready,
+                        allow_unknown_leader: true,
+                    }
+                })
+            };
 
-        let dispatch_partitions = |items: Vec<PendingPartition>,
-                                   allow_unknown_leader: bool,
-                                   tasks: &mut FuturesUnordered<BoxFuture<'static, TaskOutcome>>| {
-            let mut by_leader: HashMap<i32, Vec<PendingPartition>> = HashMap::new();
-            let mut leader_order: Vec<i32> = Vec::new();
-            let mut cold: Vec<PendingPartition> = Vec::new();
-            for p in items {
-                if let Some(leader) = self.client.cached_partition_leader_node(topic, p.pid) {
-                    if !by_leader.contains_key(&leader) {
-                        leader_order.push(leader);
+        let dispatch_partitions =
+            |items: Vec<PendingPartition>,
+             allow_unknown_leader: bool,
+             tasks: &mut FuturesUnordered<BoxFuture<'static, TaskOutcome>>| {
+                let mut by_leader: HashMap<i32, Vec<PendingPartition>> = HashMap::new();
+                let mut leader_order: Vec<i32> = Vec::new();
+                let mut cold: Vec<PendingPartition> = Vec::new();
+                for p in items {
+                    if let Some(leader) = self.client.cached_partition_leader_node(topic, p.pid) {
+                        if !by_leader.contains_key(&leader) {
+                            leader_order.push(leader);
+                        }
+                        by_leader.entry(leader).or_default().push(p);
+                    } else {
+                        cold.push(p);
                     }
-                    by_leader.entry(leader).or_default().push(p);
-                } else {
-                    cold.push(p);
                 }
-            }
-            for leader in leader_order {
-                if let Some(group) = by_leader.remove(&leader) {
-                    tasks.push(spawn_broker_group(Some(leader), group));
+                for leader in leader_order {
+                    if let Some(group) = by_leader.remove(&leader) {
+                        tasks.push(spawn_broker_group(Some(leader), group));
+                    }
                 }
-            }
-            if !cold.is_empty() {
-                if allow_unknown_leader {
-                    tasks.push(spawn_broker_group(None, cold));
-                } else {
-                    tasks.push(spawn_meta_refresh(cold, false));
+                if !cold.is_empty() {
+                    if allow_unknown_leader {
+                        tasks.push(spawn_broker_group(None, cold));
+                    } else {
+                        tasks.push(spawn_meta_refresh(cold, false));
+                    }
                 }
-            }
-        };
+            };
 
         let mut tasks: FuturesUnordered<BoxFuture<'static, TaskOutcome>> = FuturesUnordered::new();
         // Start cached broker groups immediately and resolve only missing leaders concurrently!
@@ -851,7 +848,8 @@ impl Writer {
 
     pub async fn start(&self) -> Result<(), WriterError> {
         if self.kafka_cfg.auto_create_topic_enabled {
-            let topic_refs: Vec<&str> = self.auto_create_topics.iter().map(String::as_str).collect();
+            let topic_refs: Vec<&str> =
+                self.auto_create_topics.iter().map(String::as_str).collect();
             create_topics(&self.kafka_cfg, &topic_refs)
                 .await
                 .map_err(WriterError::AutoCreateTopics)?;
@@ -1399,8 +1397,7 @@ mod tests {
                                             pr.error_code = 0;
                                             pr.base_offset = 20;
                                         } else {
-                                            pr.error_code =
-                                                ResponseError::MessageTooLarge.code();
+                                            pr.error_code = ResponseError::MessageTooLarge.code();
                                         }
                                         tr.partition_responses.push(pr);
                                     }

@@ -139,7 +139,10 @@ fn test_backoff_err_and_err_cause() {
         let b = Backoff::with_deadline(BackoffConfig::default(), Instant::now(), None, Some(cause));
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(b.err(), Some(BackoffError::DeadlineExceeded));
-        assert_eq!(b.err_cause(), Some(BackoffError::Cause("my cause".to_string())));
+        assert_eq!(
+            b.err_cause(),
+            Some(BackoffError::Cause("my cause".to_string()))
+        );
     }
 
     // context is canceled without cause
@@ -156,7 +159,10 @@ fn test_backoff_err_and_err_cause() {
         let cause = Arc::new(Mutex::new(Some("my cause".to_string())));
         let b = Backoff::with_cancel_cause(BackoffConfig::default(), flag, cause);
         assert_eq!(b.err(), Some(BackoffError::Canceled));
-        assert_eq!(b.err_cause(), Some(BackoffError::Cause("my cause".to_string())));
+        assert_eq!(
+            b.err_cause(),
+            Some(BackoffError::Cause("my cause".to_string()))
+        );
     }
 }
 
@@ -411,10 +417,8 @@ async fn test_variable_ticker() {
     // Run the 3 subcases concurrently just like t.Parallel() in Go so wall-clock is ~2.5s.
     let f1 = async {
         let start = Instant::now();
-        let (stop, mut rx) = new_variable_ticker(&[
-            Duration::from_millis(100),
-            Duration::from_millis(200),
-        ]);
+        let (stop, mut rx) =
+            new_variable_ticker(&[Duration::from_millis(100), Duration::from_millis(200)]);
         let mut ticks = Vec::new();
         while ticks.len() < 3 {
             ticks.push(rx.recv().await.expect("tick"));
@@ -502,7 +506,9 @@ fn test_metadata_with_tenant() {
         ),
         (
             "multiple pairs sorted by key",
-            Metadata::default().with("product", "k6").with("env", "prod"),
+            Metadata::default()
+                .with("product", "k6")
+                .with("env", "prod"),
             "123456",
             "123456:env=prod:product=k6",
         ),
@@ -904,7 +910,9 @@ fn test_tenant_ids() {
             err_metadata_contain: None,
             tenant_id: "tenant-a",
             tenant_ids: vec!["tenant-a"],
-            metadata: Metadata::default().with("env", "prod").with("product", "k6"),
+            metadata: Metadata::default()
+                .with("env", "prod")
+                .with("product", "k6"),
         },
         Case {
             name: "multi-tenant-each-with-same-metadata",
@@ -931,7 +939,11 @@ fn test_tenant_ids() {
             (Err(e), Some(exp)) => assert_eq!(&e, exp, "{}", tc.name),
             (res, exp) => panic!("{}: tenant_ids mismatch: {res:?} vs {exp:?}", tc.name),
         }
-        match (parse_with_metadata(header), &tc.err_metadata, tc.err_metadata_contain) {
+        match (
+            parse_with_metadata(header),
+            &tc.err_metadata,
+            tc.err_metadata_contain,
+        ) {
             (Ok((id, md)), None, None) => {
                 assert_eq!(id, tc.tenant_id, "{}", tc.name);
                 assert_eq!(md, tc.metadata, "{}", tc.name);
@@ -1016,8 +1028,16 @@ fn test_private_interface() {
     let default_output = svec(&["eth0", "en0"]);
     let scenarios = [
         ("empty interface list", vec![], default_output.clone()),
-        ("single private interface", vec!["privNetA"], svec(&["privNetA"])),
-        ("single public interface", vec!["pubNet"], default_output.clone()),
+        (
+            "single private interface",
+            vec!["privNetA"],
+            svec(&["privNetA"]),
+        ),
+        (
+            "single public interface",
+            vec!["pubNet"],
+            default_output.clone(),
+        ),
         (
             "single interface multi address private",
             vec!["multiPriv"],
@@ -1053,16 +1073,13 @@ fn test_private_interface() {
         ),
     ];
     for (desc, ints, expected) in scenarios {
-        let got = private_network_interfaces_from(
-            &gen_test_interfaces(&ints),
-            &default_output,
-            |i| {
+        let got =
+            private_network_interfaces_from(&gen_test_interfaces(&ints), &default_output, |i| {
                 Ok(test_ints_addrs
                     .get(i.name.as_str())
                     .map(|v| v.iter().map(|x| x.to_string()).collect())
                     .unwrap_or_default())
-            },
-        );
+            });
         assert_eq!(got, expected, "{desc}");
     }
 }
@@ -1256,7 +1273,9 @@ impl Collector for SpyCollector {
 #[test]
 fn test_new_histogram_collector() {
     let m = HistogramVec::new(
-        HistogramOpts::new("foo", "help").namespace("test").subsystem("instrumentation"),
+        HistogramOpts::new("foo", "help")
+            .namespace("test")
+            .subsystem("instrumentation"),
         &HISTOGRAM_COLLECTOR_BUCKETS,
     )
     .unwrap();

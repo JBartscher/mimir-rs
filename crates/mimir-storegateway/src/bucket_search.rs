@@ -257,11 +257,13 @@ pub fn search_request_block_matchers(
     request_hints: Option<&mimir_proto::storepb::SearchLabelNamesRequestHints>,
 ) -> Result<Vec<mimir_tsdb::matcher::LabelMatcher>, String> {
     match request_hints {
-        Some(hints) => crate::bucket_stores::matchers_to_tsdb(&hints.block_matchers).map_err(|err| {
-            crate::bucket_stores::invalid_argument_error(format!(
-                "translate request hints labels matchers: {err}"
-            ))
-        }),
+        Some(hints) => {
+            crate::bucket_stores::matchers_to_tsdb(&hints.block_matchers).map_err(|err| {
+                crate::bucket_stores::invalid_argument_error(format!(
+                    "translate request hints labels matchers: {err}"
+                ))
+            })
+        }
         None => Ok(Vec::new()),
     }
 }
@@ -270,11 +272,13 @@ pub fn search_values_request_block_matchers(
     request_hints: Option<&mimir_proto::storepb::SearchLabelValuesRequestHints>,
 ) -> Result<Vec<mimir_tsdb::matcher::LabelMatcher>, String> {
     match request_hints {
-        Some(hints) => crate::bucket_stores::matchers_to_tsdb(&hints.block_matchers).map_err(|err| {
-            crate::bucket_stores::invalid_argument_error(format!(
-                "translate request hints labels matchers: {err}"
-            ))
-        }),
+        Some(hints) => {
+            crate::bucket_stores::matchers_to_tsdb(&hints.block_matchers).map_err(|err| {
+                crate::bucket_stores::invalid_argument_error(format!(
+                    "translate request hints labels matchers: {err}"
+                ))
+            })
+        }
         None => Ok(Vec::new()),
     }
 }

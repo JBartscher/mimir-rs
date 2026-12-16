@@ -74,10 +74,17 @@ pub fn parse_proc_stat_cpu_time(stat: &str) -> Result<f64, String> {
     // rest fields start at field 3 (state). utime is field 14, stime is field 15.
     let fields: Vec<&str> = rest.split_whitespace().collect();
     if fields.len() < 13 {
-        return Err(format!("unexpected number of fields in stat: {}", fields.len()));
+        return Err(format!(
+            "unexpected number of fields in stat: {}",
+            fields.len()
+        ));
     }
-    let utime: u64 = fields[11].parse().map_err(|e| format!("invalid utime: {e}"))?;
-    let stime: u64 = fields[12].parse().map_err(|e| format!("invalid stime: {e}"))?;
+    let utime: u64 = fields[11]
+        .parse()
+        .map_err(|e| format!("invalid utime: {e}"))?;
+    let stime: u64 = fields[12]
+        .parse()
+        .map_err(|e| format!("invalid stime: {e}"))?;
     Ok((utime + stime) as f64 / USER_HZ)
 }
 
@@ -269,7 +276,11 @@ impl UtilizationBasedLimiter {
 
     /// Comma-separated CPU samples window, if sample logging is enabled.
     pub fn cpu_samples_string(&self) -> Option<String> {
-        self.state.lock().cpu_samples.as_ref().map(ToString::to_string)
+        self.state
+            .lock()
+            .cpu_samples
+            .as_ref()
+            .map(ToString::to_string)
     }
 
     /// Go: `compute(nowFn)`. Must be called every `RESOURCE_UTILIZATION_UPDATE_INTERVAL`.
@@ -438,7 +449,10 @@ mod tests {
             self.total_time += 1.0 / (60 - self.counter) as f64;
             self.counter += 1;
             self.counter %= 60;
-            Ok((self.total_time, self.memory_utilization.load(Ordering::Relaxed)))
+            Ok((
+                self.total_time,
+                self.memory_utilization.load(Ordering::Relaxed),
+            ))
         }
     }
 
@@ -481,7 +495,11 @@ mod tests {
             memory_utilization: Arc::clone(&mem),
             ..Default::default()
         }));
-        assert_eq!(lim.limiting_reason_str(), "", "Limiting should initially be disabled");
+        assert_eq!(
+            lim.limiting_reason_str(),
+            "",
+            "Limiting should initially be disabled"
+        );
         (lim, mem, reg)
     }
 
@@ -530,7 +548,11 @@ mod tests {
                 lim.compute(|| t);
                 tim += RESOURCE_UTILIZATION_UPDATE_INTERVAL;
             }
-            assert_eq!(lim.limiting_reason_str(), "", "Limiting should be disabled again");
+            assert_eq!(
+                lim.limiting_reason_str(),
+                "",
+                "Limiting should be disabled again"
+            );
             let (cpu, mem) = gather(&reg);
             assert!((cpu - 0.10803555562923002).abs() < 1e-12, "cpu={cpu}");
             assert_eq!(mem, 0.0);
@@ -664,7 +686,8 @@ mod tests {
     #[test]
     fn cpu_utilization_sensitivity() {
         let spike = [10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0];
-        let cases: Vec<(&str, Vec<f64>, f64)> = vec![
+        let cases: Vec<(&str, Vec<f64>, f64)> =
+            vec![
             ("2 minutes idle", const_cpu(120, 0.0), 0.0),
             ("2 minutes at constant utilization", const_cpu(120, 2.0), 2.0),
             (
@@ -746,7 +769,8 @@ mod tests {
 
     #[test]
     fn proc_parsing() {
-        let stat = "1234 (my (weird) proc) S 1 1 1 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 8 0 100 0 0";
+        let stat =
+            "1234 (my (weird) proc) S 1 1 1 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 8 0 100 0 0";
         assert!((parse_proc_stat_cpu_time(stat).unwrap() - 3.0).abs() < 1e-9);
         let status = "Name:\tmimir\nVmRSS:\t  2048 kB\nRssAnon:\t    1024 kB\nRssFile:\t 1024 kB\n";
         assert_eq!(parse_proc_status_rss_anon(status).unwrap(), 1024 * 1024);

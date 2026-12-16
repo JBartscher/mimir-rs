@@ -61,7 +61,12 @@ fn serve(listener: TcpListener, entries: Arc<HashMap<String, Vec<u8>>>, received
 
 async fn run(name: &str, servers: usize) {
     let keys: Vec<String> = (0..NUM_KEYS)
-        .map(|i| format!("S:tenant-1:01J9ZQ4X8V3M2K7N5P6R1T0WAB:{:020}", i as u64 * 4096 + 17))
+        .map(|i| {
+            format!(
+                "S:tenant-1:01J9ZQ4X8V3M2K7N5P6R1T0WAB:{:020}",
+                i as u64 * 4096 + 17
+            )
+        })
         .collect();
     let hit = |i: usize| i % 5 != 4;
 
@@ -80,7 +85,10 @@ async fn run(name: &str, servers: usize) {
     let mut owned_entries: HashMap<String, HashMap<String, Vec<u8>>> = HashMap::new();
     for (i, key) in keys.iter().enumerate() {
         let owner = selector.pick_server(key).unwrap().as_string();
-        owned_keys.entry(owner.clone()).or_default().push(key.clone());
+        owned_keys
+            .entry(owner.clone())
+            .or_default()
+            .push(key.clone());
         if hit(i) {
             owned_entries
                 .entry(owner)
@@ -130,7 +138,10 @@ async fn run(name: &str, servers: usize) {
         let mut want = owned_keys.get(addr).cloned().unwrap_or_default();
         got.sort();
         want.sort();
-        assert_eq!(want, got, "server {addr} must receive exactly the keys it owns");
+        assert_eq!(
+            want, got,
+            "server {addr} must receive exactly the keys it owns"
+        );
         received.lock().clear();
     }
 

@@ -63,12 +63,8 @@ fn w21_df_02_block_get_or_init_lookup_planner_caches_once() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let db = Tsdb::open_with_reload_interval(
-        dir.path(),
-        TsdbOptions::default(),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let db = Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO)
+        .unwrap();
     {
         let mut app = db.appender();
         app.append_float(None, &[("__name__", "up"), ("job", "api")], 1_000, 1.0)
@@ -319,7 +315,9 @@ fn w21_df_06_wbl_no_mmap_markers_on_compaction_merged_commit_batch_and_deferred_
             let (series, _, _) = head.collect_ooo_compaction_series().unwrap();
             assert_eq!(series.len(), 1);
         } else {
-            let snap = head.collect_ooo_compaction_candidates_with_watermark().unwrap();
+            let snap = head
+                .collect_ooo_compaction_candidates_with_watermark()
+                .unwrap();
             assert_eq!(snap.candidates.len(), 1);
         }
 
@@ -370,10 +368,20 @@ fn w21_df_06_wbl_no_mmap_markers_on_compaction_merged_commit_batch_and_deferred_
         for (i, &r) in refs.iter().enumerate() {
             let mut app = head.appender();
             let s = format!("s{i}");
-            app.append_float(Some(r), &[("__name__", "df06_b"), ("s", &s)], 1_001_000, 10.0 + i as f64)
-                .unwrap();
-            app.append_float(Some(r), &[("__name__", "df06_b"), ("s", &s)], 501_000, 20.0 + i as f64)
-                .unwrap();
+            app.append_float(
+                Some(r),
+                &[("__name__", "df06_b"), ("s", &s)],
+                1_001_000,
+                10.0 + i as f64,
+            )
+            .unwrap();
+            app.append_float(
+                Some(r),
+                &[("__name__", "df06_b"), ("s", &s)],
+                501_000,
+                20.0 + i as f64,
+            )
+            .unwrap();
             apps.push(app);
         }
         HeadAppender::commit_batch(apps).unwrap();
@@ -426,7 +434,10 @@ fn w21_df_06_wbl_no_mmap_markers_on_compaction_merged_commit_batch_and_deferred_
             zero_threshold: 0.001,
             count: 1,
             sum: 1.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![1],
             ..Histogram::default()
         };
@@ -435,7 +446,10 @@ fn w21_df_06_wbl_no_mmap_markers_on_compaction_merged_commit_batch_and_deferred_
             zero_threshold: 0.001,
             count: 1.0,
             sum: 1.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![1.0],
             ..FloatHistogram::default()
         };
@@ -686,10 +700,7 @@ fn w21_df_10_postings_cache_silent_invalidation_on_wal_replay_and_head_gc() {
             enable_invalidation: true,
             report_invalidations: true,
             num_metric_versions: 1024,
-            metrics: Some(PostingsForMatchersCacheMetrics::new(
-                "w21_df10_",
-                Some(reg),
-            )),
+            metrics: Some(PostingsForMatchersCacheMetrics::new("w21_df10_", Some(reg))),
             ..Default::default()
         },
         ..HeadOptions::default()
@@ -714,7 +725,10 @@ fn w21_df_10_postings_cache_silent_invalidation_on_wal_replay_and_head_gc() {
         app.commit().unwrap();
     }
     assert_eq!(
-        counter_value(&reg1, "w21_df10_postings_for_matchers_cache_invalidations_total"),
+        counter_value(
+            &reg1,
+            "w21_df10_postings_for_matchers_cache_invalidations_total"
+        ),
         10.0
     );
 
@@ -737,7 +751,10 @@ fn w21_df_10_postings_cache_silent_invalidation_on_wal_replay_and_head_gc() {
         "deleted series must not remain in cached postings"
     );
     assert_eq!(
-        counter_value(&reg1, "w21_df10_postings_for_matchers_cache_invalidations_total"),
+        counter_value(
+            &reg1,
+            "w21_df10_postings_for_matchers_cache_invalidations_total"
+        ),
         10.0,
         "Head GC deletions must not increment invalidations_total"
     );
@@ -747,7 +764,10 @@ fn w21_df_10_postings_cache_silent_invalidation_on_wal_replay_and_head_gc() {
     let reg2 = Arc::new(Registry::new());
     let reopened = Head::open(dir.path(), make_opts(&reg2), i64::MIN).unwrap();
     assert_eq!(
-        counter_value(&reg2, "w21_df10_postings_for_matchers_cache_invalidations_total"),
+        counter_value(
+            &reg2,
+            "w21_df10_postings_for_matchers_cache_invalidations_total"
+        ),
         0.0,
         "WAL replay must not increment invalidations_total"
     );

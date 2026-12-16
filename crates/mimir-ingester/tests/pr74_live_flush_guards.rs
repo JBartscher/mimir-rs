@@ -20,7 +20,12 @@ use common::{
 
 const USER: &str = "pr74-guards-tenant";
 
-fn make_write_req(prefix: &str, count: usize, start_idx: usize, ts_ms: i64) -> cortexpb::WriteRequest {
+fn make_write_req(
+    prefix: &str,
+    count: usize,
+    start_idx: usize,
+    ts_ms: i64,
+) -> cortexpb::WriteRequest {
     let timeseries = (start_idx..start_idx + count)
         .map(|i| cortexpb::TimeSeries {
             labels: vec![

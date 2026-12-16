@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use super::common::{float_transformation_drop_histograms_func, InstantVectorSeriesFunction};
 use crate::types::data::{InstantVectorSeriesData, QueryTimeRange, ScalarData};
-use mimir_common::math_util;
 use crate::types::operator::Error;
 use crate::types::pool::put_hpoint_slice;
+use mimir_common::math_util;
 use mimir_proto::client::streaming::MemoryConsumptionTracker;
 
 macro_rules! float_transform {

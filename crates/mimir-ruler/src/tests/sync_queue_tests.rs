@@ -5,14 +5,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mimir_proto::rulespb::RuleGroupDesc;
 use crate::manager::{DefaultMultiTenantManager, RuleGroupsByUser};
 use crate::query::NoopRuleQueryStats;
-use crate::query_utils::ruler_sync_queue::{
-    RulerSyncQueue, RulerSyncQueueProcessor, ServiceState,
-};
+use crate::query_utils::ruler_sync_queue::{RulerSyncQueue, RulerSyncQueueProcessor, ServiceState};
 use crate::test_support::{ScriptedQueryable, TestLimits};
 use crate::Config;
+use mimir_proto::rulespb::RuleGroupDesc;
 
 // Upstream: pkg/ruler/ruler_sync_queue_test.go::TestRulerSyncQueue_EnqueueAndPoll
 #[test]
@@ -103,7 +101,10 @@ fn test_ruler_sync_queue_processor() {
         if !calls.lock().unwrap().is_empty() {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "processor did not receive users");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "processor did not receive users"
+        );
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(calls.lock().unwrap()[0], vec!["user-1", "user-2"]);
@@ -142,15 +143,32 @@ fn group(name: &str, source_tenants: Vec<String>) -> RuleGroupDesc {
 fn test_ruler_tenant_federation_flag() {
     let regular = group("non-federated", Vec::new());
     let federated_one = group("federated-1", vec!["tenant-2".into()]);
-    let federated_many = group(
-        "federated-2",
-        vec!["tenant-2".into(), "tenant-3".into()],
-    );
+    let federated_many = group("federated-2", vec!["tenant-2".into(), "tenant-3".into()]);
     for (enabled, groups, expected) in [
-        (false, vec![federated_one.clone(), federated_many.clone()], Vec::<&str>::new()),
-        (false, vec![federated_one.clone(), regular.clone()], vec!["non-federated"]),
-        (true, vec![federated_one.clone(), federated_many.clone()], vec!["federated-1", "federated-2"]),
-        (true, vec![regular.clone(), federated_one.clone(), federated_many.clone()], vec!["non-federated", "federated-1", "federated-2"]),
+        (
+            false,
+            vec![federated_one.clone(), federated_many.clone()],
+            Vec::<&str>::new(),
+        ),
+        (
+            false,
+            vec![federated_one.clone(), regular.clone()],
+            vec!["non-federated"],
+        ),
+        (
+            true,
+            vec![federated_one.clone(), federated_many.clone()],
+            vec!["federated-1", "federated-2"],
+        ),
+        (
+            true,
+            vec![
+                regular.clone(),
+                federated_one.clone(),
+                federated_many.clone(),
+            ],
+            vec!["non-federated", "federated-1", "federated-2"],
+        ),
     ] {
         let path = std::env::temp_dir()
             .join(format!("ruler-federation-{}", uuid::Uuid::new_v4()))

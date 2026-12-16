@@ -31,7 +31,9 @@ const SPLIT_INTERVALS: [Duration; 3] = [
 ];
 
 fn testdata_dir(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/testdata").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/testdata")
+        .join(name)
 }
 
 fn test_files(dir: &Path, suffix: &str) -> Vec<String> {
@@ -56,7 +58,11 @@ impl CacheBackend for CountingCache {
         let entries = self.entries.lock().unwrap();
         let found: HashMap<_, _> = keys
             .iter()
-            .filter_map(|key| entries.get(key).map(|(value, _)| (key.clone(), value.clone())))
+            .filter_map(|key| {
+                entries
+                    .get(key)
+                    .map(|(value, _)| (key.clone(), value.clone()))
+            })
             .collect();
         self.hits.fetch_add(found.len() as u64, Ordering::SeqCst);
         Ok(found)
@@ -72,7 +78,10 @@ impl CacheBackend for CountingCache {
 struct StaticLimits;
 
 impl LimitsProvider for StaticLimits {
-    fn get_max_out_of_order_time_window(&self, _: Option<&QueryContext>) -> Result<Duration, String> {
+    fn get_max_out_of_order_time_window(
+        &self,
+        _: Option<&QueryContext>,
+    ) -> Result<Duration, String> {
         Ok(Duration::ZERO)
     }
 
@@ -90,11 +99,21 @@ struct Observed {
 
 impl Observed {
     fn cache_hits(&self) -> u64 {
-        self.caches.lock().unwrap().iter().map(|c| c.hits.load(Ordering::SeqCst)).sum()
+        self.caches
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.hits.load(Ordering::SeqCst))
+            .sum()
     }
 
     fn cache_writes(&self) -> u64 {
-        self.caches.lock().unwrap().iter().map(|c| c.writes.load(Ordering::SeqCst)).sum()
+        self.caches
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.writes.load(Ordering::SeqCst))
+            .sum()
     }
 
     fn counter(&self, name: &str) -> f64 {
@@ -110,7 +129,9 @@ impl Observed {
     }
 
     fn split_nodes(&self) -> f64 {
-        self.counter("cortex_mimir_query_engine_range_vector_splitting_nodes_materialized_split_total")
+        self.counter(
+            "cortex_mimir_query_engine_range_vector_splitting_nodes_materialized_split_total",
+        )
     }
 }
 
@@ -172,16 +193,27 @@ fn skip_unsupported(relative: &Path, script: &str) -> Result<String, String> {
     let mut modified = script.to_string();
     for (i, case) in cases.iter().enumerate() {
         if !modified.contains(case) {
-            return Err(format!("could not find skipped case {i} in {}; the test file may have changed:\n{case}", relative.display()));
+            return Err(format!(
+                "could not find skipped case {i} in {}; the test file may have changed:\n{case}",
+                relative.display()
+            ));
         }
-        let commented: Vec<String> = case.lines().map(|line| format!("# SKIPPED FOR QUERY SPLITTING: {line}")).collect();
+        let commented: Vec<String> = case
+            .lines()
+            .map(|line| format!("# SKIPPED FOR QUERY SPLITTING: {line}"))
+            .collect();
         modified = modified.replacen(case, &commented.join("\n"), 1);
     }
     Ok(modified)
 }
 
 /// Failing evals as `<script>:<line>`, given the script's path relative to the corpus root.
-fn run_suite(dir: &Path, split_interval: Duration, delayed_name_removal_files: bool, eliminate: bool) -> (Observed, Vec<String>) {
+fn run_suite(
+    dir: &Path,
+    split_interval: Duration,
+    delayed_name_removal_files: bool,
+    eliminate: bool,
+) -> (Observed, Vec<String>) {
     let observed = Observed::default();
     let factory = |delayed: bool| splitting_engine(&observed, split_interval, delayed, eliminate);
     let upstream = dir.file_name().is_some_and(|name| name == "upstream");
@@ -197,10 +229,18 @@ fn run_suite(dir: &Path, split_interval: Duration, delayed_name_removal_files: b
     let pattern = Regex::new(r"(?:\S*/)?([^/\s:]+\.test):(\d+): ").unwrap();
     let mut failing: Vec<String> = messages
         .iter()
-        .flat_map(|m| pattern.captures_iter(m).map(|c| format!("{suite}/{}:{}", &c[1], &c[2])).collect::<Vec<_>>())
+        .flat_map(|m| {
+            pattern
+                .captures_iter(m)
+                .map(|c| format!("{suite}/{}:{}", &c[1], &c[2]))
+                .collect::<Vec<_>>()
+        })
         .collect();
     let unattributed = messages.iter().filter(|m| !pattern.is_match(m)).count();
-    assert_eq!(0, unattributed, "failures that are not tied to an eval: {messages:#?}");
+    assert_eq!(
+        0, unattributed,
+        "failures that are not tied to an eval: {messages:#?}"
+    );
     failing.sort();
     failing.dedup();
     (observed, failing)
@@ -224,7 +264,10 @@ fn test_query_splitting_upstream_test_cases() {
     for interval in SPLIT_INTERVALS {
         let (observed, failing) = run_suite(&dir, interval, false, false);
         if interval < Duration::from_secs(2 * 60 * 60) {
-            assert!(observed.split_nodes() > 0.0, "split interval {interval:?}: no query was split");
+            assert!(
+                observed.split_nodes() > 0.0,
+                "split interval {interval:?}: no query was split"
+            );
         }
         assert_no_failures("upstream", interval, &failing);
     }
@@ -240,7 +283,10 @@ fn test_query_splitting_our_test_cases() {
     assert!(!test_files(&ours_only, ".test").is_empty());
     for interval in SPLIT_INTERVALS {
         let (observed, mut failing) = run_suite(&ours, interval, true, true);
-        assert!(observed.split_nodes() > 0.0, "split interval {interval:?}: no query was split");
+        assert!(
+            observed.split_nodes() > 0.0,
+            "split interval {interval:?}: no query was split"
+        );
         failing.extend(run_suite(&ours_only, interval, true, true).1);
         assert_no_failures("ours", interval, &failing);
     }
@@ -250,11 +296,20 @@ fn test_query_splitting_our_test_cases() {
 #[test]
 fn test_query_splitting_range_vector_splitting_test_cases() {
     let dir = testdata_dir("rangevectorsplitting");
-    assert_eq!(vec!["range_vector_splitting_2h.test".to_string()], test_files(&dir, ".test"));
+    assert_eq!(
+        vec!["range_vector_splitting_2h.test".to_string()],
+        test_files(&dir, ".test")
+    );
     for interval in SPLIT_INTERVALS {
         let (observed, failing) = run_suite(&dir, interval, false, true);
-        assert!(observed.split_nodes() > 0.0, "split interval {interval:?}: no query was split");
-        assert!(observed.cache_writes() > 0, "split interval {interval:?}: nothing was cached");
+        assert!(
+            observed.split_nodes() > 0.0,
+            "split interval {interval:?}: no query was split"
+        );
+        assert!(
+            observed.cache_writes() > 0,
+            "split interval {interval:?}: nothing was cached"
+        );
         assert!(
             observed.cache_hits() > 0,
             "split interval {interval:?}: the repeated evals must be served from the cache"
@@ -268,7 +323,10 @@ fn assert_evals_appear_twice(content: &str, file_name: &str) {
     for line in content.lines() {
         if line.starts_with("load ") || line == "clear" {
             for (eval, count) in &counts {
-                assert!(*count >= 2, "{file_name}: eval appears {count} time(s): {eval}");
+                assert!(
+                    *count >= 2,
+                    "{file_name}: eval appears {count} time(s): {eval}"
+                );
             }
             counts.clear();
         } else if line.starts_with("eval ") {
@@ -276,7 +334,10 @@ fn assert_evals_appear_twice(content: &str, file_name: &str) {
         }
     }
     for (eval, count) in &counts {
-        assert!(*count >= 2, "{file_name}: eval appears {count} time(s): {eval}");
+        assert!(
+            *count >= 2,
+            "{file_name}: eval appears {count} time(s): {eval}"
+        );
     }
 }
 

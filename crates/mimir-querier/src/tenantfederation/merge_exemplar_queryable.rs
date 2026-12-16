@@ -50,9 +50,10 @@ impl<Q: ExemplarQuerier> MergeExemplarQuerier<Q> {
         } else {
             self.max_concurrency
         };
-        let selected = super::merge_queryable::run_bounded(&jobs, max_concurrency, |(_, querier)| {
-            querier.select(start_ms, end_ms, &filtered)
-        });
+        let selected =
+            super::merge_queryable::run_bounded(&jobs, max_concurrency, |(_, querier)| {
+                querier.select(start_ms, end_ms, &filtered)
+            });
         let mut results = Vec::new();
         for ((tenant_id, _), tenant_results) in jobs.iter().zip(selected) {
             let tenant_results = tenant_results.map_err(|err| {

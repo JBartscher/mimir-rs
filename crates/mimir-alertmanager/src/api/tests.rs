@@ -88,8 +88,14 @@ async fn test_am_config_validation_api() {
     );
 
     let multiline_bad = "alertmanager_config: |\n  route:\n    receiver: r\n  receivers:\n  - name: r\ntemplate_files:\n  \"multi.tmpl\": |\n    {{ define \"ok\" }}hi{{ end }}\n    {{ define \"bad\" }}\n    {{ unknownFunc .Status }}\n    {{ end }}\n";
-    let resp =
-        set_user_config(&store, Some("testing"), multiline_bad.as_bytes(), &limits, &cfg).await;
+    let resp = set_user_config(
+        &store,
+        Some("testing"),
+        multiline_bad.as_bytes(),
+        &limits,
+        &cfg,
+    )
+    .await;
     assert_eq!(resp.status, 400);
     assert_eq!(
         String::from_utf8_lossy(&resp.body).trim(),
@@ -107,13 +113,41 @@ async fn test_am_config_validation_api() {
 
     let route = "alertmanager_config: |\n  route:\n    receiver: r\n  receivers:\n  - name: r\n";
     for (files, templates, want) in [
-        ("\"/absolute/filepath\": \"t\"", "", r#"invalid template name "/absolute/filepath": the template name cannot contain any path"#),
-        ("\"../filepath\": \"t\"", "", r#"invalid template name "../filepath": the template name cannot contain any path"#),
-        ("\"sub/x.tmpl\": \"t\"", "", r#"invalid template name "sub/x.tmpl": the template name cannot contain any path"#),
-        ("\"good.tpl\": \"good\"\n  \".\": \"bad\"", "", r#"invalid template name ".""#),
-        ("", "  templates:\n  - \"/\"\n", r#"invalid template name "/": the template name cannot contain any path"#),
-        ("", "  templates:\n  - \"///\"\n", r#"invalid template name "///": the template name cannot contain any path"#),
-        ("", "  templates:\n  - \"../filepath\"\n", r#"invalid template name "../filepath": the template name cannot contain any path"#),
+        (
+            "\"/absolute/filepath\": \"t\"",
+            "",
+            r#"invalid template name "/absolute/filepath": the template name cannot contain any path"#,
+        ),
+        (
+            "\"../filepath\": \"t\"",
+            "",
+            r#"invalid template name "../filepath": the template name cannot contain any path"#,
+        ),
+        (
+            "\"sub/x.tmpl\": \"t\"",
+            "",
+            r#"invalid template name "sub/x.tmpl": the template name cannot contain any path"#,
+        ),
+        (
+            "\"good.tpl\": \"good\"\n  \".\": \"bad\"",
+            "",
+            r#"invalid template name ".""#,
+        ),
+        (
+            "",
+            "  templates:\n  - \"/\"\n",
+            r#"invalid template name "/": the template name cannot contain any path"#,
+        ),
+        (
+            "",
+            "  templates:\n  - \"///\"\n",
+            r#"invalid template name "///": the template name cannot contain any path"#,
+        ),
+        (
+            "",
+            "  templates:\n  - \"../filepath\"\n",
+            r#"invalid template name "../filepath": the template name cannot contain any path"#,
+        ),
     ] {
         let mut body = format!("{route}{templates}");
         if !files.is_empty() {
@@ -496,7 +530,9 @@ fn test_validate_http_config_public_covers_new_fields() {
         Err(ERR_TLS_CONFIG_NOT_ALLOWED.into())
     );
     assert_eq!(
-        validate_http_config_public(&parse(&format!("{oauth}  client_certificate_key_file: /k\n"))),
+        validate_http_config_public(&parse(&format!(
+            "{oauth}  client_certificate_key_file: /k\n"
+        ))),
         Err(ERR_FILE_NOT_ALLOWED.into())
     );
 }

@@ -9,11 +9,13 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use kafka_protocol::error::ResponseError;
+use mimir_common::native_histogram::{HistogramOpts, SingleHistogram, DEF_BUCKETS};
 use mimir_config::KafkaConfig;
 use parking_lot::Mutex as SyncMutex;
 use prometheus::core::{Collector, Desc};
-use prometheus::proto::{Metric as ProtoMetric, MetricFamily, MetricType, Quantile, Summary as ProtoSummary};
-use mimir_common::native_histogram::{HistogramOpts, SingleHistogram, DEF_BUCKETS};
+use prometheus::proto::{
+    Metric as ProtoMetric, MetricFamily, MetricType, Quantile, Summary as ProtoSummary,
+};
 use prometheus::{Counter, CounterVec, Gauge, Opts, Registry};
 use thiserror::Error;
 use tokio::sync::{watch, Notify, Semaphore};
@@ -89,7 +91,10 @@ impl ProducerError {
     }
 
     pub fn is_message_too_large(&self) -> bool {
-        matches!(self, Self::MessageTooLarge | Self::MessageTooLargeDetail { .. })
+        matches!(
+            self,
+            Self::MessageTooLarge | Self::MessageTooLargeDetail { .. }
+        )
     }
 
     pub fn is_timeout(&self) -> bool {
@@ -424,16 +429,14 @@ impl KafkaWriterClient {
             Some(wire_metrics.clone()),
             Some(kprom),
         )?);
-        let compression =
-            kafka_producer_compression_from_config(&cfg.producer_compression)
-                .unwrap_or(KafkaCompression::Snappy);
+        let compression = kafka_producer_compression_from_config(&cfg.producer_compression)
+            .unwrap_or(KafkaCompression::Snappy);
         let linger = if opts.disable_linger {
             Duration::ZERO
         } else {
             DEFAULT_PRODUCER_LINGER
         };
-        let write_timeout =
-            Duration::from_nanos(cfg.write_timeout.as_nanos().max(0) as u64);
+        let write_timeout = Duration::from_nanos(cfg.write_timeout.as_nanos().max(0) as u64);
         let default_topic = if opts.disable_default_topic || cfg.topic.is_empty() {
             None
         } else {
@@ -973,10 +976,7 @@ impl KafkaWriterClient {
             if this.closed.load(Ordering::SeqCst) || *close_rx.borrow() {
                 let drained = {
                     let mut sinks = this.broker_sinks.lock();
-                    sinks
-                        .remove(&leader)
-                        .map(|s| s.pending)
-                        .unwrap_or_default()
+                    sinks.remove(&leader).map(|s| s.pending).unwrap_or_default()
                 };
                 this.fail_coalesced_entries_closed(drained);
                 return;
@@ -1130,8 +1130,7 @@ impl KafkaWriterClient {
             return;
         }
         let take = unacked_start.min(items.len());
-        let mut settled_items: Vec<Option<QueuedItem>> =
-            items.drain(..take).map(Some).collect();
+        let mut settled_items: Vec<Option<QueuedItem>> = items.drain(..take).map(Some).collect();
         for chunk in acked_chunks {
             for rel in 0..chunk.record_count {
                 let idx = chunk.record_start + rel;
@@ -1461,8 +1460,11 @@ impl KafkaWriterClient {
             .await;
 
         let is_closed = this.closed.load(Ordering::SeqCst) || *close_rx.borrow();
-        let mut retriable: Vec<(CoalescedPartitionEntry, PartitionOrderGuard, KafkaClientError)> =
-            Vec::new();
+        let mut retriable: Vec<(
+            CoalescedPartitionEntry,
+            PartitionOrderGuard,
+            KafkaClientError,
+        )> = Vec::new();
         let mut release_after: Vec<(String, i32)> = Vec::new();
 
         for ((mut entry, order_guard), outcome) in ready.into_iter().zip(outcomes) {
@@ -1661,13 +1663,17 @@ impl KafkaWriterClient {
                     last_err = ProducerError::Closed;
                     break;
                 }
-                if is_unknown_tp && earliest_enqueue.elapsed() >= self.write_timeout.min(Duration::from_secs(2)) {
+                if is_unknown_tp
+                    && earliest_enqueue.elapsed() >= self.write_timeout.min(Duration::from_secs(2))
+                {
                     last_err = ProducerError::Broker(ResponseError::UnknownTopicOrPartition);
                     break;
                 }
             } else {
                 // Backoff sleep for non-leader retriable errors (holding ZERO broker permits).
-                let remaining = self.write_timeout.saturating_sub(earliest_enqueue.elapsed());
+                let remaining = self
+                    .write_timeout
+                    .saturating_sub(earliest_enqueue.elapsed());
                 if remaining.is_zero() {
                     last_err = ProducerError::RecordTimeout;
                     self.drain_partition_with_err(&topic, partition, ProducerError::RecordTimeout);
@@ -1876,7 +1882,9 @@ impl KafkaWriterClient {
                     is_leader_or_io = true;
                     last_err = ProducerError::Broker(ResponseError::UnknownTopicOrPartition);
                     retry_backoff = (retry_backoff * 2).min(Duration::from_millis(250));
-                    let remaining = self.write_timeout.saturating_sub(earliest_enqueue.elapsed());
+                    let remaining = self
+                        .write_timeout
+                        .saturating_sub(earliest_enqueue.elapsed());
                     if earliest_enqueue.elapsed() >= self.write_timeout.min(Duration::from_secs(2))
                         || remaining.is_zero()
                     {
@@ -1962,8 +1970,8 @@ impl KafkaWriterClient {
             if !curr_batch.is_empty() && curr_bytes + rec_wire > max_batch_bytes {
                 sub_batches.push(curr_batch);
                 curr_batch = Vec::new();
-                curr_bytes = Self::RECORD_BATCH_V2_OVERHEAD
-                    + Self::v2_record_wire_bytes(&item.record, 0);
+                curr_bytes =
+                    Self::RECORD_BATCH_V2_OVERHEAD + Self::v2_record_wire_bytes(&item.record, 0);
                 curr_batch.push(item);
             } else {
                 curr_bytes += rec_wire;
@@ -2084,7 +2092,10 @@ impl KafkaWriterClient {
         }
         if record.topic.is_empty() {
             record.offset = -1;
-            (on_done)(record, Err(ProducerError::Other("missing topic".to_string())));
+            (on_done)(
+                record,
+                Err(ProducerError::Other("missing topic".to_string())),
+            );
             return None;
         }
         if record.partition < 0 {
@@ -2103,69 +2114,68 @@ impl KafkaWriterClient {
         // tracing is enabled, mint a child producer span context and export on completion if
         // an exporter is configured (no unconditional SpanRecorder retention).
         let active_tc = mimir_common::tracing::current_trace_context();
-        let on_done: ProduceCallback =
-            if let Some(tc) = active_tc.filter(mimir_common::tracing::TraceContext::is_sampled) {
-                record.headers.retain(|(k, _)| {
-                    !k.eq_ignore_ascii_case("traceparent") && !k.eq_ignore_ascii_case("tracestate")
-                });
-                let (prod_ctx, parent_span_id, export_target) = self.with_active_tracing(|rt| {
-                    let (prod_ctx, parent_span_id, tracing_enabled) =
-                        mimir_common::tracing::start_kafka_sampled_span_context_with_runtime(
-                            rt, &tc,
-                        );
-                    let export_target = if tracing_enabled {
-                        rt.filter(|r| r.exporter.is_some()).cloned()
-                    } else {
-                        None
-                    };
-                    (prod_ctx, parent_span_id, export_target)
-                });
-                SampledOnlyPropagator.inject_trace_context(Some(&prod_ctx), &mut record.headers);
-                if let Some(rt) = export_target {
-                    let start_ns = mimir_common::tracing::now_unix_nanos();
-                    Box::new(move |rec, res| {
-                        mimir_common::tracing::export_span_with_runtime(
-                            &rt,
-                            mimir_common::tracing::ExportedSpan {
-                                service_name: rt.service_name.clone(),
-                                trace_id: prod_ctx.trace_id,
-                                span_id: prod_ctx.span_id,
-                                parent_span_id,
-                                name: format!("{} publish", rec.topic),
-                                kind: 4, // OTLP SPAN_KIND_PRODUCER
-                                start_time_unix_nano: start_ns,
-                                end_time_unix_nano: mimir_common::tracing::now_unix_nanos(),
-                                attributes: vec![
-                                    mimir_common::tracing::SpanAttribute {
-                                        key: "messaging.system".to_string(),
-                                        value: mimir_common::tracing::SpanAttrValue::String(
-                                            "kafka".to_string(),
-                                        ),
-                                    },
-                                    mimir_common::tracing::SpanAttribute {
-                                        key: "messaging.destination.name".to_string(),
-                                        value: mimir_common::tracing::SpanAttrValue::String(
-                                            rec.topic.clone(),
-                                        ),
-                                    },
-                                    mimir_common::tracing::SpanAttribute {
-                                        key: "messaging.kafka.destination.partition".to_string(),
-                                        value: mimir_common::tracing::SpanAttrValue::Int(
-                                            rec.partition as i64,
-                                        ),
-                                    },
-                                ],
-                                status_error: res.is_err(),
-                            },
-                        );
-                        on_done(rec, res);
-                    })
+        let on_done: ProduceCallback = if let Some(tc) =
+            active_tc.filter(mimir_common::tracing::TraceContext::is_sampled)
+        {
+            record.headers.retain(|(k, _)| {
+                !k.eq_ignore_ascii_case("traceparent") && !k.eq_ignore_ascii_case("tracestate")
+            });
+            let (prod_ctx, parent_span_id, export_target) = self.with_active_tracing(|rt| {
+                let (prod_ctx, parent_span_id, tracing_enabled) =
+                    mimir_common::tracing::start_kafka_sampled_span_context_with_runtime(rt, &tc);
+                let export_target = if tracing_enabled {
+                    rt.filter(|r| r.exporter.is_some()).cloned()
                 } else {
-                    on_done
-                }
+                    None
+                };
+                (prod_ctx, parent_span_id, export_target)
+            });
+            SampledOnlyPropagator.inject_trace_context(Some(&prod_ctx), &mut record.headers);
+            if let Some(rt) = export_target {
+                let start_ns = mimir_common::tracing::now_unix_nanos();
+                Box::new(move |rec, res| {
+                    mimir_common::tracing::export_span_with_runtime(
+                        &rt,
+                        mimir_common::tracing::ExportedSpan {
+                            service_name: rt.service_name.clone(),
+                            trace_id: prod_ctx.trace_id,
+                            span_id: prod_ctx.span_id,
+                            parent_span_id,
+                            name: format!("{} publish", rec.topic),
+                            kind: 4, // OTLP SPAN_KIND_PRODUCER
+                            start_time_unix_nano: start_ns,
+                            end_time_unix_nano: mimir_common::tracing::now_unix_nanos(),
+                            attributes: vec![
+                                mimir_common::tracing::SpanAttribute {
+                                    key: "messaging.system".to_string(),
+                                    value: mimir_common::tracing::SpanAttrValue::String(
+                                        "kafka".to_string(),
+                                    ),
+                                },
+                                mimir_common::tracing::SpanAttribute {
+                                    key: "messaging.destination.name".to_string(),
+                                    value: mimir_common::tracing::SpanAttrValue::String(
+                                        rec.topic.clone(),
+                                    ),
+                                },
+                                mimir_common::tracing::SpanAttribute {
+                                    key: "messaging.kafka.destination.partition".to_string(),
+                                    value: mimir_common::tracing::SpanAttrValue::Int(
+                                        rec.partition as i64,
+                                    ),
+                                },
+                            ],
+                            status_error: res.is_err(),
+                        },
+                    );
+                    on_done(rec, res);
+                })
             } else {
                 on_done
-            };
+            }
+        } else {
+            on_done
+        };
         Some(QueuedItem {
             record,
             enqueued_at: Instant::now(),
@@ -2464,13 +2474,8 @@ impl KafkaProducer {
                 "kafka backend \"warpstream\" is not supported by mimir-rs".to_string(),
             ));
         }
-        let client = KafkaWriterClient::new_with_prefix(
-            cfg,
-            max_inflight,
-            metrics_prefix,
-            registry,
-            opts,
-        )?;
+        let client =
+            KafkaWriterClient::new_with_prefix(cfg, max_inflight, metrics_prefix, registry, opts)?;
         Ok(Self::new_with_prefix(
             client,
             cfg.producer_max_buffered_bytes,
@@ -2995,7 +3000,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn w23_csc_01_dispatch_loop_does_not_deadlock_when_batch_spans_more_partitions_than_max_inflight() {
+    async fn w23_csc_01_dispatch_loop_does_not_deadlock_when_batch_spans_more_partitions_than_max_inflight(
+    ) {
         // Spawn 4 distinct leader brokers (2 partitions each -> 4 leader groups) with
         // max_inflight_per_broker = 2 (matching franz-go MaxProduceRequestsInflightPerBroker):
         // - All 4 independent brokers must be able to run concurrently without blocking each other.
@@ -3309,7 +3315,10 @@ mod tests {
         let first_p0 = produce(0, 0);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while produced.lock().is_empty() {
-            assert!(tokio::time::Instant::now() < deadline, "first batch never sent");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "first batch never sent"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         // Enqueue a second p0 batch (must wait for first_p0's response) AND a p1 batch (must
@@ -3685,13 +3694,30 @@ mod tests {
         let a = produce_with_result(&client, "batch-a");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while !rejected.lock().contains_key("batch-a") {
-            assert!(tokio::time::Instant::now() < deadline, "batch A never reached the new leader");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "batch A never reached the new leader"
+            );
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         let b = produce_with_result(&client, "batch-b");
 
-        assert_eq!(tokio::time::timeout(Duration::from_secs(5), a).await.unwrap().unwrap().unwrap(), 0);
-        assert_eq!(tokio::time::timeout(Duration::from_secs(5), b).await.unwrap().unwrap().unwrap(), 1);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), a)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), b)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            1
+        );
         assert_eq!(
             *committed.lock(),
             vec![(0, "batch-a".to_string()), (1, "batch-b".to_string())]
@@ -3723,8 +3749,22 @@ mod tests {
         let a = produce_with_result(&client, "batch-a");
         let b = produce_with_result(&client, "batch-b");
 
-        assert_eq!(tokio::time::timeout(Duration::from_secs(5), a).await.unwrap().unwrap().unwrap(), 0);
-        assert_eq!(tokio::time::timeout(Duration::from_secs(5), b).await.unwrap().unwrap().unwrap(), 1);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), a)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), b)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            1
+        );
         assert_eq!(
             *committed.lock(),
             vec![(0, "batch-a".to_string()), (1, "batch-b".to_string())]
@@ -3736,7 +3776,11 @@ mod tests {
         }
     }
 
-    fn cluster_test_client(seed: std::net::SocketAddr, write_timeout_secs: u64, max_inflight: usize) -> Arc<KafkaWriterClient> {
+    fn cluster_test_client(
+        seed: std::net::SocketAddr,
+        write_timeout_secs: u64,
+        max_inflight: usize,
+    ) -> Arc<KafkaWriterClient> {
         let mut cfg = KafkaConfig {
             address: StringSliceCSV(vec![seed.to_string()]),
             topic: "ingest".to_string(),
@@ -3784,7 +3828,8 @@ mod tests {
 
         let c0 = Arc::clone(&client);
         let stalled_write = tokio::spawn(async move {
-            c0.produce_sync(test_record(0, "p0-stalled".to_string())).await
+            c0.produce_sync(test_record(0, "p0-stalled".to_string()))
+                .await
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -3812,7 +3857,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn same_partition_batches_stay_fifo_with_concurrent_metadata_refresh_and_other_partition() {
+    async fn same_partition_batches_stay_fifo_with_concurrent_metadata_refresh_and_other_partition()
+    {
         const TOTAL_BATCHES: usize = 20;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let seed = listener.local_addr().unwrap();
@@ -3874,7 +3920,9 @@ mod tests {
                 .filter(|(p, _)| *p == partition)
                 .map(|(_, k)| k.as_str())
                 .collect();
-            let expected: Vec<String> = (0..TOTAL_BATCHES).map(|i| format!("{prefix}-{i:02}")).collect();
+            let expected: Vec<String> = (0..TOTAL_BATCHES)
+                .map(|i| format!("{prefix}-{i:02}"))
+                .collect();
             assert_eq!(got, expected.iter().map(String::as_str).collect::<Vec<_>>());
         }
         assert!(
@@ -4090,139 +4138,145 @@ mod tests {
 
         let srv = tokio::spawn(async move {
             loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                return;
-            };
-            let (acc_c, failed_c, mut rel_c) =
-                (Arc::clone(&acc_c), Arc::clone(&failed_c), release_rx.clone());
-            tokio::spawn(async move {
-            let port = addr.port() as i32;
-            let (mut rd, mut wr) = stream.into_split();
-            let (frame_tx, mut frame_rx) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
-            tokio::spawn(async move {
-                let mut len_buf = [0u8; 4];
-                while rd.read_exact(&mut len_buf).await.is_ok() {
-                    let mut payload = vec![0u8; u32::from_be_bytes(len_buf) as usize];
-                    if rd.read_exact(&mut payload).await.is_err()
-                        || frame_tx.send(Bytes::from(payload)).is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-            let mut deferred_first: Option<BytesMut> = None;
-            loop {
-                let mut buf = tokio::select! {
-                    frame = frame_rx.recv() => match frame {
-                        Some(f) => f,
-                        None => break,
-                    },
-                    () = async { let _ = rel_c.wait_for(|released| *released).await; }, if deferred_first.is_some() => {
-                        let frame = deferred_first.take().unwrap();
-                        if wr.write_all(&frame).await.is_err() {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let (acc_c, failed_c, mut rel_c) = (
+                    Arc::clone(&acc_c),
+                    Arc::clone(&failed_c),
+                    release_rx.clone(),
+                );
+                tokio::spawn(async move {
+                    let port = addr.port() as i32;
+                    let (mut rd, mut wr) = stream.into_split();
+                    let (frame_tx, mut frame_rx) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
+                    tokio::spawn(async move {
+                        let mut len_buf = [0u8; 4];
+                        while rd.read_exact(&mut len_buf).await.is_ok() {
+                            let mut payload = vec![0u8; u32::from_be_bytes(len_buf) as usize];
+                            if rd.read_exact(&mut payload).await.is_err()
+                                || frame_tx.send(Bytes::from(payload)).is_err()
+                            {
+                                break;
+                            }
+                        }
+                    });
+                    let mut deferred_first: Option<BytesMut> = None;
+                    loop {
+                        let mut buf = tokio::select! {
+                            frame = frame_rx.recv() => match frame {
+                                Some(f) => f,
+                                None => break,
+                            },
+                            () = async { let _ = rel_c.wait_for(|released| *released).await; }, if deferred_first.is_some() => {
+                                let frame = deferred_first.take().unwrap();
+                                if wr.write_all(&frame).await.is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+                        let key_i16 = i16::from_be_bytes([buf[0], buf[1]]);
+                        let ver = i16::from_be_bytes([buf[2], buf[3]]);
+                        let Ok(api_key) = ApiKey::try_from(key_i16) else {
+                            break;
+                        };
+                        let hdr_ver = match api_key {
+                            ApiKey::ApiVersions => ApiVersionsRequest::header_version(ver),
+                            ApiKey::Metadata => MetadataRequest::header_version(ver),
+                            ApiKey::Produce => ProduceRequest::header_version(ver),
+                            _ => break,
+                        };
+                        let Ok(req_hdr) = RequestHeader::decode(&mut buf, hdr_ver) else {
+                            break;
+                        };
+                        let mut out = BytesMut::new();
+                        out.put_u32(0);
+                        let mut resp_hdr = ResponseHeader::default();
+                        resp_hdr.correlation_id = req_hdr.correlation_id;
+                        resp_hdr
+                            .encode(&mut out, api_key.response_header_version(ver))
+                            .unwrap();
+                        let mut defer = false;
+                        match api_key {
+                            ApiKey::ApiVersions => {
+                                let _ = ApiVersionsRequest::decode(&mut buf, ver);
+                                let mut resp = ApiVersionsResponse::default();
+                                for (k, mn, mx) in [
+                                    (ApiKey::ApiVersions as i16, 0, 3),
+                                    (ApiKey::Metadata as i16, 1, 12),
+                                    (ApiKey::Produce as i16, 3, 9),
+                                ] {
+                                    let mut av = ApiVersion::default();
+                                    av.api_key = k;
+                                    av.min_version = mn;
+                                    av.max_version = mx;
+                                    resp.api_keys.push(av);
+                                }
+                                resp.encode(&mut out, ver).unwrap();
+                            }
+                            ApiKey::Metadata => {
+                                let _ = MetadataRequest::decode(&mut buf, ver);
+                                let mut resp = MetadataResponse::default();
+                                let mut b = MetadataResponseBroker::default();
+                                b.node_id = BrokerId(0);
+                                b.host = StrBytes::from_static_str("127.0.0.1");
+                                b.port = port;
+                                resp.brokers.push(b);
+                                resp.controller_id = BrokerId(0);
+                                let mut mt = MetadataResponseTopic::default();
+                                mt.name = Some(TopicName(StrBytes::from_static_str("ingest")));
+                                let mut mp = MetadataResponsePartition::default();
+                                mp.partition_index = 0;
+                                mp.leader_id = BrokerId(0);
+                                mt.partitions.push(mp);
+                                resp.topics.push(mt);
+                                resp.encode(&mut out, ver).unwrap();
+                            }
+                            ApiKey::Produce => {
+                                let req = ProduceRequest::decode(&mut buf, ver).unwrap();
+                                let mut resp = ProduceResponse::default();
+                                for rt in &req.topic_data {
+                                    let mut tr = TopicProduceResponse::default();
+                                    tr.name = rt.name.clone();
+                                    for rp in &rt.partition_data {
+                                        let mut pr = PartitionProduceResponse::default();
+                                        pr.index = rp.index;
+                                        let (recs, _, _) = process_fetch_partition_batches(
+                                            rp.records.clone().unwrap(),
+                                            0,
+                                        )
+                                        .unwrap();
+                                        let tag = recs[0].value[..2].to_vec();
+                                        let released = *rel_c.borrow();
+                                        if tag == b"r1" && !released {
+                                            failed_c.store(true, Ordering::SeqCst);
+                                            pr.error_code =
+                                                ResponseError::UnknownTopicOrPartition.code();
+                                        } else {
+                                            acc_c.lock().push(tag.clone());
+                                            pr.base_offset = acc_c.lock().len() as i64;
+                                            defer = false;
+                                        }
+                                        tr.partition_responses.push(pr);
+                                    }
+                                    resp.responses.push(tr);
+                                }
+                                resp.encode(&mut out, ver).unwrap();
+                            }
+                            _ => {}
+                        }
+                        let frame_len = (out.len() - 4) as u32;
+                        out[0..4].copy_from_slice(&frame_len.to_be_bytes());
+                        if defer {
+                            deferred_first = Some(out);
+                            continue;
+                        }
+                        if wr.write_all(&out).await.is_err() {
                             break;
                         }
-                        continue;
                     }
-                };
-                let key_i16 = i16::from_be_bytes([buf[0], buf[1]]);
-                let ver = i16::from_be_bytes([buf[2], buf[3]]);
-                let Ok(api_key) = ApiKey::try_from(key_i16) else {
-                    break;
-                };
-                let hdr_ver = match api_key {
-                    ApiKey::ApiVersions => ApiVersionsRequest::header_version(ver),
-                    ApiKey::Metadata => MetadataRequest::header_version(ver),
-                    ApiKey::Produce => ProduceRequest::header_version(ver),
-                    _ => break,
-                };
-                let Ok(req_hdr) = RequestHeader::decode(&mut buf, hdr_ver) else {
-                    break;
-                };
-                let mut out = BytesMut::new();
-                out.put_u32(0);
-                let mut resp_hdr = ResponseHeader::default();
-                resp_hdr.correlation_id = req_hdr.correlation_id;
-                resp_hdr
-                    .encode(&mut out, api_key.response_header_version(ver))
-                    .unwrap();
-                let mut defer = false;
-                match api_key {
-                    ApiKey::ApiVersions => {
-                        let _ = ApiVersionsRequest::decode(&mut buf, ver);
-                        let mut resp = ApiVersionsResponse::default();
-                        for (k, mn, mx) in [
-                            (ApiKey::ApiVersions as i16, 0, 3),
-                            (ApiKey::Metadata as i16, 1, 12),
-                            (ApiKey::Produce as i16, 3, 9),
-                        ] {
-                            let mut av = ApiVersion::default();
-                            av.api_key = k;
-                            av.min_version = mn;
-                            av.max_version = mx;
-                            resp.api_keys.push(av);
-                        }
-                        resp.encode(&mut out, ver).unwrap();
-                    }
-                    ApiKey::Metadata => {
-                        let _ = MetadataRequest::decode(&mut buf, ver);
-                        let mut resp = MetadataResponse::default();
-                        let mut b = MetadataResponseBroker::default();
-                        b.node_id = BrokerId(0);
-                        b.host = StrBytes::from_static_str("127.0.0.1");
-                        b.port = port;
-                        resp.brokers.push(b);
-                        resp.controller_id = BrokerId(0);
-                        let mut mt = MetadataResponseTopic::default();
-                        mt.name = Some(TopicName(StrBytes::from_static_str("ingest")));
-                        let mut mp = MetadataResponsePartition::default();
-                        mp.partition_index = 0;
-                        mp.leader_id = BrokerId(0);
-                        mt.partitions.push(mp);
-                        resp.topics.push(mt);
-                        resp.encode(&mut out, ver).unwrap();
-                    }
-                    ApiKey::Produce => {
-                        let req = ProduceRequest::decode(&mut buf, ver).unwrap();
-                        let mut resp = ProduceResponse::default();
-                        for rt in &req.topic_data {
-                            let mut tr = TopicProduceResponse::default();
-                            tr.name = rt.name.clone();
-                            for rp in &rt.partition_data {
-                                let mut pr = PartitionProduceResponse::default();
-                                pr.index = rp.index;
-                                let (recs, _, _) =
-                                    process_fetch_partition_batches(rp.records.clone().unwrap(), 0)
-                                        .unwrap();
-                                let tag = recs[0].value[..2].to_vec();
-                                let released = *rel_c.borrow();
-                                if tag == b"r1" && !released {
-                                    failed_c.store(true, Ordering::SeqCst);
-                                    pr.error_code = ResponseError::UnknownTopicOrPartition.code();
-                                } else {
-                                    acc_c.lock().push(tag.clone());
-                                    pr.base_offset = acc_c.lock().len() as i64;
-                                    defer = false;
-                                }
-                                tr.partition_responses.push(pr);
-                            }
-                            resp.responses.push(tr);
-                        }
-                        resp.encode(&mut out, ver).unwrap();
-                    }
-                    _ => {}
-                }
-                let frame_len = (out.len() - 4) as u32;
-                out[0..4].copy_from_slice(&frame_len.to_be_bytes());
-                if defer {
-                    deferred_first = Some(out);
-                    continue;
-                }
-                if wr.write_all(&out).await.is_err() {
-                    break;
-                }
-            }
-            });
+                });
             }
         });
 
@@ -4268,7 +4322,10 @@ mod tests {
         // queued behind it and free broker permits exist. r2 must NEVER overtake retrying r1.
         let started = Instant::now();
         while !second_failed.load(Ordering::SeqCst) {
-            assert!(started.elapsed() < Duration::from_secs(5), "r1 never failed");
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "r1 never failed"
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         tokio::time::sleep(Duration::from_millis(120)).await;
@@ -4529,7 +4586,9 @@ mod tests {
                         let key_i16 = i16::from_be_bytes([buf[0], buf[1]]);
                         let ver = i16::from_be_bytes([buf[2], buf[3]]);
                         let api_key = ApiKey::try_from(key_i16).unwrap();
-                        let req_hdr = RequestHeader::decode(&mut buf, api_key.request_header_version(ver)).unwrap();
+                        let req_hdr =
+                            RequestHeader::decode(&mut buf, api_key.request_header_version(ver))
+                                .unwrap();
                         let mut out = BytesMut::new();
                         out.put_u32(0);
                         let resp_hdr_ver = if api_key == ApiKey::ApiVersions {
@@ -4800,7 +4859,8 @@ mod tests {
                                                     .map(|(k, v)| {
                                                         (
                                                             k.to_string(),
-                                                            v.map(|b| b.to_vec()).unwrap_or_default(),
+                                                            v.map(|b| b.to_vec())
+                                                                .unwrap_or_default(),
                                                         )
                                                     })
                                                     .collect();
@@ -4914,31 +4974,31 @@ mod tests {
         {
             let hdrs = captured_headers.lock();
             assert_eq!(hdrs.len(), 3);
-        let tp = hdrs[0]
-            .iter()
-            .find(|(k, _)| k == "traceparent")
-            .map(|(_, v)| String::from_utf8_lossy(v).to_string());
-        assert_eq!(tp, Some(sampled_tc.to_traceparent()));
-        let ts = hdrs[0]
-            .iter()
-            .find(|(k, _)| k == "tracestate")
-            .map(|(_, v)| String::from_utf8_lossy(v).to_string());
-        assert_eq!(ts.as_deref(), Some("rojo=00f067aa0ba902b7"));
+            let tp = hdrs[0]
+                .iter()
+                .find(|(k, _)| k == "traceparent")
+                .map(|(_, v)| String::from_utf8_lossy(v).to_string());
+            assert_eq!(tp, Some(sampled_tc.to_traceparent()));
+            let ts = hdrs[0]
+                .iter()
+                .find(|(k, _)| k == "tracestate")
+                .map(|(_, v)| String::from_utf8_lossy(v).to_string());
+            assert_eq!(ts.as_deref(), Some("rojo=00f067aa0ba902b7"));
 
-        assert!(
-            !hdrs[1]
-                .iter()
-                .any(|(k, _)| k == "traceparent" || k == "tracestate"),
-            "unsampled trace must not inject headers, got {:?}",
-            hdrs[1]
-        );
-        assert!(
-            !hdrs[2]
-                .iter()
-                .any(|(k, _)| k == "traceparent" || k == "tracestate"),
-            "absent trace must not inject headers, got {:?}",
-            hdrs[2]
-        );
+            assert!(
+                !hdrs[1]
+                    .iter()
+                    .any(|(k, _)| k == "traceparent" || k == "tracestate"),
+                "unsampled trace must not inject headers, got {:?}",
+                hdrs[1]
+            );
+            assert!(
+                !hdrs[2]
+                    .iter()
+                    .any(|(k, _)| k == "traceparent" || k == "tracestate"),
+                "absent trace must not inject headers, got {:?}",
+                hdrs[2]
+            );
         }
 
         // Now enable a tracing runtime (even with AlwaysOff root sampler) and verify a sampled
@@ -5180,12 +5240,14 @@ mod tests {
         );
         assert!(
             text.lines()
-                .any(|l| l.starts_with(r#"cortex_ingest_storage_writer_write_bytes_total{node_id="0"}"#)),
+                .any(|l| l
+                    .starts_with(r#"cortex_ingest_storage_writer_write_bytes_total{node_id="0"}"#)),
             "expected broker node_id=\"0\" write_bytes_total:\n{text}"
         );
         assert!(
             text.lines()
-                .any(|l| l.starts_with(r#"cortex_ingest_storage_writer_read_bytes_total{node_id="0"}"#)),
+                .any(|l| l
+                    .starts_with(r#"cortex_ingest_storage_writer_read_bytes_total{node_id="0"}"#)),
             "expected broker node_id=\"0\" read_bytes_total:\n{text}"
         );
         assert!(
@@ -5198,5 +5260,4 @@ mod tests {
         client.close();
         srv.abort();
     }
-
 }

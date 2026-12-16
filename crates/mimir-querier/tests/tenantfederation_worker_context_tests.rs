@@ -6,8 +6,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use mimir_proto::client::streaming::{
-    memory_consumption_tracker_from_context, with_memory_tracker, with_new_series_labels_deduplicator,
-    MemoryConsumptionSource, MemoryConsumptionTracker, SeriesDeduplicatorMetrics,
+    memory_consumption_tracker_from_context, with_memory_tracker,
+    with_new_series_labels_deduplicator, MemoryConsumptionSource, MemoryConsumptionTracker,
+    SeriesDeduplicatorMetrics,
 };
 use mimir_querier::error_translate_queryable::{
     clear_last_error_classification, take_last_error_classification, ErrorTranslateQueryable,
@@ -100,7 +101,10 @@ impl Querier for ProbeQuerier {
             .expect("worker thread must carry the per-query memory tracker");
         self.counters.tracker_ok.fetch_add(1, Ordering::SeqCst);
         tracker
-            .increase_memory_consumption_by_source(labels.byte_size(), MemoryConsumptionSource::Labels)
+            .increase_memory_consumption_by_source(
+                labels.byte_size(),
+                MemoryConsumptionSource::Labels,
+            )
             .expect("charge shared tracker");
         assert!(
             tokio::runtime::Handle::try_current().is_ok(),
@@ -136,7 +140,9 @@ impl Querier for ProbeQuerier {
         _matchers: &[TsdbMatcher],
     ) -> Result<(Vec<String>, Annotations), String> {
         if ctx.tenant_id.as_deref() == Some("t3") {
-            return Err("the query hit the max chunks limit (err-mimir-max-chunks-per-query)".into());
+            return Err(
+                "the query hit the max chunks limit (err-mimir-max-chunks-per-query)".into(),
+            );
         }
         Ok((vec!["v".to_string()], Annotations::new()))
     }
@@ -172,7 +178,8 @@ async fn federation_workers_inherit_query_context_and_runtime() {
         }),
         None,
     ));
-    let federated = FederatedMergeQueryable::new(upstream, "__tenant_id__", 0).with_max_concurrency(16);
+    let federated =
+        FederatedMergeQueryable::new(upstream, "__tenant_id__", 0).with_max_concurrency(16);
     let queryable = ErrorTranslateQueryable::new(Arc::new(federated));
 
     let (series_count, error) = with_memory_tracker(
@@ -200,8 +207,11 @@ async fn federation_workers_inherit_query_context_and_runtime() {
 #[test]
 fn federation_workers_propagate_error_classification_to_caller() {
     let counters = Arc::new(Counters::default());
-    let upstream = Arc::new(ErrorTranslateQueryable::new(Arc::new(ProbeQueryable { counters })));
-    let federated = FederatedMergeQueryable::new(upstream, "__tenant_id__", 0).with_max_concurrency(16);
+    let upstream = Arc::new(ErrorTranslateQueryable::new(Arc::new(ProbeQueryable {
+        counters,
+    })));
+    let federated =
+        FederatedMergeQueryable::new(upstream, "__tenant_id__", 0).with_max_concurrency(16);
     let querier = federated.querier(0, 10_000).unwrap();
 
     clear_last_error_classification();
@@ -221,7 +231,8 @@ async fn federation_fan_out_off_the_runtime_thread_lets_spawned_producers_run() 
         }),
         None,
     ));
-    let federated = FederatedMergeQueryable::new(upstream, "__tenant_id__", 0).with_max_concurrency(16);
+    let federated =
+        FederatedMergeQueryable::new(upstream, "__tenant_id__", 0).with_max_concurrency(16);
     let queryable = Arc::new(ErrorTranslateQueryable::new(Arc::new(federated)));
 
     let selecting = with_memory_tracker(
@@ -271,7 +282,8 @@ impl SeriesSet for CountingSet {
             return false;
         };
         self.pulled.fetch_add(1, Ordering::SeqCst);
-        let labels = Labels::from_pairs([("__name__", "up"), ("i", format!("{index:03}").as_str())]);
+        let labels =
+            Labels::from_pairs([("__name__", "up"), ("i", format!("{index:03}").as_str())]);
         self.current = Some(Arc::new(new_concrete_series(
             labels,
             vec![SamplePair::new(1000, 1.0)],
@@ -348,7 +360,8 @@ fn federation_merges_tenant_series_lazily_instead_of_draining_every_tenant() {
         series_per_tenant: 50,
         pulled: Arc::clone(&pulled),
     });
-    let federated = FederatedMergeQueryable::new(upstream, "__tenant_id__", 0).with_max_concurrency(4);
+    let federated =
+        FederatedMergeQueryable::new(upstream, "__tenant_id__", 0).with_max_concurrency(4);
     let querier = federated.querier(0, 10_000).unwrap();
 
     let mut set = querier.select(&ctx_with_tenant("t1|t2|t3|t4"), true, None, &[]);

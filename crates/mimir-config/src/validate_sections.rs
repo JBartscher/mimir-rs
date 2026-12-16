@@ -120,7 +120,9 @@ impl<'a> Sec<'a> {
 fn validate_grpc_client(c: &Sec<'_>) -> Result<(), ConfigError> {
     let compression = c.str(&["grpc_compression"]);
     if !matches!(compression.as_str(), "gzip" | "snappy" | "" | "s2") {
-        return Err(err(format!("unsupported compression type: {compression:?}")));
+        return Err(err(format!(
+            "unsupported compression type: {compression:?}"
+        )));
     }
     Ok(())
 }
@@ -185,7 +187,9 @@ impl MimirConfig {
     /// `ruler.Config.Validate(limits)`.
     pub(crate) fn validate_ruler_section(&self, limits: &LimitsConfig) -> Result<(), ConfigError> {
         if limits.ruler_tenant_shard_size < 0 {
-            return Err(err("invalid tenant shard size, the value must be greater or equal to 0"));
+            return Err(err(
+                "invalid tenant shard size, the value must be greater or equal to 0",
+            ));
         }
         let v = self.section("ruler")?;
         let r = Sec(&v);
@@ -327,7 +331,9 @@ impl MimirConfig {
 
         let ce = mqe.sub(&["cardinality_estimation"]);
         if ce.dur(&["bucket_size"]) < MILLISECOND {
-            return Err(err("cardinality estimation bucket size must be at least 1ms"));
+            return Err(err(
+                "cardinality estimation bucket size must be at least 1ms",
+            ));
         }
         if ce.dur(&["ttl"]) <= 0 {
             return Err(err("cardinality estimation TTL must be greater than zero"));
@@ -338,7 +344,9 @@ impl MimirConfig {
             ));
         }
         if ce.float(&["estimate_update_threshold"]) < 0.0 {
-            return Err(err("cardinality estimation update threshold must not be negative"));
+            return Err(err(
+                "cardinality estimation update threshold must not be negative",
+            ));
         }
         Ok(())
     }
@@ -377,7 +385,9 @@ impl MimirConfig {
             return Err(err("remote execution batch size must be greater than 0"));
         }
         if f.int(&["remote_execution_series_metadata_batch_size"]) <= 0 {
-            return Err(err("remote execution series metadata batch size must be greater than 0"));
+            return Err(err(
+                "remote execution series metadata batch size must be greater than 0",
+            ));
         }
         validate_grpc_client(&f.sub(&["grpc_client_config"]))?;
 
@@ -404,7 +414,10 @@ impl MimirConfig {
         }
         if ce_backend == "memcached" {
             validate_memcached(&ce_cache.sub(&["memcached"])).map_err(|e| {
-                wrap(ce_wrap, wrap("query-frontend cardinality estimation cache", e))
+                wrap(
+                    ce_wrap,
+                    wrap("query-frontend cardinality estimation cache", e),
+                )
             })?;
         }
         let format = f.str(&["query_result_response_format"]);
@@ -458,7 +471,9 @@ impl MimirConfig {
         if limits.store_gateway_tenant_shard_size_per_zone > 0
             && limits.store_gateway_tenant_shard_size > 0
         {
-            return Err(err("tenant shard size must be 0 when tenant shard size per zone is set"));
+            return Err(err(
+                "tenant shard size must be 0 when tenant shard size per zone is set",
+            ));
         }
         let v = self.section("store_gateway")?;
         let s = Sec(&v);
@@ -468,7 +483,9 @@ impl MimirConfig {
                 return Err(err("invalid dynamic replication max time threshold, the value must be at least one hour"));
             }
             if dr.int(&["multiple"]) < 2 {
-                return Err(err("invalid dynamic replication factor, the value must be at least 2"));
+                return Err(err(
+                    "invalid dynamic replication factor, the value must be at least 2",
+                ));
             }
         }
         let id = s.int(&["read_compartment_id"]);
@@ -507,13 +524,19 @@ impl MimirConfig {
             }
         }
         if c.int(&["max_opening_blocks_concurrency"]) < 1 {
-            return Err(err("invalid max-opening-blocks-concurrency value, must be positive"));
+            return Err(err(
+                "invalid max-opening-blocks-concurrency value, must be positive",
+            ));
         }
         if c.int(&["max_closing_blocks_concurrency"]) < 1 {
-            return Err(err("invalid max-closing-blocks-concurrency value, must be positive"));
+            return Err(err(
+                "invalid max-closing-blocks-concurrency value, must be positive",
+            ));
         }
         if c.int(&["symbols_flushers_concurrency"]) < 1 {
-            return Err(err("invalid symbols-flushers-concurrency value, must be positive"));
+            return Err(err(
+                "invalid symbols-flushers-concurrency value, must be positive",
+            ));
         }
         if c.int(&["max_block_upload_validation_concurrency"]) < 0 {
             return Err(err(
@@ -572,7 +595,9 @@ impl MimirConfig {
                 )));
             }
         } else if id != 0 {
-            return Err(err("compactor read compartment ID must be 0 when compartments are disabled"));
+            return Err(err(
+                "compactor read compartment ID must be 0 when compartments are disabled",
+            ));
         }
         Ok(())
     }
@@ -588,13 +613,19 @@ impl MimirConfig {
             return Err(err("compactor-scheduler.lease-duration must be positive"));
         }
         if s.dur(&["planning_interval"]) <= 0 {
-            return Err(err("compactor-scheduler.planning-interval must be positive"));
+            return Err(err(
+                "compactor-scheduler.planning-interval must be positive",
+            ));
         }
         if s.dur(&["maintenance_interval"]) <= 0 {
-            return Err(err("compactor-scheduler.maintenance-interval must be positive"));
+            return Err(err(
+                "compactor-scheduler.maintenance-interval must be positive",
+            ));
         }
         if s.dur(&["tenant_discovery_interval"]) <= 0 {
-            return Err(err("compactor-scheduler.tenant-discovery-interval must be positive"));
+            return Err(err(
+                "compactor-scheduler.tenant-discovery-interval must be positive",
+            ));
         }
         if s.int(&["repeated_failure_report_threshold"]) < 0 {
             return Err(err(
@@ -606,7 +637,9 @@ impl MimirConfig {
                 return Err(err("compactor-scheduler.bbolt.dir must be set"));
             }
             if s.int(&["bbolt", "shard_count"]) < 1 {
-                return Err(err("compactor-scheduler.bbolt.shard-count must be at least 1"));
+                return Err(err(
+                    "compactor-scheduler.bbolt.shard-count must be at least 1",
+                ));
             }
         }
         Ok(())
@@ -632,7 +665,9 @@ impl MimirConfig {
             return Err(err("the query-scheduler max used instances can be set only when -query-scheduler.service-discovery-mode is set to 'ring'"));
         }
         if max_used < 0 {
-            return Err(err("the query-scheduler max used instances can't be negative"));
+            return Err(err(
+                "the query-scheduler max used instances can't be negative",
+            ));
         }
         Ok(())
     }

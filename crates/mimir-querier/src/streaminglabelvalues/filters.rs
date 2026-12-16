@@ -6,9 +6,7 @@ use std::any::Any;
 
 use mimir_tsdb::search::{jaro_winkler_score, subsequence_score};
 
-use super::params::{
-    FuzzAlgJaroWinkler, FuzzAlgSubstring, FuzzAlgSubstringLeft, Params,
-};
+use super::params::{FuzzAlgJaroWinkler, FuzzAlgSubstring, FuzzAlgSubstringLeft, Params};
 
 pub trait Filter: Any {
     fn accept(&self, value: &str) -> (bool, f64);

@@ -23,7 +23,10 @@ pub fn new_server_service(
     router: Router,
     grpc_routes: tonic::service::Routes,
     services_to_wait_for: ServicesToWaitForFn,
-) -> (Arc<ManagedBasicService>, Arc<Mutex<Option<ServerShutdownHandle>>>) {
+) -> (
+    Arc<ManagedBasicService>,
+    Arc<Mutex<Option<ServerShutdownHandle>>>,
+) {
     let server_slot = Arc::new(Mutex::new(Some((server, router, grpc_routes))));
     let handle_slot: Arc<Mutex<Option<ServerShutdownHandle>>> = Arc::new(Mutex::new(None));
 

@@ -600,7 +600,8 @@ mod monotonic_delta_tests {
     #[test]
     fn reset_and_nan_are_not_monotonic() {
         let t = MemoryConsumptionTracker::unlimited();
-        let mut b = crate::types::FPointRingBuffer::new(Arc::new(MemoryConsumptionTracker::unlimited()));
+        let mut b =
+            crate::types::FPointRingBuffer::new(Arc::new(MemoryConsumptionTracker::unlimited()));
         for (i, v) in [1.0, 5.0, 2.0, 4.0].iter().enumerate() {
             b.append(FPoint::new(i as i64, *v), &t).unwrap();
         }

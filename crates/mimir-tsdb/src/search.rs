@@ -322,10 +322,21 @@ fn jaro_winkler_slice<'a, T: Eq>(mut s1: &'a [T], mut s2: &'a [T]) -> f64 {
 }
 
 enum CompiledTermFilter {
-    Subsequence { term: String, threshold: f64 },
-    JaroWinkler { term: String, threshold: f64, enable_fuzzy: bool },
-    SubstringLeft { term: String },
-    Substring { term: String },
+    Subsequence {
+        term: String,
+        threshold: f64,
+    },
+    JaroWinkler {
+        term: String,
+        threshold: f64,
+        enable_fuzzy: bool,
+    },
+    SubstringLeft {
+        term: String,
+    },
+    Substring {
+        term: String,
+    },
 }
 
 impl CompiledTermFilter {

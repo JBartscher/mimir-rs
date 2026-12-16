@@ -21,8 +21,8 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use hashbrown::HashTable;
-use parking_lot::{Condvar, Mutex, RwLock};
 use mimir_common::native_histogram::SingleHistogram;
+use parking_lot::{Condvar, Mutex, RwLock};
 use prometheus::{CounterVec, Opts, Registry};
 use smallvec::SmallVec;
 use thiserror::Error;
@@ -41,26 +41,26 @@ use crate::chunkenc::{
 };
 use crate::chunks_block::ChunkMeta;
 use crate::compact::{
-    decode_chunk_samples, merge_head_chunks_with_tombstones, slice_chunk_prefix,
-    CompactionSeries, SampleValue,
+    decode_chunk_samples, merge_head_chunks_with_tombstones, slice_chunk_prefix, CompactionSeries,
+    SampleValue,
 };
+use crate::encoding::{Decbuf, Encbuf};
 use crate::exemplar::{CircularExemplarStorage, Exemplar, ExemplarError};
 use crate::head_chunks::{
-    ChunkDiskMapperRef, FlushedRefWatermark, HeadChunksError, HeadChunksReader,
-    HeadChunksWriter, MAX_HEAD_CHUNK_FILE_SIZE, OOO_CHUNK_ID_MASK,
+    ChunkDiskMapperRef, FlushedRefWatermark, HeadChunksError, HeadChunksReader, HeadChunksWriter,
+    MAX_HEAD_CHUNK_FILE_SIZE, OOO_CHUNK_ID_MASK,
 };
 use crate::isolation::{Isolation, IsolationStateInfo, TxRing};
-use crate::labels::{encode_stringlabel_size, iter_stringlabels, Labels, SymbolLabels, METRIC_NAME};
+use crate::labels::{
+    encode_stringlabel_size, iter_stringlabels, Labels, SymbolLabels, METRIC_NAME,
+};
+use crate::matcher::LabelMatcher;
 use crate::metadata::{MetadataError, MetadataLimits, UserMetricsMetadata};
 use crate::metrics::{native_histogram, FnGaugeCollector};
-use crate::postings::{
-    postings_for_matchers, MemPostings, PostingsBatchScratch, PostingsError,
-};
+use crate::postings::{postings_for_matchers, MemPostings, PostingsBatchScratch, PostingsError};
 use crate::postings_cache::{
     next_postings_cache_source_id, PostingsForMatchersCache, PostingsForMatchersCacheConfig,
 };
-use crate::matcher::LabelMatcher;
-use crate::encoding::{Decbuf, Encbuf};
 use crate::record::{
     decode_float_histogram, decode_histogram, decode_labels, encode_float_histogram,
     encode_histogram, encode_labels, DecodedRecord, MetricType, RecordDecoder, RecordEncoder,
@@ -68,12 +68,13 @@ use crate::record::{
     RefMmapMarker, RefSample, RefSeries,
 };
 use crate::symbols::{SymbolId, SymbolTable, SymbolTableError};
-use crate::tombstones::{decode_tombstones, encode_tombstones, is_completely_deleted, Interval, MemTombstones};
+use crate::tombstones::{
+    decode_tombstones, encode_tombstones, is_completely_deleted, Interval, MemTombstones,
+};
 use crate::wlog::{
-    create_checkpoint, decompress_record_into, delete_checkpoints,
-    delete_temp_checkpoints, last_checkpoint, read_min_valid_time, segments_range,
-    CompressionType, SegmentTracker, WlogError, WlogReader, WlogWriter,
-    DEFAULT_SEGMENT_SIZE, WBL_DIR_NAME,
+    create_checkpoint, decompress_record_into, delete_checkpoints, delete_temp_checkpoints,
+    last_checkpoint, read_min_valid_time, segments_range, CompressionType, SegmentTracker,
+    WlogError, WlogReader, WlogWriter, DEFAULT_SEGMENT_SIZE, WBL_DIR_NAME,
 };
 
 pub const DEFAULT_BLOCK_DURATION_MS: i64 = 2 * 60 * 60 * 1000; // 2h
@@ -424,7 +425,9 @@ pub const fn range_for_timestamp(t: i64, width: i64) -> i64 {
 #[inline]
 fn compute_chunk_end_time(start: i64, cur: i64, max_t: i64, ratio_to_full: f64) -> i64 {
     let span = (max_t as i128).saturating_sub(start as i128);
-    let elapsed = (cur as i128).saturating_sub(start as i128).saturating_add(1);
+    let elapsed = (cur as i128)
+        .saturating_sub(start as i128)
+        .saturating_add(1);
     if span <= 0 || elapsed <= 0 || ratio_to_full <= 0.0 {
         return max_t;
     }
@@ -493,7 +496,8 @@ pub fn hash_sorted_pairs(pairs: &[(&str, &str)]) -> u64 {
         } else {
             let mut hb = Vec::with_capacity((pos + need) * 2);
             // SAFETY: `stack_buf[..pos]` was initialized byte-for-byte in prior iterations.
-            let prefix = unsafe { std::slice::from_raw_parts(stack_buf.as_ptr() as *const u8, pos) };
+            let prefix =
+                unsafe { std::slice::from_raw_parts(stack_buf.as_ptr() as *const u8, pos) };
             hb.extend_from_slice(prefix);
             encode_stringlabel_size(&mut hb, k.len());
             hb.extend_from_slice(k.as_bytes());
@@ -662,8 +666,7 @@ impl SeriesOooState {
             if self.ooo_pending_mmapped.capacity() > 0 {
                 self.ooo_pending_mmapped = Vec::new();
             }
-        } else if self.ooo_pending_mmapped.capacity()
-            > (self.ooo_pending_mmapped.len() * 2).max(4)
+        } else if self.ooo_pending_mmapped.capacity() > (self.ooo_pending_mmapped.len() * 2).max(4)
         {
             self.ooo_pending_mmapped
                 .shrink_to(self.ooo_pending_mmapped.len());
@@ -854,7 +857,12 @@ impl SeriesEntry {
     #[inline(always)]
     fn try_mark_gced(&self) -> bool {
         self.pending_commits
-            .compare_exchange(0, PENDING_COMMIT_GCED_BIT, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(
+                0,
+                PENDING_COMMIT_GCED_BIT,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
             .is_ok()
     }
 
@@ -1202,7 +1210,9 @@ impl SeriesState {
         for mc in self.mmapped() {
             let num_s = mc.num_samples as usize;
             let stop_after = match use_iso {
-                Some(info) => tx_stop_after_for_chunk(tx_ring, info, total_samples, prev_samples, num_s),
+                Some(info) => {
+                    tx_stop_after_for_chunk(tx_ring, info, total_samples, prev_samples, num_s)
+                }
                 None => num_s,
             };
             prev_samples += num_s;
@@ -1214,43 +1224,45 @@ impl SeriesState {
         }
 
         let mut head_chks = Vec::with_capacity(self.head_chunks_len());
-        let mut push_hc =
-            |num_s: usize, hc_min: i64, hc_max: i64, mk_chunk: &dyn Fn() -> EncodedChunk| -> Result<(), HeadError> {
-                let stop_after = match use_iso {
-                    Some(info) => {
-                        tx_stop_after_for_chunk(tx_ring, info, total_samples, prev_samples, num_s)
-                    }
-                    None => num_s,
-                };
-                prev_samples += num_s;
-                if hc_min <= maxt_inclusive && mint <= hc_max && stop_after > 0 {
-                    let hc_chunk = mk_chunk();
-                    if stop_after < num_s {
-                        if let Some((sliced, smint, smaxt)) =
-                            slice_chunk_prefix(&hc_chunk, stop_after)?
-                        {
-                            if smint <= maxt_inclusive && mint <= smaxt {
-                                head_chks.push(ChunkMeta {
-                                    ref_id: in_order_pos,
-                                    min_time: smint,
-                                    max_time: smaxt,
-                                    chunk: Some(sliced),
-                                });
-                                in_order_pos += 1;
-                            }
-                        }
-                    } else {
-                        head_chks.push(ChunkMeta {
-                            ref_id: in_order_pos,
-                            min_time: hc_min,
-                            max_time: hc_max,
-                            chunk: Some(hc_chunk),
-                        });
-                        in_order_pos += 1;
-                    }
+        let mut push_hc = |num_s: usize,
+                           hc_min: i64,
+                           hc_max: i64,
+                           mk_chunk: &dyn Fn() -> EncodedChunk|
+         -> Result<(), HeadError> {
+            let stop_after = match use_iso {
+                Some(info) => {
+                    tx_stop_after_for_chunk(tx_ring, info, total_samples, prev_samples, num_s)
                 }
-                Ok(())
+                None => num_s,
             };
+            prev_samples += num_s;
+            if hc_min <= maxt_inclusive && mint <= hc_max && stop_after > 0 {
+                let hc_chunk = mk_chunk();
+                if stop_after < num_s {
+                    if let Some((sliced, smint, smaxt)) = slice_chunk_prefix(&hc_chunk, stop_after)?
+                    {
+                        if smint <= maxt_inclusive && mint <= smaxt {
+                            head_chks.push(ChunkMeta {
+                                ref_id: in_order_pos,
+                                min_time: smint,
+                                max_time: smaxt,
+                                chunk: Some(sliced),
+                            });
+                            in_order_pos += 1;
+                        }
+                    }
+                } else {
+                    head_chks.push(ChunkMeta {
+                        ref_id: in_order_pos,
+                        min_time: hc_min,
+                        max_time: hc_max,
+                        chunk: Some(hc_chunk),
+                    });
+                    in_order_pos += 1;
+                }
+            }
+            Ok(())
+        };
         if let Some(ref c) = self.cold {
             for hc in &c.extra_head_chunks {
                 push_hc(hc.chunk.num_samples(), hc.min_time, hc.max_time, &|| {
@@ -1287,7 +1299,10 @@ impl SeriesState {
         }
         if let Some(ref c) = self.cold {
             for hc in &c.extra_head_chunks {
-                if hc.chunk.num_samples() > 0 && hc.min_time <= maxt_inclusive && mint <= hc.max_time {
+                if hc.chunk.num_samples() > 0
+                    && hc.min_time <= maxt_inclusive
+                    && mint <= hc.max_time
+                {
                     out_chunks.push(ChunkMeta {
                         ref_id: 0,
                         min_time: hc.min_time,
@@ -1346,11 +1361,11 @@ fn tx_stop_after_for_chunk(
     let Some(ring) = ring else {
         return num_samples;
     };
-        let tx_count = ring.len();
-        let samples_after = total_samples.saturating_sub(previous_samples + num_samples);
-        if tx_count <= samples_after {
-            return num_samples;
-        }
+    let tx_count = ring.len();
+    let samples_after = total_samples.saturating_sub(previous_samples + num_samples);
+    if tx_count <= samples_after {
+        return num_samples;
+    }
     let consider = tx_count - samples_after;
     let mut it = ring.iterator();
     for index in 0..consider {
@@ -1365,7 +1380,6 @@ fn tx_stop_after_for_chunk(
 }
 
 impl SeriesState {
-
     #[inline]
     fn clear_ooo_if_empty(&mut self) {
         let should_clear = self.ooo().is_some_and(SeriesOooState::is_empty);
@@ -1488,11 +1502,7 @@ impl SeriesState {
 
     #[inline]
     fn head_chunks_first_min_time(&self) -> Option<i64> {
-        if let Some(c) = self
-            .cold
-            .as_ref()
-            .and_then(|c| c.extra_head_chunks.first())
-        {
+        if let Some(c) = self.cold.as_ref().and_then(|c| c.extra_head_chunks.first()) {
             Some(c.min_time)
         } else if self.has_active_chunk() {
             Some(self.active_min_time)
@@ -1864,9 +1874,7 @@ impl SeriesState {
 
     #[inline]
     fn mm_max_time(&self) -> i64 {
-        self.mmapped()
-            .last()
-            .map_or(i64::MIN, |c| c.max_time)
+        self.mmapped().last().map_or(i64::MIN, |c| c.max_time)
     }
 
     #[inline]
@@ -2109,8 +2117,7 @@ impl SeriesState {
             let cur_enc = self.active_encoding();
             (!chunk_created
                 && self.active_bstream.bytes().len() > MAX_BYTES_PER_XOR_CHUNK_BEFORE_APPEND)
-                || (cur_enc != target_enc
-                    && (!cur_enc.compatible_values(target_enc) || store_st))
+                || (cur_enc != target_enc && (!cur_enc.compatible_values(target_enc) || store_st))
         };
 
         if pre_cut {
@@ -2697,7 +2704,8 @@ impl SeriesState {
         }
         self.maybe_drop_cold();
         if matched > 0 && self.mmapped_chunks.len() > 1 {
-            self.mmapped_chunks.sort_by_key(|c| (c.min_time, c.max_time));
+            self.mmapped_chunks
+                .sort_by_key(|c| (c.min_time, c.max_time));
         }
     }
 }
@@ -3363,10 +3371,9 @@ impl StripeSeries {
         let r_idx = self.stripe_idx(entry.ref_id);
         if h_idx == r_idx {
             let mut s = self.stripes[h_idx].write();
-            if let Some((_, existing)) = s
-                .by_hash
-                .find(entry.hash, |&(h, ref e)| h == entry.hash && e.labels == entry.labels)
-            {
+            if let Some((_, existing)) = s.by_hash.find(entry.hash, |&(h, ref e)| {
+                h == entry.hash && e.labels == entry.labels
+            }) {
                 return Err(Some(Arc::clone(existing)));
             }
             if self.pending_tombstones.is_pending(entry.hash) {
@@ -3397,10 +3404,9 @@ impl StripeSeries {
             } else {
                 (&mut *second, &mut *first)
             };
-            if let Some((_, existing)) = hs
-                .by_hash
-                .find(entry.hash, |&(h, ref e)| h == entry.hash && e.labels == entry.labels)
-            {
+            if let Some((_, existing)) = hs.by_hash.find(entry.hash, |&(h, ref e)| {
+                h == entry.hash && e.labels == entry.labels
+            }) {
                 return Err(Some(Arc::clone(existing)));
             }
             if self.pending_tombstones.is_pending(entry.hash) {
@@ -3483,12 +3489,9 @@ impl StripeSeries {
             } else {
                 s.remove_overflow(entry.ref_id);
             }
-            if let Ok(found) = s
-                .by_hash
-                .find_entry(entry.hash, |&(h, ref e)| {
-                    h == entry.hash && e.ref_id == entry.ref_id
-                })
-            {
+            if let Ok(found) = s.by_hash.find_entry(entry.hash, |&(h, ref e)| {
+                h == entry.hash && e.ref_id == entry.ref_id
+            }) {
                 found.remove();
             }
         } else {
@@ -3504,12 +3507,9 @@ impl StripeSeries {
             } else {
                 (&mut *second, &mut *first)
             };
-            if let Ok(found) = hs
-                .by_hash
-                .find_entry(entry.hash, |&(h, ref e)| {
-                    h == entry.hash && e.ref_id == entry.ref_id
-                })
-            {
+            if let Ok(found) = hs.by_hash.find_entry(entry.hash, |&(h, ref e)| {
+                h == entry.hash && e.ref_id == entry.ref_id
+            }) {
                 found.remove();
             }
             if entry.ref_id < MAX_PAGED_SERIES_ID {
@@ -3566,12 +3566,9 @@ impl StripeSeries {
             } else {
                 s.remove_overflow(entry.ref_id);
             }
-            if let Ok(found) = s
-                .by_hash
-                .find_entry(entry.hash, |&(h, ref e)| {
-                    h == entry.hash && e.ref_id == entry.ref_id
-                })
-            {
+            if let Ok(found) = s.by_hash.find_entry(entry.hash, |&(h, ref e)| {
+                h == entry.hash && e.ref_id == entry.ref_id
+            }) {
                 found.remove();
             }
             true
@@ -3595,12 +3592,9 @@ impl StripeSeries {
             } else {
                 (&mut *second, &mut *first)
             };
-            if let Ok(found) = hs
-                .by_hash
-                .find_entry(entry.hash, |&(h, ref e)| {
-                    h == entry.hash && e.ref_id == entry.ref_id
-                })
-            {
+            if let Ok(found) = hs.by_hash.find_entry(entry.hash, |&(h, ref e)| {
+                h == entry.hash && e.ref_id == entry.ref_id
+            }) {
                 found.remove();
             }
             if entry.ref_id < MAX_PAGED_SERIES_ID {
@@ -3675,8 +3669,7 @@ impl StripeSeries {
             }
             // SAFETY: all stripe write locks are held, blocking all readers/writers on `by_id_pages`.
             unsafe {
-                self.by_id_pages
-                    .shrink_empty_pages_under_all_stripe_locks();
+                self.by_id_pages.shrink_empty_pages_under_all_stripe_locks();
             }
             for s in &mut guards {
                 Self::shrink_one_stripe(s);
@@ -3824,12 +3817,7 @@ impl EvictedSeries {
     }
 
     #[inline]
-    fn should_skip_in_order(
-        &self,
-        entry: &SeriesEntry,
-        st: &SeriesState,
-        ino_mint: i64,
-    ) -> bool {
+    fn should_skip_in_order(&self, entry: &SeriesEntry, st: &SeriesState, ino_mint: i64) -> bool {
         if ino_mint > self.maxt_inclusive || !self.contains(entry.ref_id) {
             return false;
         }
@@ -4065,7 +4053,7 @@ impl HeadMetrics {
                 "prometheus_tsdb_head_chunk_reads_of_removed_series_total",
                 "Total number of chunks that queries tried to read from the head after their series or chunks were evicted. The chunks are skipped because their samples are available from blocks.",
             ),
-            
+
             gc_duration: summary(
                 reg,
                 "prometheus_tsdb_head_gc_duration_seconds",
@@ -4153,7 +4141,7 @@ impl HeadMetrics {
                 "prometheus_tsdb_head_chunks_max_mmapped",
                 "Maximum number of head chunks memory-mapped for any individual series during the last memory-mapping pass.",
             ),
-            
+
             wal_replay_unknown_refs: counter_vec(
                 reg,
                 "prometheus_tsdb_wal_replay_unknown_refs_total",
@@ -4177,7 +4165,11 @@ impl HeadMetrics {
         }
     }
 
-    fn ensure_wbl_metrics(&self, reg: Option<&Registry>, wbl_dir: &Path) -> crate::metrics::WlogMetrics {
+    fn ensure_wbl_metrics(
+        &self,
+        reg: Option<&Registry>,
+        wbl_dir: &Path,
+    ) -> crate::metrics::WlogMetrics {
         let mut g = self.wbl.lock();
         if let Some(ref m) = *g {
             return m.clone();
@@ -4214,7 +4206,9 @@ impl HeadMetrics {
     fn record_append_err(&self, err: &HeadError, typ: &str) {
         match err {
             HeadError::OutOfBounds => self.out_of_bound_samples.with_label_values(&[typ]).inc(),
-            HeadError::OutOfOrderSample => self.out_of_order_samples.with_label_values(&[typ]).inc(),
+            HeadError::OutOfOrderSample => {
+                self.out_of_order_samples.with_label_values(&[typ]).inc()
+            }
             HeadError::TooOldSample => self.too_old_samples.with_label_values(&[typ]).inc(),
             // Go `headAppenderV2.Append`: `errors.Is(appErr, errConflictingSample)`.
             HeadError::DuplicateSampleForTimestamp | HeadError::DuplicateSampleWithDetails(_) => {
@@ -4398,7 +4392,11 @@ impl HeadActiveReads {
                 .iter()
                 .any(|&(w_mint, w_maxt)| mint <= w_maxt && w_mint <= maxt)
         });
-        state.paused.push(PausedRead { id, ranges, invalidated });
+        state.paused.push(PausedRead {
+            id,
+            ranges,
+            invalidated,
+        });
         self.cv.notify_all();
     }
 
@@ -4670,7 +4668,8 @@ impl Head {
             )));
         }
         if opts.wal_replay_concurrency == 0 {
-            opts.wal_replay_concurrency = std::thread::available_parallelism().map_or(4, |n| n.get());
+            opts.wal_replay_concurrency =
+                std::thread::available_parallelism().map_or(4, |n| n.get());
         }
 
         let dir = dir.as_ref().to_path_buf();
@@ -4803,10 +4802,9 @@ impl Head {
             series: StripeSeries::new(opts.stripe_size),
             series_creation_mtx: Mutex::new(()),
             postings: MemPostings::new_unordered(),
-            postings_cache: opts
-                .shared_postings_cache
-                .clone()
-                .unwrap_or_else(|| Arc::new(PostingsForMatchersCache::new(opts.postings_cache.clone()))),
+            postings_cache: opts.shared_postings_cache.clone().unwrap_or_else(|| {
+                Arc::new(PostingsForMatchersCache::new(opts.postings_cache.clone()))
+            }),
             postings_cache_source_id: next_postings_cache_source_id(),
             tombstones: MemTombstones::new(),
             exemplars: CircularExemplarStorage::new_with_registry(
@@ -4903,27 +4901,29 @@ impl Head {
             *head.wal.lock() = Some(wal_writer);
         }
 
-        let pre_open_wbl_range = if !disable_wal && (opts.ooo_time_window_ms > 0 || wbl_dir.exists()) {
-            let range = segments_range(&wbl_dir)?;
-            let mut wbl_writer = WlogWriter::with_segment_size(
-                &wbl_dir,
-                opts.wal_segment_size,
-                opts.wal_compression,
-            )?;
-            let wbl_m = head
-                .metrics
-                .ensure_wbl_metrics(opts.registry.as_deref(), &wbl_dir);
-            wbl_writer.set_metrics(wbl_m);
-            *head.wbl.lock() = Some(wbl_writer);
-            range
-        } else {
-            None
-        };
+        let pre_open_wbl_range =
+            if !disable_wal && (opts.ooo_time_window_ms > 0 || wbl_dir.exists()) {
+                let range = segments_range(&wbl_dir)?;
+                let mut wbl_writer = WlogWriter::with_segment_size(
+                    &wbl_dir,
+                    opts.wal_segment_size,
+                    opts.wal_compression,
+                )?;
+                let wbl_m = head
+                    .metrics
+                    .ensure_wbl_metrics(opts.registry.as_deref(), &wbl_dir);
+                wbl_writer.set_metrics(wbl_m);
+                *head.wbl.lock() = Some(wbl_writer);
+                range
+            } else {
+                None
+            };
 
         // Go `DB.reload()` -> `head.Truncate(inOrderBlocksMaxTime)` BEFORE `Head.Init` / WAL replay.
         if let Some(seed_maxt) = in_order_blocks_max_time {
             head.truncate_memory_inner(seed_maxt)?;
-            head.min_valid_time.fetch_max(min_valid_time, Ordering::AcqRel);
+            head.min_valid_time
+                .fetch_max(min_valid_time, Ordering::AcqRel);
         }
 
         let post_repair_chunk_seq = head.replay_on_open(
@@ -5059,7 +5059,8 @@ impl Head {
         };
         if min_valid_time > i64::MIN {
             head.truncate_memory_inner(min_valid_time)?;
-            head.min_valid_time.fetch_max(min_valid_time, Ordering::AcqRel);
+            head.min_valid_time
+                .fetch_max(min_valid_time, Ordering::AcqRel);
         }
         let pre_open_wal_last = if replay_wal && wal_dir.exists() {
             segments_range(&wal_dir)?.map(|(_, last)| last)
@@ -5097,12 +5098,17 @@ impl Head {
         let replay_start = Instant::now();
         let mut snapshot_pos: Option<(usize, usize)> = None;
         let mut snapshot_ref_series: HashMap<u64, Arc<SeriesEntry>> = HashMap::new();
-        if self.enable_memory_snapshot_on_shutdown.load(Ordering::Acquire) {
-            if let Ok(Some((snap_dir, snap_idx, snap_offset))) = Self::last_chunk_snapshot(&self.dir) {
+        if self
+            .enable_memory_snapshot_on_shutdown
+            .load(Ordering::Acquire)
+        {
+            if let Ok(Some((snap_dir, snap_idx, snap_offset))) =
+                Self::last_chunk_snapshot(&self.dir)
+            {
                 // In Go Prometheus, wlog.NewSize creates empty segment 00000000 before Head.Init
                 // calls wlog.Segments(), so an empty wal/ reports endAt == 0 (0 < snap_idx iff snap_idx > 0).
-                let wal_behind = !disable_wal
-                    && pre_open_wal_last.map_or(snap_idx > 0, |last| last < snap_idx);
+                let wal_behind =
+                    !disable_wal && pre_open_wal_last.map_or(snap_idx > 0, |last| last < snap_idx);
                 if wal_behind {
                     let _ = Self::delete_chunk_snapshots(&self.dir, usize::MAX, usize::MAX);
                 } else {
@@ -5170,9 +5176,8 @@ impl Head {
             Err(err) => {
                 self.metrics.wal_corruptions_total.inc();
                 tracing::warn!(err = %err, "Encountered WAL read error, attempting repair");
-                self.repair_write_log(&self.wal, err).map_err(|e| {
-                    HeadError::Repair(format!("repair corrupted WAL: {e}"))
-                })?;
+                self.repair_write_log(&self.wal, err)
+                    .map_err(|e| HeadError::Repair(format!("repair corrupted WAL: {e}")))?;
                 tracing::info!("Successfully repaired WAL");
             }
             Ok(()) => {
@@ -5248,7 +5253,9 @@ impl Head {
             .chunk_reader
             .read()
             .as_ref()
-            .map_or(post_repair_chunk_seq, |r| post_repair_chunk_seq.max(r.max_seq()));
+            .map_or(post_repair_chunk_seq, |r| {
+                post_repair_chunk_seq.max(r.max_seq())
+            });
         Ok(final_chunk_seq)
     }
 
@@ -5325,7 +5332,9 @@ impl Head {
             }) => {
                 tracing::warn!(segment = seg, offset = offset, "Starting corruption repair");
                 let mut guard = log.lock();
-                let w = guard.as_mut().ok_or_else(|| "write log not open".to_string())?;
+                let w = guard
+                    .as_mut()
+                    .ok_or_else(|| "write log not open".to_string())?;
                 w.repair(seg, offset).map_err(|e| e.to_string())
             }
             HeadError::Wlog(WlogError::Corruption { segment: None, .. }) => {
@@ -5511,7 +5520,10 @@ impl Head {
         match *reader {
             Some(ref mut r) => r.refresh_in_place_with_active(active_seq),
             None => {
-                *reader = Some(HeadChunksReader::open_no_repair_with_active(&self.chunks_dir, active_seq)?);
+                *reader = Some(HeadChunksReader::open_no_repair_with_active(
+                    &self.chunks_dir,
+                    active_seq,
+                )?);
                 Ok(())
             }
         }
@@ -5574,7 +5586,9 @@ impl Head {
     }
 
     #[doc(hidden)]
-    pub fn wal_last_segment_and_offset_for_test(&self) -> Result<(Option<usize>, usize), HeadError> {
+    pub fn wal_last_segment_and_offset_for_test(
+        &self,
+    ) -> Result<(Option<usize>, usize), HeadError> {
         if let Some(ref wal) = *self.wal.lock() {
             Ok(wal.last_segment_and_offset()?)
         } else {
@@ -5617,7 +5631,10 @@ impl Head {
 
     #[doc(hidden)]
     pub fn has_pending_tombstones_active_for_test(&self) -> bool {
-        self.series.pending_tombstones.active.load(Ordering::Acquire)
+        self.series
+            .pending_tombstones
+            .active
+            .load(Ordering::Acquire)
     }
 
     #[doc(hidden)]
@@ -5684,7 +5701,9 @@ impl Head {
     fn symbol_arena_grew_past_gc_threshold(&self) -> bool {
         let sym_bytes = self.symbols.read().bytes_len() as u64;
         let baseline = self.symbol_arena_baseline_bytes.load(Ordering::Acquire);
-        let threshold = self.symbol_gc_arena_growth_threshold.load(Ordering::Acquire);
+        let threshold = self
+            .symbol_gc_arena_growth_threshold
+            .load(Ordering::Acquire);
         sym_bytes.saturating_sub(baseline) >= threshold
     }
 
@@ -5698,7 +5717,9 @@ impl Head {
             (syms.len(), syms.bytes_len() as u64)
         };
         let baseline_bytes = self.symbol_arena_baseline_bytes.load(Ordering::Acquire);
-        let arena_threshold = self.symbol_gc_arena_growth_threshold.load(Ordering::Acquire);
+        let arena_threshold = self
+            .symbol_gc_arena_growth_threshold
+            .load(Ordering::Acquire);
         let arena_grew = sym_bytes.saturating_sub(baseline_bytes) >= arena_threshold;
         let should_check = arena_grew
             || if num_series == 0 {
@@ -5861,8 +5882,7 @@ impl Head {
                 j += 1;
             }
             if j < incoming.len()
-                && (c.ref_id == incoming[j].ref_id
-                    || (!ooo && c.max_time >= incoming[j].min_time))
+                && (c.ref_id == incoming[j].ref_id || (!ooo && c.max_time >= incoming[j].min_time))
             {
                 // Deduplicate disk references; for overlapping in-order chunks, prefer the
                 // later WAL definition.
@@ -5898,10 +5918,13 @@ impl Head {
             .unwrap_or_default();
         let old_mmc_len = old_mmc.len();
         let old_ooo_len = old_ooo_mmc.len();
-        let old_head_len = if is_duplicate { st.head_chunks_len() } else { 0 };
+        let old_head_len = if is_duplicate {
+            st.head_chunks_len()
+        } else {
+            0
+        };
 
-        let merged_mmc =
-            Self::merge_replay_mmapped_chunks(old_mmc, mmc, last_mmap_ref, false);
+        let merged_mmc = Self::merge_replay_mmapped_chunks(old_mmc, mmc, last_mmap_ref, false);
         let merged_ooo =
             Self::merge_replay_mmapped_chunks(old_ooo_mmc, ooo_mmc, last_mmap_ref, true);
 
@@ -5982,16 +6005,21 @@ impl Head {
                         ..Histogram::default()
                     };
                     if self.metrics.track_append(state.append_histogram_in_order(
-                            st,
-                            s.t,
-                            &h,
-                            self.opts.chunk_range_ms,
-                            self.opts.enable_histogram_st_encoding,
-                        )?) {
+                        st,
+                        s.t,
+                        &h,
+                        self.opts.chunk_range_ms,
+                        self.opts.enable_histogram_st_encoding,
+                    )?) {
                         *mint = (*mint).min(s.t);
                         *maxt = (*maxt).max(s.t);
                         self.update_stale_series_metric_on_append(was_stale, true);
-                        self.update_native_histogram_metrics_on_append(was_hist, true, old_buckets, 0);
+                        self.update_native_histogram_metrics_on_append(
+                            was_hist,
+                            true,
+                            old_buckets,
+                            0,
+                        );
                     }
                     entry
                         .in_order_max_time
@@ -6003,17 +6031,25 @@ impl Head {
                         sum: s.v,
                         ..FloatHistogram::default()
                     };
-                    if self.metrics.track_append(state.append_float_histogram_in_order(
+                    if self
+                        .metrics
+                        .track_append(state.append_float_histogram_in_order(
                             st,
                             s.t,
                             &fh,
                             self.opts.chunk_range_ms,
                             self.opts.enable_histogram_st_encoding,
-                        )?) {
+                        )?)
+                    {
                         *mint = (*mint).min(s.t);
                         *maxt = (*maxt).max(s.t);
                         self.update_stale_series_metric_on_append(was_stale, true);
-                        self.update_native_histogram_metrics_on_append(was_hist, true, old_buckets, 0);
+                        self.update_native_histogram_metrics_on_append(
+                            was_hist,
+                            true,
+                            old_buckets,
+                            0,
+                        );
                     }
                     entry
                         .in_order_max_time
@@ -6024,16 +6060,16 @@ impl Head {
             }
         }
         if self.metrics.track_append(state.append_float_in_order(
-                &entry.labels,
-                st,
-                s.t,
-                s.v,
-                self.opts.chunk_range_ms,
-                self.opts.samples_per_chunk,
-                self.float_chunk_encoding(),
-                self.opts.enable_st_storage,
-                self.chunk_end_time_variance(),
-            )?) {
+            &entry.labels,
+            st,
+            s.t,
+            s.v,
+            self.opts.chunk_range_ms,
+            self.opts.samples_per_chunk,
+            self.float_chunk_encoding(),
+            self.opts.enable_st_storage,
+            self.chunk_end_time_variance(),
+        )?) {
             *mint = (*mint).min(s.t);
             *maxt = (*maxt).max(s.t);
             self.update_stale_series_metric_on_append(was_stale, is_stale_nan(s.v));
@@ -6061,12 +6097,12 @@ impl Head {
         }
         let (was_stale, was_hist, old_buckets) = state.sample_state();
         if self.metrics.track_append(state.append_histogram_in_order(
-                st,
-                hs.t,
-                &hs.h,
-                self.opts.chunk_range_ms,
-                self.opts.enable_histogram_st_encoding,
-            )?) {
+            st,
+            hs.t,
+            &hs.h,
+            self.opts.chunk_range_ms,
+            self.opts.enable_histogram_st_encoding,
+        )?) {
             *mint = (*mint).min(hs.t);
             *maxt = (*maxt).max(hs.t);
             let new_buckets = hs.h.positive_buckets.len() + hs.h.negative_buckets.len();
@@ -6097,13 +6133,16 @@ impl Head {
             return Ok(());
         }
         let (was_stale, was_hist, old_buckets) = state.sample_state();
-        if self.metrics.track_append(state.append_float_histogram_in_order(
+        if self
+            .metrics
+            .track_append(state.append_float_histogram_in_order(
                 st,
                 fhs.t,
                 &fhs.fh,
                 self.opts.chunk_range_ms,
                 self.opts.enable_histogram_st_encoding,
-            )?) {
+            )?)
+        {
             *mint = (*mint).min(fhs.t);
             *maxt = (*maxt).max(fhs.t);
             let new_buckets = fhs.fh.positive_buckets.len() + fhs.fh.negative_buckets.len();
@@ -6163,7 +6202,6 @@ impl Head {
         last_mmap_ref: ChunkDiskMapperRef,
         unknown: &UnknownRefs,
     ) -> Result<(), HeadError> {
-
         const WAL_POSTINGS_BATCH: usize = 4096;
 
         let dec = RecordDecoder::new();
@@ -6217,8 +6255,10 @@ impl Head {
                         },
                     )?;
                     if pending_postings.len() >= WAL_POSTINGS_BATCH {
-                        self.postings
-                            .add_batch_unordered_with_scratch(&pending_postings, &mut postings_scratch);
+                        self.postings.add_batch_unordered_with_scratch(
+                            &pending_postings,
+                            &mut postings_scratch,
+                        );
                         pending_postings.clear();
                     }
                 }
@@ -6272,8 +6312,10 @@ impl Head {
                 }
                 DecodedRecord::Tombstones(stones) => {
                     if !pending_postings.is_empty() {
-                        self.postings
-                            .add_batch_unordered_with_scratch(&pending_postings, &mut postings_scratch);
+                        self.postings.add_batch_unordered_with_scratch(
+                            &pending_postings,
+                            &mut postings_scratch,
+                        );
                         pending_postings.clear();
                     }
                     let mut to_delete = Vec::new();
@@ -6400,12 +6442,19 @@ impl Head {
         }
         impl WalBarrier {
             fn new(count: usize) -> Arc<Self> {
-                Arc::new(Self { state: Mutex::new((count, false)), cv: Condvar::new() })
+                Arc::new(Self {
+                    state: Mutex::new((count, false)),
+                    cv: Condvar::new(),
+                })
             }
             fn arrive(&self) {
                 let mut g = self.state.lock();
-                if g.0 > 0 { g.0 -= 1; }
-                if g.0 == 0 { self.cv.notify_all(); }
+                if g.0 > 0 {
+                    g.0 -= 1;
+                }
+                if g.0 == 0 {
+                    self.cv.notify_all();
+                }
             }
             fn abort(&self) {
                 let mut g = self.state.lock();
@@ -6429,7 +6478,10 @@ impl Head {
         }
         impl WalBarrierTicket {
             fn new(barrier: Arc<WalBarrier>) -> Self {
-                Self { barrier, arrived: false }
+                Self {
+                    barrier,
+                    arrived: false,
+                }
             }
             fn arrive(mut self) {
                 self.arrived = true;
@@ -6476,7 +6528,13 @@ impl Head {
         let min_valid_time = self.min_valid_time.load(Ordering::Relaxed);
         let series_pool = mimir_common::thread_pool::ScopedWorkerPool::new("wal-series", workers);
 
-        type RawEntry = (CompressionType, Vec<u8>, Option<PathBuf>, Option<usize>, usize);
+        type RawEntry = (
+            CompressionType,
+            Vec<u8>,
+            Option<PathBuf>,
+            Option<usize>,
+            usize,
+        );
         type RawBatch = (u64, Vec<RawEntry>);
         // A batch carries the records decoded before a decode/decompress error (if any),
         // so that the coordinator applies them in WAL order and stops exactly at the
@@ -6710,7 +6768,8 @@ impl Head {
             let mut samples_queued = false;
             let mut deleted_in_replay: HashSet<u64> = HashSet::new();
             let mut pending_series: Vec<(RefSeries, u64)> = Vec::new();
-            let mut reorder: BTreeMap<u64, (Vec<ParallelDecodedRecord>, Option<HeadError>)> = BTreeMap::new();
+            let mut reorder: BTreeMap<u64, (Vec<ParallelDecodedRecord>, Option<HeadError>)> =
+                BTreeMap::new();
             let mut next_batch_id = 0u64;
 
             let flush_series_batch = |pending: &mut Vec<(RefSeries, u64)>,
@@ -6729,13 +6788,18 @@ impl Head {
                     for idx in 0..workers {
                         if !job_shards[idx].is_empty() {
                             let batch = std::mem::take(&mut job_shards[idx]);
-                            if worker_txs[idx].send(WalWorkerMsg::SampleJobs(batch)).is_err() {
+                            if worker_txs[idx]
+                                .send(WalWorkerMsg::SampleJobs(batch))
+                                .is_err()
+                            {
                                 *failed_outer = true;
                                 return Err(HeadError::Closed);
                             }
                         }
                         if worker_txs[idx]
-                            .send(WalWorkerMsg::Barrier(WalBarrierTicket::new(Arc::clone(&barrier))))
+                            .send(WalWorkerMsg::Barrier(WalBarrierTicket::new(Arc::clone(
+                                &barrier,
+                            ))))
                             .is_err()
                         {
                             *failed_outer = true;
@@ -6813,8 +6877,7 @@ impl Head {
                     let w_err = unsafe { err_ptr.get(w) };
 
                     for (rs, hash, mmc, ooo_mmc) in shard {
-                        if let Some(existing) =
-                            self.series.get_by_hash_and_labels(hash, &rs.labels)
+                        if let Some(existing) = self.series.get_by_hash_and_labels(hash, &rs.labels)
                         {
                             w_multi.push((rs.ref_id, existing.ref_id));
                             w_attach.push((existing, mmc, ooo_mmc, true));
@@ -7032,9 +7095,8 @@ impl Head {
                                             }
                                             let idx = (fhs.ref_id as usize) % workers;
                                             samples_queued = true;
-                                            job_shards[idx].push(WalSampleJob::FloatHistogram(
-                                                Box::new(fhs),
-                                            ));
+                                            job_shards[idx]
+                                                .push(WalSampleJob::FloatHistogram(Box::new(fhs)));
                                             if job_shards[idx].len() >= WAL_SHARD_BATCH_MAX {
                                                 let batch = std::mem::take(&mut job_shards[idx]);
                                                 if worker_txs[idx]
@@ -7058,7 +7120,9 @@ impl Head {
                                                     ref_id = mapped;
                                                 }
                                                 if deleted_in_replay.insert(ref_id) {
-                                                    if let Some(entry) = self.series.get_by_id(ref_id) {
+                                                    if let Some(entry) =
+                                                        self.series.get_by_id(ref_id)
+                                                    {
                                                         self.series.unlink_hash(entry.hash, ref_id);
                                                         let idx = (ref_id as usize) % workers;
                                                         del_shards[idx].push(ref_id);
@@ -7092,7 +7156,8 @@ impl Head {
                                         for (idx, del_refs) in del_shards.into_iter().enumerate() {
                                             if !del_refs.is_empty() {
                                                 if !job_shards[idx].is_empty() {
-                                                    let batch = std::mem::take(&mut job_shards[idx]);
+                                                    let batch =
+                                                        std::mem::take(&mut job_shards[idx]);
                                                     if worker_txs[idx]
                                                         .send(WalWorkerMsg::SampleJobs(batch))
                                                         .is_err()
@@ -7279,7 +7344,6 @@ impl Head {
         chunk_writer: &mut Option<&mut HeadChunksWriter>,
         unknown: &UnknownRefs,
     ) -> Result<(), HeadError> {
-
         let use_xor2 = self.float_chunk_encoding() == Encoding::Xor2;
         let use_hist_st = self.opts.enable_histogram_st_encoding;
 
@@ -7639,9 +7703,7 @@ impl Head {
             max_metrics_with_metadata_per_user: self
                 .metadata_limits_max_metrics
                 .load(Ordering::Relaxed),
-            max_metadata_per_metric: self
-                .metadata_limits_max_per_metric
-                .load(Ordering::Relaxed),
+            max_metadata_per_metric: self.metadata_limits_max_per_metric.load(Ordering::Relaxed),
         }
     }
 
@@ -7770,16 +7832,14 @@ impl Head {
             let wal = wal_guard
                 .as_mut()
                 .ok_or_else(|| HeadError::Repair("wal not initialized".to_string()))?;
-            wal.fsync_segments_until_current().map_err(|e| {
-                HeadError::Repair(format!("could not fsync wal segments: {e}"))
-            })?;
+            wal.fsync_segments_until_current()
+                .map_err(|e| HeadError::Repair(format!("could not fsync wal segments: {e}")))?;
         }
         {
             let mut wbl_guard = self.wbl.lock();
             if let Some(ref mut wbl) = *wbl_guard {
-                wbl.fsync_segments_until_current().map_err(|e| {
-                    HeadError::Repair(format!("could not fsync wbl segments: {e}"))
-                })?;
+                wbl.fsync_segments_until_current()
+                    .map_err(|e| HeadError::Repair(format!("could not fsync wbl segments: {e}")))?;
             }
         }
         Ok(())
@@ -7846,7 +7906,8 @@ impl Head {
     }
 
     pub fn set_enable_metadata_wal_records(&self, enabled: bool) {
-        self.enable_metadata_wal_records.store(enabled, Ordering::Release);
+        self.enable_metadata_wal_records
+            .store(enabled, Ordering::Release);
     }
 
     #[doc(hidden)]
@@ -7974,26 +8035,28 @@ impl Head {
     }
 
     #[doc(hidden)]
-    pub fn set_after_series_lookup_hook_for_test(
-        &self,
-        hook: Option<AfterSeriesLookupHook>,
-    ) {
+    pub fn set_after_series_lookup_hook_for_test(&self, hook: Option<AfterSeriesLookupHook>) {
         let present = hook.is_some();
         *self.after_series_lookup_hook.lock() = hook;
-        self.has_after_series_lookup_hook.store(present, Ordering::Release);
+        self.has_after_series_lookup_hook
+            .store(present, Ordering::Release);
     }
 
     #[doc(hidden)]
     pub fn wal_log_raw_for_test(&self, rec: &[u8]) -> Result<(), HeadError> {
         let mut g = self.wal.lock();
-        let w = g.as_mut().ok_or_else(|| HeadError::Repair("wal not initialized".into()))?;
+        let w = g
+            .as_mut()
+            .ok_or_else(|| HeadError::Repair("wal not initialized".into()))?;
         Ok(w.log(&[rec])?)
     }
 
     #[doc(hidden)]
     pub fn wbl_log_raw_for_test(&self, rec: &[u8]) -> Result<(), HeadError> {
         let mut g = self.wbl.lock();
-        let w = g.as_mut().ok_or_else(|| HeadError::Repair("wbl not initialized".into()))?;
+        let w = g
+            .as_mut()
+            .ok_or_else(|| HeadError::Repair("wbl not initialized".into()))?;
         Ok(w.log(&[rec])?)
     }
 
@@ -8029,14 +8092,18 @@ impl Head {
     #[doc(hidden)]
     pub fn wal_next_segment_for_test(&self) -> Result<usize, HeadError> {
         let mut g = self.wal.lock();
-        let w = g.as_mut().ok_or_else(|| HeadError::Repair("wal not initialized".into()))?;
+        let w = g
+            .as_mut()
+            .ok_or_else(|| HeadError::Repair("wal not initialized".into()))?;
         Ok(w.next_segment()?)
     }
 
     #[doc(hidden)]
     pub fn wbl_next_segment_for_test(&self) -> Result<usize, HeadError> {
         let mut g = self.wbl.lock();
-        let w = g.as_mut().ok_or_else(|| HeadError::Repair("wbl not initialized".into()))?;
+        let w = g
+            .as_mut()
+            .ok_or_else(|| HeadError::Repair("wbl not initialized".into()))?;
         Ok(w.next_segment()?)
     }
 
@@ -8058,7 +8125,9 @@ impl Head {
         mint: i64,
     ) -> Result<(), HeadError> {
         let g = self.wal.lock();
-        let w = g.as_ref().ok_or_else(|| HeadError::Repair("wal not initialized".into()))?;
+        let w = g
+            .as_ref()
+            .ok_or_else(|| HeadError::Repair("wal not initialized".into()))?;
         crate::wlog::create_checkpoint(
             w.dir(),
             from,
@@ -8072,7 +8141,10 @@ impl Head {
     }
 
     #[doc(hidden)]
-    pub fn truncate_chunk_disk_mapper_for_test(&self, min_mmap_seq: usize) -> Result<(), HeadError> {
+    pub fn truncate_chunk_disk_mapper_for_test(
+        &self,
+        min_mmap_seq: usize,
+    ) -> Result<(), HeadError> {
         self.truncate_chunks_head(min_mmap_seq)
     }
 
@@ -8185,7 +8257,8 @@ impl Head {
         if total == 0 {
             return None;
         }
-        let cid = ((st.first_chunk_id() as usize + total - 1) % (OOO_CHUNK_ID_MASK as usize)) as u32;
+        let cid =
+            ((st.first_chunk_id() as usize + total - 1) % (OOO_CHUNK_ID_MASK as usize)) as u32;
         Some(cid)
     }
 
@@ -8270,8 +8343,16 @@ impl Head {
 
     #[doc(hidden)]
     pub fn ooo_samples_appended_count_for_test(&self) -> u64 {
-        let f = self.metrics.ooo_samples_appended.with_label_values(&["float"]).get() as u64;
-        let h = self.metrics.ooo_samples_appended.with_label_values(&["histogram"]).get() as u64;
+        let f = self
+            .metrics
+            .ooo_samples_appended
+            .with_label_values(&["float"])
+            .get() as u64;
+        let h = self
+            .metrics
+            .ooo_samples_appended
+            .with_label_values(&["histogram"])
+            .get() as u64;
         f + h
     }
 
@@ -8493,12 +8574,9 @@ impl Head {
             .compare_exchange(i64::MIN, t, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
-            let _ = self.min_time.compare_exchange(
-                i64::MAX,
-                t,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
+            let _ =
+                self.min_time
+                    .compare_exchange(i64::MAX, t, Ordering::AcqRel, Ordering::Acquire);
         } else {
             let start = Instant::now();
             while self.min_time.load(Ordering::Acquire) == i64::MAX
@@ -8633,12 +8711,9 @@ impl Head {
             let fast_pending = {
                 let idx = self.series.stripe_idx(hash);
                 let stripe = self.series.stripes[idx].read();
-                if let Some((_, existing)) = stripe
-                    .by_hash
-                    .find(hash, |&(h, ref entry)| {
-                        h == hash && entry.labels.eq_sorted_pairs(pairs)
-                    })
-                {
+                if let Some((_, existing)) = stripe.by_hash.find(hash, |&(h, ref entry)| {
+                    h == hash && entry.labels.eq_sorted_pairs(pairs)
+                }) {
                     let existing = Arc::clone(existing);
                     drop(stripe);
                     drop(creation_guard);
@@ -8726,12 +8801,9 @@ impl Head {
             let fast_pending = {
                 let idx = self.series.stripe_idx(hash);
                 let stripe = self.series.stripes[idx].read();
-                if let Some((_, existing)) = stripe
-                    .by_hash
-                    .find(hash, |&(h, ref entry)| {
-                        h == hash && entry.labels.as_bytes() == encoded_labels
-                    })
-                {
+                if let Some((_, existing)) = stripe.by_hash.find(hash, |&(h, ref entry)| {
+                    h == hash && entry.labels.as_bytes() == encoded_labels
+                }) {
                     let existing = Arc::clone(existing);
                     drop(stripe);
                     drop(creation_guard);
@@ -8882,8 +8954,7 @@ impl Head {
 
     fn intern_labels_read_first(&self, labels: &Labels) -> Result<SymbolLabels, HeadError> {
         let mut missing = false;
-        let mut resolved: SmallVec<[(Option<SymbolId>, Option<SymbolId>); 24]> =
-            SmallVec::new();
+        let mut resolved: SmallVec<[(Option<SymbolId>, Option<SymbolId>); 24]> = SmallVec::new();
         {
             let syms = self.symbols.read();
             for (k, v) in labels.iter() {
@@ -8929,7 +9000,12 @@ impl Head {
         mut on_series: F,
     ) -> Result<(), HeadError>
     where
-        F: FnMut(Arc<SeriesEntry>, Vec<MmappedChunk>, Vec<MmappedChunk>, bool) -> Result<(), HeadError>,
+        F: FnMut(
+            Arc<SeriesEntry>,
+            Vec<MmappedChunk>,
+            Vec<MmappedChunk>,
+            bool,
+        ) -> Result<(), HeadError>,
     {
         if series_list.is_empty() {
             return Ok(());
@@ -8955,12 +9031,7 @@ impl Head {
                 interned.push((syms.try_intern(k)?, syms.try_intern(v)?));
             }
             let symbol_labels = SymbolLabels::from_sorted_ids(interned);
-            let entry = Arc::new(SeriesEntry::new(
-                rs.ref_id,
-                hash,
-                rs.labels.clone(),
-                0,
-            ));
+            let entry = Arc::new(SeriesEntry::new(rs.ref_id, hash, rs.labels.clone(), 0));
             self.series.insert(Arc::clone(&entry));
             pending_postings.push((rs.ref_id, symbol_labels));
             created_count += 1;
@@ -9136,7 +9207,8 @@ impl Head {
         }
 
         let removed_count = deleted.len();
-        self.num_series.fetch_sub(removed_count as u64, Ordering::Relaxed);
+        self.num_series
+            .fetch_sub(removed_count as u64, Ordering::Relaxed);
         self.deleted_series_since_symbol_gc
             .fetch_add(removed_count as u64, Ordering::Release);
         if let Some(ref g) = self.series_gauge {
@@ -9234,7 +9306,8 @@ impl Head {
         }
 
         let removed_count = deleted.len();
-        self.num_series.fetch_sub(removed_count as u64, Ordering::Relaxed);
+        self.num_series
+            .fetch_sub(removed_count as u64, Ordering::Relaxed);
         self.deleted_series_since_symbol_gc
             .fetch_add(removed_count as u64, Ordering::Release);
         if let Some(ref g) = self.series_gauge {
@@ -9275,7 +9348,8 @@ impl Head {
     fn clear_ooo_unflushed(&self, ref_id: u64) {
         let mut g = self.ooo_unflushed_series.lock();
         if g.remove(&ref_id) {
-            self.has_ooo_unflushed.store(!g.is_empty(), Ordering::Release);
+            self.has_ooo_unflushed
+                .store(!g.is_empty(), Ordering::Release);
         }
     }
 
@@ -9494,8 +9568,18 @@ impl Head {
         #[cfg(test)]
         MMAP_BATCH_BYTES_TEST_LOG.with(|l| {
             if let Some(log) = l.borrow_mut().as_mut() {
-                assert!(!staged.is_empty(), "empty mmap batch after {} batches", log.len());
-                log.push(staged.iter().flat_map(|(_, s)| s).map(|(_, _, c)| c.as_bytes().len()).collect());
+                assert!(
+                    !staged.is_empty(),
+                    "empty mmap batch after {} batches",
+                    log.len()
+                );
+                log.push(
+                    staged
+                        .iter()
+                        .flat_map(|(_, s)| s)
+                        .map(|(_, _, c)| c.as_bytes().len())
+                        .collect(),
+                );
             }
         });
         let mut count = 0usize;
@@ -9860,7 +9944,12 @@ impl Head {
                         effective_tx_iso,
                     )?
                 } else {
-                    st.collect_in_order_chunks_for_tx_iso(None, mint, maxt_inclusive, effective_tx_iso)?
+                    st.collect_in_order_chunks_for_tx_iso(
+                        None,
+                        mint,
+                        maxt_inclusive,
+                        effective_tx_iso,
+                    )?
                 }
             } else {
                 st.collect_in_order_chunks_for_tx_iso(None, mint, maxt_inclusive, None)?
@@ -9941,11 +10030,8 @@ impl Head {
         // Samples for an already-mmapped chunk into the new WBL segment.
         let (last_wbl_file, flushed_wm, discard_epoch_changed) = {
             let _wbl_gate = self.ooo_wbl_gate.write();
-            let initial_discard_epoch = self
-                .chunk_writer
-                .lock()
-                .as_ref()
-                .map(|w| w.discard_epoch());
+            let initial_discard_epoch =
+                self.chunk_writer.lock().as_ref().map(|w| w.discard_epoch());
 
             let last_wbl_file = if ooo_active {
                 let mut wbl_guard = self.wbl.lock();
@@ -10142,12 +10228,7 @@ impl Head {
         out_chunks: &mut Vec<ChunkMeta>,
         out_tombs: &mut Vec<Interval>,
     ) -> Result<(), HeadError> {
-        self.load_series_ooo_chunks_into_up_to(
-            ref_id,
-            ChunkDiskMapperRef(0),
-            out_chunks,
-            out_tombs,
-        )
+        self.load_series_ooo_chunks_into_up_to(ref_id, ChunkDiskMapperRef(0), out_chunks, out_tombs)
     }
 
     /// Loads OOO chunks up to `max_mmap_ref` (when non-zero, matching Go
@@ -10195,9 +10276,9 @@ impl Head {
                     let use_xor2 = self.float_chunk_encoding() == Encoding::Xor2;
                     let use_hist_st = self.opts.enable_histogram_st_encoding;
                     let head_ref = OOO_HEAD_CHUNK_REF_BIT | ooo_pos;
-                    for cc in ohc
-                        .chunk
-                        .to_encoded_chunks(i64::MIN, i64::MAX, use_xor2, use_hist_st)?
+                    for cc in
+                        ohc.chunk
+                            .to_encoded_chunks(i64::MIN, i64::MAX, use_xor2, use_hist_st)?
                     {
                         out_chunks.push(ChunkMeta {
                             ref_id: head_ref,
@@ -10793,8 +10874,7 @@ impl Head {
                 for entry in stripe_buf.drain(..) {
                     let mut st = entry.inner.lock();
                     if let Some(ref mut ooo) = st.ooo_mut() {
-                        let before =
-                            ooo.ooo_mmapped_chunks.len() + ooo.ooo_pending_mmapped.len();
+                        let before = ooo.ooo_mmapped_chunks.len() + ooo.ooo_pending_mmapped.len();
                         ooo.ooo_mmapped_chunks
                             .retain(|mc| mc.ref_id > min_ooo_mmap_ref);
                         ooo.ooo_pending_mmapped.retain(|p| {
@@ -10814,10 +10894,9 @@ impl Head {
                         if ooo.ooo_pending_mmapped.is_empty() {
                             self.clear_ooo_unflushed(entry.ref_id);
                         }
-                        chunks_removed += (before
-                            - ooo.ooo_mmapped_chunks.len()
-                            - ooo.ooo_pending_mmapped.len())
-                            as u64;
+                        chunks_removed +=
+                            (before - ooo.ooo_mmapped_chunks.len() - ooo.ooo_pending_mmapped.len())
+                                as u64;
                     }
                     st.clear_ooo_if_empty();
                     st.maybe_drop_cold();
@@ -10889,7 +10968,16 @@ impl Head {
                 };
                 let pairs: Vec<(Arc<SeriesEntry>, i64)> = to_delete
                     .into_iter()
-                    .map(|e| (e, if keep_until == i64::MAX { i64::MIN } else { keep_until }))
+                    .map(|e| {
+                        (
+                            e,
+                            if keep_until == i64::MAX {
+                                i64::MIN
+                            } else {
+                                keep_until
+                            },
+                        )
+                    })
                     .collect();
                 self.finish_deleted_series_cleanup(pairs);
                 self.series.shrink_oversized_stripes();
@@ -10977,7 +11065,8 @@ impl Head {
                     let removed_mm = before_mm - ooo.ooo_mmapped_chunks.len();
                     if removed_mm > 0 && ooo.first_ooo_chunk_id != 0 {
                         ooo.first_ooo_chunk_id = ((ooo.first_ooo_chunk_id as usize + removed_mm)
-                            % (OOO_CHUNK_ID_MASK as usize)) as u32;
+                            % (OOO_CHUNK_ID_MASK as usize))
+                            as u32;
                     }
                     ooo.ooo_pending_mmapped
                         .retain(|p| p.mc.max_time > maxt_inclusive);
@@ -11088,7 +11177,6 @@ impl Head {
         &self,
         refs: &[u64],
     ) -> Result<(Vec<CompactionSeries>, i64, i64), HeadError> {
-
         struct ExtractedSelected {
             entry: Arc<SeriesEntry>,
             mmapped_refs: SmallVec<[MmappedChunk; 8]>,
@@ -11455,12 +11543,7 @@ impl Head {
 
     /// Deletes samples in `[mint, maxt]` for series matching `matchers` by recording tombstones
     /// in memory and logging them to the WAL (`Head.Delete` / `DB.Delete`).
-    pub fn delete(
-        &self,
-        mint: i64,
-        maxt: i64,
-        matchers: &[LabelMatcher],
-    ) -> Result<(), HeadError> {
+    pub fn delete(&self, mint: i64, maxt: i64, matchers: &[LabelMatcher]) -> Result<(), HeadError> {
         if self.is_closed() {
             return Err(HeadError::Closed);
         }
@@ -11503,8 +11586,13 @@ impl Head {
             let t0 = mint.max(sm);
             let t1 = maxt.min(sx);
             if t0 <= t1 {
-                self.tombstones.add_interval(r, Interval { mint: t0, maxt: t1 });
-                stones.push(crate::record::Tombstone { ref_id: r, mint: t0, maxt: t1 });
+                self.tombstones
+                    .add_interval(r, Interval { mint: t0, maxt: t1 });
+                stones.push(crate::record::Tombstone {
+                    ref_id: r,
+                    mint: t0,
+                    maxt: t1,
+                });
             }
         }
         if !stones.is_empty() {
@@ -11960,16 +12048,17 @@ impl Head {
         matchers: &[LabelMatcher],
         concurrent: bool,
     ) -> Result<(Arc<[u64]>, Option<crate::postings_cache::ShardHashSlot>), HeadError> {
-        self.postings_cache.get_or_compute_with_shard_slot_for_source(
-            self.postings_cache_source_id,
-            matchers,
-            concurrent || self.postings_cache.force(),
-            || {
-                let syms = self.symbols.read();
-                let view = self.postings.as_source(&syms);
-                Ok(postings_for_matchers(&view, matchers)?)
-            },
-        )
+        self.postings_cache
+            .get_or_compute_with_shard_slot_for_source(
+                self.postings_cache_source_id,
+                matchers,
+                concurrent || self.postings_cache.force(),
+                || {
+                    let syms = self.symbols.read();
+                    let view = self.postings.as_source(&syms);
+                    Ok(postings_for_matchers(&view, matchers)?)
+                },
+            )
     }
 
     /// Computes or returns cached Prometheus `StableHash` values for `refs` stored in the
@@ -12002,7 +12091,10 @@ impl Head {
 
     /// Evaluates label matchers against `MemPostings` directly, bypassing `PostingsForMatchersCache`
     /// (matching Go's direct `tsdb.PostingsForMatchers` on non-`Select` RPCs).
-    pub fn postings_for_matchers_direct(&self, matchers: &[LabelMatcher]) -> Result<Vec<u64>, HeadError> {
+    pub fn postings_for_matchers_direct(
+        &self,
+        matchers: &[LabelMatcher],
+    ) -> Result<Vec<u64>, HeadError> {
         let syms = self.symbols.read();
         let view = self.postings.as_source(&syms);
         Ok(postings_for_matchers(&view, matchers)?)
@@ -12072,7 +12164,9 @@ impl Head {
     ) -> Result<Vec<String>, HeadError> {
         if matchers.is_empty() {
             let syms = self.symbols.read();
-            return Ok(self.postings.sorted_label_values_with_limit(name, &syms, limit));
+            return Ok(self
+                .postings
+                .sorted_label_values_with_limit(name, &syms, limit));
         }
         if name.is_empty() {
             if self.postings.is_all_empty()
@@ -12178,7 +12272,10 @@ impl Head {
         let wm = if skip_ooo_ref.as_u64() > 0
             && st.ooo().is_some_and(|o| !o.ooo_pending_mmapped.is_empty())
         {
-            self.chunk_writer.lock().as_ref().map(|cw| cw.flushed_watermark())
+            self.chunk_writer
+                .lock()
+                .as_ref()
+                .map(|cw| cw.flushed_watermark())
         } else {
             None
         };
@@ -12188,12 +12285,16 @@ impl Head {
                 && !tombs.iter().any(|iv| iv.is_subrange(hc_min, hc_max))
         }) || st.mmapped().iter().any(|mc| {
             mc.overlaps_closed_interval(ino_mint, maxt)
-                && !tombs.iter().any(|iv| iv.is_subrange(mc.min_time, mc.max_time))
+                && !tombs
+                    .iter()
+                    .any(|iv| iv.is_subrange(mc.min_time, mc.max_time))
         }) || st.ooo().is_some_and(|ooo| {
             ooo.ooo_mmapped_chunks.iter().any(|mc| {
                 mc.overlaps_closed_interval(mint, maxt)
                     && !(skip_ooo_ref.as_u64() > 0 && mc.ref_id <= skip_ooo_ref)
-                    && !tombs.iter().any(|iv| iv.is_subrange(mc.min_time, mc.max_time))
+                    && !tombs
+                        .iter()
+                        .any(|iv| iv.is_subrange(mc.min_time, mc.max_time))
             }) || ooo.ooo_pending_mmapped.iter().any(|p| {
                 let skipped_by_ooo_gc = skip_ooo_ref.as_u64() > 0
                     && p.mc.ref_id.as_u64() != 0
@@ -12212,12 +12313,10 @@ impl Head {
                 }
                 let use_xor2 = self.float_chunk_encoding() == Encoding::Xor2;
                 let use_hist_st = self.opts.enable_histogram_st_encoding;
-                match ohc.chunk.to_encoded_chunks(
-                    ohc.min_time,
-                    ohc.max_time,
-                    use_xor2,
-                    use_hist_st,
-                ) {
+                match ohc
+                    .chunk
+                    .to_encoded_chunks(ohc.min_time, ohc.max_time, use_xor2, use_hist_st)
+                {
                     Ok(chunks) => chunks.into_iter().any(|cc| {
                         cc.min_time <= maxt
                             && mint <= cc.max_time
@@ -12348,7 +12447,12 @@ impl Head {
                             effective_tx_iso,
                         )?
                     } else {
-                        st.collect_in_order_chunks_for_tx_iso(None, ino_mint, maxt, effective_tx_iso)?
+                        st.collect_in_order_chunks_for_tx_iso(
+                            None,
+                            ino_mint,
+                            maxt,
+                            effective_tx_iso,
+                        )?
                     }
                 } else {
                     st.collect_in_order_chunks_for_tx_iso(None, ino_mint, maxt, None)?
@@ -12357,7 +12461,10 @@ impl Head {
                 let mut ooo_head_chks = Vec::new();
                 if let Some(ooo) = st.ooo() {
                     let wm = if skip_ooo_ref.as_u64() > 0 && !ooo.ooo_pending_mmapped.is_empty() {
-                        self.chunk_writer.lock().as_ref().map(|cw| cw.flushed_watermark())
+                        self.chunk_writer
+                            .lock()
+                            .as_ref()
+                            .map(|cw| cw.flushed_watermark())
                     } else {
                         None
                     };
@@ -12609,7 +12716,8 @@ impl Head {
         iso: Option<&HeadReadIsolation>,
         tx_iso: Option<&IsolationStateInfo>,
     ) -> Result<Vec<ChunkMeta>, HeadError> {
-        let Some((_, chks, tombs)) = self.series_chunks_inner(ref_id, mint, maxt, false, iso, tx_iso)?
+        let Some((_, chks, tombs)) =
+            self.series_chunks_inner(ref_id, mint, maxt, false, iso, tx_iso)?
         else {
             return Ok(Vec::new());
         };
@@ -12929,7 +13037,10 @@ impl Head {
             return false;
         };
         let wm = if skip_ooo_ref.as_u64() > 0 && !ooo.ooo_pending_mmapped.is_empty() {
-            self.chunk_writer.lock().as_ref().map(|cw| cw.flushed_watermark())
+            self.chunk_writer
+                .lock()
+                .as_ref()
+                .map(|cw| cw.flushed_watermark())
         } else {
             None
         };
@@ -13028,7 +13139,10 @@ impl Head {
             return Err(HeadChunksError::Closed.into());
         }
         let entry = if let Some((shard_idx, shard_count)) = shard {
-            match self.series.get_by_id_if_shard(ref_id, shard_idx, shard_count) {
+            match self
+                .series
+                .get_by_id_if_shard(ref_id, shard_idx, shard_count)
+            {
                 None | Some(None) => return Ok(None),
                 Some(Some(e)) => e,
             }
@@ -13095,7 +13209,10 @@ impl Head {
                     min_times.push(hc_min);
                 }
             });
-            (min_times, has_ooo || has_any_tombs || !sorted_disjoint || needs_tx_iso)
+            (
+                min_times,
+                has_ooo || has_any_tombs || !sorted_disjoint || needs_tx_iso,
+            )
         };
 
         if !needs_slow_resolve {
@@ -13204,7 +13321,15 @@ impl Head {
         filter: Option<&dyn Fn(&Labels) -> bool>,
         iso: Option<&HeadReadIsolation>,
         tx_iso: Option<&IsolationStateInfo>,
-    ) -> Result<Option<(Arc<SeriesEntry>, Labels, SmallVec<[(i64, i64); 4]>, HeadChunkSnapshot)>, HeadError> {
+    ) -> Result<
+        Option<(
+            Arc<SeriesEntry>,
+            Labels,
+            SmallVec<[(i64, i64); 4]>,
+            HeadChunkSnapshot,
+        )>,
+        HeadError,
+    > {
         self.series_chunk_metas_no_bytes_with_snapshot_inner(
             ref_id, mint, maxt, shard, filter, iso, tx_iso,
         )
@@ -13220,12 +13345,23 @@ impl Head {
         filter: Option<&dyn Fn(&Labels) -> bool>,
         iso: Option<&HeadReadIsolation>,
         tx_iso: Option<&IsolationStateInfo>,
-    ) -> Result<Option<(Arc<SeriesEntry>, Labels, SmallVec<[(i64, i64); 4]>, HeadChunkSnapshot)>, HeadError> {
+    ) -> Result<
+        Option<(
+            Arc<SeriesEntry>,
+            Labels,
+            SmallVec<[(i64, i64); 4]>,
+            HeadChunkSnapshot,
+        )>,
+        HeadError,
+    > {
         if self.is_closed() {
             return Err(HeadChunksError::Closed.into());
         }
         let entry = if let Some((shard_idx, shard_count)) = shard {
-            match self.series.get_by_id_if_shard(ref_id, shard_idx, shard_count) {
+            match self
+                .series
+                .get_by_id_if_shard(ref_id, shard_idx, shard_count)
+            {
                 None | Some(None) => return Ok(None),
                 Some(Some(e)) => e,
             }
@@ -13291,7 +13427,10 @@ impl Head {
                     intervals.push((hc_min, hc_max));
                 }
             });
-            (intervals, has_ooo || has_any_tombs || !sorted_disjoint || needs_tx_iso)
+            (
+                intervals,
+                has_ooo || has_any_tombs || !sorted_disjoint || needs_tx_iso,
+            )
         };
         if !needs_slow {
             if intervals.is_empty() {
@@ -13306,12 +13445,19 @@ impl Head {
                 HeadChunkSnapshot::InOrderByMinTime(min_times),
             )));
         }
-        let Some((labels, chks)) = self.series_final_chunks_inner(ref_id, mint, maxt, iso, tx_iso)? else {
+        let Some((labels, chks)) =
+            self.series_final_chunks_inner(ref_id, mint, maxt, iso, tx_iso)?
+        else {
             return Ok(None);
         };
         let ivs: SmallVec<[(i64, i64); 4]> =
             chks.iter().map(|c| (c.min_time, c.max_time)).collect();
-        Ok(Some((entry, labels, ivs, HeadChunkSnapshot::Precomputed(chks))))
+        Ok(Some((
+            entry,
+            labels,
+            ivs,
+            HeadChunkSnapshot::Precomputed(chks),
+        )))
     }
 
     /// Returns `(labels, chunk_intervals, needs_chunk_load_for_count)` for `ref_id` in `[mint, maxt]`
@@ -13381,7 +13527,8 @@ impl Head {
 
     #[inline]
     pub fn enable_memory_snapshot_on_shutdown(&self) -> bool {
-        self.enable_memory_snapshot_on_shutdown.load(Ordering::Acquire)
+        self.enable_memory_snapshot_on_shutdown
+            .load(Ordering::Acquire)
     }
 
     #[doc(hidden)]
@@ -13422,8 +13569,7 @@ impl Head {
     pub fn read_series_state_file(&self) -> io::Result<SeriesLifecycleState> {
         let path = self.dir.join("wal").join(SERIES_STATE_FILENAME);
         let bytes = fs::read(path)?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 
     /// Atomically writes `wal/series_state.json` (Go `Head.writeSeriesState`).
@@ -13450,8 +13596,7 @@ impl Head {
         };
         let path = wal_dir.join(SERIES_STATE_FILENAME);
         let tmp = wal_dir.join(format!("{SERIES_STATE_FILENAME}.tmp"));
-        let data = serde_json::to_vec(&state)
-            .map_err(io::Error::other)?;
+        let data = serde_json::to_vec(&state).map_err(io::Error::other)?;
         fs::write(&tmp, data)?;
         fs::rename(tmp, path)?;
         Ok(())
@@ -13514,7 +13659,8 @@ impl Head {
                 continue;
             }
             let mut parts = rest.split('.');
-            let (Some(idx_s), Some(off_s), None) = (parts.next(), parts.next(), parts.next()) else {
+            let (Some(idx_s), Some(off_s), None) = (parts.next(), parts.next(), parts.next())
+            else {
                 continue;
             };
             let (Ok(idx), Ok(off)) = (idx_s.parse::<usize>(), off_s.parse::<usize>()) else {
@@ -13546,7 +13692,8 @@ impl Head {
                 continue;
             };
             let mut parts = rest.split('.');
-            let (Some(idx_s), Some(off_s), None) = (parts.next(), parts.next(), parts.next()) else {
+            let (Some(idx_s), Some(off_s), None) = (parts.next(), parts.next(), parts.next())
+            else {
                 continue;
             };
             let (Ok(idx), Ok(off)) = (idx_s.parse::<usize>(), off_s.parse::<usize>()) else {
@@ -13600,7 +13747,9 @@ impl Head {
             StripeSeries::collect_stripe_into(stripe, &mut stripe_entries);
             for entry in stripe_entries.drain(..) {
                 buf.clear();
-                let mut enc_buf = Encbuf { buf: std::mem::take(&mut buf) };
+                let mut enc_buf = Encbuf {
+                    buf: std::mem::take(&mut buf),
+                };
                 enc_buf.put_byte(CHUNK_SNAPSHOT_RECORD_TYPE_SERIES);
                 enc_buf.put_be64(entry.ref_id);
                 encode_labels(&mut enc_buf, &entry.labels);
@@ -13651,7 +13800,9 @@ impl Head {
         // Tombstones record.
         let tomb_payload = encode_tombstones(&self.tombstones);
         buf.clear();
-        let mut tomb_enc = Encbuf { buf: std::mem::take(&mut buf) };
+        let mut tomb_enc = Encbuf {
+            buf: std::mem::take(&mut buf),
+        };
         tomb_enc.put_byte(CHUNK_SNAPSHOT_RECORD_TYPE_TOMBSTONES);
         tomb_enc.put_uvarint_bytes(&tomb_payload);
         buf = tomb_enc.into_vec();
@@ -13674,7 +13825,10 @@ impl Head {
                 }
                 ex_batch.clear();
             }
-            if let Some(entry) = self.series.get_by_hash_and_labels(series_labels.hash(), series_labels) {
+            if let Some(entry) = self
+                .series
+                .get_by_hash_and_labels(series_labels.hash(), series_labels)
+            {
                 ex_batch.push(RefExemplar {
                     ref_id: entry.ref_id,
                     t: ex.timestamp_ms,
@@ -13718,9 +13872,14 @@ impl Head {
                 CHUNK_SNAPSHOT_RECORD_TYPE_SERIES => {
                     let mut dec = Decbuf::new(&raw[1..]);
                     let ref_id = dec.be64().map_err(|e| HeadError::Repair(e.to_string()))?;
-                    let labels = decode_labels(&mut dec).map_err(|e| HeadError::Repair(e.to_string()))?;
-                    let _unused_cr = dec.be64_i64().map_err(|e| HeadError::Repair(e.to_string()))?;
-                    let has_chunk = dec.uvarint().map_err(|e| HeadError::Repair(e.to_string()))?;
+                    let labels =
+                        decode_labels(&mut dec).map_err(|e| HeadError::Repair(e.to_string()))?;
+                    let _unused_cr = dec
+                        .be64_i64()
+                        .map_err(|e| HeadError::Repair(e.to_string()))?;
+                    let has_chunk = dec
+                        .uvarint()
+                        .map_err(|e| HeadError::Repair(e.to_string()))?;
                     let hash = labels.hash();
                     let symbol_labels = {
                         let pairs: SmallVec<[(&str, &str); 24]> = labels.iter().collect();
@@ -13742,14 +13901,21 @@ impl Head {
                     max_ref = max_ref.max(ref_id);
                     series_by_ref.insert(ref_id, Arc::clone(&entry));
                     if has_chunk != 0 {
-                        let c_min = dec.be64_i64().map_err(|e| HeadError::Repair(e.to_string()))?;
-                        let c_max = dec.be64_i64().map_err(|e| HeadError::Repair(e.to_string()))?;
+                        let c_min = dec
+                            .be64_i64()
+                            .map_err(|e| HeadError::Repair(e.to_string()))?;
+                        let c_max = dec
+                            .be64_i64()
+                            .map_err(|e| HeadError::Repair(e.to_string()))?;
                         let enc_byte = dec.byte().map_err(|e| HeadError::Repair(e.to_string()))?;
                         let enc = Encoding::from_u8(enc_byte).map_err(HeadError::Chunk)?;
                         if !enc.is_valid() {
                             return Err(HeadError::Chunk(ChunkError::InvalidEncoding(enc_byte)));
                         }
-                        let chunk_bytes = dec.uvarint_bytes().map_err(|e| HeadError::Repair(e.to_string()))?.to_vec();
+                        let chunk_bytes = dec
+                            .uvarint_bytes()
+                            .map_err(|e| HeadError::Repair(e.to_string()))?
+                            .to_vec();
                         let chunk = EncodedChunk::from_bytes(enc, chunk_bytes)?;
                         let mut st = entry.inner.lock();
                         st.set_active_chunk(chunk);
@@ -13759,19 +13925,29 @@ impl Head {
                         match enc {
                             Encoding::Xor | Encoding::Xor2 => {
                                 for _ in 0..3 {
-                                    let _ = dec.be64_i64().map_err(|e| HeadError::Repair(e.to_string()))?;
-                                    let _ = dec.be64_f64().map_err(|e| HeadError::Repair(e.to_string()))?;
+                                    let _ = dec
+                                        .be64_i64()
+                                        .map_err(|e| HeadError::Repair(e.to_string()))?;
+                                    let _ = dec
+                                        .be64_f64()
+                                        .map_err(|e| HeadError::Repair(e.to_string()))?;
                                 }
-                                let _ = dec.be64_i64().map_err(|e| HeadError::Repair(e.to_string()))?;
-                                let last_v = dec.be64_f64().map_err(|e| HeadError::Repair(e.to_string()))?;
+                                let _ = dec
+                                    .be64_i64()
+                                    .map_err(|e| HeadError::Repair(e.to_string()))?;
+                                let last_v = dec
+                                    .be64_f64()
+                                    .map_err(|e| HeadError::Repair(e.to_string()))?;
                                 st.set_last_sample_float(last_v);
                             }
                             Encoding::Histogram | Encoding::HistogramSt => {
-                                let h = decode_histogram(&mut dec).map_err(|e| HeadError::Repair(e.to_string()))?;
+                                let h = decode_histogram(&mut dec)
+                                    .map_err(|e| HeadError::Repair(e.to_string()))?;
                                 st.set_last_sample_histogram(h);
                             }
                             Encoding::FloatHistogram | Encoding::FloatHistogramSt => {
-                                let fh = decode_float_histogram(&mut dec).map_err(|e| HeadError::Repair(e.to_string()))?;
+                                let fh = decode_float_histogram(&mut dec)
+                                    .map_err(|e| HeadError::Repair(e.to_string()))?;
                                 st.set_last_sample_float_histogram(fh);
                             }
                             Encoding::None => {}
@@ -13781,8 +13957,10 @@ impl Head {
                             self.num_stale_series.fetch_add(1, Ordering::Relaxed);
                         }
                         if is_hist {
-                            self.num_native_histogram_series.fetch_add(1, Ordering::Relaxed);
-                            self.num_native_histogram_buckets.fetch_add(buckets as u64, Ordering::Relaxed);
+                            self.num_native_histogram_series
+                                .fetch_add(1, Ordering::Relaxed);
+                            self.num_native_histogram_buckets
+                                .fetch_add(buckets as u64, Ordering::Relaxed);
                         }
                         self.metrics.chunks_created(1);
                         entry.in_order_max_time.store(c_max, Ordering::Release);
@@ -13792,7 +13970,9 @@ impl Head {
                 }
                 CHUNK_SNAPSHOT_RECORD_TYPE_TOMBSTONES => {
                     let mut dec = Decbuf::new(&raw[1..]);
-                    let tomb_bytes = dec.uvarint_bytes().map_err(|e| HeadError::Repair(e.to_string()))?;
+                    let tomb_bytes = dec
+                        .uvarint_bytes()
+                        .map_err(|e| HeadError::Repair(e.to_string()))?;
                     let tr = decode_tombstones(tomb_bytes).map_err(|e| {
                         HeadError::Repair(format!("decode snapshot tombstones: {e}"))
                     })?;
@@ -13812,7 +13992,10 @@ impl Head {
                             if let Some(entry) = series_by_ref.get(&ex.ref_id) {
                                 if self
                                     .exemplars
-                                    .add_exemplar(&entry.labels, Exemplar::new(ex.labels, ex.v, ex.t))
+                                    .add_exemplar(
+                                        &entry.labels,
+                                        Exemplar::new(ex.labels, ex.v, ex.t),
+                                    )
                                     .is_ok()
                                 {
                                     let mut st = entry.inner.lock();
@@ -13868,8 +14051,10 @@ impl Head {
         self.max_time.store(i64::MIN, Ordering::Release);
         self.min_ooo_time.store(i64::MAX, Ordering::Release);
         self.max_ooo_time.store(i64::MIN, Ordering::Release);
-        self.last_wal_truncation_time.store(i64::MIN, Ordering::Release);
-        self.last_memory_truncation_time.store(i64::MIN, Ordering::Release);
+        self.last_wal_truncation_time
+            .store(i64::MIN, Ordering::Release);
+        self.last_memory_truncation_time
+            .store(i64::MIN, Ordering::Release);
         self.last_series_id.store(0, Ordering::Release);
     }
 
@@ -13911,7 +14096,9 @@ impl Head {
         drop(record_err);
         if first_err.is_none()
             && !self.read_only
-            && self.enable_memory_snapshot_on_shutdown.load(Ordering::Acquire)
+            && self
+                .enable_memory_snapshot_on_shutdown
+                .load(Ordering::Acquire)
         {
             if let Err(e) = self.chunk_snapshot() {
                 first_err = Some(e);
@@ -14286,9 +14473,7 @@ impl<'a> CommitContext<'a> {
             self.wbl_samples.clear();
         }
         if !self.wbl_histograms.is_empty() {
-            let (r, cb) = self
-                .enc
-                .histogram_samples(&self.wbl_histograms, Vec::new());
+            let (r, cb) = self.enc.histogram_samples(&self.wbl_histograms, Vec::new());
             if !r.is_empty() {
                 self.ooo_records.push(PendingOooWblRecord::Encoded(r));
             }
@@ -14415,13 +14600,17 @@ impl<'a> CommitContext<'a> {
             }
         } else {
             let (was_stale, was_hist, old_buckets) = state.sample_state();
-            if self.head.metrics.track_append(state.append_histogram_in_order(
-                ph.st,
-                ph.t,
-                &ph.h,
-                self.chunk_range_ms,
-                self.use_hist_st,
-            )?) {
+            if self
+                .head
+                .metrics
+                .track_append(state.append_histogram_in_order(
+                    ph.st,
+                    ph.t,
+                    &ph.h,
+                    self.chunk_range_ms,
+                    self.use_hist_st,
+                )?)
+            {
                 self.head.txs_add(ph.entry.ref_id, self.append_id);
                 self.in_order_mint = self.in_order_mint.min(ph.t);
                 self.in_order_maxt = self.in_order_maxt.max(ph.t);
@@ -14666,11 +14855,9 @@ impl<'a> CommitContext<'a> {
                 let Some(ref mut cw) = *cw_guard else {
                     continue;
                 };
-                if let Err(e) = Head::rewrite_discarded_ooo_pending_under_locks(
-                    entry.ref_id,
-                    ooo,
-                    cw,
-                ) {
+                if let Err(e) =
+                    Head::rewrite_discarded_ooo_pending_under_locks(entry.ref_id, ooo, cw)
+                {
                     rewrite_err = Some(e.into());
                     break;
                 }
@@ -14844,7 +15031,6 @@ impl<'a> HeadAppender<'a> {
         }
     }
 
-
     fn release_remaining_pending_commits(&mut self) {
         if self.floats_committed < self.floats.len() {
             for pf in &self.floats[self.floats_committed..] {
@@ -14945,7 +15131,6 @@ impl<'a> HeadAppender<'a> {
         }
     }
 
-
     fn resolve_sorted_pairs_prehashed(
         &mut self,
         series_ref: Option<u64>,
@@ -14954,7 +15139,11 @@ impl<'a> HeadAppender<'a> {
     ) -> Result<Arc<SeriesEntry>, HeadError> {
         if let Some(r) = series_ref {
             let looked = self.head.series.get_by_id(r);
-            if self.head.has_after_series_lookup_hook.load(Ordering::Acquire) {
+            if self
+                .head
+                .has_after_series_lookup_hook
+                .load(Ordering::Acquire)
+            {
                 let hook = self.head.after_series_lookup_hook.lock().clone();
                 if let Some(hook) = hook {
                     hook(looked.as_deref());
@@ -14982,8 +15171,8 @@ impl<'a> HeadAppender<'a> {
         }
 
         // Fast check if pairs are already sorted, unique, and non-empty by label name.
-        let needs_clean = pairs.iter().any(|(_, v)| v.is_empty())
-            || !pairs.windows(2).all(|w| w[0].0 < w[1].0);
+        let needs_clean =
+            pairs.iter().any(|(_, v)| v.is_empty()) || !pairs.windows(2).all(|w| w[0].0 < w[1].0);
         let mut sorted: SmallVec<[(&str, &str); 16]> = SmallVec::new();
         let sorted_slice: &[(&str, &str)] = if !needs_clean {
             pairs
@@ -15002,7 +15191,9 @@ impl<'a> HeadAppender<'a> {
         }
 
         let hash = hash_sorted_pairs(sorted_slice);
-        let (entry, created) = self.head.get_or_create_sorted_pairs(hash, sorted_slice, 1)?;
+        let (entry, created) = self
+            .head
+            .get_or_create_sorted_pairs(hash, sorted_slice, 1)?;
         if created {
             self.series_refs.push(RefSeries {
                 ref_id: entry.ref_id,
@@ -15021,9 +15212,9 @@ impl<'a> HeadAppender<'a> {
         if encoded_labels.is_empty() {
             return Err(HeadError::EmptyLabelset);
         }
-        let (entry, created) = self
-            .head
-            .get_or_create_encoded_labels(prehashed, encoded_labels, 1)?;
+        let (entry, created) =
+            self.head
+                .get_or_create_encoded_labels(prehashed, encoded_labels, 1)?;
         if created {
             self.series_refs.push(RefSeries {
                 ref_id: entry.ref_id,
@@ -15129,7 +15320,10 @@ impl<'a> HeadAppender<'a> {
                 if is_ooo && v.to_bits() != QUIET_ZERO_NAN_BITS {
                     let delta = self.head_maxt.saturating_sub(t);
                     if delta > 0 {
-                        self.head.metrics.ooo_histogram.observe(delta as f64 / 1000.0);
+                        self.head
+                            .metrics
+                            .ooo_histogram
+                            .observe(delta as f64 / 1000.0);
                     }
                 }
                 Ok((is_ooo, is_dup))
@@ -15139,7 +15333,10 @@ impl<'a> HeadAppender<'a> {
                 if v.to_bits() != QUIET_ZERO_NAN_BITS && !e.is_duplicate_sample() {
                     let delta = self.head_maxt.saturating_sub(t);
                     if delta > 0 {
-                        self.head.metrics.ooo_histogram.observe(delta as f64 / 1000.0);
+                        self.head
+                            .metrics
+                            .ooo_histogram
+                            .observe(delta as f64 / 1000.0);
                     }
                 }
                 self.head.metrics.record_append_err(&e, "float");
@@ -15490,7 +15687,8 @@ impl<'a> HeadAppender<'a> {
                         self.head.metrics.exact_duplicate_dropped("float");
                         entry.pending_commits.fetch_sub(1, Ordering::Release);
                         if self.cleanup_append_ids_below > 0 {
-                            self.head.txs_cleanup_below(ref_id, self.cleanup_append_ids_below);
+                            self.head
+                                .txs_cleanup_below(ref_id, self.cleanup_append_ids_below);
                         }
                         if take_entry {
                             *series_entry = Some(entry);
@@ -15541,7 +15739,8 @@ impl<'a> HeadAppender<'a> {
                         self.head.metrics.exact_duplicate_dropped("float");
                         entry.pending_commits.fetch_sub(1, Ordering::Release);
                         if self.cleanup_append_ids_below > 0 {
-                            self.head.txs_cleanup_below(ref_id, self.cleanup_append_ids_below);
+                            self.head
+                                .txs_cleanup_below(ref_id, self.cleanup_append_ids_below);
                         }
                         if take_entry {
                             *series_entry = Some(entry);
@@ -15586,9 +15785,17 @@ impl<'a> HeadAppender<'a> {
     }
 
     fn has_pending_sample_at_or_after(&self, ref_id: u64, ts: i64) -> bool {
-        self.floats.iter().any(|p| p.entry.ref_id == ref_id && p.t >= ts)
-            || self.histograms.iter().any(|p| p.entry.ref_id == ref_id && p.t >= ts)
-            || self.float_histograms.iter().any(|p| p.entry.ref_id == ref_id && p.t >= ts)
+        self.floats
+            .iter()
+            .any(|p| p.entry.ref_id == ref_id && p.t >= ts)
+            || self
+                .histograms
+                .iter()
+                .any(|p| p.entry.ref_id == ref_id && p.t >= ts)
+            || self
+                .float_histograms
+                .iter()
+                .any(|p| p.entry.ref_id == ref_id && p.t >= ts)
     }
 
     fn best_effort_append_st_zero_float(&mut self, entry: Arc<SeriesEntry>, orig_st: i64, t: i64) {
@@ -15769,7 +15976,12 @@ impl<'a> HeadAppender<'a> {
         reject_ooo: bool,
     ) -> Result<u64, HeadError> {
         let mut opt = series_ref.and_then(|r| self.head.series.get_by_id(r));
-        if series_ref.is_some() && self.head.has_after_series_lookup_hook.load(Ordering::Acquire) {
+        if series_ref.is_some()
+            && self
+                .head
+                .has_after_series_lookup_hook
+                .load(Ordering::Acquire)
+        {
             let hook = self.head.after_series_lookup_hook.lock().clone();
             if let Some(hook) = hook {
                 hook(opt.as_deref());
@@ -15800,7 +16012,12 @@ impl<'a> HeadAppender<'a> {
     }
 
     /// Appends a float sample directly by `series_ref` (zero label hashing or lookup overhead).
-    pub fn append_float_by_ref(&mut self, series_ref: u64, t: i64, v: f64) -> Result<u64, HeadError> {
+    pub fn append_float_by_ref(
+        &mut self,
+        series_ref: u64,
+        t: i64,
+        v: f64,
+    ) -> Result<u64, HeadError> {
         if self.closed {
             return Err(HeadError::AppenderClosed);
         }
@@ -16170,12 +16387,7 @@ impl<'a> HeadAppender<'a> {
             if t > max_t {
                 let ht = BatchSampleType::from_hist(&h);
                 self.record_hist_in_batch(ref_id, ht);
-                self.histograms.push(PendingHist {
-                    entry,
-                    st,
-                    t,
-                    h,
-                });
+                self.histograms.push(PendingHist { entry, st, t, h });
                 return Ok(Ok(ref_id));
             }
             true
@@ -16233,12 +16445,14 @@ impl<'a> HeadAppender<'a> {
             }
             // Go `appendableHistogram` / `appendableFloatHistogram` return no delta for an in-order
             // sample or with a duplicate sample error.
-            if !matches!(res, Ok((false, _)))
-                && !matches!(&res, Err(e) if e.is_duplicate_sample())
+            if !matches!(res, Ok((false, _))) && !matches!(&res, Err(e) if e.is_duplicate_sample())
             {
                 let delta = self.head_maxt.saturating_sub(t);
                 if delta > 0 {
-                    self.head.metrics.ooo_histogram.observe(delta as f64 / 1000.0);
+                    self.head
+                        .metrics
+                        .ooo_histogram
+                        .observe(delta as f64 / 1000.0);
                 }
             }
             let (is_ooo, is_dup) = match res {
@@ -16264,12 +16478,7 @@ impl<'a> HeadAppender<'a> {
         }
         let ht = BatchSampleType::from_hist(&h);
         self.record_hist_in_batch(ref_id, ht);
-        self.histograms.push(PendingHist {
-            entry,
-            st,
-            t,
-            h,
-        });
+        self.histograms.push(PendingHist { entry, st, t, h });
         Ok(Ok(ref_id))
     }
 
@@ -16517,12 +16726,8 @@ impl<'a> HeadAppender<'a> {
             if t > max_t {
                 let ht = BatchSampleType::from_float_hist(&fh);
                 self.record_hist_in_batch(ref_id, ht);
-                self.float_histograms.push(PendingFloatHist {
-                    entry,
-                    st,
-                    t,
-                    fh,
-                });
+                self.float_histograms
+                    .push(PendingFloatHist { entry, st, t, fh });
                 return Ok(Ok(ref_id));
             }
             true
@@ -16580,12 +16785,14 @@ impl<'a> HeadAppender<'a> {
             }
             // Go `appendableHistogram` / `appendableFloatHistogram` return no delta for an in-order
             // sample or with a duplicate sample error.
-            if !matches!(res, Ok((false, _)))
-                && !matches!(&res, Err(e) if e.is_duplicate_sample())
+            if !matches!(res, Ok((false, _))) && !matches!(&res, Err(e) if e.is_duplicate_sample())
             {
                 let delta = self.head_maxt.saturating_sub(t);
                 if delta > 0 {
-                    self.head.metrics.ooo_histogram.observe(delta as f64 / 1000.0);
+                    self.head
+                        .metrics
+                        .ooo_histogram
+                        .observe(delta as f64 / 1000.0);
                 }
             }
             let (is_ooo, is_dup) = match res {
@@ -16611,12 +16818,8 @@ impl<'a> HeadAppender<'a> {
         }
         let ht = BatchSampleType::from_float_hist(&fh);
         self.record_hist_in_batch(ref_id, ht);
-        self.float_histograms.push(PendingFloatHist {
-            entry,
-            st,
-            t,
-            fh,
-        });
+        self.float_histograms
+            .push(PendingFloatHist { entry, st, t, fh });
         Ok(Ok(ref_id))
     }
 
@@ -16664,7 +16867,11 @@ impl<'a> HeadAppender<'a> {
             labels: exemplar.labels.without_empty(),
             ..exemplar
         };
-        match self.head.exemplars.validate_exemplar(&entry.labels, &cleaned) {
+        match self
+            .head
+            .exemplars
+            .validate_exemplar(&entry.labels, &cleaned)
+        {
             Ok(()) => {}
             Err(ExemplarError::DuplicateExemplar | ExemplarError::Disabled) => {
                 return Ok(entry.ref_id);
@@ -16739,7 +16946,11 @@ impl<'a> HeadAppender<'a> {
             labels: exemplar.labels.without_empty(),
             ..exemplar
         };
-        match self.head.exemplars.validate_exemplar(&entry.labels, &cleaned) {
+        match self
+            .head
+            .exemplars
+            .validate_exemplar(&entry.labels, &cleaned)
+        {
             Ok(()) => {}
             Err(ExemplarError::DuplicateExemplar | ExemplarError::Disabled) => {
                 return Ok(entry.ref_id);
@@ -16861,7 +17072,11 @@ impl<'a> HeadAppender<'a> {
         for ex in exemplars {
             let _ = self.append_exemplar(Some(ref_id), pairs, ex.clone());
         }
-        if self.head.enable_metadata_wal_records.load(Ordering::Acquire) {
+        if self
+            .head
+            .enable_metadata_wal_records
+            .load(Ordering::Acquire)
+        {
             if let Some((metric_type, unit, help)) = meta {
                 if !unit.is_empty() || !help.is_empty() || metric_type != MetricType::Unknown {
                     self.update_metadata(Some(ref_id), pairs, "", metric_type, unit, help)?;
@@ -17110,15 +17325,15 @@ impl<'a> HeadAppender<'a> {
         }
         if !self.head.is_closed() {
             if let Some(ref mut wal) = *self.head.wal.lock() {
-            let enc = RecordEncoder::new(self.head.opts.enable_st_storage);
-            let rec = enc.series(&self.series_refs, Vec::new());
-            if let Err(rb_err) = wal.log(&[&rec]) {
-                tracing::error!(
-                    num_series = self.series_refs.len(),
-                    commit_err = %commit_err,
-                    rollback_err = %rb_err,
-                    "failed to persist newly created series' declaration to the WAL on both commit and rollback retry"
-                );
+                let enc = RecordEncoder::new(self.head.opts.enable_st_storage);
+                let rec = enc.series(&self.series_refs, Vec::new());
+                if let Err(rb_err) = wal.log(&[&rec]) {
+                    tracing::error!(
+                        num_series = self.series_refs.len(),
+                        commit_err = %commit_err,
+                        rollback_err = %rb_err,
+                        "failed to persist newly created series' declaration to the WAL on both commit and rollback retry"
+                    );
                 }
             }
         }
@@ -17147,8 +17362,10 @@ impl<'a> HeadAppender<'a> {
     ) -> Result<(), HeadError> {
         // 2. Apply exemplars & metadata & samples to in-memory chunks (collecting OOO records for WBL).
         for ex in self.exemplars.drain(..) {
-            if let Err(ExemplarError::OutOfOrderExemplar) =
-                self.head.exemplars.add_exemplar(&ex.entry.labels, ex.exemplar)
+            if let Err(ExemplarError::OutOfOrderExemplar) = self
+                .head
+                .exemplars
+                .add_exemplar(&ex.entry.labels, ex.exemplar)
             {
                 continue;
             }
@@ -17246,8 +17463,12 @@ impl<'a> HeadAppender<'a> {
                         self.head
                             .update_stale_series_metric_on_append(was_stale, is_stale_nan(v));
                         if was_hist {
-                            self.head
-                                .update_native_histogram_metrics_on_append(true, false, old_buckets, 0);
+                            self.head.update_native_histogram_metrics_on_append(
+                                true,
+                                false,
+                                old_buckets,
+                                0,
+                            );
                         }
                     } else {
                         ctx.float_dups += 1;
@@ -17403,8 +17624,12 @@ impl<'a> HeadAppender<'a> {
                         self.head
                             .update_stale_series_metric_on_append(was_stale, is_stale_nan(v));
                         if was_hist {
-                            self.head
-                                .update_native_histogram_metrics_on_append(true, false, old_buckets, 0);
+                            self.head.update_native_histogram_metrics_on_append(
+                                true,
+                                false,
+                                old_buckets,
+                                0,
+                            );
                         }
                     } else {
                         ctx.float_dups += 1;
@@ -17467,7 +17692,9 @@ impl<'a> HeadAppender<'a> {
         Ok(())
     }
 
-    fn prepare_batch_wal_payloads(apps: &[HeadAppender<'_>]) -> Result<PreparedWalPayloads, HeadError> {
+    fn prepare_batch_wal_payloads(
+        apps: &[HeadAppender<'_>],
+    ) -> Result<PreparedWalPayloads, HeadError> {
         let head = apps[0].head;
         let wal_compression = head.opts.wal_compression;
         let enc = RecordEncoder::new(head.opts.enable_st_storage);
@@ -17500,12 +17727,12 @@ impl<'a> HeadAppender<'a> {
             );
             let ulen = rec.len();
             let mut comp_buf = Vec::new();
-            let payload =
-                if crate::wlog::compress_wal_record(&rec, wal_compression, &mut comp_buf)? {
-                    (comp_buf, true, ulen)
-                } else {
-                    (rec, false, ulen)
-                };
+            let payload = if crate::wlog::compress_wal_record(&rec, wal_compression, &mut comp_buf)?
+            {
+                (comp_buf, true, ulen)
+            } else {
+                (rec, false, ulen)
+            };
             return Ok(PreparedWalPayloads {
                 series: None,
                 records: vec![payload],
@@ -17558,11 +17785,7 @@ impl<'a> HeadAppender<'a> {
                     let b = a.batch_boundaries[batch_idx];
                     (b.floats_end, b.hists_end, b.fhists_end)
                 } else {
-                    (
-                        a.floats.len(),
-                        a.histograms.len(),
-                        a.float_histograms.len(),
-                    )
+                    (a.floats.len(), a.histograms.len(), a.float_histograms.len())
                 };
                 batch_floats += f_end - cursors[idx].0;
                 batch_hists += h_end - cursors[idx].1;
@@ -17590,14 +17813,16 @@ impl<'a> HeadAppender<'a> {
                 for (idx, a) in apps.iter().enumerate() {
                     let h_start = cursors[idx].1;
                     let h_end = ends[idx].1;
-                    hists.extend(a.histograms[h_start..h_end].iter().map(|h| {
-                        RefHistogramSample {
-                            ref_id: h.entry.ref_id,
-                            st: h.st,
-                            t: h.t,
-                            h: h.h.clone(),
-                        }
-                    }));
+                    hists.extend(
+                        a.histograms[h_start..h_end]
+                            .iter()
+                            .map(|h| RefHistogramSample {
+                                ref_id: h.entry.ref_id,
+                                st: h.st,
+                                t: h.t,
+                                h: h.h.clone(),
+                            }),
+                    );
                 }
                 let (r, cb) = enc.histogram_samples(&hists, Vec::new());
                 if !r.is_empty() {
@@ -17781,13 +18006,12 @@ impl<'a> HeadAppender<'a> {
         raw_buf.clear();
         comp_buf.clear();
 
-        let pack_record = |raw: &[u8],
-                           out: &mut Vec<u8>|
-         -> Result<(usize, usize, bool, usize), HeadError> {
-            let start = out.len();
-            let is_comp = crate::wlog::compress_wal_record_append(raw, wal_compression, out)?;
-            Ok((start, out.len(), is_comp, raw.len()))
-        };
+        let pack_record =
+            |raw: &[u8], out: &mut Vec<u8>| -> Result<(usize, usize, bool, usize), HeadError> {
+                let start = out.len();
+                let is_comp = crate::wlog::compress_wal_record_append(raw, wal_compression, out)?;
+                Ok((start, out.len(), is_comp, raw.len()))
+            };
 
         let mut series_span: Option<(usize, usize, bool, usize)> = None;
         let mut rec_spans: SmallVec<[(usize, usize, bool, usize); 8]> = SmallVec::new();
@@ -18196,7 +18420,10 @@ mod tests {
         let m = LabelMatcher::new(MatchType::Equal, "__name__", "http_requests").unwrap();
         let refs = head.postings_for_matchers(&[m]).unwrap();
         assert_eq!(refs.len(), 1);
-        let (_, chks, _) = head.series_chunks(refs[0], i64::MIN, i64::MAX).unwrap().unwrap();
+        let (_, chks, _) = head
+            .series_chunks(refs[0], i64::MIN, i64::MAX)
+            .unwrap()
+            .unwrap();
         assert!(!chks.is_empty());
         head.close().unwrap();
     }
@@ -18218,7 +18445,10 @@ mod tests {
             last_sample_size <= 16,
             "LastSample size {last_sample_size}B exceeded 16B budget"
         );
-        assert!(meta_size <= 12, "Option<CompactSeriesMetadata> size {meta_size}B exceeded 12B");
+        assert!(
+            meta_size <= 12,
+            "Option<CompactSeriesMetadata> size {meta_size}B exceeded 12B"
+        );
     }
 
     #[test]
@@ -18243,8 +18473,13 @@ mod tests {
 
         {
             let mut app = head.appender();
-            app.append_float(None, &[("__name__", "metric_a"), ("instance", "1")], 1000, 1.0)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "metric_a"), ("instance", "1")],
+                1000,
+                1.0,
+            )
+            .unwrap();
             app.commit().unwrap();
         }
 
@@ -18272,8 +18507,13 @@ mod tests {
         // but MUST invalidate m_inst (which has no __name__ equality matcher).
         {
             let mut app = head.appender();
-            app.append_float(None, &[("__name__", "metric_b"), ("instance", "1")], 2000, 2.0)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "metric_b"), ("instance", "1")],
+                2000,
+                2.0,
+            )
+            .unwrap();
             app.commit().unwrap();
         }
 
@@ -18294,8 +18534,13 @@ mod tests {
         // Strong consistency: creating another metric_a series invalidates metric_a immediately
         {
             let mut app = head.appender();
-            app.append_float(None, &[("__name__", "metric_a"), ("instance", "2")], 3000, 3.0)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "metric_a"), ("instance", "2")],
+                3000,
+                3.0,
+            )
+            .unwrap();
             app.commit().unwrap();
         }
         assert_eq!(head.postings_for_matchers(&m_a).unwrap().len(), 2);
@@ -18654,7 +18899,9 @@ mod tests {
 
                 // Step 1: Histogram at t=1000
                 let mut a1 = head.appender();
-                let hr = a1.append_histogram(None, &hp, 0, 1_000, make_hist(10.0)).unwrap();
+                let hr = a1
+                    .append_histogram(None, &hp, 0, 1_000, make_hist(10.0))
+                    .unwrap();
                 let fhr = a1
                     .append_float_histogram(None, &fhp, 0, 1_000, make_fhist(10.0))
                     .unwrap();
@@ -18663,7 +18910,8 @@ mod tests {
                 // Step 2: Float StaleNaN at t=2000
                 let mut a2 = head.appender();
                 a2.append_float(Some(hr), &hp, 2_000, stale_nan()).unwrap();
-                a2.append_float(Some(fhr), &fhp, 2_000, stale_nan()).unwrap();
+                a2.append_float(Some(fhr), &fhp, 2_000, stale_nan())
+                    .unwrap();
                 a2.commit().unwrap();
 
                 // Step 3: Histogram at t=3000
@@ -19028,7 +19276,10 @@ mod tests {
             schema: 0,
             count: cnt,
             sum,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![cnt as i64],
             ..Histogram::default()
         };
@@ -19036,7 +19287,10 @@ mod tests {
             schema: 0,
             count: cnt,
             sum,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![cnt],
             ..FloatHistogram::default()
         };
@@ -19076,7 +19330,10 @@ mod tests {
 
             let (_, chks_ih, _) = head.series_chunks(hr, i64::MIN, i64::MAX).unwrap().unwrap();
             assert_eq!(chks_ih.len(), 1);
-            assert_eq!(chks_ih[0].chunk.as_ref().unwrap().encoding(), Encoding::Histogram);
+            assert_eq!(
+                chks_ih[0].chunk.as_ref().unwrap().encoding(),
+                Encoding::Histogram
+            );
             let s_ih = decode_chunk_samples(chks_ih[0].chunk.as_ref().unwrap()).unwrap();
             assert_eq!(s_ih.len(), 2);
             assert_eq!(s_ih[0].t, 1_000);
@@ -19107,7 +19364,9 @@ mod tests {
 
         // Reopen from WAL and confirm identical chunks and samples.
         let head = Head::open(dir.path(), opts, i64::MIN).unwrap();
-        let he = head.get_entry_by_sorted_pairs(&[("__name__", "m_ih_stale")]).unwrap();
+        let he = head
+            .get_entry_by_sorted_pairs(&[("__name__", "m_ih_stale")])
+            .unwrap();
         let (_, chks_ih, _) = head
             .series_chunks(he.ref_id, i64::MIN, i64::MAX)
             .unwrap()
@@ -19138,7 +19397,10 @@ mod tests {
             schema: 0,
             count: cnt,
             sum,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![cnt as i64],
             ..Histogram::default()
         };
@@ -19146,7 +19408,10 @@ mod tests {
             schema: 0,
             count: cnt,
             sum,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![cnt],
             ..FloatHistogram::default()
         };
@@ -19201,20 +19466,14 @@ mod tests {
             assert_eq!(f_chks[0].chunk.as_ref().unwrap().encoding(), Encoding::Xor2);
 
             let he = head.get_entry_by_sorted_pairs(&hp).unwrap();
-            let (_, h_chks, _) = head
-                .series_chunks(he.ref_id, 0, 20_000)
-                .unwrap()
-                .unwrap();
+            let (_, h_chks, _) = head.series_chunks(he.ref_id, 0, 20_000).unwrap().unwrap();
             assert_eq!(h_chks.len(), 2);
             for c in &h_chks {
                 assert_eq!(c.chunk.as_ref().unwrap().encoding(), Encoding::HistogramSt);
             }
 
             let fhe = head.get_entry_by_sorted_pairs(&fhp).unwrap();
-            let (_, fh_chks, _) = head
-                .series_chunks(fhe.ref_id, 0, 20_000)
-                .unwrap()
-                .unwrap();
+            let (_, fh_chks, _) = head.series_chunks(fhe.ref_id, 0, 20_000).unwrap().unwrap();
             assert_eq!(fh_chks.len(), 2);
             for c in &fh_chks {
                 assert_eq!(
@@ -19234,11 +19493,10 @@ mod tests {
 
         // Reopen from WAL + WBL + chunks_head and verify encodings & stale OOO histograms survived!
         let head = Head::open(dir.path(), opts, i64::MIN).unwrap();
-        let fe = head.get_entry_by_sorted_pairs(&[("__name__", "m_f_ooo")]).unwrap();
-        let (_, f_chks, _) = head
-            .series_chunks(fe.ref_id, 0, 20_000)
-            .unwrap()
+        let fe = head
+            .get_entry_by_sorted_pairs(&[("__name__", "m_f_ooo")])
             .unwrap();
+        let (_, f_chks, _) = head.series_chunks(fe.ref_id, 0, 20_000).unwrap().unwrap();
         assert!(f_chks
             .iter()
             .all(|c| c.chunk.as_ref().unwrap().encoding() == Encoding::Xor2));
@@ -19246,10 +19504,7 @@ mod tests {
         let he = head
             .get_entry_by_sorted_pairs(&[("__name__", "m_ih_ooo")])
             .unwrap();
-        let (_, h_chks, _) = head
-            .series_chunks(he.ref_id, 0, 20_000)
-            .unwrap()
-            .unwrap();
+        let (_, h_chks, _) = head.series_chunks(he.ref_id, 0, 20_000).unwrap().unwrap();
         assert_eq!(h_chks.len(), 2);
         assert!(h_chks
             .iter()
@@ -19298,7 +19553,10 @@ mod tests {
         }
 
         let (syms_before, bytes_before) = head.symbol_table_stats();
-        assert!(syms_before > 4_000, "expected >4000 symbols, got {syms_before}");
+        assert!(
+            syms_before > 4_000,
+            "expected >4000 symbols, got {syms_before}"
+        );
 
         // Truncate before t=5_000: all 2,000 ephemeral series are GCed and symbols compacted.
         head.truncate_memory(5_000).unwrap();
@@ -19470,7 +19728,8 @@ mod tests {
         for i in 0..80i64 {
             let mut app = head2.appender();
             let pairs = [("__name__", "ooo_race_metric"), ("job", "race")];
-            app.append_float(None, &pairs, 92_000 + i, i as f64).unwrap();
+            app.append_float(None, &pairs, 92_000 + i, i as f64)
+                .unwrap();
             app.commit().unwrap();
         }
         stop2.store(true, Ordering::Release);
@@ -19539,13 +19798,22 @@ mod tests {
             }
             let kept = [("__name__", "kept_meta_m"), ("k", "v")];
             app.append_float(None, &kept, 10_000, 1.0).unwrap();
-            app.update_metadata(None, &kept, "kept_meta_m", MetricType::Counter, "bytes", "help1")
-                .unwrap();
+            app.update_metadata(
+                None,
+                &kept,
+                "kept_meta_m",
+                MetricType::Counter,
+                "bytes",
+                "help1",
+            )
+            .unwrap();
             app.commit().unwrap();
         }
         for i in 0..200 {
             let name = format!("del_m_{i}");
-            if let Some(e) = head.get_entry_by_sorted_pairs(&[("__name__", name.as_str()), ("k", "v")]) {
+            if let Some(e) =
+                head.get_entry_by_sorted_pairs(&[("__name__", name.as_str()), ("k", "v")])
+            {
                 old_entries.push(e);
             }
         }
@@ -19555,11 +19823,25 @@ mod tests {
         let mut app2 = head.appender();
         let kept = [("__name__", "kept_meta_m"), ("k", "v")];
         // Same metadata after symbol GC must not lose or corrupt unit/help resolution.
-        app2.update_metadata(None, &kept, "kept_meta_m", MetricType::Counter, "bytes", "help1")
-            .unwrap();
+        app2.update_metadata(
+            None,
+            &kept,
+            "kept_meta_m",
+            MetricType::Counter,
+            "bytes",
+            "help1",
+        )
+        .unwrap();
         // Updated metadata must be recorded.
-        app2.update_metadata(None, &kept, "kept_meta_m", MetricType::Counter, "seconds", "help2")
-            .unwrap();
+        app2.update_metadata(
+            None,
+            &kept,
+            "kept_meta_m",
+            MetricType::Counter,
+            "seconds",
+            "help2",
+        )
+        .unwrap();
         app2.commit().unwrap();
 
         let entry = head.get_entry_by_sorted_pairs(&kept).unwrap();
@@ -19570,7 +19852,9 @@ mod tests {
         assert_eq!(syms.resolve(m.help), "help2");
         drop(st);
         drop(syms);
-        assert!(head.postings_for_label_value("__name__", "del_m_0").is_empty());
+        assert!(head
+            .postings_for_label_value("__name__", "del_m_0")
+            .is_empty());
         head.close().unwrap();
     }
 
@@ -19776,7 +20060,9 @@ mod tests {
                 .unwrap()
                 .unwrap();
             chks.into_iter()
-                .flat_map(|c| crate::compact::decode_chunk_samples(c.chunk.as_ref().unwrap()).unwrap())
+                .flat_map(|c| {
+                    crate::compact::decode_chunk_samples(c.chunk.as_ref().unwrap()).unwrap()
+                })
                 .map(|s| {
                     let crate::compact::SampleValue::Float(v) = s.value else {
                         panic!("expected float");
@@ -19789,7 +20075,6 @@ mod tests {
         assert_eq!(read_samples(e_drop.ref_id), vec![(2_000, 84.0)]);
         reopened.close().unwrap();
     }
-
 
     fn copy_dir_recursive(src: &Path, dst: &Path) {
         fs::create_dir_all(dst).unwrap();
@@ -19869,13 +20154,15 @@ mod tests {
         // insert_ooo buffers C1 into the 4 MiB write_buf at (seq=1, off=8), then cw.flush() fails).
         {
             let mut cw = head.chunk_writer.lock();
-            cw.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(|len| {
-                if len > 8 {
-                    crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
-                } else {
-                    crate::head_chunks::WriteFaultAction::PassThrough
-                }
-            })));
+            cw.as_mut()
+                .unwrap()
+                .set_write_fault_hook(Some(Arc::new(|len| {
+                    if len > 8 {
+                        crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
+                    } else {
+                        crate::head_chunks::WriteFaultAction::PassThrough
+                    }
+                })));
         }
         {
             let mut app = head.appender();
@@ -20173,9 +20460,11 @@ mod tests {
         // Inject ENOSPC on flush during collect_ooo_compaction_candidates_with_watermark().
         {
             let mut cw = head.chunk_writer.lock();
-            cw.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(|_len| {
-                crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
-            })));
+            cw.as_mut()
+                .unwrap()
+                .set_write_fault_hook(Some(Arc::new(|_len| {
+                    crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
+                })));
         }
         assert!(head
             .collect_ooo_compaction_candidates_with_watermark()
@@ -20209,13 +20498,8 @@ mod tests {
         assert_eq!(labels.get("__name__"), "w22_res01_compact_a");
         let mut chks = Vec::new();
         let mut tombs = Vec::new();
-        head.load_series_ooo_chunks_into_up_to(
-            *ref_id,
-            snap.last_mmap_ref,
-            &mut chks,
-            &mut tombs,
-        )
-        .unwrap();
+        head.load_series_ooo_chunks_into_up_to(*ref_id, snap.last_mmap_ref, &mut chks, &mut tombs)
+            .unwrap();
         let mut got: Vec<(i64, f64)> = chks
             .into_iter()
             .flat_map(|c| decode_chunk_samples(c.chunk.as_ref().unwrap()).unwrap())
@@ -20256,7 +20540,9 @@ mod tests {
         let mut r = None;
         for i in 0..12i64 {
             let mut app = head.appender();
-            let id = app.append_float(r, &pairs, 1_000 + i * 100, i as f64).unwrap();
+            let id = app
+                .append_float(r, &pairs, 1_000 + i * 100, i as f64)
+                .unwrap();
             r = Some(id);
             app.commit().unwrap();
         }
@@ -20275,14 +20561,19 @@ mod tests {
         let mut r2 = None;
         for i in 0..12i64 {
             let mut app = head.appender();
-            let id = app.append_float(r2, &pairs, 20_000 + i * 100, i as f64).unwrap();
+            let id = app
+                .append_float(r2, &pairs, 20_000 + i * 100, i as f64)
+                .unwrap();
             r2 = Some(id);
             app.commit().unwrap();
         }
         assert!(head.mmap_head_chunks().unwrap() >= 2);
         assert!(seg2.exists());
         head.truncate_memory(30_000).unwrap();
-        assert!(!seg1.exists(), "000001 should be unlinked once 000002 is active");
+        assert!(
+            !seg1.exists(),
+            "000001 should be unlinked once 000002 is active"
+        );
         assert!(seg2.exists());
 
         head.close().unwrap();
@@ -20370,14 +20661,19 @@ mod tests {
         // Inject ENOSPC on HeadChunksWriter so cutting the 4-sample OOO head chunk fails.
         {
             let mut cw = head.chunk_writer.lock();
-            cw.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(|_len| {
-                crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
-            })));
+            cw.as_mut()
+                .unwrap()
+                .set_write_fault_hook(Some(Arc::new(|_len| {
+                    crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
+                })));
         }
         {
             let mut app = head.appender();
             app.append_float(None, &pairs, 5_000, 5.0).unwrap();
-            assert!(app.commit().is_err(), "commit must fail on OOO write_chunk ENOSPC");
+            assert!(
+                app.commit().is_err(),
+                "commit must fail on OOO write_chunk ENOSPC"
+            );
         }
         // Clear fault hook and verify all 4 prior OOO samples are still preserved in ooo_head_chunk!
         {
@@ -20439,7 +20735,9 @@ mod tests {
         let mut r = None;
         for i in 0..10i64 {
             let mut app = head.appender();
-            let id = app.append_float(r, &pairs, 1_000 + i * 100, i as f64).unwrap();
+            let id = app
+                .append_float(r, &pairs, 1_000 + i * 100, i as f64)
+                .unwrap();
             r = Some(id);
             app.commit().unwrap();
         }
@@ -20448,9 +20746,17 @@ mod tests {
 
         head.close().unwrap();
         let err = head.series_chunks(ref_id, i64::MIN, i64::MAX).unwrap_err();
-        assert!(matches!(err, HeadError::HeadChunks(HeadChunksError::Closed)), "got {err:?}");
-        let err2 = head.series_lazy_chunk_count(ref_id, i64::MIN, i64::MAX, None).unwrap_err();
-        assert!(matches!(err2, HeadError::HeadChunks(HeadChunksError::Closed)), "got {err2:?}");
+        assert!(
+            matches!(err, HeadError::HeadChunks(HeadChunksError::Closed)),
+            "got {err:?}"
+        );
+        let err2 = head
+            .series_lazy_chunk_count(ref_id, i64::MIN, i64::MAX, None)
+            .unwrap_err();
+        assert!(
+            matches!(err2, HeadError::HeadChunks(HeadChunksError::Closed)),
+            "got {err2:?}"
+        );
     }
 
     #[test]
@@ -20467,7 +20773,9 @@ mod tests {
         let mut r = None;
         for i in 0..10i64 {
             let mut app = head.appender();
-            let id = app.append_float(r, &pairs, 1_000 + i * 100, i as f64).unwrap();
+            let id = app
+                .append_float(r, &pairs, 1_000 + i * 100, i as f64)
+                .unwrap();
             r = Some(id);
             app.commit().unwrap();
         }
@@ -20476,13 +20784,15 @@ mod tests {
         // Allow cut_new_file header write (8 bytes), fail flush_write_buf (> 8 bytes) with ENOSPC.
         {
             let mut cw = head.chunk_writer.lock();
-            cw.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(|len| {
-                if len > crate::head_chunks::HEAD_CHUNK_FILE_HEADER_SIZE {
-                    crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
-                } else {
-                    crate::head_chunks::WriteFaultAction::PassThrough
-                }
-            })));
+            cw.as_mut()
+                .unwrap()
+                .set_write_fault_hook(Some(Arc::new(|len| {
+                    if len > crate::head_chunks::HEAD_CHUNK_FILE_HEADER_SIZE {
+                        crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
+                    } else {
+                        crate::head_chunks::WriteFaultAction::PassThrough
+                    }
+                })));
         }
         assert!(head.mmap_head_chunks().is_err());
 
@@ -20505,8 +20815,16 @@ mod tests {
         let chunks_dir = dir.path().join("chunks_head");
         let reader = crate::head_chunks::HeadChunksReader::open(&chunks_dir).unwrap();
         let mut on_disk = 0usize;
-        reader.iterate_all_chunks(|_| { on_disk += 1; Ok(()) }).unwrap();
-        assert_eq!(on_disk, mmapped_count, "no duplicate chunks may be written on retry");
+        reader
+            .iterate_all_chunks(|_| {
+                on_disk += 1;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            on_disk, mmapped_count,
+            "no duplicate chunks may be written on retry"
+        );
         head.close().unwrap();
     }
 
@@ -20525,7 +20843,10 @@ mod tests {
             let mut r = None;
             for i in 0..10i64 {
                 let mut app = head.appender();
-                r = Some(app.append_float(r, &pairs, 1_000 + i * 100, (s as f64) * 100.0 + i as f64).unwrap());
+                r = Some(
+                    app.append_float(r, &pairs, 1_000 + i * 100, (s as f64) * 100.0 + i as f64)
+                        .unwrap(),
+                );
                 app.commit().unwrap();
             }
             refs.push(r.unwrap());
@@ -20540,7 +20861,10 @@ mod tests {
     }
 
     fn float_samples(head: &Head, ref_id: u64) -> Vec<(i64, u64)> {
-        let (_, chks, _) = head.series_chunks(ref_id, i64::MIN, i64::MAX).unwrap().unwrap();
+        let (_, chks, _) = head
+            .series_chunks(ref_id, i64::MIN, i64::MAX)
+            .unwrap()
+            .unwrap();
         chks.iter()
             .flat_map(|c| crate::compact::decode_chunk_samples(c.chunk.as_ref().unwrap()).unwrap())
             .map(|s| match s.value {
@@ -20553,7 +20877,12 @@ mod tests {
     fn chunks_on_disk(dir: &std::path::Path) -> usize {
         let reader = crate::head_chunks::HeadChunksReader::open(dir.join("chunks_head")).unwrap();
         let mut n = 0usize;
-        reader.iterate_all_chunks(|_| { n += 1; Ok(()) }).unwrap();
+        reader
+            .iterate_all_chunks(|_| {
+                n += 1;
+                Ok(())
+            })
+            .unwrap();
         n
     }
 
@@ -20565,7 +20894,11 @@ mod tests {
         assert!(expected >= refs.len());
         let before: Vec<_> = refs.iter().map(|&r| float_samples(&head, r)).collect();
 
-        assert_eq!(head.mmap_head_chunks_batched(true, 3, MMAP_HEAD_CHUNKS_BATCH_BYTES).unwrap(), expected);
+        assert_eq!(
+            head.mmap_head_chunks_batched(true, 3, MMAP_HEAD_CHUNKS_BATCH_BYTES)
+                .unwrap(),
+            expected
+        );
         for (&r, samples) in refs.iter().zip(&before) {
             {
                 let entry = head.series.get_by_id(r).unwrap();
@@ -20576,7 +20909,11 @@ mod tests {
             assert_eq!(&float_samples(&head, r), samples);
         }
         assert_eq!(chunks_on_disk(dir.path()), expected);
-        assert_eq!(head.mmap_head_chunks_batched(true, 3, MMAP_HEAD_CHUNKS_BATCH_BYTES).unwrap(), 0);
+        assert_eq!(
+            head.mmap_head_chunks_batched(true, 3, MMAP_HEAD_CHUNKS_BATCH_BYTES)
+                .unwrap(),
+            0
+        );
         head.close().unwrap();
     }
 
@@ -20592,20 +20929,32 @@ mod tests {
         {
             let data_writes = Arc::clone(&data_writes);
             let mut cw = head.chunk_writer.lock();
-            cw.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(move |len| {
-                if len > crate::head_chunks::HEAD_CHUNK_FILE_HEADER_SIZE
-                    && data_writes.fetch_add(1, Ordering::SeqCst) >= 1
-                {
-                    crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
-                } else {
-                    crate::head_chunks::WriteFaultAction::PassThrough
-                }
-            })));
+            cw.as_mut()
+                .unwrap()
+                .set_write_fault_hook(Some(Arc::new(move |len| {
+                    if len > crate::head_chunks::HEAD_CHUNK_FILE_HEADER_SIZE
+                        && data_writes.fetch_add(1, Ordering::SeqCst) >= 1
+                    {
+                        crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
+                    } else {
+                        crate::head_chunks::WriteFaultAction::PassThrough
+                    }
+                })));
         }
-        assert!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).is_err());
+        assert!(head
+            .mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES)
+            .is_err());
 
-        let promoted: Vec<u64> = refs.iter().copied().filter(|&r| sealed_chunks(&head, r) == 0).collect();
-        assert_eq!(promoted.len(), 1, "exactly the first batch must stay mmapped");
+        let promoted: Vec<u64> = refs
+            .iter()
+            .copied()
+            .filter(|&r| sealed_chunks(&head, r) == 0)
+            .collect();
+        assert_eq!(
+            promoted.len(),
+            1,
+            "exactly the first batch must stay mmapped"
+        );
         let first_batch = expected - refs.iter().map(|&r| sealed_chunks(&head, r)).sum::<usize>();
         for (&r, samples) in refs.iter().zip(&before) {
             assert_eq!(&float_samples(&head, r), samples);
@@ -20615,8 +20964,16 @@ mod tests {
             let mut cw = head.chunk_writer.lock();
             cw.as_mut().unwrap().set_write_fault_hook(None);
         }
-        assert_eq!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).unwrap(), expected - first_batch);
-        assert_eq!(chunks_on_disk(dir.path()), expected, "no sealed chunk may be written twice");
+        assert_eq!(
+            head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES)
+                .unwrap(),
+            expected - first_batch
+        );
+        assert_eq!(
+            chunks_on_disk(dir.path()),
+            expected,
+            "no sealed chunk may be written twice"
+        );
         for (&r, samples) in refs.iter().zip(&before) {
             assert_eq!(sealed_chunks(&head, r), 0);
             assert_eq!(&float_samples(&head, r), samples);
@@ -20631,8 +20988,9 @@ mod tests {
             .ok_or_else(|| format!("series {ref_id} not found"))?;
         let mut out = Vec::new();
         for c in &chks {
-            let samples = crate::compact::decode_chunk_samples(c.chunk.as_ref().ok_or("chunk without data")?)
-                .map_err(|e| e.to_string())?;
+            let samples =
+                crate::compact::decode_chunk_samples(c.chunk.as_ref().ok_or("chunk without data")?)
+                    .map_err(|e| e.to_string())?;
             for s in samples {
                 match s.value {
                     crate::compact::SampleValue::Float(v) => out.push((s.t, v.to_bits())),
@@ -20655,15 +21013,17 @@ mod tests {
         {
             let data_writes = Arc::clone(&data_writes);
             let mut cw = head.chunk_writer.lock();
-            cw.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(move |len| {
-                if len > crate::head_chunks::HEAD_CHUNK_FILE_HEADER_SIZE
-                    && data_writes.fetch_add(1, Ordering::SeqCst) >= 1
-                {
-                    crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
-                } else {
-                    crate::head_chunks::WriteFaultAction::PassThrough
-                }
-            })));
+            cw.as_mut()
+                .unwrap()
+                .set_write_fault_hook(Some(Arc::new(move |len| {
+                    if len > crate::head_chunks::HEAD_CHUNK_FILE_HEADER_SIZE
+                        && data_writes.fetch_add(1, Ordering::SeqCst) >= 1
+                    {
+                        crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
+                    } else {
+                        crate::head_chunks::WriteFaultAction::PassThrough
+                    }
+                })));
         }
 
         // With batches of one series, batch A is the first series the pass collects.
@@ -20686,8 +21046,11 @@ mod tests {
         let overlapped = Arc::new(AtomicBool::new(false));
         let done = AtomicBool::new(false);
         {
-            let (started, finished, overlapped) =
-                (Arc::clone(&started), Arc::clone(&finished), Arc::clone(&overlapped));
+            let (started, finished, overlapped) = (
+                Arc::clone(&started),
+                Arc::clone(&finished),
+                Arc::clone(&overlapped),
+            );
             MMAP_ROLLBACK_TEST_HOOK.with(|h| {
                 *h.borrow_mut() = Some(Box::new(move || {
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -20713,8 +21076,12 @@ mod tests {
                     finished.fetch_add(1, Ordering::SeqCst);
                     match got {
                         Ok(got) if got == first_samples => {}
-                        Ok(_) => return Err(format!("series {first}: samples changed during rollback")),
-                        Err(e) => return Err(format!("series {first}: read failed during rollback: {e}")),
+                        Ok(_) => {
+                            return Err(format!("series {first}: samples changed during rollback"))
+                        }
+                        Err(e) => {
+                            return Err(format!("series {first}: read failed during rollback: {e}"))
+                        }
                     }
                 }
                 Ok(())
@@ -20727,9 +21094,15 @@ mod tests {
 
         assert!(res.is_err());
         reads.unwrap();
-        assert!(overlapped.load(Ordering::SeqCst), "no read overlapped the rollback");
+        assert!(
+            overlapped.load(Ordering::SeqCst),
+            "no read overlapped the rollback"
+        );
         assert_eq!(sealed_chunks(&head, first), 0, "batch A must stay mmapped");
-        let promoted = refs.iter().filter(|&&r| sealed_chunks(&head, r) == 0).count();
+        let promoted = refs
+            .iter()
+            .filter(|&&r| sealed_chunks(&head, r) == 0)
+            .count();
         assert_eq!(promoted, 1, "only batch A may be mmapped");
         for (&r, samples) in refs.iter().zip(&before) {
             assert_eq!(&float_samples(&head, r), samples);
@@ -20759,7 +21132,10 @@ mod tests {
             for (s, job) in jobs.iter().enumerate() {
                 let pairs = [("__name__", "mmap_budget_metric"), ("job", job.as_str())];
                 let v = (s * 10_000) as f64 + (i * i) as f64;
-                refs[s] = Some(app.append_float(refs[s], &pairs, 1_000 + i * 100, v).unwrap());
+                refs[s] = Some(
+                    app.append_float(refs[s], &pairs, 1_000 + i * 100, v)
+                        .unwrap(),
+                );
             }
             app.commit().unwrap();
         }
@@ -20779,7 +21155,10 @@ mod tests {
                 max_chunk_bytes = max_chunk_bytes.max(len);
             }
         }
-        assert!(expected_bytes > 4 * BUDGET * refs.len(), "each series backlog must span several batches");
+        assert!(
+            expected_bytes > 4 * BUDGET * refs.len(),
+            "each series backlog must span several batches"
+        );
         assert!(max_chunk_bytes <= BUDGET);
         let before: Vec<_> = refs.iter().map(|&r| float_samples(&head, r)).collect();
 
@@ -20793,9 +21172,19 @@ mod tests {
             .collect();
 
         assert_eq!(res.unwrap(), expected_chunks);
-        assert!(batches.len() > refs.len() * 4, "series must be split across batches: {batches:?}");
-        assert!(batches.iter().all(|&b| b > 0 && b <= BUDGET), "batch over budget: {batches:?}");
-        assert_eq!(batches.iter().sum::<usize>(), expected_bytes, "every chunk cloned exactly once");
+        assert!(
+            batches.len() > refs.len() * 4,
+            "series must be split across batches: {batches:?}"
+        );
+        assert!(
+            batches.iter().all(|&b| b > 0 && b <= BUDGET),
+            "batch over budget: {batches:?}"
+        );
+        assert_eq!(
+            batches.iter().sum::<usize>(),
+            expected_bytes,
+            "every chunk cloned exactly once"
+        );
         assert_eq!(chunks_on_disk(dir.path()), expected_chunks);
         for (&r, samples) in refs.iter().zip(&before) {
             assert_eq!(sealed_chunks(&head, r), 0);
@@ -20820,7 +21209,12 @@ mod tests {
         let st = entry.inner.lock();
         st.cold
             .as_ref()
-            .map(|c| c.extra_head_chunks.iter().map(|mc| mc.chunk.as_bytes().len()).collect())
+            .map(|c| {
+                c.extra_head_chunks
+                    .iter()
+                    .map(|mc| mc.chunk.as_bytes().len())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -20856,13 +21250,19 @@ mod tests {
         let (a, b) = (order[0], order[1]);
         let a_lens = sealed_payload_lens(&head, a);
         let b_lens = sealed_payload_lens(&head, b);
-        assert!(!a_lens.is_empty() && b_lens.len() >= 2, "A: {a_lens:?}, B: {b_lens:?}");
+        assert!(
+            !a_lens.is_empty() && b_lens.len() >= 2,
+            "A: {a_lens:?}, B: {b_lens:?}"
+        );
         let before = [float_samples(&head, a), float_samples(&head, b)];
 
         // Segment 1 fits batch A plus B's first record exactly. B's second record cuts segment 2:
         // the cut flushes and closes segment 1, then the segment 2 header write fails.
         let segment = crate::head_chunks::HEAD_CHUNK_FILE_HEADER_SIZE
-            + a_lens.iter().map(|&l| head_chunk_record_len(l)).sum::<usize>()
+            + a_lens
+                .iter()
+                .map(|&l| head_chunk_record_len(l))
+                .sum::<usize>()
             + head_chunk_record_len(b_lens[0]);
         let headers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         {
@@ -20883,13 +21283,27 @@ mod tests {
         }
         // The rollback cannot reopen segment 1 for writing, so B's first record stays on disk.
         crate::head_chunks::DENY_WRITABLE_REOPEN_FOR_TEST.with(|c| c.set(true));
-        assert!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).is_err());
-        assert_eq!(headers.load(Ordering::SeqCst), 2, "the segment 2 header must be the failed write");
+        assert!(head
+            .mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES)
+            .is_err());
+        assert_eq!(
+            headers.load(Ordering::SeqCst),
+            2,
+            "the segment 2 header must be the failed write"
+        );
         assert_eq!(sealed_chunks(&head, a), 0, "batch A must stay mmapped");
-        assert_eq!(sealed_chunks(&head, b), b_lens.len(), "batch B must stay in memory");
+        assert_eq!(
+            sealed_chunks(&head, b),
+            b_lens.len(),
+            "batch B must stay in memory"
+        );
         let seg1 = dir.path().join("chunks_head").join("000001");
         let b_tail = segment - head_chunk_record_len(b_lens[0])..segment;
-        let tail_is_zero = || std::fs::read(&seg1).unwrap()[b_tail.clone()].iter().all(|&x| x == 0);
+        let tail_is_zero = || {
+            std::fs::read(&seg1).unwrap()[b_tail.clone()]
+                .iter()
+                .all(|&x| x == 0)
+        };
         assert!(!dir.path().join("chunks_head").join("000002").exists());
         assert!(!tail_is_zero(), "B's first record must still be on disk");
         assert_eq!(float_samples(&head, a), before[0]);
@@ -20900,10 +21314,16 @@ mod tests {
             cw.as_mut().unwrap().set_write_fault_hook(None);
         }
         // While segment 1 still holds B's record, the retry must be refused.
-        assert!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).is_err());
+        assert!(head
+            .mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES)
+            .is_err());
         assert!(!tail_is_zero(), "B's first record must still be on disk");
         assert!(!dir.path().join("chunks_head").join("000002").exists());
-        assert_eq!(sealed_chunks(&head, b), b_lens.len(), "batch B must stay in memory");
+        assert_eq!(
+            sealed_chunks(&head, b),
+            b_lens.len(),
+            "batch B must stay in memory"
+        );
         assert_eq!(float_samples(&head, a), before[0]);
         assert_eq!(float_samples(&head, b), before[1]);
 
@@ -20912,14 +21332,25 @@ mod tests {
             let mut cw = head.chunk_writer.lock();
             cw.as_mut().unwrap().flush().unwrap();
         }
-        assert!(tail_is_zero(), "B's first record must be truncated from segment 1");
-        assert_eq!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).unwrap(), b_lens.len());
+        assert!(
+            tail_is_zero(),
+            "B's first record must be truncated from segment 1"
+        );
+        assert_eq!(
+            head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES)
+                .unwrap(),
+            b_lens.len()
+        );
         assert_eq!(float_samples(&head, a), before[0]);
         assert_eq!(float_samples(&head, b), before[1]);
         head.close().unwrap();
 
         let expected = a_lens.len() + b_lens.len();
-        assert_eq!(unique_chunk_records_after_close(dir.path()), (expected, expected), "no record may be written twice");
+        assert_eq!(
+            unique_chunk_records_after_close(dir.path()),
+            (expected, expected),
+            "no record may be written twice"
+        );
         let opts = HeadOptions {
             chunk_range_ms: 10_000,
             samples_per_chunk: 4,
@@ -20966,7 +21397,9 @@ mod tests {
         let order = mmap_collection_order(&head);
         let pos = |r: u64| refs.iter().position(|&x| x == Some(r)).unwrap();
         let (ia, ib) = (pos(order[0]), pos(order[1]));
-        let payload = |head: &Head, r: Option<u64>| sealed_payload_lens(head, r.unwrap()).iter().sum::<usize>();
+        let payload = |head: &Head, r: Option<u64>| {
+            sealed_payload_lens(head, r.unwrap()).iter().sum::<usize>()
+        };
         // A must outgrow the 128 KiB preallocation so rollback shortens segment 1 below its
         // mapping; B must run through segment 2 into segment 3.
         while payload(&head, refs[ia]) < 192 << 10 {
@@ -20979,7 +21412,10 @@ mod tests {
         let a_lens = sealed_payload_lens(&head, a);
         let b_lens = sealed_payload_lens(&head, b);
         let a_end = crate::head_chunks::HEAD_CHUNK_FILE_HEADER_SIZE
-            + a_lens.iter().map(|&l| head_chunk_record_len(l)).sum::<usize>();
+            + a_lens
+                .iter()
+                .map(|&l| head_chunk_record_len(l))
+                .sum::<usize>();
         assert!(a_end < SEGMENT / 2);
         let before = [float_samples(&head, a), float_samples(&head, b)];
 
@@ -21001,16 +21437,33 @@ mod tests {
         assert!(denied, "the rollback must have run");
         assert_eq!(left, Some(0), "segment 1 must take the last mmap slot");
         assert_eq!(sealed_chunks(&head, a), 0, "batch A must stay mmapped");
-        assert_eq!(sealed_chunks(&head, b), b_lens.len(), "batch B must stay in memory");
+        assert_eq!(
+            sealed_chunks(&head, b),
+            b_lens.len(),
+            "batch B must stay in memory"
+        );
         let chunks_dir = dir.path().join("chunks_head");
-        assert_eq!(std::fs::metadata(chunks_dir.join("000001")).unwrap().len(), a_end as u64);
+        assert_eq!(
+            std::fs::metadata(chunks_dir.join("000001")).unwrap().len(),
+            a_end as u64
+        );
         assert!(!chunks_dir.join("000002").exists());
         {
             let guard = head.chunk_reader.read();
             let r = guard.as_ref().unwrap();
-            assert!(r.has_file(1), "segment 1 must stay readable without a successful refresh");
-            assert_eq!(r.positioned_read_seq(), Some(1), "A must be served by its retained pread handle");
-            assert!(!r.is_mapped(1), "segment 1 must not be served by an overlong mapping");
+            assert!(
+                r.has_file(1),
+                "segment 1 must stay readable without a successful refresh"
+            );
+            assert_eq!(
+                r.positioned_read_seq(),
+                Some(1),
+                "A must be served by its retained pread handle"
+            );
+            assert!(
+                !r.is_mapped(1),
+                "segment 1 must not be served by an overlong mapping"
+            );
             assert_eq!(r.file_count(), 1);
         }
         assert_eq!(try_float_samples(&head, a).unwrap(), before[0]);
@@ -21018,12 +21471,19 @@ mod tests {
 
         crate::head_chunks::DENY_READ_OPENS_FOR_TEST.with(|c| c.set(false));
         crate::head_chunks::MMAP_CALLS_LEFT_FOR_TEST.with(|c| c.set(None));
-        assert_eq!(head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES).unwrap(), b_lens.len());
+        assert_eq!(
+            head.mmap_head_chunks_batched(true, 1, MMAP_HEAD_CHUNKS_BATCH_BYTES)
+                .unwrap(),
+            b_lens.len()
+        );
         assert_eq!(float_samples(&head, a), before[0]);
         assert_eq!(float_samples(&head, b), before[1]);
         head.close().unwrap();
         let expected = a_lens.len() + b_lens.len();
-        assert_eq!(unique_chunk_records_after_close(dir.path()), (expected, expected));
+        assert_eq!(
+            unique_chunk_records_after_close(dir.path()),
+            (expected, expected)
+        );
     }
 
     #[test]
@@ -21060,20 +21520,35 @@ mod tests {
             sizes.windows(2).any(|w| w[0] <= BUDGET && w[1] > BUDGET),
             "need an oversized chunk behind one that fits: {sizes:?}"
         );
-        assert!(sizes.windows(2).any(|w| w[0] + w[1] <= BUDGET), "need chunks sharing a batch: {sizes:?}");
+        assert!(
+            sizes.windows(2).any(|w| w[0] + w[1] <= BUDGET),
+            "need chunks sharing a batch: {sizes:?}"
+        );
         let before = float_samples(&head, r);
 
         MMAP_BATCH_BYTES_TEST_LOG.with(|l| *l.borrow_mut() = Some(Vec::new()));
         let res = head.mmap_head_chunks_batched(true, MMAP_HEAD_CHUNKS_BATCH_SERIES, BUDGET);
-        let batches = MMAP_BATCH_BYTES_TEST_LOG.with(|l| l.borrow_mut().take()).unwrap();
+        let batches = MMAP_BATCH_BYTES_TEST_LOG
+            .with(|l| l.borrow_mut().take())
+            .unwrap();
 
         assert_eq!(res.unwrap(), sizes.len());
-        assert_eq!(batches.concat(), sizes, "every chunk written once, in order");
+        assert_eq!(
+            batches.concat(),
+            sizes,
+            "every chunk written once, in order"
+        );
         for b in &batches {
-            assert!(b.len() == 1 || b.iter().sum::<usize>() <= BUDGET, "oversized chunk shared a batch: {batches:?}");
+            assert!(
+                b.len() == 1 || b.iter().sum::<usize>() <= BUDGET,
+                "oversized chunk shared a batch: {batches:?}"
+            );
         }
         for w in batches.windows(2) {
-            assert!(w[0].iter().sum::<usize>() + w[1][0] > BUDGET, "batch closed early: {batches:?}");
+            assert!(
+                w[0].iter().sum::<usize>() + w[1][0] > BUDGET,
+                "batch closed early: {batches:?}"
+            );
         }
         assert!(batches.iter().any(|b| b.len() == 1 && b[0] > BUDGET));
         assert!(batches.iter().any(|b| b.len() > 1));
@@ -21096,7 +21571,10 @@ mod tests {
         let mut r = None;
         for i in 0..100i64 {
             let mut app = head.appender();
-            r = Some(app.append_float(r, &pairs, 1_000 + i * 100, i as f64).unwrap());
+            r = Some(
+                app.append_float(r, &pairs, 1_000 + i * 100, i as f64)
+                    .unwrap(),
+            );
             app.commit().unwrap();
             if sealed_chunks(&head, r.unwrap()) == 1 {
                 break;
@@ -21104,7 +21582,10 @@ mod tests {
         }
         let entry = head.series.get_by_id(r.unwrap()).unwrap();
         let st = entry.inner.lock();
-        let cold = st.cold.as_ref().expect("a cut must move the old chunk to the cold state");
+        let cold = st
+            .cold
+            .as_ref()
+            .expect("a cut must move the old chunk to the cold state");
         assert_eq!(cold.extra_head_chunks.len(), 1);
         assert_eq!(cold.extra_head_chunks.capacity(), 1);
         drop(st);
@@ -21115,10 +21596,7 @@ mod tests {
     fn w13_p1_2_and_p1_3_extreme_timestamps_jitter_and_cut_order() {
         assert_eq!(range_for_timestamp(i64::MAX, 7_200_000), i64::MAX);
         assert_eq!(range_for_timestamp(i64::MAX - 1, 7_200_000), i64::MAX);
-        assert_eq!(
-            compute_chunk_end_time(0, i64::MAX, i64::MAX, 4.0),
-            i64::MAX
-        );
+        assert_eq!(compute_chunk_end_time(0, i64::MAX, i64::MAX, 4.0), i64::MAX);
         assert_eq!(
             compute_chunk_end_time(i64::MIN + 2, 0, i64::MAX, 4.0),
             i64::MAX
@@ -21156,7 +21634,11 @@ mod tests {
             .series_final_chunks(entry.ref_id, i64::MIN, i64::MAX)
             .unwrap()
             .unwrap();
-        assert_eq!(chks.len(), 2, "must cut chunk on sample #2 after recomputing next_at");
+        assert_eq!(
+            chks.len(),
+            2,
+            "must cut chunk on sample #2 after recomputing next_at"
+        );
         assert_eq!(chks[0].max_time, 5_000);
         assert_eq!(chks[1].min_time, 26_000);
         head2.close().unwrap();
@@ -21165,8 +21647,14 @@ mod tests {
         let h = lbls.stable_hash();
         let j = add_jitter_to_chunk_end_time(h, 0, 20_000, 100_000, 0.2);
         assert!((18_000..=22_000).contains(&j));
-        assert_eq!(add_jitter_to_chunk_end_time(h, 0, 20_000, 100_000, 0.0), 20_000);
-        assert_eq!(add_jitter_to_chunk_end_time(h, 0, 100_000, 100_000, 0.2), 100_000);
+        assert_eq!(
+            add_jitter_to_chunk_end_time(h, 0, 20_000, 100_000, 0.0),
+            20_000
+        );
+        assert_eq!(
+            add_jitter_to_chunk_end_time(h, 0, 100_000, 100_000, 0.2),
+            100_000
+        );
     }
 
     #[test]
@@ -21282,7 +21770,10 @@ mod tests {
             sum: 7.5,
             schema: 1,
             counter_reset_hint: CounterResetHint::NotCounterReset,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![5],
             ..Histogram::default()
         };
@@ -21292,7 +21783,10 @@ mod tests {
             sum: 7.5,
             schema: 1,
             counter_reset_hint: CounterResetHint::CounterReset,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![5.0],
             ..FloatHistogram::default()
         };
@@ -21325,8 +21819,11 @@ mod tests {
         let head = Arc::new(Head::open(dir.path(), opts, i64::MIN).unwrap());
         let ref_id = {
             let mut app = head.appender();
-            let r = app.append_float(None, &[("__name__", "p11_m")], 10_000, 1.0).unwrap();
-            app.append_float(Some(r), &[("__name__", "p11_m")], 5_000, 0.5).unwrap();
+            let r = app
+                .append_float(None, &[("__name__", "p11_m")], 10_000, 1.0)
+                .unwrap();
+            app.append_float(Some(r), &[("__name__", "p11_m")], 5_000, 0.5)
+                .unwrap();
             app.commit().unwrap();
             r
         };
@@ -21341,7 +21838,10 @@ mod tests {
             c1.store(true, Ordering::SeqCst);
         });
         std::thread::sleep(std::time::Duration::from_millis(30));
-        assert!(!cleared.load(Ordering::SeqCst), "clear_ooo_data_before must wait on HeadReadGuard");
+        assert!(
+            !cleared.load(Ordering::SeqCst),
+            "clear_ooo_data_before must wait on HeadReadGuard"
+        );
         drop(guard_ooo);
         t1.join().unwrap();
         assert!(cleared.load(Ordering::SeqCst));
@@ -21353,11 +21853,15 @@ mod tests {
         let c2 = Arc::clone(&evicted);
         let fps = HashMap::new();
         let t2 = std::thread::spawn(move || {
-            h2.evict_series_refs_with_fingerprints(&[ref_id], 10_000, &fps).unwrap();
+            h2.evict_series_refs_with_fingerprints(&[ref_id], 10_000, &fps)
+                .unwrap();
             c2.store(true, Ordering::SeqCst);
         });
         std::thread::sleep(std::time::Duration::from_millis(30));
-        assert!(!evicted.load(Ordering::SeqCst), "evict_series_refs_inner must wait on HeadReadGuard");
+        assert!(
+            !evicted.load(Ordering::SeqCst),
+            "evict_series_refs_inner must wait on HeadReadGuard"
+        );
         drop(guard_in_order);
         t2.join().unwrap();
         assert!(evicted.load(Ordering::SeqCst));
@@ -21375,8 +21879,11 @@ mod tests {
         let head = Head::open(dir.path(), opts, i64::MIN).unwrap();
         {
             let mut app = head.appender();
-            let r = app.append_float(None, &[("__name__", "pause_m")], 10_000, 1.0).unwrap();
-            app.append_float(Some(r), &[("__name__", "pause_m")], 5_000, 0.5).unwrap();
+            let r = app
+                .append_float(None, &[("__name__", "pause_m")], 10_000, 1.0)
+                .unwrap();
+            app.append_float(Some(r), &[("__name__", "pause_m")], 5_000, 0.5)
+                .unwrap();
             app.commit().unwrap();
         }
 
@@ -21392,14 +21899,20 @@ mod tests {
         handle.pause();
         head.clear_ooo_data_before(6_000).unwrap();
         drop(clone);
-        assert!(!handle.resume(), "clear_ooo_data_before ran over the paused read");
+        assert!(
+            !handle.resume(),
+            "clear_ooo_data_before ran over the paused read"
+        );
         drop(overlapped);
 
         let disjoint = head.start_read(100_000, 200_000);
         let handle = disjoint.pause_handle();
         handle.pause();
         head.clear_ooo_data_before(6_000).unwrap();
-        assert!(handle.resume(), "waiter range does not overlap the paused read");
+        assert!(
+            handle.resume(),
+            "waiter range does not overlap the paused read"
+        );
         drop(disjoint);
 
         head.close().unwrap();
@@ -21413,7 +21926,13 @@ mod tests {
             let mut w = WlogWriter::open(&wal_dir, CompressionType::None).unwrap();
             let enc = RecordEncoder::new(false);
             let lbls = Labels::from_sorted_pairs([("__name__", "tsdb01_m"), ("job", "a")]);
-            let r_s1 = enc.series(&[RefSeries { ref_id: 10, labels: lbls.clone() }], Vec::new());
+            let r_s1 = enc.series(
+                &[RefSeries {
+                    ref_id: 10,
+                    labels: lbls.clone(),
+                }],
+                Vec::new(),
+            );
             let samps1: Vec<RefSample> = (0..10i64)
                 .map(|i| RefSample {
                     ref_id: 10,
@@ -21423,7 +21942,13 @@ mod tests {
                 })
                 .collect();
             let r_samp1 = enc.samples(&samps1, Vec::new());
-            let r_s2 = enc.series(&[RefSeries { ref_id: 99, labels: lbls }], Vec::new());
+            let r_s2 = enc.series(
+                &[RefSeries {
+                    ref_id: 99,
+                    labels: lbls,
+                }],
+                Vec::new(),
+            );
             let samps2: Vec<RefSample> = (0..5i64)
                 .map(|i| RefSample {
                     ref_id: 99,
@@ -21460,7 +21985,10 @@ mod tests {
             let e = h
                 .get_entry_by_sorted_pairs(&[("__name__", "tsdb01_m"), ("job", "a")])
                 .unwrap();
-            let (_, chks, _) = h.series_chunks(e.ref_id, i64::MIN, i64::MAX).unwrap().unwrap();
+            let (_, chks, _) = h
+                .series_chunks(e.ref_id, i64::MIN, i64::MAX)
+                .unwrap()
+                .unwrap();
             let mut out = Vec::new();
             for c in chks {
                 for s in decode_chunk_samples(&c.chunk.unwrap()).unwrap() {
@@ -21516,10 +22044,16 @@ mod tests {
         let rf = app.append_float(None, &pf, 1_020_000, 5.0).unwrap();
         app.append_float(Some(rf), &pf, 1_020_000, 9.0).unwrap();
         app.append_float(Some(rf), &pf, 1_005_000, 2.5).unwrap();
-        let rh = app.append_histogram(None, &ph, 0, 1_020_000, make_hist(1.0)).unwrap();
-        app.append_histogram(Some(rh), &ph, 0, 1_020_000, make_hist(2.0)).unwrap();
-        let rfh = app.append_float_histogram(None, &pfh, 0, 1_020_000, make_fhist(3.0)).unwrap();
-        app.append_float_histogram(Some(rfh), &pfh, 0, 1_020_000, make_fhist(4.0)).unwrap();
+        let rh = app
+            .append_histogram(None, &ph, 0, 1_020_000, make_hist(1.0))
+            .unwrap();
+        app.append_histogram(Some(rh), &ph, 0, 1_020_000, make_hist(2.0))
+            .unwrap();
+        let rfh = app
+            .append_float_histogram(None, &pfh, 0, 1_020_000, make_fhist(3.0))
+            .unwrap();
+        app.append_float_histogram(Some(rfh), &pfh, 0, 1_020_000, make_fhist(4.0))
+            .unwrap();
         app.commit().unwrap();
 
         let (_, chks, _) = head.series_chunks(rf, i64::MIN, i64::MAX).unwrap().unwrap();
@@ -21549,8 +22083,13 @@ mod tests {
             .unwrap();
             for i in 0..200usize {
                 let k = format!("churn_{batch}_{i}");
-                app.append_float(None, &[("__name__", k.as_str()), ("env", "dev")], 1_000, 1.0)
-                    .unwrap();
+                app.append_float(
+                    None,
+                    &[("__name__", k.as_str()), ("env", "dev")],
+                    1_000,
+                    1.0,
+                )
+                .unwrap();
             }
             app.commit().unwrap();
         }
@@ -21585,8 +22124,15 @@ mod tests {
             let mut app = head.appender();
             let pairs = [("__name__", "tsdb04_meta"), ("job", "a")];
             app.append_float(None, &pairs, 1_000, 1.0).unwrap();
-            app.update_metadata(None, &pairs, "tsdb04_meta", MetricType::Counter, "bytes", "help text")
-                .unwrap();
+            app.update_metadata(
+                None,
+                &pairs,
+                "tsdb04_meta",
+                MetricType::Counter,
+                "bytes",
+                "help text",
+            )
+            .unwrap();
             app.commit().unwrap();
             head.close().unwrap();
         }
@@ -21610,10 +22156,9 @@ mod tests {
                 series: StripeSeries::new(opts.stripe_size),
                 series_creation_mtx: Mutex::new(()),
                 postings: MemPostings::new_unordered(),
-                postings_cache: opts
-                    .shared_postings_cache
-                    .clone()
-                    .unwrap_or_else(|| Arc::new(PostingsForMatchersCache::new(opts.postings_cache.clone()))),
+                postings_cache: opts.shared_postings_cache.clone().unwrap_or_else(|| {
+                    Arc::new(PostingsForMatchersCache::new(opts.postings_cache.clone()))
+                }),
                 postings_cache_source_id: next_postings_cache_source_id(),
                 tombstones: MemTombstones::new(),
                 exemplars: CircularExemplarStorage::new_with_registry(0, 0, None),
@@ -21655,7 +22200,9 @@ mod tests {
                 ooo_was_enabled: AtomicBool::new(false),
                 deleted_series_since_symbol_gc: AtomicU64::new(0),
                 symbol_arena_baseline_bytes: AtomicU64::new(0),
-                symbol_gc_arena_growth_threshold: AtomicU64::new(DEFAULT_SYMBOL_GC_ARENA_GROWTH_BYTES),
+                symbol_gc_arena_growth_threshold: AtomicU64::new(
+                    DEFAULT_SYMBOL_GC_ARENA_GROWTH_BYTES,
+                ),
                 wal_expiries: Mutex::new(HashMap::new()),
                 wbl_pinned_refs: Mutex::new(HashSet::new()),
                 ooo_unflushed_series: Mutex::new(HashSet::new()),
@@ -21720,13 +22267,15 @@ mod tests {
             let c_clone = Arc::clone(&call_n);
             {
                 let mut wal = head.wal.lock();
-                wal.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(move |_| {
-                    if c_clone.fetch_add(1, Ordering::SeqCst) == 0 {
-                        crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::Other)
-                    } else {
-                        crate::head_chunks::WriteFaultAction::PassThrough
-                    }
-                })));
+                wal.as_mut()
+                    .unwrap()
+                    .set_write_fault_hook(Some(Arc::new(move |_| {
+                        if c_clone.fetch_add(1, Ordering::SeqCst) == 0 {
+                            crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::Other)
+                        } else {
+                            crate::head_chunks::WriteFaultAction::PassThrough
+                        }
+                    })));
             }
 
             let mut app = head.appender();
@@ -21760,16 +22309,23 @@ mod tests {
         let head2 = Head::open(dir2.path(), HeadOptions::default(), i64::MIN).unwrap();
         {
             let mut wal = head2.wal.lock();
-            wal.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(|_| {
-                crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::Other)
-            })));
+            wal.as_mut()
+                .unwrap()
+                .set_write_fault_hook(Some(Arc::new(|_| {
+                    crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::Other)
+                })));
         }
         let mut apps = Vec::new();
         for s in 0..8usize {
             let mut app = head2.appender();
             let j = format!("s{s}");
-            app.append_float(None, &[("__name__", "batch_m"), ("shard", j.as_str())], 1_000, s as f64)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "batch_m"), ("shard", j.as_str())],
+                1_000,
+                s as f64,
+            )
+            .unwrap();
             apps.push(app);
         }
         assert!(HeadAppender::commit_batch(apps).is_err());
@@ -21779,7 +22335,10 @@ mod tests {
                 .get_entry_by_sorted_pairs(&[("__name__", "batch_m"), ("shard", j.as_str())])
                 .unwrap();
             assert_eq!(e.pending_commits_count(), 0);
-            assert!(head2.series_chunks(e.ref_id, i64::MIN, i64::MAX).unwrap().is_none());
+            assert!(head2
+                .series_chunks(e.ref_id, i64::MIN, i64::MAX)
+                .unwrap()
+                .is_none());
         }
 
         {
@@ -21790,8 +22349,13 @@ mod tests {
         for s in 0..8usize {
             let mut app = head2.appender();
             let j = format!("s{s}");
-            app.append_float(None, &[("__name__", "batch_m"), ("shard", j.as_str())], 2_000, (s + 10) as f64)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "batch_m"), ("shard", j.as_str())],
+                2_000,
+                (s + 10) as f64,
+            )
+            .unwrap();
             apps2.push(app);
         }
         HeadAppender::commit_batch(apps2).unwrap();
@@ -21801,7 +22365,10 @@ mod tests {
                 .get_entry_by_sorted_pairs(&[("__name__", "batch_m"), ("shard", j.as_str())])
                 .unwrap();
             assert_eq!(e.pending_commits_count(), 0);
-            assert!(head2.series_chunks(e.ref_id, i64::MIN, i64::MAX).unwrap().is_some());
+            assert!(head2
+                .series_chunks(e.ref_id, i64::MIN, i64::MAX)
+                .unwrap()
+                .is_some());
         }
         head2.close().unwrap();
     }
@@ -21833,15 +22400,27 @@ mod tests {
         let (_, chks, _) = head.series_chunks(r, 0, 4_000).unwrap().unwrap();
         assert_eq!(chks.len(), 1);
         assert_eq!((chks[0].min_time, chks[0].max_time), (500, 500));
-        let (_, cnt, _) = head.series_lazy_chunk_count_with_snapshot(r, 0, 4_000, None).unwrap().unwrap();
+        let (_, cnt, _) = head
+            .series_lazy_chunk_count_with_snapshot(r, 0, 4_000, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(cnt, 1);
-        let (_, ivs, _) = head.series_chunk_metas_no_bytes_with_snapshot(r, 0, 4_000, None).unwrap().unwrap();
+        let (_, ivs, _) = head
+            .series_chunk_metas_no_bytes_with_snapshot(r, 0, 4_000, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(ivs.as_slice(), &[(500, 500)]);
 
         assert!(head.series_has_chunks_in_range(r, 1_000, 4_000).is_none());
         assert!(head.series_chunks(r, 1_000, 4_000).unwrap().is_none());
-        assert!(head.series_lazy_chunk_count_with_snapshot(r, 1_000, 4_000, None).unwrap().is_none());
-        assert!(head.series_chunk_metas_no_bytes_with_snapshot(r, 1_000, 4_000, None).unwrap().is_none());
+        assert!(head
+            .series_lazy_chunk_count_with_snapshot(r, 1_000, 4_000, None)
+            .unwrap()
+            .is_none());
+        assert!(head
+            .series_chunk_metas_no_bytes_with_snapshot(r, 1_000, 4_000, None)
+            .unwrap()
+            .is_none());
 
         head.close().unwrap();
     }
@@ -21872,16 +22451,8 @@ mod tests {
         }
         created.sort_by_key(|x| x.2);
         let (name_a, e_a, sidx_a) = created[0].clone();
-        let (_name_mid, e_mid, sidx_mid) = created
-            .iter()
-            .find(|x| x.2 > sidx_a)
-            .unwrap()
-            .clone();
-        let (_name_b, e_b, sidx_b) = created
-            .iter()
-            .find(|x| x.2 > sidx_mid)
-            .unwrap()
-            .clone();
+        let (_name_mid, e_mid, sidx_mid) = created.iter().find(|x| x.2 > sidx_a).unwrap().clone();
+        let (_name_b, e_b, sidx_b) = created.iter().find(|x| x.2 > sidx_mid).unwrap().clone();
         assert!(sidx_a < sidx_mid && sidx_mid < sidx_b);
         let name_b = _name_b;
 
@@ -21924,9 +22495,8 @@ mod tests {
 
         let mid_guard = e_mid.inner.lock();
         let head_bg = Arc::clone(&head);
-        let handle = std::thread::spawn(move || {
-            head_bg.collect_ooo_compaction_candidates_with_watermark()
-        });
+        let handle =
+            std::thread::spawn(move || head_bg.collect_ooo_compaction_candidates_with_watermark());
 
         while !head.ooo_unflushed_series.lock().contains(&e_a.ref_id) {
             std::thread::yield_now();
@@ -22038,13 +22608,15 @@ mod tests {
 
         {
             let mut cw = head.chunk_writer.lock();
-            cw.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(|len| {
-                if len > 8 {
-                    crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
-                } else {
-                    crate::head_chunks::WriteFaultAction::PassThrough
-                }
-            })));
+            cw.as_mut()
+                .unwrap()
+                .set_write_fault_hook(Some(Arc::new(|len| {
+                    if len > 8 {
+                        crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
+                    } else {
+                        crate::head_chunks::WriteFaultAction::PassThrough
+                    }
+                })));
         }
         assert!(head
             .collect_ooo_compaction_candidates_with_watermark()
@@ -22088,7 +22660,9 @@ mod tests {
         while let Some(rec) = r.next_record().unwrap() {
             if let DecodedRecord::MmapMarkers(markers) = dec.decode_record(rec).unwrap() {
                 assert!(
-                    !markers.iter().any(|m| m.ref_id == e_a.ref_id && m.mmap_ref != 0),
+                    !markers
+                        .iter()
+                        .any(|m| m.ref_id == e_a.ref_id && m.mmap_ref != 0),
                     "retroactive non-zero MmapMarkers must not be logged to WBL"
                 );
             }
@@ -22098,8 +22672,13 @@ mod tests {
         for idx in 0..8usize {
             let name = format!("w22_conc_retro_{idx}");
             let mut app = head.appender();
-            app.append_float(None, &[("__name__", name.as_str()), ("job", "c")], 100_000, 99.0)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", name.as_str()), ("job", "c")],
+                100_000,
+                99.0,
+            )
+            .unwrap();
             app.commit().unwrap();
             conc_series.push(name);
         }
@@ -22116,13 +22695,15 @@ mod tests {
             }
             {
                 let mut cw = head.chunk_writer.lock();
-                cw.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(|len| {
-                    if len > 8 {
-                        crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
-                    } else {
-                        crate::head_chunks::WriteFaultAction::PassThrough
-                    }
-                })));
+                cw.as_mut()
+                    .unwrap()
+                    .set_write_fault_hook(Some(Arc::new(|len| {
+                        if len > 8 {
+                            crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
+                        } else {
+                            crate::head_chunks::WriteFaultAction::PassThrough
+                        }
+                    })));
             }
             assert!(head
                 .collect_ooo_compaction_candidates_with_watermark()
@@ -22185,7 +22766,10 @@ mod tests {
     fn head_open_and_wlog_checkpoint_replay_non_utf8_metadata_without_repair() {
         use crate::encoding::Encbuf;
         use crate::record::{MetricType, RecordEncoder, RecordType, RefSample, RefSeries};
-        use crate::wlog::{create_checkpoint, last_checkpoint, segments_range, CompressionType, WlogReader, WlogWriter};
+        use crate::wlog::{
+            create_checkpoint, last_checkpoint, segments_range, CompressionType, WlogReader,
+            WlogWriter,
+        };
 
         let dir = tempfile::tempdir().unwrap();
         let wal_dir = dir.path().join("wal");
@@ -22210,7 +22794,12 @@ mod tests {
         meta_raw.put_uvarint_str("HELP");
         meta_raw.put_uvarint_bytes(b"bad\xffhelp");
         let samp0 = enc.samples(
-            &[RefSample { ref_id: 1, st: 0, t: 1_000, v: 11.0 }],
+            &[RefSample {
+                ref_id: 1,
+                st: 0,
+                t: 1_000,
+                v: 11.0,
+            }],
             Vec::new(),
         );
         w.log(&[&s0, meta_raw.as_slice(), &samp0]).unwrap();
@@ -22225,7 +22814,12 @@ mod tests {
             Vec::new(),
         );
         let samp1 = enc.samples(
-            &[RefSample { ref_id: 2, st: 0, t: 2_000, v: 22.0 }],
+            &[RefSample {
+                ref_id: 2,
+                st: 0,
+                t: 2_000,
+                v: 22.0,
+            }],
             Vec::new(),
         );
         w.log(&[&s1, &samp1]).unwrap();
@@ -22239,8 +22833,14 @@ mod tests {
         let e2 = head
             .get_entry_by_sorted_pairs(&[("__name__", "seg1_metric"), ("job", "api")])
             .expect("seg1_metric in subsequent segment must not be truncated by repair_write_log");
-        assert_eq!(read_head_float_samples(&head, e1.ref_id), vec![(1_000, 11.0)]);
-        assert_eq!(read_head_float_samples(&head, e2.ref_id), vec![(2_000, 22.0)]);
+        assert_eq!(
+            read_head_float_samples(&head, e1.ref_id),
+            vec![(1_000, 11.0)]
+        );
+        assert_eq!(
+            read_head_float_samples(&head, e2.ref_id),
+            vec![(2_000, 22.0)]
+        );
         let meta = e1.inner.lock().metadata().expect("metadata replayed");
         let syms = head.symbols.read();
         assert_eq!(syms.resolve(meta.unit), "\u{FFFD}\u{FFFD}");
@@ -22301,8 +22901,18 @@ mod tests {
         );
         let float_rec = enc.samples(
             &[
-                RefSample { ref_id: 10, st: 0, t: 1_000, v: 1.0 },
-                RefSample { ref_id: 10, st: 0, t: 2_000, v: stale_nan() },
+                RefSample {
+                    ref_id: 10,
+                    st: 0,
+                    t: 1_000,
+                    v: 1.0,
+                },
+                RefSample {
+                    ref_id: 10,
+                    st: 0,
+                    t: 2_000,
+                    v: stale_nan(),
+                },
             ],
             Vec::new(),
         );
@@ -22312,22 +22922,39 @@ mod tests {
             sum: 10.0,
             zero_threshold: 0.001,
             zero_count: 1,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 2,
+            }],
             positive_buckets: vec![1, 1],
             ..Default::default()
         };
         let (hist_rec, _) = enc.histogram_samples(
-            &[RefHistogramSample { ref_id: 11, st: 0, t: 3_000, h: hist }],
+            &[RefHistogramSample {
+                ref_id: 11,
+                st: 0,
+                t: 3_000,
+                h: hist,
+            }],
             Vec::new(),
         );
         let tomb_rec = enc.tombstones(
             &[
-                Tombstone { ref_id: 10, mint: i64::MIN, maxt: i64::MAX },
-                Tombstone { ref_id: 11, mint: i64::MIN, maxt: i64::MAX },
+                Tombstone {
+                    ref_id: 10,
+                    mint: i64::MIN,
+                    maxt: i64::MAX,
+                },
+                Tombstone {
+                    ref_id: 11,
+                    mint: i64::MIN,
+                    maxt: i64::MAX,
+                },
             ],
             Vec::new(),
         );
-        w.log(&[&s_stale, &float_rec, &hist_rec, &tomb_rec]).unwrap();
+        w.log(&[&s_stale, &float_rec, &hist_rec, &tomb_rec])
+            .unwrap();
         w.close().unwrap();
 
         let head = Head::open(dir.path(), HeadOptions::default(), i64::MIN).unwrap();
@@ -22365,9 +22992,11 @@ mod tests {
         // Inject WAL failure on head1.
         {
             let mut wal1 = head1.wal.lock();
-            wal1.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(|_| {
-                crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
-            })));
+            wal1.as_mut()
+                .unwrap()
+                .set_write_fault_hook(Some(Arc::new(|_| {
+                    crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
+                })));
         }
 
         let p0_in = [("__name__", "h0_in"), ("job", "api")];
@@ -22386,12 +23015,18 @@ mod tests {
         let e0_in = head0.get_entry_by_sorted_pairs(&p0_in).unwrap();
         assert_eq!(e0_in.pending_commits_count(), 0);
         assert_eq!(read_head_float_samples(&head0, r0_in), vec![(10_000, 42.0)]);
-        assert_eq!(read_head_float_samples(&head0, r0_ooo), vec![(5_000, 99.0), (10_000, 1.0)]);
+        assert_eq!(
+            read_head_float_samples(&head0, r0_ooo),
+            vec![(5_000, 99.0), (10_000, 1.0)]
+        );
 
         // head1 failed WAL write, so its sample must NOT be visible in memory.
         let e1 = head1.get_entry_by_sorted_pairs(&p1).unwrap();
         assert_eq!(e1.pending_commits_count(), 0);
-        assert!(head1.series_chunks(r1, i64::MIN, i64::MAX).unwrap().is_none());
+        assert!(head1
+            .series_chunks(r1, i64::MIN, i64::MAX)
+            .unwrap()
+            .is_none());
 
         head0.close().unwrap();
         head1.close().unwrap();
@@ -22400,11 +23035,13 @@ mod tests {
     #[test]
     fn shared_postings_cache_skips_source_epochs_on_fresh_head_open_and_prunes_on_drop() {
         let dir = tempfile::tempdir().unwrap();
-        let shared_cache = Arc::new(PostingsForMatchersCache::new(PostingsForMatchersCacheConfig {
-            enable_invalidation: true,
-            num_metric_versions: 64,
-            ..Default::default()
-        }));
+        let shared_cache = Arc::new(PostingsForMatchersCache::new(
+            PostingsForMatchersCacheConfig {
+                enable_invalidation: true,
+                num_metric_versions: 64,
+                ..Default::default()
+            },
+        ));
         shared_cache.set_eligibility(true, true);
 
         let opts = HeadOptions {
@@ -22461,7 +23098,15 @@ mod tests {
         let h = lbls.hash();
         let mut cached = Some(head.get_entry_by_sorted_pairs(&pairs).unwrap());
         let err_enc = app
-            .append_float_with_entry_prehashed_encoded(&mut cached, h, lbls.as_bytes(), 0, 18_000, qzn, true)
+            .append_float_with_entry_prehashed_encoded(
+                &mut cached,
+                h,
+                lbls.as_bytes(),
+                0,
+                18_000,
+                qzn,
+                true,
+            )
             .unwrap_err();
         assert!(
             matches!(err_enc, HeadError::OutOfOrderSample),
@@ -22483,8 +23128,16 @@ mod tests {
         // via memSeries.appendable() and drops it as a no-op in commit.
         app.append_float(Some(r), &pairs, 18_000, qzn).unwrap();
         app.append_float_by_ref(r, 18_000, qzn).unwrap();
-        app.append_float_with_entry_prehashed_encoded(&mut cached, h, lbls.as_bytes(), 0, 18_000, qzn, false)
-            .unwrap();
+        app.append_float_with_entry_prehashed_encoded(
+            &mut cached,
+            h,
+            lbls.as_bytes(),
+            0,
+            18_000,
+            qzn,
+            false,
+        )
+        .unwrap();
         app.commit().unwrap();
 
         // Only the original sample at 20_000 is stored.
@@ -22540,7 +23193,10 @@ mod tests {
             schema: 0,
             count: v,
             sum: v as f64,
-            positive_spans: vec![crate::chunkenc::HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![crate::chunkenc::HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![v as i64],
             ..Histogram::default()
         };
@@ -22548,7 +23204,10 @@ mod tests {
             schema: 0,
             count: v,
             sum: v,
-            positive_spans: vec![crate::chunkenc::HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![crate::chunkenc::HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![v],
             ..FloatHistogram::default()
         };
@@ -22560,8 +23219,12 @@ mod tests {
         // Seed head maxt = 200_000 -> min_valid_time = 195_000, ooo cutoff = 150_000.
         let mut app = head.appender();
         let fr = app.append_float(None, &fp, 200_000, 1.0).unwrap();
-        let hr = app.append_histogram(None, &hp, 0, 200_000, make_hist(1)).unwrap();
-        let fhr = app.append_float_histogram(None, &fhp, 0, 200_000, make_fhist(1.0)).unwrap();
+        let hr = app
+            .append_histogram(None, &hp, 0, 200_000, make_hist(1))
+            .unwrap();
+        let fhr = app
+            .append_float_histogram(None, &fhp, 0, 200_000, make_fhist(1.0))
+            .unwrap();
         app.commit().unwrap();
 
         let oob_before = head
@@ -22650,7 +23313,10 @@ mod tests {
                 .out_of_bound_samples
                 .with_label_values(&["histogram"])
                 .get();
-        assert_eq!(oob_after, oob_before, "reject_ooo must not increment out_of_bound_samples");
+        assert_eq!(
+            oob_after, oob_before,
+            "reject_ooo must not increment out_of_bound_samples"
+        );
 
         head.close().unwrap();
     }
@@ -22719,7 +23385,10 @@ mod tests {
             schema: 0,
             count: v,
             sum: v as f64,
-            positive_spans: vec![crate::chunkenc::HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![crate::chunkenc::HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![v as i64],
             ..Histogram::default()
         };
@@ -22727,7 +23396,10 @@ mod tests {
             schema: 0,
             count: v,
             sum: v,
-            positive_spans: vec![crate::chunkenc::HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![crate::chunkenc::HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![v],
             ..FloatHistogram::default()
         };
@@ -22741,14 +23413,20 @@ mod tests {
         let mut app = head.appender();
         let fr = app.append_float(None, &fp, 200_000, 1.0).unwrap();
         let fzr = app.append_float(None, &fp_zero, 200_000, 0.0).unwrap();
-        let hr = app.append_histogram(None, &hp, 0, 200_000, make_hist(1)).unwrap();
-        let fhr = app.append_float_histogram(None, &fhp, 0, 200_000, make_fhist(1.0)).unwrap();
+        let hr = app
+            .append_histogram(None, &hp, 0, 200_000, make_hist(1))
+            .unwrap();
+        let fhr = app
+            .append_float_histogram(None, &fhp, 0, 200_000, make_fhist(1.0))
+            .unwrap();
         app.commit().unwrap();
 
         let mut app = head.appender();
         app.append_float(Some(fr), &fp, 180_000, 7.0).unwrap();
-        app.append_histogram(Some(hr), &hp, 0, 180_000, make_hist(7)).unwrap();
-        app.append_float_histogram(Some(fhr), &fhp, 0, 180_000, make_fhist(7.0)).unwrap();
+        app.append_histogram(Some(hr), &hp, 0, 180_000, make_hist(7))
+            .unwrap();
+        app.append_float_histogram(Some(fhr), &fhp, 0, 180_000, make_fhist(7.0))
+            .unwrap();
         app.commit().unwrap();
 
         let ooo_hist_count = || -> u64 {
@@ -22760,10 +23438,30 @@ mod tests {
                 .map(|m| m.get_histogram().get_sample_count())
                 .unwrap_or(0)
         };
-        let dup_f = || head.metrics.duplicate_samples.with_label_values(&["float"]).get();
-        let dup_h = || head.metrics.duplicate_samples.with_label_values(&["histogram"]).get();
-        let ooo_f = || head.metrics.out_of_order_samples.with_label_values(&["float"]).get();
-        let ooo_h = || head.metrics.out_of_order_samples.with_label_values(&["histogram"]).get();
+        let dup_f = || {
+            head.metrics
+                .duplicate_samples
+                .with_label_values(&["float"])
+                .get()
+        };
+        let dup_h = || {
+            head.metrics
+                .duplicate_samples
+                .with_label_values(&["histogram"])
+                .get()
+        };
+        let ooo_f = || {
+            head.metrics
+                .out_of_order_samples
+                .with_label_values(&["float"])
+                .get()
+        };
+        let ooo_h = || {
+            head.metrics
+                .out_of_order_samples
+                .with_label_values(&["histogram"])
+                .get()
+        };
 
         let mut app = head.appender();
 
@@ -22775,8 +23473,16 @@ mod tests {
         let dup_f_0 = dup_f();
         let dup_h_0 = dup_h();
 
-        assert_eq!(app.append_float_reject_ooo(Some(fr), &fp, 200_000, 1.0).unwrap(), fr);
-        assert_eq!(app.append_float_reject_ooo(Some(fzr), &fp_zero, 200_000, qzn).unwrap(), fzr);
+        assert_eq!(
+            app.append_float_reject_ooo(Some(fr), &fp, 200_000, 1.0)
+                .unwrap(),
+            fr
+        );
+        assert_eq!(
+            app.append_float_reject_ooo(Some(fzr), &fp_zero, 200_000, qzn)
+                .unwrap(),
+            fzr
+        );
         let lbls = Labels::from_sorted_slice(&fp_zero);
         let h = lbls.hash();
         let mut cached_zero = Some(head.get_entry_by_sorted_pairs(&fp_zero).unwrap());
@@ -22793,7 +23499,11 @@ mod tests {
             .unwrap(),
             fzr
         );
-        assert_eq!(app.append_histogram_reject_ooo(Some(hr), &hp, 200_000, make_hist(1)).unwrap(), hr);
+        assert_eq!(
+            app.append_histogram_reject_ooo(Some(hr), &hp, 200_000, make_hist(1))
+                .unwrap(),
+            hr
+        );
         assert_eq!(
             app.append_float_histogram_reject_ooo(Some(fhr), &fhp, 200_000, make_fhist(1.0))
                 .unwrap(),
@@ -23012,15 +23722,18 @@ mod tests {
             }
             {
                 let mut app = head.appender();
-                app.append_float(None, &[("__name__", "m_err")], 500, 99.0).unwrap();
+                app.append_float(None, &[("__name__", "m_err")], 500, 99.0)
+                    .unwrap();
                 app.commit().unwrap();
             }
             // Make wal.close_mut() fail during page flush.
             {
                 let mut wal = head.wal.lock();
-                wal.as_mut().unwrap().set_write_fault_hook(Some(Arc::new(|_| {
-                    crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
-                })));
+                wal.as_mut()
+                    .unwrap()
+                    .set_write_fault_hook(Some(Arc::new(|_| {
+                        crate::head_chunks::WriteFaultAction::Error(io::ErrorKind::StorageFull)
+                    })));
             }
             let close_err = head.close().unwrap_err();
             assert!(matches!(close_err, HeadError::Wlog(_)));
@@ -23076,7 +23789,9 @@ mod tests {
             assert_eq!(snap_off, wal_off);
 
             let reopened = Head::open_with_snapshot(dir.path(), opts, i64::MIN, true).unwrap();
-            let e = reopened.get_entry_by_sorted_pairs(&[("__name__", "m_ok")]).unwrap();
+            let e = reopened
+                .get_entry_by_sorted_pairs(&[("__name__", "m_ok")])
+                .unwrap();
             let got = read_head_float_samples(&reopened, e.ref_id);
             assert_eq!(got.len(), 10);
             reopened.close().unwrap();
@@ -23097,7 +23812,9 @@ mod tests {
         let entry = head.get_entry_by_sorted_pairs(&pairs).unwrap();
 
         let mut app_pending = head.appender();
-        app_pending.append_float(Some(ref_id), &pairs, 2_000, 2.0).unwrap();
+        app_pending
+            .append_float(Some(ref_id), &pairs, 2_000, 2.0)
+            .unwrap();
 
         let mut b1 = head.appender();
         b1.append_float(Some(ref_id), &pairs, 3_000, 3.0).unwrap();
@@ -23108,10 +23825,17 @@ mod tests {
 
         assert!(matches!(app_pending.commit(), Err(HeadError::Closed)));
         assert!(matches!(head.appender().commit(), Err(HeadError::Closed)));
-        assert!(matches!(HeadAppender::commit_batch(vec![b1, b2]), Err(HeadError::Closed)));
+        assert!(matches!(
+            HeadAppender::commit_batch(vec![b1, b2]),
+            Err(HeadError::Closed)
+        ));
         assert_eq!(entry.pending_commits_count(), 0);
         assert!(matches!(
-            head.delete(0, 5_000, &[LabelMatcher::new(MatchType::Equal, "__name__", "closed_write").unwrap()]),
+            head.delete(
+                0,
+                5_000,
+                &[LabelMatcher::new(MatchType::Equal, "__name__", "closed_write").unwrap()]
+            ),
             Err(HeadError::Closed)
         ));
         assert!(matches!(
@@ -23147,7 +23871,10 @@ mod tests {
             head.close().unwrap();
         }
         let (snap_path, snap_idx, _) = Head::last_chunk_snapshot(dir.path()).unwrap().unwrap();
-        assert!(snap_idx >= 1, "expected snapshot at segment >= 1, got {snap_idx}");
+        assert!(
+            snap_idx >= 1,
+            "expected snapshot at segment >= 1, got {snap_idx}"
+        );
         let snap_backup = tempfile::tempdir().unwrap();
         let snap_dir_copy = snap_backup.path().join(snap_path.file_name().unwrap());
         fs::create_dir_all(&snap_dir_copy).unwrap();
@@ -23197,15 +23924,23 @@ mod tests {
             let ent = ent.unwrap();
             fs::copy(ent.path(), restored_snap.join(ent.file_name())).unwrap();
         }
-        let (_, cp_idx) = crate::wlog::last_checkpoint(&dir.path().join("wal")).unwrap().unwrap();
-        assert!(cp_idx >= snap_idx, "expected checkpoint {cp_idx} >= snapshot {snap_idx}");
+        let (_, cp_idx) = crate::wlog::last_checkpoint(&dir.path().join("wal"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            cp_idx >= snap_idx,
+            "expected checkpoint {cp_idx} >= snapshot {snap_idx}"
+        );
 
         // 3. Reopen with snapshot enabled: must replay checkpoint M and segments > M without NotFound on deleted seg N.
         let reopened = Head::open_with_snapshot(dir.path(), opts, i64::MIN, true).unwrap();
         let e_tail = reopened
             .get_entry_by_sorted_pairs(&[("__name__", "snap_ckpt_tail"), ("job", "final")])
             .expect("tail series after checkpoint must be recovered");
-        assert_eq!(read_head_float_samples(&reopened, e_tail.ref_id), vec![(30_000, 777.0)]);
+        assert_eq!(
+            read_head_float_samples(&reopened, e_tail.ref_id),
+            vec![(30_000, 777.0)]
+        );
         reopened.close().unwrap();
     }
 
@@ -23304,7 +24039,11 @@ mod tests {
         assert!(
             head2
                 .exemplars()
-                .select(i64::MIN, i64::MAX, &[&[LabelMatcher::new(MatchType::Equal, "__name__", "snap_ex").unwrap()]])
+                .select(
+                    i64::MIN,
+                    i64::MAX,
+                    &[&[LabelMatcher::new(MatchType::Equal, "__name__", "snap_ex").unwrap()]]
+                )
                 .is_empty(),
             "exemplars populated during partial snapshot replay must be cleared on error"
         );
@@ -23313,8 +24052,14 @@ mod tests {
         assert!(head2.wbl_pinned_refs.lock().is_empty());
         assert_eq!(head2.min_ooo_time(), i64::MAX);
         assert_eq!(head2.max_ooo_time(), i64::MIN);
-        assert_eq!(head2.last_wal_truncation_time.load(Ordering::Acquire), i64::MIN);
-        assert_eq!(head2.last_memory_truncation_time.load(Ordering::Acquire), i64::MIN);
+        assert_eq!(
+            head2.last_wal_truncation_time.load(Ordering::Acquire),
+            i64::MIN
+        );
+        assert_eq!(
+            head2.last_memory_truncation_time.load(Ordering::Acquire),
+            i64::MIN
+        );
         head2.close().unwrap();
     }
 }

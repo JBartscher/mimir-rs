@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use db_test_helpers::{
-    assert_sample_vals, compare_series, dir_hash, dir_size, match_eq, match_re, metric_val,
-    open_db_range, opts_with_reg, query_chunks_expanded, query_db, read_all_wal_records,
-    lcg_next as lcg, xor_block, DEFAULT_BLOCK_DURATION_MS,
+    assert_sample_vals, compare_series, dir_hash, dir_size, lcg_next as lcg, match_eq, match_re,
+    metric_val, open_db_range, opts_with_reg, query_chunks_expanded, query_db,
+    read_all_wal_records, xor_block, DEFAULT_BLOCK_DURATION_MS,
 };
 use mimir_tsdb::chunkenc::{FloatHistogram, Histogram, HistogramSpan};
 use mimir_tsdb::compact::{DecodedSample, SampleValue};
@@ -21,7 +21,9 @@ use mimir_tsdb::head::HeadError;
 use mimir_tsdb::labels::Labels;
 use mimir_tsdb::matcher::{LabelMatcher, MatchType};
 use mimir_tsdb::record::{DecodedRecord, RecordEncoder, RefSample, RefSeries};
-use mimir_tsdb::wlog::{last_checkpoint, segments_range, CompressionType, WlogReader, WlogWriter, DEFAULT_SEGMENT_SIZE};
+use mimir_tsdb::wlog::{
+    last_checkpoint, segments_range, CompressionType, WlogReader, WlogWriter, DEFAULT_SEGMENT_SIZE,
+};
 
 // Upstream: github.com/prometheus/prometheus/tsdb/db_append_v2_test.go::TestDataAvailableOnlyAfterCommit_AppendV2
 #[test]
@@ -32,7 +34,10 @@ fn test_data_available_only_after_commit_append_v2() {
     app.append_float(None, &[("foo", "bar")], 0, 0.0).unwrap();
     assert!(query_db(&db, 0, 1, &[match_eq("foo", "bar")]).is_empty());
     app.commit().unwrap();
-    assert_sample_vals(&query_db(&db, 0, 1, &[match_eq("foo", "bar")])[r#"{foo="bar"}"#], &[(0, 0.0)]);
+    assert_sample_vals(
+        &query_db(&db, 0, 1, &[match_eq("foo", "bar")])[r#"{foo="bar"}"#],
+        &[(0, 0.0)],
+    );
     db.close().unwrap();
 }
 
@@ -46,14 +51,19 @@ fn test_no_panic_after_wal_corruption_append_v2() {
     let mut exp = Vec::new();
     for maxt in 0..121i64 {
         let mut app = db.appender();
-        app.append_float(None, &[("foo", "bar")], maxt, 0.0).unwrap();
+        app.append_float(None, &[("foo", "bar")], maxt, 0.0)
+            .unwrap();
         app.commit().unwrap();
         exp.push((maxt, 0.0));
     }
     db.close().unwrap();
 
     let wal_dir = dir.path().join("wal");
-    let mut files: Vec<_> = fs::read_dir(&wal_dir).unwrap().filter_map(|e| e.ok()).filter(|e| !e.file_type().unwrap().is_dir()).collect();
+    let mut files: Vec<_> = fs::read_dir(&wal_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| !e.file_type().unwrap().is_dir())
+        .collect();
     files.sort_by_key(|e| e.file_name());
     let first_wal = files[0].path();
     let mut r = WlogReader::open_segment(&wal_dir, 0).unwrap();
@@ -61,7 +71,11 @@ fn test_no_panic_after_wal_corruption_append_v2() {
     assert!(r.next_record().unwrap().is_some());
     let off = r.offset() as u64;
     drop(r);
-    let mut f = fs::OpenOptions::new().read(true).write(true).open(&first_wal).unwrap();
+    let mut f = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&first_wal)
+        .unwrap();
     f.seek(SeekFrom::Start(off)).unwrap();
     f.write_all(&[99]).unwrap();
     drop(f);
@@ -70,7 +84,10 @@ fn test_no_panic_after_wal_corruption_append_v2() {
     let mut opts2 = TsdbOptions::default();
     opts2.head.registry = Some(reg.clone());
     let db2 = Tsdb::open(dir.path(), opts2).unwrap();
-    assert_eq!(metric_val(&reg, "prometheus_tsdb_wal_corruptions_total", &[]), 1.0);
+    assert_eq!(
+        metric_val(&reg, "prometheus_tsdb_wal_corruptions_total", &[]),
+        1.0
+    );
     let got = query_db(&db2, 0, 121, &[match_re("foo", ".*")]);
     assert_sample_vals(&got[r#"{foo="bar"}"#], &exp[..exp.len() - 1]);
     db2.close().unwrap();
@@ -82,9 +99,32 @@ fn test_data_not_available_after_rollback_append_v2() {
     let dir = tempfile::tempdir().unwrap();
     let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
     let mut app = db.appender();
-    app.append_float(None, &[("type", "float")], 0, 0.0).unwrap();
-    app.append_histogram(None, &[("type", "histogram")], 0, 0, Histogram { count: 42, sum: f64::NAN, ..Histogram::default() }).unwrap();
-    app.append_float_histogram(None, &[("type", "floathistogram")], 0, 0, FloatHistogram { count: 42.0, sum: f64::NAN, ..FloatHistogram::default() }).unwrap();
+    app.append_float(None, &[("type", "float")], 0, 0.0)
+        .unwrap();
+    app.append_histogram(
+        None,
+        &[("type", "histogram")],
+        0,
+        0,
+        Histogram {
+            count: 42,
+            sum: f64::NAN,
+            ..Histogram::default()
+        },
+    )
+    .unwrap();
+    app.append_float_histogram(
+        None,
+        &[("type", "floathistogram")],
+        0,
+        0,
+        FloatHistogram {
+            count: 42.0,
+            sum: f64::NAN,
+            ..FloatHistogram::default()
+        },
+    )
+    .unwrap();
     app.rollback().unwrap();
 
     for typ in ["float", "histogram", "floathistogram"] {
@@ -118,12 +158,19 @@ fn test_db_appender_v2_add_ref() {
 
     let mut app2 = db.appender();
     assert_eq!(app2.append_float(Some(r1), &[], 125, 0.0).unwrap(), r1);
-    assert_eq!(app2.append_float(Some(r1), &[("a", "b")], 133, 1.0).unwrap(), r1);
+    assert_eq!(
+        app2.append_float(Some(r1), &[("a", "b")], 133, 1.0)
+            .unwrap(),
+        r1
+    );
     assert_eq!(app2.append_float(Some(r2), &[], 143, 2.0).unwrap(), r1);
     assert!(app2.append_float(Some(9_999_999), &[], 1, 1.0).is_err());
     app2.commit().unwrap();
 
-    assert_sample_vals(&query_db(&db, 0, 200, &[match_eq("a", "b")])[r#"{a="b"}"#], &[(123, 0.0), (124, 1.0), (125, 0.0), (133, 1.0), (143, 2.0)]);
+    assert_sample_vals(
+        &query_db(&db, 0, 200, &[match_eq("a", "b")])[r#"{a="b"}"#],
+        &[(123, 0.0), (124, 1.0), (125, 0.0), (133, 1.0), (143, 2.0)],
+    );
     db.close().unwrap();
 }
 
@@ -134,7 +181,9 @@ fn test_db_appender_v2_empty_labels_ignored() {
     let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
     let mut app = db.appender();
     let r1 = app.append_float(None, &[("a", "b")], 123, 0.0).unwrap();
-    let r2 = app.append_float(None, &[("a", "b"), ("c", "")], 124, 0.0).unwrap();
+    let r2 = app
+        .append_float(None, &[("a", "b"), ("c", "")], 124, 0.0)
+        .unwrap();
     assert_eq!(r1, r2);
     app.commit().unwrap();
     db.close().unwrap();
@@ -146,7 +195,10 @@ fn test_db_appender_v2_empty_labelset_causes_error() {
     let dir = tempfile::tempdir().unwrap();
     let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
     let mut app = db.appender();
-    assert!(matches!(app.append_float(None, &[], 0, 0.0), Err(HeadError::EmptyLabelset)));
+    assert!(matches!(
+        app.append_float(None, &[], 0, 0.0),
+        Err(HeadError::EmptyLabelset)
+    ));
     db.close().unwrap();
 }
 
@@ -197,33 +249,59 @@ fn test_amend_histogram_datapoint_causes_error_append_v2() {
     app.commit().unwrap();
     let mut app = db.appender();
     app.append_float(None, &[("a", "b")], 0, 0.0).unwrap();
-    assert!(matches!(app.append_float(None, &[("a", "b")], 0, 1.0), Err(HeadError::DuplicateSampleForTimestamp | HeadError::DuplicateSampleWithDetails(_))));
+    assert!(matches!(
+        app.append_float(None, &[("a", "b")], 0, 1.0),
+        Err(HeadError::DuplicateSampleForTimestamp | HeadError::DuplicateSampleWithDetails(_))
+    ));
     app.rollback().unwrap();
 
     let mut h = Histogram {
-        schema: 3, count: 52, sum: 2.7, zero_threshold: 0.1, zero_count: 42,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 4 }, HistogramSpan { offset: 10, length: 3 }],
+        schema: 3,
+        count: 52,
+        sum: 2.7,
+        zero_threshold: 0.1,
+        zero_count: 42,
+        positive_spans: vec![
+            HistogramSpan {
+                offset: 0,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 10,
+                length: 3,
+            },
+        ],
         positive_buckets: vec![1, 2, -2, 1, -1, 0, 0],
         ..Histogram::default()
     };
     let mut fh = h.to_float();
 
     let mut app = db.appender();
-    app.append_histogram(None, &[("a", "c")], 0, 0, h.clone()).unwrap();
+    app.append_histogram(None, &[("a", "c")], 0, 0, h.clone())
+        .unwrap();
     app.commit().unwrap();
     let mut app = db.appender();
-    app.append_histogram(None, &[("a", "c")], 0, 0, h.clone()).unwrap();
+    app.append_histogram(None, &[("a", "c")], 0, 0, h.clone())
+        .unwrap();
     h.schema = 2;
-    assert!(matches!(app.append_histogram(None, &[("a", "c")], 0, 0, h.clone()), Err(HeadError::DuplicateSampleForTimestamp | HeadError::DuplicateSampleWithDetails(_))));
+    assert!(matches!(
+        app.append_histogram(None, &[("a", "c")], 0, 0, h.clone()),
+        Err(HeadError::DuplicateSampleForTimestamp | HeadError::DuplicateSampleWithDetails(_))
+    ));
     app.rollback().unwrap();
 
     let mut app = db.appender();
-    app.append_float_histogram(None, &[("a", "d")], 0, 0, fh.clone()).unwrap();
+    app.append_float_histogram(None, &[("a", "d")], 0, 0, fh.clone())
+        .unwrap();
     app.commit().unwrap();
     let mut app = db.appender();
-    app.append_float_histogram(None, &[("a", "d")], 0, 0, fh.clone()).unwrap();
+    app.append_float_histogram(None, &[("a", "d")], 0, 0, fh.clone())
+        .unwrap();
     fh.schema = 2;
-    assert!(matches!(app.append_float_histogram(None, &[("a", "d")], 0, 0, fh.clone()), Err(HeadError::DuplicateSampleForTimestamp | HeadError::DuplicateSampleWithDetails(_))));
+    assert!(matches!(
+        app.append_float_histogram(None, &[("a", "d")], 0, 0, fh.clone()),
+        Err(HeadError::DuplicateSampleForTimestamp | HeadError::DuplicateSampleWithDetails(_))
+    ));
     app.rollback().unwrap();
     db.close().unwrap();
 }
@@ -248,11 +326,22 @@ fn test_non_duplicate_nan_datapoints_causes_amend_error_append_v2() {
     let dir = tempfile::tempdir().unwrap();
     let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
     let mut app = db.appender();
-    app.append_float(None, &[("a", "b")], 0, f64::from_bits(0x7ff0_0000_0000_0001)).unwrap();
+    app.append_float(
+        None,
+        &[("a", "b")],
+        0,
+        f64::from_bits(0x7ff0_0000_0000_0001),
+    )
+    .unwrap();
     app.commit().unwrap();
     let mut app = db.appender();
     assert!(matches!(
-        app.append_float(None, &[("a", "b")], 0, f64::from_bits(0x7ff0_0000_0000_0002)),
+        app.append_float(
+            None,
+            &[("a", "b")],
+            0,
+            f64::from_bits(0x7ff0_0000_0000_0002)
+        ),
         Err(HeadError::DuplicateSampleForTimestamp | HeadError::DuplicateSampleWithDetails(_))
     ));
     app.rollback().unwrap();
@@ -268,13 +357,19 @@ fn test_skipping_invalid_values_in_same_txn_append_v2() {
     app.append_float(None, &[("a", "b")], 0, 1.0).unwrap();
     app.append_float(None, &[("a", "b")], 0, 2.0).unwrap();
     app.commit().unwrap();
-    assert_sample_vals(&query_db(&db, 0, 10, &[match_eq("a", "b")])[r#"{a="b"}"#], &[(0, 1.0)]);
+    assert_sample_vals(
+        &query_db(&db, 0, 10, &[match_eq("a", "b")])[r#"{a="b"}"#],
+        &[(0, 1.0)],
+    );
 
     let mut app = db.appender();
     app.append_float(None, &[("a", "b")], 10, 3.0).unwrap();
     app.append_float(None, &[("a", "b")], 7, 5.0).unwrap();
     app.commit().unwrap();
-    assert_sample_vals(&query_db(&db, 0, 10, &[match_eq("a", "b")])[r#"{a="b"}"#], &[(0, 1.0), (10, 3.0)]);
+    assert_sample_vals(
+        &query_db(&db, 0, 10, &[match_eq("a", "b")])[r#"{a="b"}"#],
+        &[(0, 1.0), (10, 3.0)],
+    );
     db.close().unwrap();
 }
 
@@ -286,7 +381,8 @@ fn test_db_snapshot_append_v2() {
     let mint = 1_414_141_414_000i64;
     let mut app = db.appender();
     for i in 0..1000i64 {
-        app.append_float(None, &[("foo", "bar")], mint + i, 1.0).unwrap();
+        app.append_float(None, &[("foo", "bar")], mint + i, 1.0)
+            .unwrap();
     }
     app.commit().unwrap();
     let snap = tempfile::tempdir().unwrap();
@@ -295,7 +391,13 @@ fn test_db_snapshot_append_v2() {
 
     let db2 = Tsdb::open(snap.path(), TsdbOptions::default()).unwrap();
     let got = query_db(&db2, mint, mint + 1000, &[match_eq("foo", "bar")]);
-    let sum: f64 = got[r#"{foo="bar"}"#].iter().map(|s| match s.value { SampleValue::Float(v) => v, _ => 0.0 }).sum();
+    let sum: f64 = got[r#"{foo="bar"}"#]
+        .iter()
+        .map(|s| match s.value {
+            SampleValue::Float(v) => v,
+            _ => 0.0,
+        })
+        .sum();
     assert_eq!(sum, 1000.0);
     db2.close().unwrap();
 }
@@ -308,7 +410,8 @@ fn test_db_snapshot_chunks_outside_of_compacted_range_append_v2() {
     let mint = 1_414_141_414_000i64;
     let mut app = db.appender();
     for i in 0..1000i64 {
-        app.append_float(None, &[("foo", "bar")], mint + i, 1.0).unwrap();
+        app.append_float(None, &[("foo", "bar")], mint + i, 1.0)
+            .unwrap();
     }
     app.commit().unwrap();
     db.head().set_max_time_for_test(mint + 999 - 10);
@@ -318,7 +421,13 @@ fn test_db_snapshot_chunks_outside_of_compacted_range_append_v2() {
 
     let db2 = Tsdb::open(snap.path(), TsdbOptions::default()).unwrap();
     let got = query_db(&db2, mint, mint + 1000, &[match_eq("foo", "bar")]);
-    let sum: f64 = got[r#"{foo="bar"}"#].iter().map(|s| match s.value { SampleValue::Float(v) => v, _ => 0.0 }).sum();
+    let sum: f64 = got[r#"{foo="bar"}"#]
+        .iter()
+        .map(|s| match s.value {
+            SampleValue::Float(v) => v,
+            _ => 0.0,
+        })
+        .sum();
     assert_eq!(sum, 990.0);
     db2.close().unwrap();
 }
@@ -343,7 +452,10 @@ fn test_db_snapshot_with_delete_append_v2() {
 
     let db2 = Tsdb::open(snap.path(), TsdbOptions::default()).unwrap();
     let got = query_db(&db2, 0, 10, &[match_eq("a", "b")]);
-    assert_sample_vals(&got[r#"{a="b"}"#], &[(0, smpls[0]), (8, smpls[8]), (9, smpls[9])]);
+    assert_sample_vals(
+        &got[r#"{a="b"}"#],
+        &[(0, smpls[0]), (8, smpls[8]), (9, smpls[9])],
+    );
     db2.close().unwrap();
 }
 
@@ -353,14 +465,46 @@ fn test_db_e2e_append_v2() {
     let dir = tempfile::tempdir().unwrap();
     let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
     let lbls: Vec<[(&str, &str); 3]> = vec![
-        [("a", "b"), ("instance", "localhost:9090"), ("job", "prometheus")],
-        [("a", "b"), ("instance", "127.0.0.1:9090"), ("job", "prometheus")],
-        [("a", "b"), ("instance", "127.0.0.1:9090"), ("job", "prom-k8s")],
-        [("a", "b"), ("instance", "localhost:9090"), ("job", "prom-k8s")],
-        [("a", "c"), ("instance", "localhost:9090"), ("job", "prometheus")],
-        [("a", "c"), ("instance", "127.0.0.1:9090"), ("job", "prometheus")],
-        [("a", "c"), ("instance", "127.0.0.1:9090"), ("job", "prom-k8s")],
-        [("a", "c"), ("instance", "localhost:9090"), ("job", "prom-k8s")],
+        [
+            ("a", "b"),
+            ("instance", "localhost:9090"),
+            ("job", "prometheus"),
+        ],
+        [
+            ("a", "b"),
+            ("instance", "127.0.0.1:9090"),
+            ("job", "prometheus"),
+        ],
+        [
+            ("a", "b"),
+            ("instance", "127.0.0.1:9090"),
+            ("job", "prom-k8s"),
+        ],
+        [
+            ("a", "b"),
+            ("instance", "localhost:9090"),
+            ("job", "prom-k8s"),
+        ],
+        [
+            ("a", "c"),
+            ("instance", "localhost:9090"),
+            ("job", "prometheus"),
+        ],
+        [
+            ("a", "c"),
+            ("instance", "127.0.0.1:9090"),
+            ("job", "prometheus"),
+        ],
+        [
+            ("a", "c"),
+            ("instance", "127.0.0.1:9090"),
+            ("job", "prom-k8s"),
+        ],
+        [
+            ("a", "c"),
+            ("instance", "localhost:9090"),
+            ("job", "prom-k8s"),
+        ],
     ];
     let mut rng = 42u64;
     let mut series_map: BTreeMap<String, Vec<(i64, f64)>> = BTreeMap::new();
@@ -374,7 +518,10 @@ fn test_db_e2e_append_v2() {
             app.append_float(None, pairs, ts, v).unwrap();
             ts += (lcg(&mut rng) % 3) as i64 + 1;
         }
-        let key = format!(r#"{{a="{}", instance="{}", job="{}"}}"#, pairs[0].1, pairs[1].1, pairs[2].1);
+        let key = format!(
+            r#"{{a="{}", instance="{}", job="{}"}}"#,
+            pairs[0].1, pairs[1].1, pairs[2].1
+        );
         series_map.insert(key, pts);
     }
     app.commit().unwrap();
@@ -382,7 +529,11 @@ fn test_db_e2e_append_v2() {
     for ms in [
         vec![match_eq("a", "b")],
         vec![match_eq("a", "b"), match_eq("job", "prom-k8s")],
-        vec![match_eq("a", "c"), match_eq("instance", "localhost:9090"), match_eq("job", "prometheus")],
+        vec![
+            match_eq("a", "c"),
+            match_eq("instance", "localhost:9090"),
+            match_eq("job", "prometheus"),
+        ],
     ] {
         for _ in 0..100 {
             let mint = (lcg(&mut rng) % 300) as i64;
@@ -391,9 +542,19 @@ fn test_db_e2e_append_v2() {
             for pairs in &lbls {
                 let l = Labels::from_pairs(*pairs);
                 if ms.iter().all(|m| m.matches(l.get(&m.name))) {
-                    let key = format!(r#"{{a="{}", instance="{}", job="{}"}}"#, pairs[0].1, pairs[1].1, pairs[2].1);
-                    let pts: Vec<_> = series_map[&key].iter().filter(|&&(t, _)| t >= mint && t <= maxt)
-                        .map(|&(t, v)| DecodedSample { st: 0, t, value: SampleValue::Float(v) }).collect();
+                    let key = format!(
+                        r#"{{a="{}", instance="{}", job="{}"}}"#,
+                        pairs[0].1, pairs[1].1, pairs[2].1
+                    );
+                    let pts: Vec<_> = series_map[&key]
+                        .iter()
+                        .filter(|&&(t, _)| t >= mint && t <= maxt)
+                        .map(|&(t, v)| DecodedSample {
+                            st: 0,
+                            t,
+                            value: SampleValue::Float(v),
+                        })
+                        .collect();
                     if !pts.is_empty() {
                         exp.insert(key, pts);
                     }
@@ -411,12 +572,18 @@ fn test_wal_flushed_on_db_close_append_v2() {
     let dir = tempfile::tempdir().unwrap();
     let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
     let mut app = db.appender();
-    app.append_float(None, &[("labelname", "labelvalue")], 0, 1.0).unwrap();
+    app.append_float(None, &[("labelname", "labelvalue")], 0, 1.0)
+        .unwrap();
     app.commit().unwrap();
     db.close().unwrap();
 
     let db2 = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
-    assert_eq!(db2.querier(0, 1).label_values("labelname", None, &[]).unwrap(), vec!["labelvalue"]);
+    assert_eq!(
+        db2.querier(0, 1)
+            .label_values("labelname", None, &[])
+            .unwrap(),
+        vec!["labelvalue"]
+    );
     db2.close().unwrap();
 }
 
@@ -436,9 +603,12 @@ fn test_wal_segment_size_options_append_v2() {
         for i in 0..155i64 {
             let mut app = db.appender();
             let k = format!("wal{i}");
-            let r = app.append_float(None, &[(k.as_str(), "size")], i, i as f64).unwrap();
+            let r = app
+                .append_float(None, &[(k.as_str(), "size")], i, i as f64)
+                .unwrap();
             for j in 1..=78i64 {
-                app.append_float(Some(r), &[], i + j, (i + j) as f64).unwrap();
+                app.append_float(Some(r), &[], i + j, (i + j) as f64)
+                    .unwrap();
             }
             app.commit().unwrap();
         }
@@ -449,12 +619,25 @@ fn test_wal_segment_size_options_append_v2() {
             assert!(!wal_dir.exists());
             assert!(dir.path().join("chunks_head").exists());
         } else {
-            let exp_sz = if seg_size == 0 { DEFAULT_SEGMENT_SIZE } else { seg_size } as u64;
-            let mut files: Vec<_> = fs::read_dir(&wal_dir).unwrap().filter_map(|e| e.ok())
-                .filter(|e| !e.file_type().unwrap().is_dir() && e.file_name().to_str().is_some_and(|n| n.len() == 8 && n.bytes().all(|b| b.is_ascii_digit())))
+            let exp_sz = if seg_size == 0 {
+                DEFAULT_SEGMENT_SIZE
+            } else {
+                seg_size
+            } as u64;
+            let mut files: Vec<_> = fs::read_dir(&wal_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| {
+                    !e.file_type().unwrap().is_dir()
+                        && e.file_name()
+                            .to_str()
+                            .is_some_and(|n| n.len() == 8 && n.bytes().all(|b| b.is_ascii_digit()))
+                })
                 .collect();
             files.sort_by_key(|e| e.file_name());
-            if seg_size > 0 { assert!(files.len() > 1); }
+            if seg_size > 0 {
+                assert!(files.len() > 1);
+            }
             for f in &files[..files.len() - 1] {
                 assert_eq!(f.metadata().unwrap().len(), exp_sz);
             }
@@ -471,28 +654,39 @@ fn test_wal_replay_race_on_samples_logged_before_series_append_v2() {
             let dir = tempfile::tempdir().unwrap();
             let mut opts = TsdbOptions::default();
             opts.head.enable_st_storage = enable_st;
-            if enable_st { opts.head.float_chunk_encoding = mimir_tsdb::chunkenc::Encoding::Xor2; }
+            if enable_st {
+                opts.head.float_chunk_encoding = mimir_tsdb::chunkenc::Encoding::Xor2;
+            }
             let db = Tsdb::open(dir.path(), opts.clone()).unwrap();
             db.disable_compactions();
             let enc = RecordEncoder::new(enable_st);
             for sref in 1..=200u64 {
                 let mut smpls = Vec::new();
                 for ts in 0..200i64 {
-                    smpls.push(RefSample { ref_id: sref, st: 0, t: ts, v: ts as f64 });
+                    smpls.push(RefSample {
+                        ref_id: sref,
+                        st: 0,
+                        t: ts,
+                        v: ts as f64,
+                    });
                 }
                 let rec = enc.samples(&smpls, Vec::new());
                 db.head().wal_log_raw_for_test(&rec).unwrap();
                 let mut app = db.appender();
                 let v = sref.to_string();
                 for ts in 200..(200 + after_count) {
-                    app.append_float(None, &[("series_id", v.as_str())], ts, ts as f64).unwrap();
+                    app.append_float(None, &[("series_id", v.as_str())], ts, ts as f64)
+                        .unwrap();
                 }
                 app.commit().unwrap();
             }
             db.close().unwrap();
 
             let db2 = Tsdb::open(dir.path(), opts).unwrap();
-            let res = db2.chunk_querier(i64::MIN, i64::MAX).select(true, &[match_re("series_id", ".+")]).unwrap();
+            let res = db2
+                .chunk_querier(i64::MIN, i64::MAX)
+                .select(true, &[match_re("series_id", ".+")])
+                .unwrap();
             assert_eq!(res.len(), 200);
             for s in res {
                 assert_eq!(s.chunks.len(), (after_count as usize / 120) + 1);
@@ -523,7 +717,10 @@ fn test_tombstone_clean_append_v2() {
     }
     db2.clean_tombstones().unwrap();
     let got = query_db(&db2, 0, 10, &[match_eq("a", "b")]);
-    assert_sample_vals(&got[r#"{a="b"}"#], &[(0, smpls[0]), (8, smpls[8]), (9, smpls[9])]);
+    assert_sample_vals(
+        &got[r#"{a="b"}"#],
+        &[(0, smpls[0]), (8, smpls[8]), (9, smpls[9])],
+    );
     for b in db2.blocks() {
         assert_eq!(b.meta().stats.num_tombstones, 0);
     }
@@ -547,8 +744,11 @@ fn test_tombstone_clean_result_empty_block_append_v2() {
     let db2 = Tsdb::open(snap.path(), TsdbOptions::default()).unwrap();
     db2.delete(0, 10, &[match_eq("a", "b")]).unwrap();
     db2.clean_tombstones().unwrap();
-    let bdirs = fs::read_dir(snap.path()).unwrap().filter_map(|e| e.ok())
-        .filter(|e| e.file_type().unwrap().is_dir() && e.file_name().len() == 26).count();
+    let bdirs = fs::read_dir(snap.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().unwrap().is_dir() && e.file_name().len() == 26)
+        .count();
     assert_eq!(bdirs, 0);
     db2.close().unwrap();
 }
@@ -562,7 +762,9 @@ fn test_size_retention_append_v2() {
         let mut opts = opts_with_reg(&reg, 100);
         opts.head.ooo_time_window_ms = 100;
         opts.head.enable_st_storage = enable_st;
-        if enable_st { opts.head.float_chunk_encoding = mimir_tsdb::chunkenc::Encoding::Xor2; }
+        if enable_st {
+            opts.head.float_chunk_encoding = mimir_tsdb::chunkenc::Encoding::Xor2;
+        }
         let db = Tsdb::open(dir.path(), opts).unwrap();
         db.set_block_ranges(vec![100]);
         for (mint, maxt) in [(100, 200), (200, 300), (300, 400), (400, 500), (500, 600)] {
@@ -573,7 +775,13 @@ fn test_size_retention_append_v2() {
             for i in 0..100usize {
                 let s = i.to_string();
                 for j in 0..=10i64 {
-                    app.append_float(None, &[("i", s.as_str())], 700 + j * 10, (i + j as usize) as f64).unwrap();
+                    app.append_float(
+                        None,
+                        &[("i", s.as_str())],
+                        700 + j * 10,
+                        (i + j as usize) as f64,
+                    )
+                    .unwrap();
                 }
             }
             app.commit().unwrap();
@@ -587,8 +795,14 @@ fn test_size_retention_append_v2() {
             let wal_sz = db.head().wal_size().unwrap();
             let cdm_sz = db.head().chunks_head_size().unwrap();
             assert!(cdm_sz > 0);
-            let wbl_sz = if with_wbl { db.head().wbl_size().unwrap() } else { 0 };
-            if with_wbl { assert!(wbl_sz > 0); }
+            let wbl_sz = if with_wbl {
+                db.head().wbl_size().unwrap()
+            } else {
+                0
+            };
+            if with_wbl {
+                assert!(wbl_sz > 0);
+            }
             let exp = b_sz + wal_sz + wbl_sz + cdm_sz;
             assert_eq!(exp, dir_size(db.dir()));
             exp
@@ -596,7 +810,9 @@ fn test_size_retention_append_v2() {
         check_sz(false);
 
         let (first, last) = segments_range(&db.dir().join("wal")).unwrap().unwrap();
-        db.head().wal_checkpoint_for_test(first, last.saturating_sub(1), |_| false, 0).unwrap();
+        db.head()
+            .wal_checkpoint_for_test(first, last.saturating_sub(1), |_| false, 0)
+            .unwrap();
         check_sz(false);
 
         db.head().truncate_chunk_disk_mapper_for_test(900).unwrap();
@@ -605,7 +821,8 @@ fn test_size_retention_append_v2() {
         {
             let mut app = db.appender();
             for ts in 750..800i64 {
-                app.append_float(None, &[("i", "0")], ts, ts as f64).unwrap();
+                app.append_float(None, &[("i", "0")], ts, ts as f64)
+                    .unwrap();
             }
             app.commit().unwrap();
         }
@@ -615,7 +832,10 @@ fn test_size_retention_append_v2() {
         db.set_max_bytes_for_test(size_limit);
         db.reload_blocks().unwrap();
 
-        assert_eq!(metric_val(&reg, "prometheus_tsdb_size_retentions_total", &[]), 1.0);
+        assert_eq!(
+            metric_val(&reg, "prometheus_tsdb_size_retentions_total", &[]),
+            1.0
+        );
         let new_sz = check_sz(true);
         assert!(new_sz <= size_limit as u64);
         assert_eq!(db.blocks().len(), 4);
@@ -631,8 +851,10 @@ fn test_not_matcher_selects_labels_unset_series_append_v2() {
     let dir = tempfile::tempdir().unwrap();
     let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
     let mut app = db.appender();
-    app.append_float(None, &[("a", "abcd"), ("b", "abcde")], 0, 1.0).unwrap();
-    app.append_float(None, &[("labelname", "labelvalue")], 0, 1.0).unwrap();
+    app.append_float(None, &[("a", "abcd"), ("b", "abcde")], 0, 1.0)
+        .unwrap();
+    app.append_float(None, &[("labelname", "labelvalue")], 0, 1.0)
+        .unwrap();
     app.commit().unwrap();
 
     let s0 = r#"{a="abcd", b="abcde"}"#;
@@ -662,8 +884,10 @@ fn test_chunk_at_block_boundary_append_v2() {
     let br = DEFAULT_BLOCK_DURATION_MS;
     let mut app = db.appender();
     for i in 0..3i64 {
-        app.append_float(None, &[("foo", "bar")], i * br, 0.0).unwrap();
-        app.append_float(None, &[("foo", "bar")], i * br + 1000, 0.0).unwrap();
+        app.append_float(None, &[("foo", "bar")], i * br, 0.0)
+            .unwrap();
+        app.append_float(None, &[("foo", "bar")], i * br + 1000, 0.0)
+            .unwrap();
     }
     app.commit().unwrap();
     db.compact().unwrap();
@@ -692,13 +916,18 @@ fn test_querier_with_boundary_chunks_append_v2() {
     let mut app = db.appender();
     for i in 0..5i64 {
         let s = i.to_string();
-        app.append_float(None, &[("foo", "bar")], i * br, 0.0).unwrap();
-        app.append_float(None, &[("blockID", s.as_str())], i * br, 0.0).unwrap();
+        app.append_float(None, &[("foo", "bar")], i * br, 0.0)
+            .unwrap();
+        app.append_float(None, &[("blockID", s.as_str())], i * br, 0.0)
+            .unwrap();
     }
     app.commit().unwrap();
     db.compact().unwrap();
     assert!(db.blocks().len() >= 3);
-    let got = db.querier(br, 2 * br).label_values("blockID", None, &[]).unwrap();
+    let got = db
+        .querier(br, 2 * br)
+        .label_values("blockID", None, &[])
+        .unwrap();
     assert_eq!(got, vec!["1", "2"]);
     db.close().unwrap();
 }
@@ -714,7 +943,14 @@ fn test_initialize_head_timestamp_append_v2() {
         assert!(!db.head().initialized());
         let mut app = db.appender();
         app.append_float(None, &[("a", "b")], 1000, 1.0).unwrap();
-        assert_eq!((db.head().min_time(), db.head().max_time(), db.head().initialized()), (1000, 1000, true));
+        assert_eq!(
+            (
+                db.head().min_time(),
+                db.head().max_time(),
+                db.head().initialized()
+            ),
+            (1000, 1000, true)
+        );
         app.rollback().unwrap();
         db.close().unwrap();
     }
@@ -724,26 +960,62 @@ fn test_initialize_head_timestamp_append_v2() {
         fs::create_dir_all(&wal_dir).unwrap();
         let mut w = WlogWriter::open(&wal_dir, CompressionType::None).unwrap();
         let enc = RecordEncoder::new(enable_st);
-        let r1 = enc.series(&[
-            RefSeries { ref_id: 123, labels: Labels::from_pairs([("a", "1")]) },
-            RefSeries { ref_id: 124, labels: Labels::from_pairs([("a", "2")]) },
-        ], Vec::new());
-        let r2 = enc.samples(&[
-            RefSample { ref_id: 123, st: 0, t: 5000, v: 1.0 },
-            RefSample { ref_id: 124, st: 0, t: 15000, v: 1.0 },
-        ], Vec::new());
+        let r1 = enc.series(
+            &[
+                RefSeries {
+                    ref_id: 123,
+                    labels: Labels::from_pairs([("a", "1")]),
+                },
+                RefSeries {
+                    ref_id: 124,
+                    labels: Labels::from_pairs([("a", "2")]),
+                },
+            ],
+            Vec::new(),
+        );
+        let r2 = enc.samples(
+            &[
+                RefSample {
+                    ref_id: 123,
+                    st: 0,
+                    t: 5000,
+                    v: 1.0,
+                },
+                RefSample {
+                    ref_id: 124,
+                    st: 0,
+                    t: 15000,
+                    v: 1.0,
+                },
+            ],
+            Vec::new(),
+        );
         w.log(&[&r1, &r2]).unwrap();
         w.close().unwrap();
 
         let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
-        assert_eq!((db.head().min_time(), db.head().max_time(), db.head().initialized()), (5000, 15000, true));
+        assert_eq!(
+            (
+                db.head().min_time(),
+                db.head().max_time(),
+                db.head().initialized()
+            ),
+            (5000, 15000, true)
+        );
         db.close().unwrap();
     }
     {
         let dir = tempfile::tempdir().unwrap();
         xor_block(dir.path(), 1000, 2000, 1, 1);
         let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
-        assert_eq!((db.head().min_time(), db.head().max_time(), db.head().initialized()), (2000, 2000, true));
+        assert_eq!(
+            (
+                db.head().min_time(),
+                db.head().max_time(),
+                db.head().initialized()
+            ),
+            (2000, 2000, true)
+        );
         db.close().unwrap();
     }
     for enable_st in [false, true] {
@@ -753,21 +1025,50 @@ fn test_initialize_head_timestamp_append_v2() {
         fs::create_dir_all(&wal_dir).unwrap();
         let mut w = WlogWriter::open(&wal_dir, CompressionType::None).unwrap();
         let enc = RecordEncoder::new(enable_st);
-        let r1 = enc.series(&[
-            RefSeries { ref_id: 123, labels: Labels::from_pairs([("a", "1")]) },
-            RefSeries { ref_id: 124, labels: Labels::from_pairs([("a", "2")]) },
-        ], Vec::new());
-        let r2 = enc.samples(&[
-            RefSample { ref_id: 123, st: 0, t: 5000, v: 1.0 },
-            RefSample { ref_id: 124, st: 0, t: 15000, v: 1.0 },
-        ], Vec::new());
+        let r1 = enc.series(
+            &[
+                RefSeries {
+                    ref_id: 123,
+                    labels: Labels::from_pairs([("a", "1")]),
+                },
+                RefSeries {
+                    ref_id: 124,
+                    labels: Labels::from_pairs([("a", "2")]),
+                },
+            ],
+            Vec::new(),
+        );
+        let r2 = enc.samples(
+            &[
+                RefSample {
+                    ref_id: 123,
+                    st: 0,
+                    t: 5000,
+                    v: 1.0,
+                },
+                RefSample {
+                    ref_id: 124,
+                    st: 0,
+                    t: 15000,
+                    v: 1.0,
+                },
+            ],
+            Vec::new(),
+        );
         w.log(&[&r1, &r2]).unwrap();
         w.close().unwrap();
 
         let reg = Arc::new(prometheus::Registry::new());
         let opts = opts_with_reg(&reg, DEFAULT_BLOCK_DURATION_MS);
         let db = Tsdb::open(dir.path(), opts).unwrap();
-        assert_eq!((db.head().min_time(), db.head().max_time(), db.head().initialized()), (6000, 15000, true));
+        assert_eq!(
+            (
+                db.head().min_time(),
+                db.head().max_time(),
+                db.head().initialized()
+            ),
+            (6000, 15000, true)
+        );
         assert_eq!(metric_val(&reg, "prometheus_tsdb_head_series", &[]), 1.0);
         db.close().unwrap();
     }
@@ -786,20 +1087,31 @@ fn test_no_empty_blocks_append_v2() {
 
     db.compact().unwrap();
     assert!(db.blocks().is_empty());
-    assert_eq!(metric_val(&reg, "prometheus_tsdb_compactions_total", &[]), 0.0);
+    assert_eq!(
+        metric_val(&reg, "prometheus_tsdb_compactions_total", &[]),
+        0.0
+    );
 
     let mut app = db.appender();
-    for t in [1, 2, 3 + range_trig] { app.append_float(None, &[("foo", "bar")], t, 0.0).unwrap(); }
+    for t in [1, 2, 3 + range_trig] {
+        app.append_float(None, &[("foo", "bar")], t, 0.0).unwrap();
+    }
     app.commit().unwrap();
-    db.delete(i64::MIN, i64::MAX, std::slice::from_ref(&all_m)).unwrap();
+    db.delete(i64::MIN, i64::MAX, std::slice::from_ref(&all_m))
+        .unwrap();
     db.compact().unwrap();
     assert!(db.blocks().is_empty());
     assert!(metric_val(&reg, "prometheus_tsdb_compactions_total", &[]) >= 1.0);
 
     let mut app = db.appender();
-    assert!(matches!(app.append_float(None, &[("foo", "bar")], 1, 0.0), Err(HeadError::OutOfBounds)));
+    assert!(matches!(
+        app.append_float(None, &[("foo", "bar")], 1, 0.0),
+        Err(HeadError::OutOfBounds)
+    ));
     let cur = db.head().max_time();
-    for t in [cur, cur + 1, cur + range_trig] { app.append_float(None, &[("foo", "bar")], t, 0.0).unwrap(); }
+    for t in [cur, cur + 1, cur + range_trig] {
+        app.append_float(None, &[("foo", "bar")], t, 0.0).unwrap();
+    }
     app.commit().unwrap();
     db.compact().unwrap();
     assert_eq!(db.blocks().len(), 1);
@@ -807,9 +1119,13 @@ fn test_no_empty_blocks_append_v2() {
     let old_ulids = db.block_ulids();
     let mut app = db.appender();
     let cur = db.head().max_time();
-    for t in [cur, cur + 1, cur + range_trig] { app.append_float(None, &[("foo", "bar")], t, 0.0).unwrap(); }
+    for t in [cur, cur + 1, cur + range_trig] {
+        app.append_float(None, &[("foo", "bar")], t, 0.0).unwrap();
+    }
     app.commit().unwrap();
-    db.head().delete(i64::MIN, i64::MAX, std::slice::from_ref(&all_m)).unwrap();
+    db.head()
+        .delete(i64::MIN, i64::MAX, std::slice::from_ref(&all_m))
+        .unwrap();
     db.compact().unwrap();
     assert_eq!(db.block_ulids(), old_ulids);
 
@@ -818,7 +1134,8 @@ fn test_no_empty_blocks_append_v2() {
     xor_block(db.dir(), cur + 100, cur + 200, 2, 2);
     db.reload_blocks().unwrap();
     assert_eq!(db.blocks().len(), 3);
-    db.delete(i64::MIN, i64::MAX, &[match_re("", ".*")]).unwrap();
+    db.delete(i64::MIN, i64::MAX, &[match_re("", ".*")])
+        .unwrap();
     db.compact().unwrap();
     assert_eq!(db.blocks().len(), 1);
     db.close().unwrap();
@@ -827,10 +1144,25 @@ fn test_no_empty_blocks_append_v2() {
 // Upstream: github.com/prometheus/prometheus/tsdb/db_append_v2_test.go::TestDB_LabelNames_AppendV2
 #[test]
 fn test_db_label_names_append_v2() {
-    type LnCase<'a> = (&'a [(&'a str, &'a str)], &'a [(&'a str, &'a str)], &'a [&'a str], &'a [&'a str]);
+    type LnCase<'a> = (
+        &'a [(&'a str, &'a str)],
+        &'a [(&'a str, &'a str)],
+        &'a [&'a str],
+        &'a [&'a str],
+    );
     let cases: &[LnCase<'_>] = &[
-        (&[("name1", "1"), ("name3", "3"), ("name2", "2")], &[("name4", "4"), ("name1", "1")], &["name1", "name2", "name3"], &["name1", "name2", "name3", "name4"]),
-        (&[("name2", "2"), ("name1", "1"), ("name2", "2")], &[("name6", "6"), ("name0", "0")], &["name1", "name2"], &["name0", "name1", "name2", "name6"]),
+        (
+            &[("name1", "1"), ("name3", "3"), ("name2", "2")],
+            &[("name4", "4"), ("name1", "1")],
+            &["name1", "name2", "name3"],
+            &["name1", "name2", "name3", "name4"],
+        ),
+        (
+            &[("name2", "2"), ("name1", "1"), ("name2", "2")],
+            &[("name6", "6"), ("name0", "0")],
+            &["name1", "name2"],
+            &["name0", "name1", "name2", "name6"],
+        ),
     ];
     for &(l1, l2, exp1, exp2) in cases {
         let dir = tempfile::tempdir().unwrap();
@@ -866,7 +1198,13 @@ fn test_correct_num_tombstones_append_v2() {
     let mut app = db.appender();
     for i in 0..3i64 {
         for j in 0..15i64 {
-            app.append_float(None, &[("foo", "bar")], i * DEFAULT_BLOCK_DURATION_MS + j, 0.0).unwrap();
+            app.append_float(
+                None,
+                &[("foo", "bar")],
+                i * DEFAULT_BLOCK_DURATION_MS + j,
+                0.0,
+            )
+            .unwrap();
         }
     }
     app.commit().unwrap();
@@ -874,7 +1212,13 @@ fn test_correct_num_tombstones_append_v2() {
     assert_eq!(db.blocks().len(), 1);
     let chk_tombs = |want: u64| {
         assert_eq!(db.blocks()[0].tombstones().total(), want);
-        assert_eq!(mimir_tsdb::block::read_meta_file(db.blocks()[0].dir()).unwrap().stats.num_tombstones, want);
+        assert_eq!(
+            mimir_tsdb::block::read_meta_file(db.blocks()[0].dir())
+                .unwrap()
+                .stats
+                .num_tombstones,
+            want
+        );
     };
     db.delete(0, 1, &[match_eq("foo", "bar")]).unwrap();
     chk_tombs(1);
@@ -900,11 +1244,16 @@ fn test_block_ranges_append_v2() {
     db.disable_compactions();
     let range_trig = 10000 / 2 * 3 + 1;
     let mut app = db.appender();
-    assert!(app.append_float(None, &[("a", "b")], first_maxt - 1, 1.0).is_err());
-    app.append_float(None, &[("a", "b")], first_maxt + 1, 1.0).unwrap();
-    app.append_float(None, &[("a", "b")], first_maxt + 2, 1.0).unwrap();
+    assert!(app
+        .append_float(None, &[("a", "b")], first_maxt - 1, 1.0)
+        .is_err());
+    app.append_float(None, &[("a", "b")], first_maxt + 1, 1.0)
+        .unwrap();
+    app.append_float(None, &[("a", "b")], first_maxt + 2, 1.0)
+        .unwrap();
     let second_maxt = first_maxt + range_trig;
-    app.append_float(None, &[("a", "b")], second_maxt, 1.0).unwrap();
+    app.append_float(None, &[("a", "b")], second_maxt, 1.0)
+        .unwrap();
     app.commit().unwrap();
     db.compact().unwrap();
     let b1 = db.blocks();
@@ -912,7 +1261,10 @@ fn test_block_ranges_append_v2() {
     assert!(b1[1].min_time() >= b1[0].max_time());
 
     let mut app = db.appender();
-    for dt in 1..=4 { app.append_float(None, &[("a", "b")], second_maxt + dt, 1.0).unwrap(); }
+    for dt in 1..=4 {
+        app.append_float(None, &[("a", "b")], second_maxt + dt, 1.0)
+            .unwrap();
+    }
     app.commit().unwrap();
     db.close().unwrap();
 
@@ -924,7 +1276,8 @@ fn test_block_ranges_append_v2() {
     assert_eq!(db2.blocks().len(), 3);
     assert_eq!(db2.blocks()[2].max_time(), third_maxt);
     let mut app = db2.appender();
-    app.append_float(None, &[("a", "b")], third_maxt + range_trig, 1.0).unwrap();
+    app.append_float(None, &[("a", "b")], third_maxt + range_trig, 1.0)
+        .unwrap();
     app.commit().unwrap();
     db2.compact().unwrap();
     let b2 = db2.blocks();
@@ -946,7 +1299,8 @@ fn test_db_read_only_append_v2() {
     db_w.disable_compactions();
     let sz_before = dir_size(dir.path());
     let mut app = db_w.appender();
-    app.append_float(None, &[("foo", "bar")], db_w.head().max_time() + 1, 0.0).unwrap();
+    app.append_float(None, &[("foo", "bar")], db_w.head().max_time() + 1, 0.0)
+        .unwrap();
     app.commit().unwrap();
     let exp_blocks: Vec<_> = db_w.blocks().into_iter().map(|b| b.ulid()).collect();
     assert!(dir_size(dir.path()) > sz_before);
@@ -958,22 +1312,46 @@ fn test_db_read_only_append_v2() {
     let ro = TsdbReadOnly::open(dir.path(), None).unwrap();
     let ro_blks = ro.blocks().unwrap();
     assert_eq!(ro_blks.len(), exp_blocks.len());
-    for (e, g) in exp_blocks.iter().zip(&ro_blks) { assert_eq!(*e, g.ulid()); }
-    assert_eq!(ro.block(&exp_blocks[0].to_string()).unwrap().ulid(), exp_blocks[0]);
+    for (e, g) in exp_blocks.iter().zip(&ro_blks) {
+        assert_eq!(*e, g.ulid());
+    }
+    assert_eq!(
+        ro.block(&exp_blocks[0].to_string()).unwrap().ulid(),
+        exp_blocks[0]
+    );
     assert!(ro.block("01GTDVZZF52NSWB5SXQF0P2PGF").is_err());
     assert_eq!(ro.last_block_id().unwrap(), exp_blocks[2].to_string());
 
     let mut ro_s = BTreeMap::new();
-    for s in ro.querier(i64::MIN, i64::MAX).unwrap().select(true, &[match_eq("", "")]).unwrap() {
+    for s in ro
+        .querier(i64::MIN, i64::MAX)
+        .unwrap()
+        .select(true, &[match_eq("", "")])
+        .unwrap()
+    {
         ro_s.insert(db_test_helpers::labels_str(&s.labels), s.samples);
     }
     assert_eq!(ro_s, exp_series);
     assert_eq!(dir_hash(dir.path()), exp_hash);
 
     let mut ro_c = BTreeMap::new();
-    for s in ro.chunk_querier(i64::MIN, i64::MAX).unwrap().select(true, &[match_eq("", "")]).unwrap() {
-        let chks: Vec<_> = s.chunks.into_iter().filter_map(|cm| cm.chunk.map(|e| mimir_tsdb::compact::decode_chunk_samples(&e).unwrap())).collect();
-        if !chks.is_empty() { ro_c.insert(db_test_helpers::labels_str(&s.labels), chks); }
+    for s in ro
+        .chunk_querier(i64::MIN, i64::MAX)
+        .unwrap()
+        .select(true, &[match_eq("", "")])
+        .unwrap()
+    {
+        let chks: Vec<_> = s
+            .chunks
+            .into_iter()
+            .filter_map(|cm| {
+                cm.chunk
+                    .map(|e| mimir_tsdb::compact::decode_chunk_samples(&e).unwrap())
+            })
+            .collect();
+        if !chks.is_empty() {
+            ro_c.insert(db_test_helpers::labels_str(&s.labels), chks);
+        }
     }
     assert_eq!(ro_c, exp_chunks);
     assert_eq!(dir_hash(dir.path()), exp_hash);
@@ -987,7 +1365,9 @@ fn test_db_read_only_flush_wal_append_v2() {
     let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
     db.disable_compactions();
     let mut app = db.appender();
-    for i in 0..1000i64 { app.append_float(None, &[("a", "flush")], i, 1.0).unwrap(); }
+    for i in 0..1000i64 {
+        app.append_float(None, &[("a", "flush")], i, 1.0).unwrap();
+    }
     app.commit().unwrap();
     db.close().unwrap();
 
@@ -998,8 +1378,19 @@ fn test_db_read_only_flush_wal_append_v2() {
 
     let ro2 = TsdbReadOnly::open(flush.path(), None).unwrap();
     assert_eq!(ro2.blocks().unwrap().len(), 1);
-    let got = ro2.querier(0, 999).unwrap().select(true, &[match_eq("a", "flush")]).unwrap();
-    let sum: f64 = got[0].samples.iter().map(|s| match s.value { SampleValue::Float(v) => v, _ => 0.0 }).sum();
+    let got = ro2
+        .querier(0, 999)
+        .unwrap()
+        .select(true, &[match_eq("a", "flush")])
+        .unwrap();
+    let sum: f64 = got[0]
+        .samples
+        .iter()
+        .map(|s| match s.value {
+            SampleValue::Float(v) => v,
+            _ => 0.0,
+        })
+        .sum();
     assert_eq!(sum, 1000.0);
     ro2.close().unwrap();
 }
@@ -1012,9 +1403,16 @@ fn test_db_read_only_querier_no_alteration_append_v2() {
         let ro = TsdbReadOnly::open(dir, Some(sb.path())).unwrap();
         let cnt = fs::read_dir(dir.join("chunks_head")).unwrap().count();
         assert_eq!(cnt, exp_chunks);
-        let _ = ro.querier(i64::MIN, i64::MAX).unwrap().select(true, &[match_re("foo", ".*")]).unwrap();
+        let _ = ro
+            .querier(i64::MIN, i64::MAX)
+            .unwrap()
+            .select(true, &[match_re("foo", ".*")])
+            .unwrap();
         ro.close().unwrap();
-        assert_eq!(fs::read_dir(dir.join("chunks_head")).unwrap().count(), exp_chunks);
+        assert_eq!(
+            fs::read_dir(dir.join("chunks_head")).unwrap().count(),
+            exp_chunks
+        );
     };
     {
         let dir = tempfile::tempdir().unwrap();
@@ -1026,7 +1424,12 @@ fn test_db_read_only_querier_no_alteration_append_v2() {
         }
         check_ro(dir.path(), 0);
         db.force_head_mmap().unwrap();
-        assert_eq!(fs::read_dir(dir.path().join("chunks_head")).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_dir(dir.path().join("chunks_head"))
+                .unwrap()
+                .count(),
+            1
+        );
         db.close().unwrap();
     }
     {
@@ -1036,7 +1439,12 @@ fn test_db_read_only_querier_no_alteration_append_v2() {
         fs::File::create(dir.path().join("chunks_head").join("000001")).unwrap();
         check_ro(dir.path(), 1);
         let db2 = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
-        assert_eq!(fs::read_dir(dir.path().join("chunks_head")).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_dir(dir.path().join("chunks_head"))
+                .unwrap()
+                .count(),
+            0
+        );
         db2.close().unwrap();
     }
 }
@@ -1056,17 +1464,31 @@ fn test_db_cannot_see_partial_commits_append_v2() {
             let mut app = db_w.appender();
             for j in 0..100 {
                 let s = j.to_string();
-                app.append_float(None, &[("a", s.as_str()), ("foo", "bar")], iter, iter as f64).unwrap();
+                app.append_float(
+                    None,
+                    &[("a", s.as_str()), ("foo", "bar")],
+                    iter,
+                    iter as f64,
+                )
+                .unwrap();
             }
             app.commit().unwrap();
-            if iter == 0 { let _ = tx.send(()); }
+            if iter == 0 {
+                let _ = tx.send(());
+            }
             iter += 1;
         }
     });
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     for _ in 0..10 {
         let got = query_db(&db, 0, 1_000_000, &[match_eq("foo", "bar")]);
-        let vals: std::collections::HashSet<u64> = got.values().map(|v| match v.last().unwrap().value { SampleValue::Float(f) => f.to_bits(), _ => 0 }).collect();
+        let vals: std::collections::HashSet<u64> = got
+            .values()
+            .map(|v| match v.last().unwrap().value {
+                SampleValue::Float(f) => f.to_bits(),
+                _ => 0,
+            })
+            .collect();
         assert_eq!(vals.len(), 1);
     }
     stop.store(true, Ordering::Relaxed);
@@ -1084,17 +1506,38 @@ fn test_db_query_doesnt_see_appends_after_creation_append_v2() {
     app.append_float(None, &[("foo", "bar")], 0, 0.0).unwrap();
     let q_during = db.querier(0, 1_000_000);
 
-    assert!(q_before.select(true, &[match_eq("foo", "bar")]).unwrap().is_empty());
-    assert!(q_during.select(true, &[match_eq("foo", "bar")]).unwrap().is_empty());
+    assert!(q_before
+        .select(true, &[match_eq("foo", "bar")])
+        .unwrap()
+        .is_empty());
+    assert!(q_during
+        .select(true, &[match_eq("foo", "bar")])
+        .unwrap()
+        .is_empty());
     app.commit().unwrap();
 
-    assert!(q_before.select(true, &[match_eq("foo", "bar")]).unwrap().is_empty());
-    assert!(q_during.select(true, &[match_eq("foo", "bar")]).unwrap().is_empty());
-    assert_eq!(db.head().postings_for_matchers(&[match_eq("foo", "bar")]).unwrap().len(), 1);
+    assert!(q_before
+        .select(true, &[match_eq("foo", "bar")])
+        .unwrap()
+        .is_empty());
+    assert!(q_during
+        .select(true, &[match_eq("foo", "bar")])
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        db.head()
+            .postings_for_matchers(&[match_eq("foo", "bar")])
+            .unwrap()
+            .len(),
+        1
+    );
     drop(q_before);
     drop(q_during);
 
-    assert_sample_vals(&query_db(&db, 0, 1_000_000, &[match_eq("foo", "bar")])[r#"{foo="bar"}"#], &[(0, 0.0)]);
+    assert_sample_vals(
+        &query_db(&db, 0, 1_000_000, &[match_eq("foo", "bar")])[r#"{foo="bar"}"#],
+        &[(0, 0.0)],
+    );
     db.close().unwrap();
 }
 
@@ -1102,7 +1545,10 @@ fn test_db_query_doesnt_see_appends_after_creation_append_v2() {
 #[test]
 fn test_compact_head_append_v2() {
     let dir = tempfile::tempdir().unwrap();
-    let mut opts = TsdbOptions { no_lockfile: true, ..TsdbOptions::default() };
+    let mut opts = TsdbOptions {
+        no_lockfile: true,
+        ..TsdbOptions::default()
+    };
     opts.head.wal_compression = CompressionType::Snappy;
     let db = Tsdb::open(dir.path(), opts.clone()).unwrap();
     let mut app = db.appender();
@@ -1118,7 +1564,11 @@ fn test_compact_head_append_v2() {
 
     for e in fs::read_dir(dir.path()).unwrap().filter_map(|x| x.ok()) {
         if !(e.file_type().unwrap().is_dir() && e.file_name().len() == 26) {
-            if e.file_type().unwrap().is_dir() { fs::remove_dir_all(e.path()).unwrap(); } else { fs::remove_file(e.path()).unwrap(); }
+            if e.file_type().unwrap().is_dir() {
+                fs::remove_dir_all(e.path()).unwrap();
+            } else {
+                fs::remove_file(e.path()).unwrap();
+            }
         }
     }
     let db2 = Tsdb::open(dir.path(), opts).unwrap();
@@ -1157,19 +1607,44 @@ fn test_one_checkpoint_per_compact_call_append_v2() {
 
     let mut app = db.appender();
     for i in 0..60i64 {
-        app.append_float(None, &[("foo_d", "choco_bar")], br * i, i as f64).unwrap();
-        app.append_float(None, &[("foo_d", "choco_bar")], br * i + br / 2, i as f64 + 0.5).unwrap();
+        app.append_float(None, &[("foo_d", "choco_bar")], br * i, i as f64)
+            .unwrap();
+        app.append_float(
+            None,
+            &[("foo_d", "choco_bar")],
+            br * i + br / 2,
+            i as f64 + 0.5,
+        )
+        .unwrap();
         db.head().wal_next_segment_for_test().unwrap();
     }
     app.commit().unwrap();
-    assert_eq!(segments_range(&dir.path().join("wal")).unwrap(), Some((0, 60)));
-    assert_eq!(metric_val(&reg, "prometheus_tsdb_checkpoint_creations_total", &[]), 0.0);
+    assert_eq!(
+        segments_range(&dir.path().join("wal")).unwrap(),
+        Some((0, 60))
+    );
+    assert_eq!(
+        metric_val(&reg, "prometheus_tsdb_checkpoint_creations_total", &[]),
+        0.0
+    );
     db.compact().unwrap();
-    assert_eq!(metric_val(&reg, "prometheus_tsdb_checkpoint_creations_total", &[]), 1.0);
+    assert_eq!(
+        metric_val(&reg, "prometheus_tsdb_checkpoint_creations_total", &[]),
+        1.0
+    );
     assert_eq!(db.blocks().len(), 58);
-    assert_eq!(metric_val(&reg, "prometheus_tsdb_head_truncations_total", &[]), 58.0);
-    assert_eq!(segments_range(&dir.path().join("wal")).unwrap(), Some((40, 61)));
-    assert_eq!(last_checkpoint(&dir.path().join("wal")).unwrap().unwrap().1, 39);
+    assert_eq!(
+        metric_val(&reg, "prometheus_tsdb_head_truncations_total", &[]),
+        58.0
+    );
+    assert_eq!(
+        segments_range(&dir.path().join("wal")).unwrap(),
+        Some((40, 61))
+    );
+    assert_eq!(
+        last_checkpoint(&dir.path().join("wal")).unwrap().unwrap().1,
+        39
+    );
 
     let last_blk_maxt = db.blocks().last().unwrap().max_time();
     let new_blk_maxt = db.head().max_time() + 1;
@@ -1186,15 +1661,31 @@ fn test_one_checkpoint_per_compact_call_append_v2() {
     assert_eq!(db2.blocks().len(), 59);
     assert_eq!(db2.head().num_series(), 0);
     let mut app = db2.appender();
-    app.append_float(None, &[("foo_d", "choco_bar")], br * 120, 1.0).unwrap();
+    app.append_float(None, &[("foo_d", "choco_bar")], br * 120, 1.0)
+        .unwrap();
     app.commit().unwrap();
     assert_eq!(db2.head().min_time(), new_blk_maxt);
-    assert_eq!(segments_range(&dir.path().join("wal")).unwrap(), Some((40, 62)));
-    assert_eq!(metric_val(&reg2, "prometheus_tsdb_checkpoint_creations_total", &[]), 0.0);
+    assert_eq!(
+        segments_range(&dir.path().join("wal")).unwrap(),
+        Some((40, 62))
+    );
+    assert_eq!(
+        metric_val(&reg2, "prometheus_tsdb_checkpoint_creations_total", &[]),
+        0.0
+    );
     db2.compact().unwrap();
-    assert_eq!(metric_val(&reg2, "prometheus_tsdb_checkpoint_creations_total", &[]), 1.0);
+    assert_eq!(
+        metric_val(&reg2, "prometheus_tsdb_checkpoint_creations_total", &[]),
+        1.0
+    );
     assert_eq!(db2.blocks().len(), 59);
-    assert_eq!(segments_range(&dir.path().join("wal")).unwrap(), Some((55, 63)));
-    assert_eq!(last_checkpoint(&dir.path().join("wal")).unwrap().unwrap().1, 54);
+    assert_eq!(
+        segments_range(&dir.path().join("wal")).unwrap(),
+        Some((55, 63))
+    );
+    assert_eq!(
+        last_checkpoint(&dir.path().join("wal")).unwrap().unwrap().1,
+        54
+    );
     db2.close().unwrap();
 }

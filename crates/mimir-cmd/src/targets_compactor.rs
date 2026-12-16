@@ -11,7 +11,9 @@ use anyhow::{anyhow, Context, Result};
 use axum::Router;
 use mimir_common::logging::Logger;
 use mimir_common::services::{ManagedBasicService, Service};
-use mimir_compactor::block_upload::{BlockUploadConfigProvider, BlockUploadSettings, BlockUploadState};
+use mimir_compactor::block_upload::{
+    BlockUploadConfigProvider, BlockUploadSettings, BlockUploadState,
+};
 use mimir_compactor::blocks_cleaner::BlocksCleanerConfigProvider;
 use mimir_compactor::compactor::{
     MultitenantCompactor, MultitenantCompactorDeps, MultitenantConfigProvider,
@@ -221,7 +223,11 @@ pub(crate) fn compactor_config(cfg: &MimirConfig) -> Result<Config> {
     let mut c = Config::default();
     let block_ranges = match cfg.extra_cli_flag_value("compactor.block-ranges") {
         Some(v) => Some(v.to_string()),
-        None => match cfg.extra_sections.get("compactor").and_then(|c| c.get("block_ranges")) {
+        None => match cfg
+            .extra_sections
+            .get("compactor")
+            .and_then(|c| c.get("block_ranges"))
+        {
             Some(serde_yaml::Value::Sequence(items)) => Some(
                 items
                     .iter()
@@ -403,11 +409,12 @@ pub(crate) fn compactor_config(cfg: &MimirConfig) -> Result<Config> {
         .bucket_store
         .postings_offsets_in_mem_sampling;
     c.sharding_ring.common.kvstore = sharding_ring_kvstore(cfg)?;
-    c.sharding_ring.common.instance_interface_names = crate::targets_storegateway::effective_string_list(
-        cfg,
-        &["compactor", "sharding_ring", "instance_interface_names"],
-    )
-    .map_err(|e| anyhow!("compactor init: {e}"))?;
+    c.sharding_ring.common.instance_interface_names =
+        crate::targets_storegateway::effective_string_list(
+            cfg,
+            &["compactor", "sharding_ring", "instance_interface_names"],
+        )
+        .map_err(|e| anyhow!("compactor init: {e}"))?;
     c.sharding_ring.listen_port = cfg.server.grpc_listen_port.clamp(0, u16::MAX as i64) as u16;
     c.sharding_ring.common.instance_id = extra_str(
         cfg,
@@ -503,8 +510,10 @@ fn resolve_ring_instance_addr(
         get_first_address_of,
     )
     .map_err(|e| anyhow!("compactor init: {e}"))?;
-    ring.common.instance_port =
-        mimir_ring::ring::util::get_instance_port(ring.common.instance_port, i64::from(ring.listen_port));
+    ring.common.instance_port = mimir_ring::ring::util::get_instance_port(
+        ring.common.instance_port,
+        i64::from(ring.listen_port),
+    );
     ring.common.instance_addr = if addr.contains(':') && !addr.starts_with('[') {
         format!("[{addr}]")
     } else {
@@ -657,9 +666,7 @@ fn block_upload_settings(compactor_cfg: &Config) -> BlockUploadSettings {
             .map(|d| d.as_std().unwrap_or_default())
             .collect(),
         data_dir: compactor_cfg.data_dir.clone(),
-        max_validation_concurrency: compactor_cfg
-            .max_block_upload_validation_concurrency
-            .max(0),
+        max_validation_concurrency: compactor_cfg.max_block_upload_validation_concurrency.max(0),
     }
 }
 
@@ -697,7 +704,11 @@ pub(crate) fn init_compactor_with_bucket(
     if !compactor_cfg.scheduler_client.enabled
         || compactor_cfg.scheduler_client.enable_ring_based_cleanup
     {
-        let names = compactor_cfg.sharding_ring.common.instance_interface_names.clone();
+        let names = compactor_cfg
+            .sharding_ring
+            .common
+            .instance_interface_names
+            .clone();
         resolve_ring_instance_addr(&mut compactor_cfg, |inet6| {
             mimir_common::netutil::get_first_address_of(&names, inet6)
         })?;
@@ -938,8 +949,8 @@ pub(crate) async fn stop_scheduler(module: &CompactorSchedulerModule, logger: &d
 }
 
 pub(crate) fn router(module: &CompactorModule) -> Router {
-    let compactor_routes = mimir_compactor::http::compactor_http_routes()
-        .with_state(Arc::clone(&module.http_state));
+    let compactor_routes =
+        mimir_compactor::http::compactor_http_routes().with_state(Arc::clone(&module.http_state));
     let deletion_routes = mimir_compactor::tenant_deletion_api::tenant_deletion_routes()
         .with_state(Arc::clone(&module.deletion_state));
     let block_upload_routes = mimir_compactor::block_upload::block_upload_routes()
@@ -997,10 +1008,16 @@ mod tests {
 
         let cfg = cfg_from_yaml("compactor:\n  block_ranges: [30m0s, 6h0m0s, 24h0m0s]\n");
         let c = compactor_config(&cfg).unwrap();
-        assert_eq!(c.block_ranges.to_milliseconds(), vec![1_800_000, 21_600_000, 86_400_000]);
+        assert_eq!(
+            c.block_ranges.to_milliseconds(),
+            vec![1_800_000, 21_600_000, 86_400_000]
+        );
 
         let cfg = cfg_from_yaml("compactor:\n  block_ranges: [30m, 6h]\n");
-        assert_eq!(compactor_config(&cfg).unwrap().block_ranges.to_string(), "30m0s,6h0m0s");
+        assert_eq!(
+            compactor_config(&cfg).unwrap().block_ranges.to_string(),
+            "30m0s,6h0m0s"
+        );
     }
 
     #[test]
@@ -1008,9 +1025,18 @@ mod tests {
         let h = |s| Duration::from_secs(s);
         assert_eq!(partial_block_deletion_delay(h(0)), (h(0), true));
         assert_eq!(partial_block_deletion_delay(h(3600)), (h(0), false));
-        assert_eq!(partial_block_deletion_delay(h(3 * 3600 + 59 * 60 + 59)), (h(0), false));
-        assert_eq!(partial_block_deletion_delay(h(4 * 3600)), (h(4 * 3600), true));
-        assert_eq!(partial_block_deletion_delay(h(24 * 3600)), (h(24 * 3600), true));
+        assert_eq!(
+            partial_block_deletion_delay(h(3 * 3600 + 59 * 60 + 59)),
+            (h(0), false)
+        );
+        assert_eq!(
+            partial_block_deletion_delay(h(4 * 3600)),
+            (h(4 * 3600), true)
+        );
+        assert_eq!(
+            partial_block_deletion_delay(h(24 * 3600)),
+            (h(24 * 3600), true)
+        );
     }
 
     #[test]
@@ -1048,7 +1074,10 @@ mod tests {
         assert_eq!(kv.etcd.endpoints, vec!["a:2379", "b:2379"]);
         assert_eq!(kv.multi.primary, "consul");
         assert_eq!(kv.multi.secondary, "etcd");
-        assert_eq!(c.sharding_ring.common.instance_interface_names, vec!["ethZ"]);
+        assert_eq!(
+            c.sharding_ring.common.instance_interface_names,
+            vec!["ethZ"]
+        );
     }
 
     #[test]
@@ -1076,7 +1105,9 @@ mod tests {
 
         let mut c = compactor_config(&MimirConfig::default()).unwrap();
         let err = resolve_ring_instance_addr(&mut c, |_| {
-            Err(mimir_common::netutil::NetutilError("no address found".to_string()))
+            Err(mimir_common::netutil::NetutilError(
+                "no address found".to_string(),
+            ))
         })
         .unwrap_err();
         assert!(err.to_string().contains("no address found"));
@@ -1085,7 +1116,9 @@ mod tests {
     fn cfg_from_args(args: &[&str]) -> MimirConfig {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         let outcome = crate::cli::parse_cli_for_run("mimir", &args);
-        outcome.config.unwrap_or_else(|| panic!("{}", outcome.stderr))
+        outcome
+            .config
+            .unwrap_or_else(|| panic!("{}", outcome.stderr))
     }
 
     #[test]
@@ -1098,8 +1131,14 @@ mod tests {
             "-compactor-scheduler.tenant-discovery-backoff.backoff-retries=4",
         ]);
         let c = scheduler_config(&cfg);
-        assert_eq!(c.tenant_discovery_backoff.min_period, GoDuration::from_secs(1));
-        assert_eq!(c.tenant_discovery_backoff.max_period, GoDuration::from_secs(20));
+        assert_eq!(
+            c.tenant_discovery_backoff.min_period,
+            GoDuration::from_secs(1)
+        );
+        assert_eq!(
+            c.tenant_discovery_backoff.max_period,
+            GoDuration::from_secs(20)
+        );
         assert_eq!(c.tenant_discovery_backoff.max_retries, 4);
     }
 
@@ -1115,7 +1154,10 @@ mod tests {
         ]);
         let c = compactor_config(&cfg).unwrap();
         assert_eq!(c.sharding_ring.common.kvstore.store, "etcd");
-        assert_eq!(c.sharding_ring.common.kvstore.etcd.endpoints, vec!["e1:2379"]);
+        assert_eq!(
+            c.sharding_ring.common.kvstore.etcd.endpoints,
+            vec!["e1:2379"]
+        );
         let mut expected = mimir_common::netutil::default_instance_interface_names();
         expected.extend(["ethA".to_string(), "ethB".to_string()]);
         assert_eq!(c.sharding_ring.common.instance_interface_names, expected);
@@ -1285,7 +1327,10 @@ mod tests {
             async fn delete(&self, location: &ObjPath) -> object_store::Result<()> {
                 self.inner.delete(location).await
             }
-            fn list(&self, prefix: Option<&ObjPath>) -> BoxStream<'_, object_store::Result<ObjectMeta>> {
+            fn list(
+                &self,
+                prefix: Option<&ObjPath>,
+            ) -> BoxStream<'_, object_store::Result<ObjectMeta>> {
                 self.inner.list(prefix)
             }
             async fn list_with_delimiter(
@@ -1297,7 +1342,11 @@ mod tests {
             async fn copy(&self, from: &ObjPath, to: &ObjPath) -> object_store::Result<()> {
                 self.inner.copy(from, to).await
             }
-            async fn copy_if_not_exists(&self, from: &ObjPath, to: &ObjPath) -> object_store::Result<()> {
+            async fn copy_if_not_exists(
+                &self,
+                from: &ObjPath,
+                to: &ObjPath,
+            ) -> object_store::Result<()> {
                 self.inner.copy_if_not_exists(from, to).await
             }
         }

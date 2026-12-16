@@ -72,18 +72,12 @@ pub(crate) async fn init(
         let manager = manager.clone();
         Box::new(move |ctx: ServiceContext| {
             let manager = manager.clone();
-            Box::pin(async move {
-                manager
-                    .run(ctx)
-                    .await
-                    .map_err(ServiceError::failure)
-            }) as BoxFuture<'static, Result<(), ServiceError>>
+            Box::pin(async move { manager.run(ctx).await.map_err(ServiceError::failure) })
+                as BoxFuture<'static, Result<(), ServiceError>>
         })
     };
     let service = basic_service(None, Some(running), None).with_name("continuous-test");
-    Ok(ContinuousTestModule {
-        service,
-    })
+    Ok(ContinuousTestModule { service })
 }
 
 pub(crate) async fn start(
@@ -120,10 +114,12 @@ pub(crate) async fn start(
 }
 
 pub(crate) fn log_starting(logger: &dyn Logger, module: &str) {
-    logger.log(mimir_common::logging::LogLevel::Info, &[("msg", "starting"), ("module", module)]);
+    logger.log(
+        mimir_common::logging::LogLevel::Info,
+        &[("msg", "starting"), ("module", module)],
+    );
 }
 
 pub(crate) struct ContinuousStart {
     pub handle: mimir_common::services::ListenerHandle,
 }
-

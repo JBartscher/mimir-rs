@@ -14,9 +14,8 @@ use mimir_config::{
     assign_config_source_ids, is_url, parse_config_source_entry, sha256_hex,
     GenericRuntimeConfigManager, GenericRuntimeConfigOptions, GoDuration, HttpProvider,
     HttpProviderError, ParsedConfigSource, RuntimeConfigConfig, RuntimeConfigHttpObserver,
-    RuntimeConfigLoader,
-    RuntimeConfigLoadEvent, RuntimeConfigObserver, RuntimeConfigSourceStatus, SourceParameter,
-    StringSliceCSV,
+    RuntimeConfigLoadEvent, RuntimeConfigLoader, RuntimeConfigObserver, RuntimeConfigSourceStatus,
+    SourceParameter, StringSliceCSV,
 };
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -211,12 +210,9 @@ struct TestOverrides {
     overrides: BTreeMap<String, Option<TestLimits>>,
 }
 
-fn test_load_overrides(
-    default_limits: Option<TestLimits>,
-) -> RuntimeConfigLoader<TestOverrides> {
+fn test_load_overrides(default_limits: Option<TestLimits>) -> RuntimeConfigLoader<TestOverrides> {
     Arc::new(move |bytes| {
-        let val: serde_yaml::Value =
-            serde_yaml::from_slice(bytes).map_err(|e| e.to_string())?;
+        let val: serde_yaml::Value = serde_yaml::from_slice(bytes).map_err(|e| e.to_string())?;
         if val.is_null() {
             return Ok(TestOverrides::default());
         }
@@ -468,7 +464,10 @@ fn test_source_parameters_empty() {
     assert!(cs.parameters.is_empty());
     assert!(!cs.parameters.iter().any(|p| p.tolerates_failure(true)));
     assert!(!cs.parameters.iter().any(|p| p.tolerates_failure(false)));
-    assert!(!cs.parameters.iter().any(|p| p.keeps_last_value_on_failure()));
+    assert!(!cs
+        .parameters
+        .iter()
+        .any(|p| p.keeps_last_value_on_failure()));
 }
 
 // =============================================================================================
@@ -498,8 +497,15 @@ async fn test_http_provider_success() {
     let srv = MockHttpServer::start(MockHttpResponse::ok(body));
     let url = srv.url("/config.yaml");
     let obs = Arc::new(RecordingHttpObserver::default());
-    let p = HttpProvider::new(&url, &url, Duration::from_secs(5), false, "", Some(obs.clone()))
-        .unwrap();
+    let p = HttpProvider::new(
+        &url,
+        &url,
+        Duration::from_secs(5),
+        false,
+        "",
+        Some(obs.clone()),
+    )
+    .unwrap();
 
     let data = p.read_async().await.unwrap();
     assert_eq!(String::from_utf8(data).unwrap(), body);
@@ -521,8 +527,15 @@ async fn test_http_provider_server_error() {
     });
     let url = srv.url("/config.yaml");
     let obs = Arc::new(RecordingHttpObserver::default());
-    let p = HttpProvider::new(&url, &url, Duration::from_secs(5), false, "", Some(obs.clone()))
-        .unwrap();
+    let p = HttpProvider::new(
+        &url,
+        &url,
+        Duration::from_secs(5),
+        false,
+        "",
+        Some(obs.clone()),
+    )
+    .unwrap();
 
     let err = p.read_async().await.unwrap_err();
     assert!(err.to_string().contains("HTTP 500"), "{err}");
@@ -785,8 +798,7 @@ fn test_overrides_manager_map_loader() {
             Err("Loader should not be called when MapLoader is set".into())
         })),
         map_loader: Some(Arc::new(|m| {
-            serde_yaml::from_value(serde_yaml::Value::Mapping(m.clone()))
-                .map_err(|e| e.to_string())
+            serde_yaml::from_value(serde_yaml::Value::Mapping(m.clone())).map_err(|e| e.to_string())
         })),
         observer: Some(obs.clone()),
         http_observer: None,
@@ -825,8 +837,14 @@ fn test_overrides_manager_map_loader() {
         m.reload().unwrap();
         (m.get_config().unwrap(), m.config_hash().unwrap())
     };
-    let (fwd_cfg, fwd_hash) = load(vec![w1.to_string_lossy().into(), w2.to_string_lossy().into()]);
-    let (rev_cfg, rev_hash) = load(vec![w2.to_string_lossy().into(), w1.to_string_lossy().into()]);
+    let (fwd_cfg, fwd_hash) = load(vec![
+        w1.to_string_lossy().into(),
+        w2.to_string_lossy().into(),
+    ]);
+    let (rev_cfg, rev_hash) = load(vec![
+        w2.to_string_lossy().into(),
+        w1.to_string_lossy().into(),
+    ]);
     assert_eq!(fwd_cfg, "second");
     assert_eq!(rev_cfg, "first");
     assert_ne!(fwd_hash, rev_hash);

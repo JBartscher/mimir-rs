@@ -35,8 +35,7 @@ use bytes::{BufMut, Bytes, BytesMut};
 use kafka_protocol::error::{ParseResponseErrorCode, ResponseError};
 use kafka_protocol::messages::{
     ApiKey, ApiVersionsRequest, ApiVersionsResponse, RequestHeader, ResponseHeader,
-    SaslAuthenticateRequest, SaslAuthenticateResponse, SaslHandshakeRequest,
-    SaslHandshakeResponse,
+    SaslAuthenticateRequest, SaslAuthenticateResponse, SaslHandshakeRequest, SaslHandshakeResponse,
 };
 use kafka_protocol::protocol::{Decodable, Encodable, HeaderVersion, Request, StrBytes};
 use mimir_common::tls::{parse_server_name, ResolvedClientConfig};
@@ -107,7 +106,11 @@ impl AsyncRead for KafkaStream {
 }
 
 impl AsyncWrite for KafkaStream {
-    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
             Self::Plain(s) => Pin::new(s).poll_write(cx, buf),
             Self::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
@@ -156,7 +159,11 @@ pub enum KafkaWriteHalf {
 }
 
 impl AsyncWrite for KafkaWriteHalf {
-    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
             Self::Plain(s) => Pin::new(s).poll_write(cx, buf),
             Self::Tls(s) => Pin::new(s).poll_write(cx, buf),
@@ -186,18 +193,9 @@ impl AsyncWrite for KafkaWriteHalf {
 #[derive(Clone)]
 pub enum SaslAuthConfig {
     None,
-    Plain {
-        username: String,
-        password: String,
-    },
-    ScramSha256 {
-        username: String,
-        password: String,
-    },
-    ScramSha512 {
-        username: String,
-        password: String,
-    },
+    Plain { username: String, password: String },
+    ScramSha256 { username: String, password: String },
+    ScramSha512 { username: String, password: String },
     Oauthbearer(ResolvedSaslMechanism<KafkaOauthbearerAuth>),
     MskIam(ResolvedSaslMechanism<KafkaMskIamAuth>),
 }
@@ -228,7 +226,8 @@ impl SaslAuthConfig {
         if cfg.sasl_mechanism == SASLMechanism::Plain && cfg.sasl_username.is_empty() {
             return Ok(Self::None);
         }
-        let to_nanos = |d: mimir_config::GoDuration| Duration::from_nanos(d.as_nanos().max(0) as u64);
+        let to_nanos =
+            |d: mimir_config::GoDuration| Duration::from_nanos(d.as_nanos().max(0) as u64);
         Ok(match cfg.sasl_mechanism {
             SASLMechanism::Plain => Self::Plain {
                 username: cfg.sasl_username.clone(),
@@ -362,7 +361,12 @@ struct ScramSession {
 
 impl ScramSession {
     /// `scram.Authenticate`: returns the session and the client-first message.
-    fn start(hash: ScramHash, user: &str, pass: &str, nonce_raw: Option<&[u8]>) -> Result<(Self, Vec<u8>), String> {
+    fn start(
+        hash: ScramHash,
+        user: &str,
+        pass: &str,
+        nonce_raw: Option<&[u8]>,
+    ) -> Result<(Self, Vec<u8>), String> {
         if user.is_empty() || pass.is_empty() {
             return Err(format!("{} user and pass must be non-empty", hash.name()));
         }
@@ -377,7 +381,10 @@ impl ScramSession {
             }
         };
         // base64.RawStdEncoding
-        let nonce = base64_encode(&nonce_raw).trim_end_matches('=').as_bytes().to_vec();
+        let nonce = base64_encode(&nonce_raw)
+            .trim_end_matches('=')
+            .as_bytes()
+            .to_vec();
 
         let mut bare = Vec::with_capacity(100);
         bare.extend_from_slice(b"n=");
@@ -453,9 +460,12 @@ impl ScramSession {
             .ok_or_else(|| format!("unexpected kv {:?} where salt expected", lossy(kvs[1])))?;
         let salt = base64_decode(&lossy(salt_b64))
             .map_err(|e| format!("server salt {:?} decode err: {e}", lossy(salt_b64)))?;
-        let iters_raw = kvs[2]
-            .strip_prefix(b"i=")
-            .ok_or_else(|| format!("unexpected kv {:?} where iterations expected", lossy(kvs[2])))?;
+        let iters_raw = kvs[2].strip_prefix(b"i=").ok_or_else(|| {
+            format!(
+                "unexpected kv {:?} where iterations expected",
+                lossy(kvs[2])
+            )
+        })?;
         let iters: i64 = lossy(iters_raw)
             .parse()
             .map_err(|e| format!("server iterations {:?} parse err: {e}", lossy(iters_raw)))?;
@@ -467,9 +477,9 @@ impl ScramSession {
                 "server iterations {iters} exceeds maximum {MAX_SCRAM_ITERATIONS}"
             ));
         }
-        let iters = NonZeroU32::new(u32::try_from(iters).map_err(|_| {
-            format!("server iterations {iters} too large")
-        })?)
+        let iters = NonZeroU32::new(
+            u32::try_from(iters).map_err(|_| format!("server iterations {iters} too large"))?,
+        )
         .ok_or_else(|| format!("server iterations {iters} invalid"))?;
         Ok((server_nonce, salt, iters))
     }
@@ -511,7 +521,13 @@ impl ScramSession {
         let (server_nonce, salt, iters) = self.parse_server_first(server_first)?;
         let h = self.hash;
         let mut salted = vec![0u8; h.size()];
-        ring::pbkdf2::derive(h.pbkdf2_alg(), iters, &salt, self.password.as_bytes(), &mut salted);
+        ring::pbkdf2::derive(
+            h.pbkdf2_alg(),
+            iters,
+            &salt,
+            self.password.as_bytes(),
+            &mut salted,
+        );
         Ok(self.finish_authenticate_client(server_first, server_nonce, &salted))
     }
 
@@ -530,7 +546,10 @@ impl ScramSession {
     }
 
     fn verify_server(&self, server_final: &[u8]) -> Result<(), String> {
-        let kv = server_final.split(|&b| b == b',').next().unwrap_or_default();
+        let kv = server_final
+            .split(|&b| b == b',')
+            .next()
+            .unwrap_or_default();
         if let Some(e) = kv.strip_prefix(b"e=") {
             return Err(format!(
                 "server sent authentication error {:?}",
@@ -597,7 +616,9 @@ fn hostname() -> String {
 pub fn split_host_port(addr: &str) -> Result<(&str, &str), String> {
     let missing_port = || format!("address {addr}: missing port in address");
     if let Some(rest) = addr.strip_prefix('[') {
-        let end = rest.find(']').ok_or_else(|| format!("address {addr}: missing ']' in address"))?;
+        let end = rest
+            .find(']')
+            .ok_or_else(|| format!("address {addr}: missing ']' in address"))?;
         let host = &rest[..end];
         let after = &rest[end + 1..];
         let port = after.strip_prefix(':').ok_or_else(missing_port)?;
@@ -614,7 +635,12 @@ pub fn split_host_port(addr: &str) -> Result<(&str, &str), String> {
 }
 
 fn identify_region(host: &str) -> Result<String, String> {
-    for suffix in [".amazonaws.com", ".amazonaws.com.cn", ".c2s.ic.gov", ".sc2s.sgov.gov"] {
+    for suffix in [
+        ".amazonaws.com",
+        ".amazonaws.com.cn",
+        ".c2s.ic.gov",
+        ".sc2s.sgov.gov",
+    ] {
         if let Some(service_region) = host.strip_suffix(suffix) {
             match service_region.rfind('.') {
                 Some(dot) => return Ok(service_region[dot + 1..].to_string()),
@@ -630,7 +656,9 @@ fn query_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             b' ' => out.push('+'),
             _ => out.push_str(&format!("%{b:02X}")),
         }
@@ -648,7 +676,9 @@ fn go_json_string(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32))
+            }
             c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
@@ -692,14 +722,22 @@ fn hex_lower(b: &[u8]) -> String {
 }
 
 /// franz-go `aws.challenge`: the signed AWS_MSK_IAM JSON payload for broker `addr` (host:port).
-fn msk_iam_challenge(auth: &KafkaMskIamAuth, addr: &str, now: SystemTime) -> Result<Vec<u8>, String> {
+fn msk_iam_challenge(
+    auth: &KafkaMskIamAuth,
+    addr: &str,
+    now: SystemTime,
+) -> Result<Vec<u8>, String> {
     let (host, _) = split_host_port(addr)?;
     let region = match identify_region(host) {
         Ok(r) => r,
         Err(err) => std::env::var("AWS_REGION")
             .ok()
             .filter(|r| !r.is_empty())
-            .or_else(|| std::env::var("AWS_DEFAULT_REGION").ok().filter(|r| !r.is_empty()))
+            .or_else(|| {
+                std::env::var("AWS_DEFAULT_REGION")
+                    .ok()
+                    .filter(|r| !r.is_empty())
+            })
             .ok_or(err)?,
     };
     let timestamp = amz_timestamp(now);
@@ -724,10 +762,14 @@ fn msk_iam_challenge(auth: &KafkaMskIamAuth, addr: &str, now: SystemTime) -> Res
         .join("&")
         .replace('+', "%20");
 
-    const EMPTY_BODY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    const EMPTY_BODY_SHA256: &str =
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     let canonical = format!("GET\n/\n{qps}\nhost:{host}\n\nhost\n{EMPTY_BODY_SHA256}");
     let canon_hash = ring::digest::digest(&ring::digest::SHA256, canonical.as_bytes());
-    let sts = format!("AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{}", hex_lower(canon_hash.as_ref()));
+    let sts = format!(
+        "AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{}",
+        hex_lower(canon_hash.as_ref())
+    );
 
     let h = ScramHash::Sha256;
     let mut key = format!("AWS4{}", auth.secret_key).into_bytes();
@@ -737,7 +779,10 @@ fn msk_iam_challenge(auth: &KafkaMskIamAuth, addr: &str, now: SystemTime) -> Res
     let signature = hex_lower(&h.hmac(&key, sts.as_bytes()));
     v.insert("X-Amz-Signature", signature);
 
-    let mut kv: BTreeMap<String, String> = v.into_iter().map(|(k, val)| (k.to_lowercase(), val)).collect();
+    let mut kv: BTreeMap<String, String> = v
+        .into_iter()
+        .map(|(k, val)| (k.to_lowercase(), val))
+        .collect();
     kv.insert("host".to_string(), host.to_string());
     kv.insert("version".to_string(), "2020_10_22".to_string());
     let ua = if auth.user_agent.is_empty() {
@@ -796,13 +841,18 @@ impl SaslSession {
             SaslAuthConfig::Oauthbearer(m) => {
                 let auth = resolve_credentials(m).await?;
                 Ok((
-                    Self::Oauthbearer { error_challenge: None },
+                    Self::Oauthbearer {
+                        error_challenge: None,
+                    },
                     oauthbearer_initial(&auth)?,
                 ))
             }
             SaslAuthConfig::MskIam(m) => {
                 let auth = resolve_credentials(m).await?;
-                Ok((Self::MskIam, msk_iam_challenge(&auth, addr, SystemTime::now())?))
+                Ok((
+                    Self::MskIam,
+                    msk_iam_challenge(&auth, addr, SystemTime::now())?,
+                ))
             }
         }
     }
@@ -916,7 +966,9 @@ impl KafkaTransport {
 
     /// Port of the dial / TLS / SASL part of `commonKafkaClientOptions`.
     pub fn from_kafka_config(cfg: &KafkaConfig) -> Result<Self, KafkaClientError> {
-        let mut t = Self::plaintext(Duration::from_nanos(cfg.dial_timeout.as_nanos().max(0) as u64));
+        let mut t = Self::plaintext(Duration::from_nanos(
+            cfg.dial_timeout.as_nanos().max(0) as u64
+        ));
         if cfg.tls_enabled {
             let resolved = cfg
                 .tls_client_config()
@@ -967,7 +1019,9 @@ impl KafkaTransport {
                 Some(n) => n.clone(),
                 None => {
                     let (host, _) = split_host_port(addr).map_err(|e| {
-                        KafkaClientError::Config(format!("unable to split host:port for dialing: {e}"))
+                        KafkaClientError::Config(format!(
+                            "unable to split host:port for dialing: {e}"
+                        ))
                     })?;
                     match parse_server_name(host) {
                         Ok(n) => n,
@@ -979,7 +1033,10 @@ impl KafkaTransport {
                 }
             };
             let stream = tls.connector.connect(name, tcp).await.map_err(|e| {
-                io::Error::new(e.kind(), format!("TLS handshake with broker {addr} failed: {e}"))
+                io::Error::new(
+                    e.kind(),
+                    format!("TLS handshake with broker {addr} failed: {e}"),
+                )
             })?;
             Ok(KafkaStream::Tls(Box::new(stream)))
         };
@@ -1102,10 +1159,13 @@ impl KafkaTransport {
             authenticate = hs_ver == 1;
         }
 
-        let (mut session, mut client_write) =
-            SaslSession::start(&self.sasl, addr).await.map_err(sasl_err)?;
+        let (mut session, mut client_write) = SaslSession::start(&self.sasl, addr)
+            .await
+            .map_err(sasl_err)?;
         if client_write.is_empty() {
-            return Err(sasl_err(format!("unexpected server-write sasl with mechanism {mech}")));
+            return Err(sasl_err(format!(
+                "unexpected server-write sasl with mechanism {mech}"
+            )));
         }
         let auth_ver = max_version(ApiKey::SaslAuthenticate, 2).unwrap_or(0);
 
@@ -1124,15 +1184,18 @@ impl KafkaTransport {
                 let mut req = SaslAuthenticateRequest::default();
                 req.auth_bytes = Bytes::from(std::mem::take(&mut client_write));
                 prereq = Instant::now();
-                let resp: SaslAuthenticateResponse =
-                    io.roundtrip(ApiKey::SaslAuthenticate, auth_ver, &req).await?;
+                let resp: SaslAuthenticateResponse = io
+                    .roundtrip(ApiKey::SaslAuthenticate, auth_ver, &req)
+                    .await?;
                 if let Some(err) = resp.error_code.err() {
                     let detail = match resp.error_message {
                         Some(m) => format!("{err}: {}", m.as_str()),
                         None => err.to_string(),
                     };
                     let oauth_ctx = match &session {
-                        SaslSession::Oauthbearer { error_challenge: Some(c) } => format!(" (oauthbearer challenge: {c})"),
+                        SaslSession::Oauthbearer {
+                            error_challenge: Some(c),
+                        } => format!(" (oauthbearer challenge: {c})"),
                         _ => String::new(),
                     };
                     let tag = if err == ResponseError::SaslAuthenticationFailed {
@@ -1147,14 +1210,22 @@ impl KafkaTransport {
             };
             client_write.clear();
             if !done {
-                let (d, next) = session.challenge_async(&challenge).await.map_err(sasl_err)?;
+                let (d, next) = session
+                    .challenge_async(&challenge)
+                    .await
+                    .map_err(sasl_err)?;
                 done = d;
                 client_write = next;
             }
         }
 
-        if let SaslSession::Oauthbearer { error_challenge: Some(c) } = session {
-            return Err(sasl_err(format!("server sent OAUTHBEARER error challenge: {c}")));
+        if let SaslSession::Oauthbearer {
+            error_challenge: Some(c),
+        } = session
+        {
+            return Err(sasl_err(format!(
+                "server sent OAUTHBEARER error challenge: {c}"
+            )));
         }
         if lifetime_ms <= 0 {
             return Ok(None);
@@ -1162,7 +1233,10 @@ impl KafkaTransport {
         Ok(Some(session_expiry(lifetime_ms, prereq.elapsed())))
     }
 
-    pub(crate) fn kip368_versions(&self, versions: &HashMap<i16, (i16, i16)>) -> Option<(i16, i16)> {
+    pub(crate) fn kip368_versions(
+        &self,
+        versions: &HashMap<i16, (i16, i16)>,
+    ) -> Option<(i16, i16)> {
         let max_version = |key: ApiKey, ours: i16| -> Option<i16> {
             versions
                 .get(&(key as i16))
@@ -1179,11 +1253,12 @@ impl KafkaTransport {
         addr: &str,
         mech: &'static str,
     ) -> Result<Kip368AuthFlow, KafkaClientError> {
-        let (session, client_write) = SaslSession::start(&self.sasl, addr).await.map_err(|msg| {
-            KafkaClientError::Sasl(format!(
-                "SASL {mech} authentication with broker {addr} failed: {msg}"
-            ))
-        })?;
+        let (session, client_write) =
+            SaslSession::start(&self.sasl, addr).await.map_err(|msg| {
+                KafkaClientError::Sasl(format!(
+                    "SASL {mech} authentication with broker {addr} failed: {msg}"
+                ))
+            })?;
         if client_write.is_empty() {
             return Err(KafkaClientError::Sasl(format!(
                 "SASL {mech} authentication with broker {addr} failed: unexpected server-write sasl with mechanism {mech}"
@@ -1263,14 +1338,15 @@ impl Kip368AuthFlow {
             error_challenge: Some(c),
         } = &self.session
         {
-            return Err(self.sasl_err(format!(
-                "server sent OAUTHBEARER error challenge: {c}"
-            )));
+            return Err(self.sasl_err(format!("server sent OAUTHBEARER error challenge: {c}")));
         }
         if self.lifetime_ms <= 0 {
             return Ok(None);
         }
-        Ok(Some(session_expiry(self.lifetime_ms, self.prereq.elapsed())))
+        Ok(Some(session_expiry(
+            self.lifetime_ms,
+            self.prereq.elapsed(),
+        )))
     }
 
     fn sasl_err(&self, msg: String) -> KafkaClientError {
@@ -1466,8 +1542,14 @@ mod tests {
 
     #[test]
     fn split_host_port_matches_go() {
-        assert_eq!(split_host_port("localhost:9092").unwrap(), ("localhost", "9092"));
-        assert_eq!(split_host_port("127.0.0.1:9092").unwrap(), ("127.0.0.1", "9092"));
+        assert_eq!(
+            split_host_port("localhost:9092").unwrap(),
+            ("localhost", "9092")
+        );
+        assert_eq!(
+            split_host_port("127.0.0.1:9092").unwrap(),
+            ("127.0.0.1", "9092")
+        );
         assert_eq!(split_host_port("[::1]:9092").unwrap(), ("::1", "9092"));
         assert_eq!(
             split_host_port("localhost").unwrap_err(),
@@ -1507,8 +1589,13 @@ mod tests {
 
     #[test]
     fn scram_rejects_bad_server_messages_like_franz_go() {
-        let (mut s, first) =
-            ScramSession::start(ScramHash::Sha512, "u=s,er", "p", Some(b"0123456789abcdefghij")).unwrap();
+        let (mut s, first) = ScramSession::start(
+            ScramHash::Sha512,
+            "u=s,er",
+            "p",
+            Some(b"0123456789abcdefghij"),
+        )
+        .unwrap();
         let first = String::from_utf8(first).unwrap();
         assert!(first.starts_with("n,,n=u=3Ds=2Cer,r="), "{first}");
         // RawStdEncoding: no padding.
@@ -1538,8 +1625,14 @@ mod tests {
             s.verify_server(b"e=invalid-proof").unwrap_err(),
             "server sent authentication error \"invalid-proof\""
         );
-        assert!(s.verify_server(b"x=1").unwrap_err().starts_with("server sent unexpected first kv"));
-        assert!(s.verify_server(b"v=abd").unwrap_err().starts_with("server signature mismatch"));
+        assert!(s
+            .verify_server(b"x=1")
+            .unwrap_err()
+            .starts_with("server sent unexpected first kv"));
+        assert!(s
+            .verify_server(b"v=abd")
+            .unwrap_err()
+            .starts_with("server signature mismatch"));
         assert!(s.verify_server(b"v=abc").is_ok());
     }
 
@@ -1568,8 +1661,12 @@ mod tests {
             "OAUTHBEARER token must be non-empty"
         );
         // RFC 7628 §3.2.2 error challenge yields 0x01 and captures JSON.
-        let mut s = SaslSession::Oauthbearer { error_challenge: None };
-        let (done, reply) = s.challenge(br#"{"status":"invalid_token","scope":"kafka"}"#).unwrap();
+        let mut s = SaslSession::Oauthbearer {
+            error_challenge: None,
+        };
+        let (done, reply) = s
+            .challenge(br#"{"status":"invalid_token","scope":"kafka"}"#)
+            .unwrap();
         assert!(done);
         assert_eq!(reply, vec![0x01]);
         assert!(matches!(
@@ -1587,12 +1684,16 @@ mod tests {
             user_agent: "ua".into(),
         };
         let now = UNIX_EPOCH + Duration::from_secs(1_440_938_160); // 2015-08-30T12:36:00Z
-        let out = msk_iam_challenge(&auth, "b-1.cluster.kafka.us-east-1.amazonaws.com:9098", now).unwrap();
+        let out = msk_iam_challenge(&auth, "b-1.cluster.kafka.us-east-1.amazonaws.com:9098", now)
+            .unwrap();
         let s = String::from_utf8(out).unwrap();
         let v: BTreeMap<String, String> = serde_json::from_str(&s).unwrap();
         assert_eq!(v["action"], "kafka-cluster:Connect");
         assert_eq!(v["host"], "b-1.cluster.kafka.us-east-1.amazonaws.com");
-        assert_eq!(v["x-amz-credential"], "AKIDEXAMPLE/20150830/us-east-1/kafka-cluster/aws4_request");
+        assert_eq!(
+            v["x-amz-credential"],
+            "AKIDEXAMPLE/20150830/us-east-1/kafka-cluster/aws4_request"
+        );
         assert_eq!(v["x-amz-date"], "20150830T123600Z");
         assert_eq!(v["x-amz-expires"], "300");
         assert_eq!(v["x-amz-signedheaders"], "host");
@@ -1659,7 +1760,10 @@ mod tests {
         });
 
         let transport = KafkaTransport::plaintext(Duration::from_secs(2));
-        let err = match transport.connect(&addr, "test", Duration::from_secs(2)).await {
+        let err = match transport
+            .connect(&addr, "test", Duration::from_secs(2))
+            .await
+        {
             Ok(_) => panic!("expected FirstReadEof error"),
             Err(e) => e,
         };

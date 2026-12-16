@@ -35,12 +35,12 @@ use crate::kv::{
 use crate::prng::{shuffle_shard_expected_instances_per_zone, shuffle_shard_seed, GoRand};
 use crate::token_gen::search_token;
 
+pub use self::model::ring_desc_codec;
 use self::model::{
     get_oldest_registered_timestamp, get_tokens_info, merge_tokens,
     read_only_instances_and_oldest_updated, system_time_to_unix_secs, CompareResult, DescExt,
     InstanceDescExt, InstanceInfo,
 };
-pub use self::model::ring_desc_codec;
 use self::replication_strategy::{
     DefaultReplicationStrategy, Operation, ReplicationSet, ReplicationStrategy, REPORTING,
 };
@@ -122,7 +122,9 @@ impl From<&RingConfig> for RingSettings {
 
 /// `host, _, err := net.SplitHostPort(addr); if err != nil { host = addr }`.
 fn split_host_from_addr(addr: &str) -> String {
-    crate::dns::net::split_host_port(addr).map_or(addr, |(host, _)| host).to_string()
+    crate::dns::net::split_host_port(addr)
+        .map_or(addr, |(host, _)| host)
+        .to_string()
 }
 
 pub fn to_status_page_config(cfg: &RingConfig) -> http::StatusPageConfig {
@@ -131,13 +133,15 @@ pub fn to_status_page_config(cfg: &RingConfig) -> http::StatusPageConfig {
         hide_tokens_ui_elements: false,
         show_versions: false,
         component_names: HashMap::new(),
-        instance_link: Some(Arc::new(move |ingester_id: &str, instance: &InstanceDesc| {
-            let mut host = split_host_from_addr(&instance.addr);
-            if host.contains(':') {
-                host = format!("[{host}]");
-            }
-            replace_host_and_ingester(&link_template, &host, ingester_id)
-        })),
+        instance_link: Some(Arc::new(
+            move |ingester_id: &str, instance: &InstanceDesc| {
+                let mut host = split_host_from_addr(&instance.addr);
+                if host.contains(':') {
+                    host = format!("[{host}]");
+                }
+                replace_host_and_ingester(&link_template, &host, ingester_id)
+            },
+        )),
     }
 }
 
@@ -327,7 +331,8 @@ pub trait ReadRing: Send + Sync {
         opts: GetOptions,
     ) -> Result<ReplicationSet, RingError>;
     fn get_all_healthy(&self, op: Operation) -> Result<ReplicationSet, RingError>;
-    fn get_replication_set_for_operation(&self, op: Operation) -> Result<ReplicationSet, RingError>;
+    fn get_replication_set_for_operation(&self, op: Operation)
+        -> Result<ReplicationSet, RingError>;
     fn get_subring_for_operation_states(&self, op: Operation) -> Arc<Ring>;
     fn replication_factor(&self) -> usize;
     fn instances_count(&self) -> usize;
@@ -605,8 +610,12 @@ impl Ring {
 
     pub fn update_ring_state(&self, mut ring_desc: Desc) {
         if !self.settings.excluded_zones.is_empty() {
-            let excluded: HashSet<&str> =
-                self.settings.excluded_zones.iter().map(|s| s.as_str()).collect();
+            let excluded: HashSet<&str> = self
+                .settings
+                .excluded_zones
+                .iter()
+                .map(|s| s.as_str())
+                .collect();
             ring_desc
                 .ingesters
                 .retain(|_, inst| !excluded.contains(inst.zone.as_str()));
@@ -681,7 +690,9 @@ impl Ring {
             HashMap::new();
 
         for inst in ring_desc.ingesters.values() {
-            *instances_count_per_zone.entry(inst.zone.clone()).or_insert(0) += 1;
+            *instances_count_per_zone
+                .entry(inst.zone.clone())
+                .or_insert(0) += 1;
             if !inst.tokens.is_empty() {
                 instances_with_tokens_count += 1;
                 *instances_with_tokens_count_per_zone
@@ -908,7 +919,10 @@ impl Ring {
         let mut found_vec = Vec::new();
         let (examined_hosts_per_zone, found_hosts_per_zone): (&mut [usize], &mut [usize]) =
             if num_zones <= 16 {
-                (&mut examined_inline[..num_zones], &mut found_inline[..num_zones])
+                (
+                    &mut examined_inline[..num_zones],
+                    &mut found_inline[..num_zones],
+                )
             } else {
                 examined_vec.resize(num_zones, 0);
                 found_vec.resize(num_zones, 0);
@@ -1058,10 +1072,7 @@ impl Ring {
         let mut max_unavailable_zones = 0usize;
 
         if self.settings.zone_awareness_enabled {
-            let num_replicated_zones = inner
-                .ring_zones
-                .len()
-                .min(self.settings.replication_factor);
+            let num_replicated_zones = inner.ring_zones.len().min(self.settings.replication_factor);
             let min_success_zones = (num_replicated_zones / 2) + 1;
             max_unavailable_zones = min_success_zones.saturating_sub(1);
 
@@ -1139,7 +1150,8 @@ impl Ring {
         lookback_period: Duration,
         now: SystemTime,
     ) -> Arc<Ring> {
-        let lookback_until = system_time_to_unix_secs(now.checked_sub(lookback_period).unwrap_or(UNIX_EPOCH));
+        let lookback_until =
+            system_time_to_unix_secs(now.checked_sub(lookback_period).unwrap_or(UNIX_EPOCH));
         let inner = self.inner.read();
 
         if inner.read_only_instances == Some(0) {
@@ -1157,7 +1169,9 @@ impl Ring {
             .ring_desc
             .ingesters
             .iter()
-            .filter(|(_, inst)| should_include_readonly_in_shard(inst, lookback_period, lookback_until))
+            .filter(|(_, inst)| {
+                should_include_readonly_in_shard(inst, lookback_period, lookback_until)
+            })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         self.build_ring_for_shard(&inner, shard)
@@ -1170,7 +1184,8 @@ impl Ring {
         lookback_period: Duration,
         now: SystemTime,
     ) -> Arc<Ring> {
-        let lookback_until = system_time_to_unix_secs(now.checked_sub(lookback_period).unwrap_or(UNIX_EPOCH));
+        let lookback_until =
+            system_time_to_unix_secs(now.checked_sub(lookback_period).unwrap_or(UNIX_EPOCH));
         let inner = self.inner.read();
 
         if !lookback_period.is_zero()
@@ -1195,11 +1210,19 @@ impl Ring {
 
         for zone in actual_zones {
             let tokens: &[u32] = if self.settings.zone_awareness_enabled {
-                let zc = inner.instances_count_per_zone.get(&zone).copied().unwrap_or(0);
+                let zc = inner
+                    .instances_count_per_zone
+                    .get(&zone)
+                    .copied()
+                    .unwrap_or(0);
                 if num_per_zone >= zc {
                     for (id, inst) in &inner.ring_desc.ingesters {
                         if inst.zone == zone
-                            && should_include_readonly_in_shard(inst, lookback_period, lookback_until)
+                            && should_include_readonly_in_shard(
+                                inst,
+                                lookback_period,
+                                lookback_until,
+                            )
                         {
                             shard.insert(id.clone(), inst.clone());
                         }
@@ -1290,7 +1313,9 @@ impl Ring {
             HashMap::new();
 
         for inst in shard_desc.ingesters.values() {
-            *instances_count_per_zone.entry(inst.zone.clone()).or_insert(0) += 1;
+            *instances_count_per_zone
+                .entry(inst.zone.clone())
+                .or_insert(0) += 1;
             if !inst.tokens.is_empty() {
                 instances_with_tokens_count += 1;
                 *instances_with_tokens_count_per_zone
@@ -1636,7 +1661,10 @@ impl ReadRing for Ring {
         self.get_all_healthy(op)
     }
 
-    fn get_replication_set_for_operation(&self, op: Operation) -> Result<ReplicationSet, RingError> {
+    fn get_replication_set_for_operation(
+        &self,
+        op: Operation,
+    ) -> Result<ReplicationSet, RingError> {
         self.get_replication_set_for_operation(op)
     }
 
@@ -1750,7 +1778,8 @@ mod new_ring_tests {
             let mut cfg = RingConfig::default();
             cfg.kvstore.store = "inmemory".to_string();
             cfg.replication_factor = rf;
-            let err = match Ring::new::<prometheus::Registry>(&cfg, "ingester", "ring", None, None) {
+            let err = match Ring::new::<prometheus::Registry>(&cfg, "ingester", "ring", None, None)
+            {
                 Ok(_) => panic!("expected error for replication factor {rf}"),
                 Err(e) => e,
             };
@@ -1809,7 +1838,10 @@ mod new_ring_tests {
         let inst_neg = &desc.ingesters["unknown-neg"];
         assert!(!inst_neg.is_healthy(REPORTING, Duration::from_secs(60), now));
         let ready_err_neg = inst_neg.is_ready(now, Duration::from_secs(60)).unwrap_err();
-        assert!(ready_err_neg.contains("in state -1"), "got: {ready_err_neg}");
+        assert!(
+            ready_err_neg.contains("in state -1"),
+            "got: {ready_err_neg}"
+        );
 
         let ring = Ring::from_desc(
             RingSettings {
@@ -1823,8 +1855,16 @@ mod new_ring_tests {
             Arc::new(DefaultReplicationStrategy),
         )
         .unwrap();
-        assert!(ring.get_subring_for_operation_states(WRITE).instances_count() == 0);
-        assert!(ring.get_subring_for_operation_states(READ).instances_count() == 0);
+        assert!(
+            ring.get_subring_for_operation_states(WRITE)
+                .instances_count()
+                == 0
+        );
+        assert!(
+            ring.get_subring_for_operation_states(READ)
+                .instances_count()
+                == 0
+        );
         assert!(ring.get(150, WRITE).is_err());
         assert!(ring.get_instance_state("unknown-5").is_err());
 
@@ -1845,7 +1885,10 @@ mod new_ring_tests {
             None,
         )
         .unwrap();
-        assert_eq!(named_ring.into_service().service_name(), "ingester ring client");
+        assert_eq!(
+            named_ring.into_service().service_name(),
+            "ingester ring client"
+        );
     }
 
     #[test]
@@ -1862,7 +1905,10 @@ mod new_ring_tests {
             let id = format!("ing-{i}");
             let mut toks = Vec::new();
             for j in 0..16u32 {
-                toks.push(i.wrapping_mul(100_000_003).wrapping_add(j.wrapping_mul(268_435_459)));
+                toks.push(
+                    i.wrapping_mul(100_000_003)
+                        .wrapping_add(j.wrapping_mul(268_435_459)),
+                );
             }
             toks.sort_unstable();
             desc.ingesters.insert(
@@ -1918,8 +1964,15 @@ mod new_ring_tests {
         // Cached subring must refresh token_table.instances with both fresh heartbeat and LEAVING state.
         let sub1 = ring.shuffle_shard("tenant-a", 3);
         let rs1 = sub1.get_at(42, WRITE, 3, t1).unwrap();
-        assert_eq!(rs1.instances.len(), 2, "LEAVING replica must be filtered out while 2 healthy survive");
-        assert!(rs1.instances.iter().all(|i| i.timestamp == t1_sec && i.id != leaving_id));
+        assert_eq!(
+            rs1.instances.len(),
+            2,
+            "LEAVING replica must be filtered out while 2 healthy survive"
+        );
+        assert!(rs1
+            .instances
+            .iter()
+            .all(|i| i.timestamp == t1_sec && i.id != leaving_id));
 
         // Verify CompareResult::Equal with changed versions also updates parent token_table.instances.
         let mut desc_v2 = desc_t1;
@@ -1928,6 +1981,9 @@ mod new_ring_tests {
         }
         ring.update_ring_state(desc_v2);
         let rs_parent = ring.get_at(42, WRITE, 3, t1).unwrap();
-        assert!(rs_parent.instances.iter().all(|i| i.versions.get(&1) == Some(&2)));
+        assert!(rs_parent
+            .instances
+            .iter()
+            .all(|i| i.versions.get(&1) == Some(&2)));
     }
 }

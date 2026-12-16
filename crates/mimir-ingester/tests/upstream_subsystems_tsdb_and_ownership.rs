@@ -11,8 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures::stream::BoxStream;
 use mimir_common::services::{start_and_await_running, stop_and_await_terminated, ServiceContext};
 use mimir_config::{
-    BlocksStorageConfig, BucketConfig, GoDuration, IngestStorageConfig, IngesterConfig, InstanceLimits,
-    LimitsConfig, Overrides, RuntimeConfigConfig, RuntimeConfigManager, StringSliceCSV,
+    BlocksStorageConfig, BucketConfig, GoDuration, IngestStorageConfig, IngesterConfig,
+    InstanceLimits, LimitsConfig, Overrides, RuntimeConfigConfig, RuntimeConfigManager,
+    StringSliceCSV,
 };
 use mimir_ingester::errors::IngesterError;
 use mimir_ingester::limiter::{IngesterRingLimiterStrategy, Limiter, NoopRingLimiterStrategy};
@@ -39,14 +40,13 @@ use mimir_ring::ring::replication_strategy::DefaultReplicationStrategy;
 use mimir_ring::ring::{ring_desc_codec, Ring, RingSettings};
 use mimir_storage::bucket::BucketClient;
 use mimir_storage::ingest::{
-    read_offset_catalogue_from_file, OffsetCatalogue, OffsetCatalogueError,
-    OffsetCatalogueMetrics, OffsetWatermark, PartitionOffsets, OFFSET_CATALOGUE_FILENAME,
-    OFFSET_CATALOGUE_VERSION,
+    read_offset_catalogue_from_file, OffsetCatalogue, OffsetCatalogueError, OffsetCatalogueMetrics,
+    OffsetWatermark, PartitionOffsets, OFFSET_CATALOGUE_FILENAME, OFFSET_CATALOGUE_VERSION,
 };
 use mimir_storage::shipper::{
-    block_metas_from_oldest, download_meta, read_shipped_blocks, BlockMeta,
-    BlockMetaCompaction, BlockStats, Shipper, ShipperMetrics, SourceType, ThanosMeta,
-    CHUNKS_DIRNAME, OUT_OF_ORDER_EXTERNAL_LABEL, OUT_OF_ORDER_EXTERNAL_LABEL_VALUE,
+    block_metas_from_oldest, download_meta, read_shipped_blocks, BlockMeta, BlockMetaCompaction,
+    BlockStats, Shipper, ShipperMetrics, SourceType, ThanosMeta, CHUNKS_DIRNAME,
+    OUT_OF_ORDER_EXTERNAL_LABEL, OUT_OF_ORDER_EXTERNAL_LABEL_VALUE,
 };
 use mimir_tsdb::compact::SampleValue;
 use mimir_tsdb::db::{Tsdb, TsdbOptions};
@@ -67,7 +67,6 @@ use common::{
     default_ingester_test_config, default_limits_test_config, metric_value, mock_write_request,
     prepare_ingester_with_kv_and_overrides, start_and_wait_healthy,
 };
-
 
 fn add_ingester_to_desc(
     d: &mut Desc,
@@ -144,7 +143,14 @@ fn test_offset_catalogue() {
         create_block_on_disk(
             dir.path(),
             id,
-            &mk_block_meta(id, 0, 0, 0, BlockMetaCompaction::default(), ThanosMeta::default()),
+            &mk_block_meta(
+                id,
+                0,
+                0,
+                0,
+                BlockMetaCompaction::default(),
+                ThanosMeta::default(),
+            ),
         );
         let c = OffsetCatalogue::new(dir.path(), user_id, 1, OffsetCatalogueMetrics::new(None));
         c.sync(&PartitionOffsets::new_multi_cluster(vec![100, 250, -1]))
@@ -177,7 +183,14 @@ fn test_offset_catalogue() {
         create_block_on_disk(
             dir.path(),
             id1,
-            &mk_block_meta(id1, 0, 0, 0, BlockMetaCompaction::default(), ThanosMeta::default()),
+            &mk_block_meta(
+                id1,
+                0,
+                0,
+                0,
+                BlockMetaCompaction::default(),
+                ThanosMeta::default(),
+            ),
         );
         let c = OffsetCatalogue::new(dir.path(), user_id, 1, OffsetCatalogueMetrics::new(None));
         c.sync(&PartitionOffsets::new_multi_cluster(vec![50, 300]))
@@ -186,7 +199,14 @@ fn test_offset_catalogue() {
         create_block_on_disk(
             dir.path(),
             id2,
-            &mk_block_meta(id2, 0, 0, 0, BlockMetaCompaction::default(), ThanosMeta::default()),
+            &mk_block_meta(
+                id2,
+                0,
+                0,
+                0,
+                BlockMetaCompaction::default(),
+                ThanosMeta::default(),
+            ),
         );
         c.sync(&PartitionOffsets::new_multi_cluster(vec![200, 400]))
             .unwrap();
@@ -231,7 +251,14 @@ fn test_offset_catalogue() {
             create_block_on_disk(
                 dir.path(),
                 id,
-                &mk_block_meta(id, 0, 0, 0, BlockMetaCompaction::default(), ThanosMeta::default()),
+                &mk_block_meta(
+                    id,
+                    0,
+                    0,
+                    0,
+                    BlockMetaCompaction::default(),
+                    ThanosMeta::default(),
+                ),
             );
         }
         let c = OffsetCatalogue::new(dir.path(), user_id, 1, OffsetCatalogueMetrics::new(None));
@@ -259,7 +286,14 @@ fn test_offset_catalogue() {
         create_block_on_disk(
             dir.path(),
             id,
-            &mk_block_meta(id, 0, 0, 0, BlockMetaCompaction::default(), ThanosMeta::default()),
+            &mk_block_meta(
+                id,
+                0,
+                0,
+                0,
+                BlockMetaCompaction::default(),
+                ThanosMeta::default(),
+            ),
         );
         let content = format!(
             r#"{{"version":1,"updated_at":0,"data":{{"{}":{{"partition":1,"offset":50}}}}}}"#,
@@ -294,7 +328,14 @@ fn test_offset_catalogue() {
         create_block_on_disk(
             dir.path(),
             id,
-            &mk_block_meta(id, 0, 0, 0, BlockMetaCompaction::default(), ThanosMeta::default()),
+            &mk_block_meta(
+                id,
+                0,
+                0,
+                0,
+                BlockMetaCompaction::default(),
+                ThanosMeta::default(),
+            ),
         );
         let c = OffsetCatalogue::new(dir.path(), user_id, 1, OffsetCatalogueMetrics::new(None));
         assert!(matches!(
@@ -439,7 +480,10 @@ fn test_ooo_samples_after_chunk_file_sequence_reset() {
 const OWNED_SERVICE_SERIES_COUNT: usize = 10;
 const OWNED_SERVICE_TEST_USER_LIMIT: usize = 10_000;
 
-fn generate_series_with_tokens_at(test_user: &str, start_ms: i64) -> (Vec<(Labels, i64)>, Vec<u32>) {
+fn generate_series_with_tokens_at(
+    test_user: &str,
+    start_ms: i64,
+) -> (Vec<(Labels, i64)>, Vec<u32>) {
     let mut series = Vec::with_capacity(OWNED_SERVICE_SERIES_COUNT);
     let mut tokens = Vec::with_capacity(OWNED_SERVICE_SERIES_COUNT);
     for idx in 0..OWNED_SERVICE_SERIES_COUNT {
@@ -585,10 +629,17 @@ async fn test_owned_series_service_with_ingester_ring() {
         first_tokens.sort_unstable();
 
         cas_typed::<Desc, _>(kv.as_ref(), "collectors/ring", move |cur| {
-        let mut d = cur.cloned().unwrap_or_default();
-            add_ingester_to_desc(&mut d, "first-ingester", "localhost", "zone", first_tokens.clone(), InstanceState::Active);
+            let mut d = cur.cloned().unwrap_or_default();
+            add_ingester_to_desc(
+                &mut d,
+                "first-ingester",
+                "localhost",
+                "zone",
+                first_tokens.clone(),
+                InstanceState::Active,
+            );
             Ok(Some((d, true)))
-    })
+        })
         .await
         .unwrap();
 
@@ -620,8 +671,7 @@ async fn test_owned_series_service_with_ingester_ring() {
         };
         let oss = mk_oss(&ing, &ring);
 
-        let push_all = |ing_ref: Arc<mimir_ingester::Ingester>,
-                        items: Vec<(Labels, i64)>| async move {
+        let push_all = |ing_ref: Arc<mimir_ingester::Ingester>, items: Vec<(Labels, i64)>| async move {
             for (lbls, ts) in items {
                 ing_ref
                     .push_grpc(test_user, &mock_write_request(&lbls, 0.0, ts))
@@ -639,10 +689,17 @@ async fn test_owned_series_service_with_ingester_ring() {
             toks.push(user_token(test_user, "zone", skip_second) + 1);
             toks.sort_unstable();
             cas_typed::<Desc, _>(kv.as_ref(), "collectors/ring", move |cur| {
-        let mut d = cur.cloned().unwrap_or_default();
-                add_ingester_to_desc(&mut d, "second-ingester", "localhost", "zone", toks.clone(), InstanceState::Active);
+                let mut d = cur.cloned().unwrap_or_default();
+                add_ingester_to_desc(
+                    &mut d,
+                    "second-ingester",
+                    "localhost",
+                    "zone",
+                    toks.clone(),
+                    InstanceState::Active,
+                );
                 Ok(Some((d, true)))
-    })
+            })
             .await
             .unwrap();
             // Wait for ring watcher to observe second-ingester
@@ -655,10 +712,10 @@ async fn test_owned_series_service_with_ingester_ring() {
 
         let remove_second = || async {
             cas_typed::<Desc, _>(kv.as_ref(), "collectors/ring", move |cur| {
-        let mut d = cur.cloned().unwrap_or_default();
+                let mut d = cur.cloned().unwrap_or_default();
                 d.ingesters.remove("second-ingester");
                 Ok(Some((d, true)))
-    })
+            })
             .await
             .unwrap();
             let dl = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -710,7 +767,11 @@ async fn test_owned_series_service_with_ingester_ring() {
                 let db2 = ing2.get_tsdb(test_user).unwrap();
                 let os2 = db2.owned_series_state();
                 assert_eq!(
-                    (os2.owned_series_count, os2.shard_size, os2.local_series_limit),
+                    (
+                        os2.owned_series_count,
+                        os2.shard_size,
+                        os2.local_series_limit
+                    ),
                     (OWNED_SERVICE_SERIES_COUNT, 0, OWNED_SERVICE_TEST_USER_LIMIT)
                 );
                 assert_eq!(
@@ -731,7 +792,10 @@ async fn test_owned_series_service_with_ingester_ring() {
                 assert_eq!(oss.update_all_tenants(false), 0);
                 assert_eq!(oss.update_all_tenants(true), 0);
                 let db = ing.get_tsdb(test_user).unwrap();
-                assert_eq!(db.owned_series_state().owned_series_count, OWNED_SERVICE_SERIES_COUNT);
+                assert_eq!(
+                    db.owned_series_state().owned_series_count,
+                    OWNED_SERVICE_SERIES_COUNT
+                );
             }
             Case::Shard1ScaleUpDownMove => {
                 push_all(Arc::clone(&ing), series_to_write.clone()).await;
@@ -750,7 +814,10 @@ async fn test_owned_series_service_with_ingester_ring() {
                 remove_second().await;
                 assert_eq!(oss.update_all_tenants(false), 0);
                 assert_eq!(oss.update_all_tenants(true), 1);
-                assert_eq!(db.owned_series_state().owned_series_count, OWNED_SERVICE_SERIES_COUNT);
+                assert_eq!(
+                    db.owned_series_state().owned_series_count,
+                    OWNED_SERVICE_SERIES_COUNT
+                );
                 assert_eq!(db.active_series.active().0, 0);
                 push_all(Arc::clone(&ing), series_to_write.clone()).await;
                 assert_eq!(db.active_series.active().0, OWNED_SERVICE_SERIES_COUNT);
@@ -775,16 +842,26 @@ async fn test_owned_series_service_with_ingester_ring() {
                 );
                 remove_second().await;
                 assert_eq!(oss.update_all_tenants(true), 1);
-                assert_eq!(db.owned_series_state().owned_series_count, OWNED_SERVICE_SERIES_COUNT);
+                assert_eq!(
+                    db.owned_series_state().owned_series_count,
+                    OWNED_SERVICE_SERIES_COUNT
+                );
             }
             Case::AddPendingIngester => {
                 push_all(Arc::clone(&ing), series_to_write.clone()).await;
                 assert_eq!(oss.update_all_tenants(false), 1);
                 cas_typed::<Desc, _>(kv.as_ref(), "collectors/ring", move |cur| {
-        let mut d = cur.cloned().unwrap_or_default();
-                    add_ingester_to_desc(&mut d, "second-ingester", "localhost", "zone", Vec::new(), InstanceState::Pending);
+                    let mut d = cur.cloned().unwrap_or_default();
+                    add_ingester_to_desc(
+                        &mut d,
+                        "second-ingester",
+                        "localhost",
+                        "zone",
+                        Vec::new(),
+                        InstanceState::Pending,
+                    );
                     Ok(Some((d, true)))
-    })
+                })
                 .await
                 .unwrap();
                 let dl = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -840,7 +917,10 @@ async fn test_owned_series_service_with_ingester_ring() {
                 write_runtime_limits_file(&rt_file, &rt_map, false);
                 rt_mgr.reload().unwrap();
                 assert_eq!(oss.update_all_tenants(false), 1);
-                assert_eq!(db.owned_series_state().owned_series_count, OWNED_SERVICE_SERIES_COUNT);
+                assert_eq!(
+                    db.owned_series_state().owned_series_count,
+                    OWNED_SERVICE_SERIES_COUNT
+                );
             }
             Case::ShardLtIngestersStartOther => {
                 push_all(Arc::clone(&ing), series_to_write.clone()).await;
@@ -1097,7 +1177,11 @@ async fn test_owned_series_service_with_partitions_ring() {
         let kv: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(partition_ring_desc_codec()));
         cas_typed::<PartitionRingDesc, _>(kv.as_ref(), "ingester-partitions", move |cur| {
             let mut d = cur.cloned().unwrap_or_default();
-            d.add_partition(register_pid, PartitionState::PartitionActive, SystemTime::now());
+            d.add_partition(
+                register_pid,
+                PartitionState::PartitionActive,
+                SystemTime::now(),
+            );
             Ok(Some((d, true)))
         })
         .await
@@ -1175,11 +1259,15 @@ async fn test_owned_series_service_with_partitions_ring() {
             let kv_c = Arc::clone(&kv);
             let w_c = Arc::clone(&watcher);
             async move {
-                cas_typed::<PartitionRingDesc, _>(kv_c.as_ref(), "ingester-partitions", move |cur| {
-                    let mut d = cur.cloned().unwrap_or_default();
-                    d.add_partition(pid, PartitionState::PartitionActive, SystemTime::now());
-                    Ok(Some((d, true)))
-                })
+                cas_typed::<PartitionRingDesc, _>(
+                    kv_c.as_ref(),
+                    "ingester-partitions",
+                    move |cur| {
+                        let mut d = cur.cloned().unwrap_or_default();
+                        d.add_partition(pid, PartitionState::PartitionActive, SystemTime::now());
+                        Ok(Some((d, true)))
+                    },
+                )
                 .await
                 .unwrap();
                 let dl = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -1196,11 +1284,15 @@ async fn test_owned_series_service_with_partitions_ring() {
             let kv_c = Arc::clone(&kv);
             let w_c = Arc::clone(&watcher);
             async move {
-                cas_typed::<PartitionRingDesc, _>(kv_c.as_ref(), "ingester-partitions", move |cur| {
-                    let mut d = cur.cloned().unwrap_or_default();
-                    d.remove_partition(pid);
-                    Ok(Some((d, true)))
-                })
+                cas_typed::<PartitionRingDesc, _>(
+                    kv_c.as_ref(),
+                    "ingester-partitions",
+                    move |cur| {
+                        let mut d = cur.cloned().unwrap_or_default();
+                        d.remove_partition(pid);
+                        Ok(Some((d, true)))
+                    },
+                )
                 .await
                 .unwrap();
                 let dl = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -1228,16 +1320,29 @@ async fn test_owned_series_service_with_partitions_ring() {
             PartCase::NewUserTrigger => {
                 push_items(&ing, &series_to_write).await;
                 let db = ing.get_tsdb(user).unwrap();
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 0, OWNED_SERVICE_TEST_USER_LIMIT);
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    0,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
                 assert_eq!(db.active_series.active().0, OWNED_SERVICE_SERIES_COUNT);
                 assert_eq!(
                     db.peek_reason_for_recompute_owned_series().as_deref(),
                     Some(RECOMPUTE_OWNED_SERIES_REASON_NEW_USER)
                 );
                 assert_eq!(oss.update_all_tenants(false), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_NEW_USER]);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_NEW_USER]
+                );
                 assert!(db.peek_reason_for_recompute_owned_series().is_none());
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 0, OWNED_SERVICE_TEST_USER_LIMIT);
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    0,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
                 assert_eq!(db.active_series.active().0, OWNED_SERVICE_SERIES_COUNT);
                 assert_eq!(oss.update_all_tenants(false), 0);
             }
@@ -1249,51 +1354,88 @@ async fn test_owned_series_service_with_partitions_ring() {
                 let ing2 = mk_ing();
                 ing2.open_existing_tsdbs().await.unwrap();
                 let db2 = ing2.get_tsdb(user).unwrap();
-                check_state(&db2, OWNED_SERVICE_SERIES_COUNT, 0, OWNED_SERVICE_TEST_USER_LIMIT);
+                check_state(
+                    &db2,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    0,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
                 assert_eq!(
                     db2.peek_reason_for_recompute_owned_series().as_deref(),
                     Some(RECOMPUTE_OWNED_SERIES_REASON_NEW_USER)
                 );
                 assert_eq!(db2.active_series.active().0, 0);
                 let _ = ing2.stop().await;
-                let _ = stop_and_await_terminated(ServiceContext::background(), w_svc.as_ref()).await;
+                let _ =
+                    stop_and_await_terminated(ServiceContext::background(), w_svc.as_ref()).await;
                 continue;
             }
             PartCase::Shard1ScaleUpDownNoMove => {
                 push_items(&ing, &series_to_write).await;
                 assert_eq!(oss.update_all_tenants(false), 1);
                 let db = ing.get_tsdb(user).unwrap();
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 1, OWNED_SERVICE_TEST_USER_LIMIT);
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    1,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
 
                 add_part(1).await;
                 assert_eq!(oss.update_all_tenants(false), 0);
                 assert_eq!(oss.update_all_tenants(true), 0);
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 1, OWNED_SERVICE_TEST_USER_LIMIT);
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    1,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
 
                 remove_part(1).await;
                 assert_eq!(oss.update_all_tenants(false), 0);
                 assert_eq!(oss.update_all_tenants(true), 0);
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 1, OWNED_SERVICE_TEST_USER_LIMIT);
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    1,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
                 assert_eq!(db.active_series.active().0, OWNED_SERVICE_SERIES_COUNT);
             }
             PartCase::Shard1ScaleUpDownMove => {
                 push_items(&ing, &series_to_write).await;
                 assert_eq!(oss.update_all_tenants(false), 1);
                 let db = ing.get_tsdb(user).unwrap();
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 1, OWNED_SERVICE_TEST_USER_LIMIT);
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    1,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
 
                 add_part(2).await;
                 assert_eq!(oss.update_all_tenants(false), 0);
                 assert_eq!(oss.update_all_tenants(true), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_RING_CHANGED]);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_RING_CHANGED]
+                );
                 check_state(&db, 0, 1, OWNED_SERVICE_TEST_USER_LIMIT);
                 assert_eq!(db.active_series.active().0, 0);
 
                 remove_part(2).await;
                 assert_eq!(oss.update_all_tenants(false), 0);
                 assert_eq!(oss.update_all_tenants(true), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_RING_CHANGED]);
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 1, OWNED_SERVICE_TEST_USER_LIMIT);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_RING_CHANGED]
+                );
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    1,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
                 assert_eq!(db.active_series.active().0, 0);
                 push_items(&ing, &series_to_write).await;
                 assert_eq!(db.active_series.active().0, OWNED_SERVICE_SERIES_COUNT);
@@ -1302,18 +1444,34 @@ async fn test_owned_series_service_with_partitions_ring() {
                 push_items(&ing, &series_to_write).await;
                 assert_eq!(oss.update_all_tenants(false), 1);
                 let db = ing.get_tsdb(user).unwrap();
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 0, OWNED_SERVICE_TEST_USER_LIMIT);
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    0,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
 
                 add_part(1).await;
                 assert_eq!(oss.update_all_tenants(true), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_LOCAL_LIMIT_CHANGED]);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_LOCAL_LIMIT_CHANGED]
+                );
                 check_state(&db, 3, 0, OWNED_SERVICE_TEST_USER_LIMIT / 2);
                 assert_eq!(db.active_series.active().0, 3);
 
                 remove_part(1).await;
                 assert_eq!(oss.update_all_tenants(true), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_LOCAL_LIMIT_CHANGED]);
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 0, OWNED_SERVICE_TEST_USER_LIMIT);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_LOCAL_LIMIT_CHANGED]
+                );
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    0,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
                 assert_eq!(db.active_series.active().0, 3);
             }
             PartCase::Shard0ToPartitionCount => {
@@ -1328,7 +1486,10 @@ async fn test_owned_series_service_with_partitions_ring() {
                 write_runtime_limits_file(&rt_file, &rt_map, true);
                 rt_mgr.reload().unwrap();
                 assert_eq!(oss.update_all_tenants(false), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]
+                );
                 check_state(&db, 3, 2, OWNED_SERVICE_TEST_USER_LIMIT / 2);
                 assert_eq!(db.active_series.active().0, 3);
             }
@@ -1337,13 +1498,21 @@ async fn test_owned_series_service_with_partitions_ring() {
                 assert_eq!(oss.update_all_tenants(false), 1);
                 let db = ing.get_tsdb(user).unwrap();
                 add_part(1).await;
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 1, OWNED_SERVICE_TEST_USER_LIMIT);
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    1,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
 
                 rt_map.insert(user.to_string(), (OWNED_SERVICE_TEST_USER_LIMIT as i64, 2));
                 write_runtime_limits_file(&rt_file, &rt_map, true);
                 rt_mgr.reload().unwrap();
                 assert_eq!(oss.update_all_tenants(false), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]
+                );
                 check_state(&db, 8, 2, OWNED_SERVICE_TEST_USER_LIMIT / 2);
                 assert_eq!(db.active_series.active().0, 8);
 
@@ -1351,8 +1520,16 @@ async fn test_owned_series_service_with_partitions_ring() {
                 write_runtime_limits_file(&rt_file, &rt_map, true);
                 rt_mgr.reload().unwrap();
                 assert_eq!(oss.update_all_tenants(false), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]);
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 1, OWNED_SERVICE_TEST_USER_LIMIT);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]
+                );
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    1,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
                 assert_eq!(db.active_series.active().0, 8);
             }
             PartCase::ShardLtPartitionsStartOther => {
@@ -1368,7 +1545,10 @@ async fn test_owned_series_service_with_partitions_ring() {
                 write_runtime_limits_file(&rt_file, &rt_map, true);
                 rt_mgr.reload().unwrap();
                 assert_eq!(oss.update_all_tenants(false), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]
+                );
                 check_state(&db, 2, 2, OWNED_SERVICE_TEST_USER_LIMIT / 2);
                 assert_eq!(db.active_series.active().0, 0);
 
@@ -1376,7 +1556,10 @@ async fn test_owned_series_service_with_partitions_ring() {
                 write_runtime_limits_file(&rt_file, &rt_map, true);
                 rt_mgr.reload().unwrap();
                 assert_eq!(oss.update_all_tenants(false), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]
+                );
                 check_state(&db, 0, 1, OWNED_SERVICE_TEST_USER_LIMIT);
                 assert_eq!(db.active_series.active().0, 0);
                 push_items(&ing, &series_to_write).await;
@@ -1386,34 +1569,69 @@ async fn test_owned_series_service_with_partitions_ring() {
                 push_items(&ing, &series_to_write).await;
                 assert_eq!(oss.update_all_tenants(false), 1);
                 let db = ing.get_tsdb(user).unwrap();
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 0, OWNED_SERVICE_TEST_USER_LIMIT);
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    0,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
 
-                rt_map.insert(user.to_string(), ((OWNED_SERVICE_TEST_USER_LIMIT * 2) as i64, 0));
+                rt_map.insert(
+                    user.to_string(),
+                    ((OWNED_SERVICE_TEST_USER_LIMIT * 2) as i64, 0),
+                );
                 write_runtime_limits_file(&rt_file, &rt_map, true);
                 rt_mgr.reload().unwrap();
                 assert_eq!(oss.update_all_tenants(false), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_LOCAL_LIMIT_CHANGED]);
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 0, OWNED_SERVICE_TEST_USER_LIMIT * 2);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_LOCAL_LIMIT_CHANGED]
+                );
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    0,
+                    OWNED_SERVICE_TEST_USER_LIMIT * 2,
+                );
 
                 rt_map.insert(user.to_string(), (OWNED_SERVICE_TEST_USER_LIMIT as i64, 0));
                 write_runtime_limits_file(&rt_file, &rt_map, true);
                 rt_mgr.reload().unwrap();
                 assert_eq!(oss.update_all_tenants(false), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_LOCAL_LIMIT_CHANGED]);
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 0, OWNED_SERVICE_TEST_USER_LIMIT);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_LOCAL_LIMIT_CHANGED]
+                );
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    0,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
             }
             PartCase::LimitAndShardTandem => {
                 push_items(&ing, &series_to_write).await;
                 assert_eq!(oss.update_all_tenants(false), 1);
                 let db = ing.get_tsdb(user).unwrap();
                 add_part(0).await;
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 1, OWNED_SERVICE_TEST_USER_LIMIT);
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    1,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
 
-                rt_map.insert(user.to_string(), ((OWNED_SERVICE_TEST_USER_LIMIT * 2) as i64, 2));
+                rt_map.insert(
+                    user.to_string(),
+                    ((OWNED_SERVICE_TEST_USER_LIMIT * 2) as i64, 2),
+                );
                 write_runtime_limits_file(&rt_file, &rt_map, true);
                 rt_mgr.reload().unwrap();
                 assert_eq!(oss.update_all_tenants(false), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]
+                );
                 check_state(&db, 7, 2, OWNED_SERVICE_TEST_USER_LIMIT);
                 assert_eq!(db.active_series.active().0, 7);
 
@@ -1421,8 +1639,16 @@ async fn test_owned_series_service_with_partitions_ring() {
                 write_runtime_limits_file(&rt_file, &rt_map, true);
                 rt_mgr.reload().unwrap();
                 assert_eq!(oss.update_all_tenants(false), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]);
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 1, OWNED_SERVICE_TEST_USER_LIMIT);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED]
+                );
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    1,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
                 assert_eq!(db.active_series.active().0, 7);
             }
             PartCase::EarlyCompactionTrigger => {
@@ -1437,7 +1663,10 @@ async fn test_owned_series_service_with_partitions_ring() {
                     Some(RECOMPUTE_OWNED_SERIES_REASON_EARLY_COMPACTION)
                 );
                 assert_eq!(oss.update_all_tenants(false), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_EARLY_COMPACTION]);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_EARLY_COMPACTION]
+                );
                 check_state(&db, 0, 0, OWNED_SERVICE_TEST_USER_LIMIT);
                 assert_eq!(db.active_series.active().0, OWNED_SERVICE_SERIES_COUNT);
 
@@ -1449,10 +1678,20 @@ async fn test_owned_series_service_with_partitions_ring() {
                 push_items(&ing, &series_to_write).await;
                 assert_eq!(oss.update_all_tenants(false), 1);
                 let db = ing.get_tsdb(user).unwrap();
-                db.trigger_recompute_owned_series(RECOMPUTE_OWNED_SERIES_REASON_GET_TOKEN_RANGES_FAILED);
+                db.trigger_recompute_owned_series(
+                    RECOMPUTE_OWNED_SERIES_REASON_GET_TOKEN_RANGES_FAILED,
+                );
                 assert_eq!(oss.update_all_tenants(false), 1);
-                assert_eq!(oss.last_update_reasons(), vec![RECOMPUTE_OWNED_SERIES_REASON_GET_TOKEN_RANGES_FAILED]);
-                check_state(&db, OWNED_SERVICE_SERIES_COUNT, 0, OWNED_SERVICE_TEST_USER_LIMIT);
+                assert_eq!(
+                    oss.last_update_reasons(),
+                    vec![RECOMPUTE_OWNED_SERIES_REASON_GET_TOKEN_RANGES_FAILED]
+                );
+                check_state(
+                    &db,
+                    OWNED_SERVICE_SERIES_COUNT,
+                    0,
+                    OWNED_SERVICE_TEST_USER_LIMIT,
+                );
             }
         }
 
@@ -1470,7 +1709,7 @@ async fn test_owned_series_starts_quickly_with_empty_ingester_ring() {
         replication_factor: 1,
         zone_awareness_enabled: true,
         excluded_zones: Vec::new(),
-        subring_cache_disabled: false
+        subring_cache_disabled: false,
     };
     let ring = Ring::with_store_and_strategy(
         settings,
@@ -1592,7 +1831,7 @@ async fn test_owned_series_ingester_ring_strategy_ring_changed() {
         replication_factor: 3,
         zone_awareness_enabled: true,
         excluded_zones: Vec::new(),
-        subring_cache_disabled: false
+        subring_cache_disabled: false,
     };
     let ring = Ring::with_store_and_strategy(
         settings,
@@ -1725,79 +1964,112 @@ async fn test_owned_series_partitions_ring_strategy_ring_changed() {
     }
 
     // 1: Active
-    update_pr(&kv, Box::new(|d| {
-        d.add_partition(1, PartitionState::PartitionActive, SystemTime::now());
-    }))
+    update_pr(
+        &kv,
+        Box::new(|d| {
+            d.add_partition(1, PartitionState::PartitionActive, SystemTime::now());
+        }),
+    )
     .await;
     assert!(strat.check_ring_for_changes().unwrap());
     assert!(!strat.check_ring_for_changes().unwrap());
 
     // 2: Active
-    update_pr(&kv, Box::new(|d| {
-        d.add_partition(2, PartitionState::PartitionActive, SystemTime::now());
-    }))
+    update_pr(
+        &kv,
+        Box::new(|d| {
+            d.add_partition(2, PartitionState::PartitionActive, SystemTime::now());
+        }),
+    )
     .await;
     assert!(strat.check_ring_for_changes().unwrap());
     assert!(!strat.check_ring_for_changes().unwrap());
 
     // 3: Inactive
-    update_pr(&kv, Box::new(|d| {
-        d.add_partition(3, PartitionState::PartitionInactive, SystemTime::now());
-    }))
+    update_pr(
+        &kv,
+        Box::new(|d| {
+            d.add_partition(3, PartitionState::PartitionInactive, SystemTime::now());
+        }),
+    )
     .await;
     assert!(!strat.check_ring_for_changes().unwrap());
 
     // 4: Pending
-    update_pr(&kv, Box::new(|d| {
-        d.add_partition(4, PartitionState::PartitionPending, SystemTime::now());
-    }))
+    update_pr(
+        &kv,
+        Box::new(|d| {
+            d.add_partition(4, PartitionState::PartitionPending, SystemTime::now());
+        }),
+    )
     .await;
     assert!(!strat.check_ring_for_changes().unwrap());
 
     // 3 -> Active
-    update_pr(&kv, Box::new(|d| {
-        let _ = d.update_partition_state(3, PartitionState::PartitionActive, SystemTime::now());
-    }))
+    update_pr(
+        &kv,
+        Box::new(|d| {
+            let _ = d.update_partition_state(3, PartitionState::PartitionActive, SystemTime::now());
+        }),
+    )
     .await;
     assert!(strat.check_ring_for_changes().unwrap());
     assert!(!strat.check_ring_for_changes().unwrap());
 
     // 1 -> Inactive
-    update_pr(&kv, Box::new(|d| {
-        let _ = d.update_partition_state(1, PartitionState::PartitionInactive, SystemTime::now());
-    }))
+    update_pr(
+        &kv,
+        Box::new(|d| {
+            let _ =
+                d.update_partition_state(1, PartitionState::PartitionInactive, SystemTime::now());
+        }),
+    )
     .await;
     assert!(strat.check_ring_for_changes().unwrap());
     assert!(!strat.check_ring_for_changes().unwrap());
 
     // 1 -> Pending
-    update_pr(&kv, Box::new(|d| {
-        let _ = d.update_partition_state(1, PartitionState::PartitionPending, SystemTime::now());
-    }))
+    update_pr(
+        &kv,
+        Box::new(|d| {
+            let _ =
+                d.update_partition_state(1, PartitionState::PartitionPending, SystemTime::now());
+        }),
+    )
     .await;
     assert!(!strat.check_ring_for_changes().unwrap());
 
     // 1 -> Active, 2 -> Inactive
-    update_pr(&kv, Box::new(|d| {
-        let _ = d.update_partition_state(1, PartitionState::PartitionActive, SystemTime::now());
-        let _ = d.update_partition_state(2, PartitionState::PartitionInactive, SystemTime::now());
-    }))
+    update_pr(
+        &kv,
+        Box::new(|d| {
+            let _ = d.update_partition_state(1, PartitionState::PartitionActive, SystemTime::now());
+            let _ =
+                d.update_partition_state(2, PartitionState::PartitionInactive, SystemTime::now());
+        }),
+    )
     .await;
     assert!(strat.check_ring_for_changes().unwrap());
     assert!(!strat.check_ring_for_changes().unwrap());
 
     // remove 3 (active)
-    update_pr(&kv, Box::new(|d| {
-        d.remove_partition(3);
-    }))
+    update_pr(
+        &kv,
+        Box::new(|d| {
+            d.remove_partition(3);
+        }),
+    )
     .await;
     assert!(strat.check_ring_for_changes().unwrap());
     assert!(!strat.check_ring_for_changes().unwrap());
 
     // remove 2 (inactive)
-    update_pr(&kv, Box::new(|d| {
-        d.remove_partition(2);
-    }))
+    update_pr(
+        &kv,
+        Box::new(|d| {
+            d.remove_partition(2);
+        }),
+    )
     .await;
     assert!(!strat.check_ring_for_changes().unwrap());
 
@@ -1839,7 +2111,11 @@ async fn test_shipper() {
 
     let id1 = Ulid::from_parts(1, 0);
     assert_eq!(
-        metric_value(&reg, "cortex_ingester_shipper_last_successful_upload_timestamp_seconds", &[]),
+        metric_value(
+            &reg,
+            "cortex_ingester_shipper_last_successful_upload_timestamp_seconds",
+            &[]
+        ),
         Some(0.0)
     );
 
@@ -1848,7 +2124,17 @@ async fn test_shipper() {
     create_block_on_disk(
         blocks_dir.path(),
         id1,
-        &mk_block_meta(id1, 1000, 2000, 100, BlockMetaCompaction::default(), ThanosMeta { labels: labels1, ..Default::default() }),
+        &mk_block_meta(
+            id1,
+            1000,
+            2000,
+            100,
+            BlockMetaCompaction::default(),
+            ThanosMeta {
+                labels: labels1,
+                ..Default::default()
+            },
+        ),
     );
     assert_eq!(s.sync().await.unwrap(), 1);
     assert!(
@@ -1872,7 +2158,14 @@ async fn test_shipper() {
     create_block_on_disk(
         blocks_dir.path(),
         id2,
-        &mk_block_meta(id2, 2000, 4000, 100, BlockMetaCompaction::default(), ThanosMeta::default()),
+        &mk_block_meta(
+            id2,
+            2000,
+            4000,
+            100,
+            BlockMetaCompaction::default(),
+            ThanosMeta::default(),
+        ),
     );
     assert_eq!(s.sync().await.unwrap(), 1);
     let shipped2 = read_shipped_blocks(blocks_dir.path()).unwrap();
@@ -1885,7 +2178,14 @@ async fn test_shipper() {
     create_block_on_disk(
         blocks_dir.path(),
         id3,
-        &mk_block_meta(id3, 2000, 4000, 0, BlockMetaCompaction::default(), ThanosMeta::default()),
+        &mk_block_meta(
+            id3,
+            2000,
+            4000,
+            0,
+            BlockMetaCompaction::default(),
+            ThanosMeta::default(),
+        ),
     );
     assert_eq!(s.sync().await.unwrap(), 0);
 
@@ -1912,7 +2212,9 @@ impl ObjectStore for DeceivingUploadStore {
         payload: PutPayload,
         opts: PutOptions,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = object_store::Result<PutResult>> + Send + 'async_trait>,
+        Box<
+            dyn std::future::Future<Output = object_store::Result<PutResult>> + Send + 'async_trait,
+        >,
     >
     where
         'life0: 'async_trait,
@@ -1957,7 +2259,9 @@ impl ObjectStore for DeceivingUploadStore {
         location: &'life1 ObjPath,
         options: GetOptions,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = object_store::Result<GetResult>> + Send + 'async_trait>,
+        Box<
+            dyn std::future::Future<Output = object_store::Result<GetResult>> + Send + 'async_trait,
+        >,
     >
     where
         'life0: 'async_trait,
@@ -2062,7 +2366,14 @@ async fn test_shipper_deceiving_upload_errors() {
     create_block_on_disk(
         blocks_dir.path(),
         id1,
-        &mk_block_meta(id1, 1000, 2000, 100, BlockMetaCompaction::default(), ThanosMeta::default()),
+        &mk_block_meta(
+            id1,
+            1000,
+            2000,
+            100,
+            BlockMetaCompaction::default(),
+            ThanosMeta::default(),
+        ),
     );
 
     // First sync fails on meta.json upload even though it landed in bucket
@@ -2079,7 +2390,14 @@ fn test_iter_block_metas() {
     for (part, min_t, max_t) in [(1u64, 1000, 2000), (2, 4000, 5000), (3, 2000, 3000)] {
         let id = Ulid::from_parts(part, 0);
         fs::create_dir(dir.path().join(id.to_string())).unwrap();
-        mk_block_meta(id, min_t, max_t, 0, BlockMetaCompaction::default(), ThanosMeta::default())
+        mk_block_meta(
+            id,
+            min_t,
+            max_t,
+            0,
+            BlockMetaCompaction::default(),
+            ThanosMeta::default(),
+        )
         .write_to_dir(dir.path().join(id.to_string()))
         .unwrap();
     }
@@ -2105,7 +2423,14 @@ async fn test_shipper_adds_segment_files() {
     let block_dir = dir.path().join(id.to_string());
     let chunks_dir = block_dir.join(CHUNKS_DIRNAME);
     fs::create_dir_all(&chunks_dir).unwrap();
-    mk_block_meta(id, 1000, 2000, 1000, BlockMetaCompaction::default(), ThanosMeta::default())
+    mk_block_meta(
+        id,
+        1000,
+        2000,
+        1000,
+        BlockMetaCompaction::default(),
+        ThanosMeta::default(),
+    )
     .write_to_dir(&block_dir)
     .unwrap();
     fs::write(block_dir.join("index"), b"index file").unwrap();
@@ -2171,7 +2496,17 @@ async fn test_shipper_add_ooo_label() {
         create_block_on_disk(
             blocks_dir.path(),
             id,
-            &mk_block_meta(id, 1000, 2000, 100, comp, ThanosMeta { labels: init_labels, ..Default::default() }),
+            &mk_block_meta(
+                id,
+                1000,
+                2000,
+                100,
+                comp,
+                ThanosMeta {
+                    labels: init_labels,
+                    ..Default::default()
+                },
+            ),
         );
         assert_eq!(s.sync().await.unwrap(), 1);
         let read_meta = download_meta(&bkt, id).await.unwrap();
@@ -2195,7 +2530,10 @@ fn open_standalone_user_tsdb(
     cfg.use_ingester_owned_series_for_limits = use_owned_for_limits;
     cfg.early_compaction_non_owned_series_enabled = early_non_owned;
     let overrides = Overrides::new(limits.clone());
-    let limiter = Arc::new(Limiter::new(overrides.clone(), Arc::new(NoopRingLimiterStrategy)));
+    let limiter = Arc::new(Limiter::new(
+        overrides.clone(),
+        Arc::new(NoopRingLimiterStrategy),
+    ));
     let reg = Registry::new();
     let metrics = IngesterMetrics::new(
         Some(&reg),
@@ -2234,7 +2572,13 @@ fn open_standalone_user_tsdb(
 #[tokio::test]
 async fn test_user_tsdb_acquire_append_lock() {
     let dir = TempDir::new().unwrap();
-    let db = open_standalone_user_tsdb(dir.path(), "test", default_limits_test_config(), false, false);
+    let db = open_standalone_user_tsdb(
+        dir.path(),
+        "test",
+        default_limits_test_config(),
+        false,
+        false,
+    );
 
     // 1) allows acquiring lock during forced compaction if timestamp doesn't conflict
     {
@@ -2302,7 +2646,13 @@ async fn test_user_tsdb_acquire_append_lock() {
 #[test]
 fn test_user_tsdb_add_pending_non_owned_refs() {
     let dir = TempDir::new().unwrap();
-    let db = open_standalone_user_tsdb(dir.path(), "test", default_limits_test_config(), false, true);
+    let db = open_standalone_user_tsdb(
+        dir.path(),
+        "test",
+        default_limits_test_config(),
+        false,
+        true,
+    );
 
     let set_of = |refs: &[u64]| -> HashSet<u64> { refs.iter().copied().collect() };
     let keys_of = |m: &HashMap<u64, SystemTime>| -> HashSet<u64> { m.keys().copied().collect() };
@@ -2371,7 +2721,13 @@ fn test_user_tsdb_add_pending_non_owned_refs() {
 #[test]
 fn test_user_tsdb_take_pending_non_owned_refs() {
     let dir = TempDir::new().unwrap();
-    let db = open_standalone_user_tsdb(dir.path(), "test", default_limits_test_config(), false, true);
+    let db = open_standalone_user_tsdb(
+        dir.path(),
+        "test",
+        default_limits_test_config(),
+        false,
+        true,
+    );
     let set_of = |refs: &[u64]| -> HashSet<u64> { refs.iter().copied().collect() };
 
     // 1) empty queue returns empty
@@ -2406,7 +2762,10 @@ fn test_user_tsdb_take_pending_non_owned_refs() {
     partial.sort_unstable();
     assert_eq!(partial, vec![1, 2]);
     assert_eq!(
-        db.pending_non_owned_refs_snapshot().keys().copied().collect::<Vec<_>>(),
+        db.pending_non_owned_refs_snapshot()
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
         vec![3]
     );
 
@@ -2446,7 +2805,13 @@ fn test_next_forced_head_compaction_range() {
 #[test]
 fn test_get_series_count_and_min_local_limit() {
     let dir = TempDir::new().unwrap();
-    let db = open_standalone_user_tsdb(dir.path(), "test", default_limits_test_config(), false, false);
+    let db = open_standalone_user_tsdb(
+        dir.path(),
+        "test",
+        default_limits_test_config(),
+        false,
+        false,
+    );
 
     let mut app = db.db.appender();
     app.append_float(None, &[("__name__", "hello"), ("a", "world")], 10, 20.0)
@@ -2479,11 +2844,7 @@ fn test_recompute_owned_series() {
     let ring_lim = Arc::new(Limiter::new(
         overrides.clone(),
         Arc::new(IngesterRingLimiterStrategy::new_opt(
-            None,
-            3,
-            true,
-            "zone",
-            overrides,
+            None, 3, true, "zone", overrides,
         )),
     ));
 
@@ -2496,7 +2857,10 @@ fn test_recompute_owned_series() {
         assert!(ok);
         assert_eq!(attempts, 1);
         let os = db.owned_series_state();
-        assert_eq!((os.owned_series_count, os.shard_size, os.local_series_limit), (10, 5, i32::MAX as usize));
+        assert_eq!(
+            (os.owned_series_count, os.shard_size, os.local_series_limit),
+            (10, 5, i32::MAX as usize)
+        );
         db.close().unwrap();
     }
 
@@ -2545,7 +2909,13 @@ fn test_recompute_owned_series() {
     // 5) compute_owned_series with no token ranges queues all series
     {
         let dir = TempDir::new().unwrap();
-        let db = open_standalone_user_tsdb(dir.path(), "test-user", default_limits_test_config(), false, true);
+        let db = open_standalone_user_tsdb(
+            dir.path(),
+            "test-user",
+            default_limits_test_config(),
+            false,
+            true,
+        );
         let mut app = db.db.appender();
         app.append_float(None, &[("__name__", "metric_a")], 100, 1.0)
             .unwrap();
@@ -2563,7 +2933,13 @@ fn test_recompute_owned_series() {
     // 6) empty head + no token ranges queues nothing
     {
         let dir = TempDir::new().unwrap();
-        let db = open_standalone_user_tsdb(dir.path(), "test-user", default_limits_test_config(), false, true);
+        let db = open_standalone_user_tsdb(
+            dir.path(),
+            "test-user",
+            default_limits_test_config(),
+            false,
+            true,
+        );
         assert_eq!(db.compute_owned_series(), 0);
         assert!(db
             .take_pending_non_owned_refs(SystemTime::now() + Duration::from_secs(3600))
@@ -2574,7 +2950,13 @@ fn test_recompute_owned_series() {
     // 7) all series owned queues nothing
     {
         let dir = TempDir::new().unwrap();
-        let db = open_standalone_user_tsdb(dir.path(), "test-user", default_limits_test_config(), false, true);
+        let db = open_standalone_user_tsdb(
+            dir.path(),
+            "test-user",
+            default_limits_test_config(),
+            false,
+            true,
+        );
         let mut app = db.db.appender();
         app.append_float(None, &[("__name__", "metric_a")], 100, 1.0)
             .unwrap();
@@ -2592,7 +2974,13 @@ fn test_recompute_owned_series() {
     // 8) partial ownership queues only non-owned refs
     {
         let dir = TempDir::new().unwrap();
-        let db = open_standalone_user_tsdb(dir.path(), "test-user", default_limits_test_config(), false, true);
+        let db = open_standalone_user_tsdb(
+            dir.path(),
+            "test-user",
+            default_limits_test_config(),
+            false,
+            true,
+        );
         let la = Labels::from_pairs([("__name__", "metric_a")]);
         let lb = Labels::from_pairs([("__name__", "metric_b")]);
         let mut app = db.db.appender();

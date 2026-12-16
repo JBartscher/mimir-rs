@@ -40,5 +40,10 @@ async fn serialized_uploads_let_concurrent_writers_of_one_object_succeed() {
     for w in writes {
         w.await.unwrap().unwrap();
     }
-    assert_eq!(std::fs::read(dir.path().join("tenant-a/obj")).unwrap().len(), 64 << 10);
+    assert_eq!(
+        std::fs::read(dir.path().join("tenant-a/obj"))
+            .unwrap()
+            .len(),
+        64 << 10
+    );
 }

@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use mimir_proto::rulespb::{RuleDesc, RuleGroupDesc};
 use crate::manager::{
     filter_rule_groups_by_not_empty_users, DefaultMultiTenantManager, GroupMetrics, ManagerMetrics,
     RuleGroupsByUser,
@@ -11,6 +10,7 @@ use crate::manager::{
 use crate::query::NoopRuleQueryStats;
 use crate::test_support::{ScriptedQueryable, TestLimits};
 use crate::Config;
+use mimir_proto::rulespb::{RuleDesc, RuleGroupDesc};
 
 fn group(user: &str, name: &str) -> RuleGroupDesc {
     RuleGroupDesc {
@@ -115,7 +115,10 @@ fn test_default_multi_tenant_manager_sync_partial_rule_groups() {
     removed.insert("user-1".into(), Vec::new());
     let (filtered, removed_users) = crate::manager::filter_rule_groups_by_not_empty_users(&removed);
     assert!(filtered.is_empty());
-    assert_eq!(removed_users, std::collections::HashSet::from(["user-1".into()]));
+    assert_eq!(
+        removed_users,
+        std::collections::HashSet::from(["user-1".into()])
+    );
     manager.stop();
     assert!(names(&manager, "user-1").is_empty());
 }
@@ -194,8 +197,14 @@ fn test_manager_metrics() {
 
     let tenant_registry = Arc::new(prometheus::Registry::new());
     let group_metrics = GroupMetrics::new(Some(&tenant_registry));
-    group_metrics.group_rules.with_label_values(&["f;g"]).set(2.0);
-    group_metrics.eval_total.with_label_values(&["f;g"]).inc_by(5.0);
+    group_metrics
+        .group_rules
+        .with_label_values(&["f;g"])
+        .set(2.0);
+    group_metrics
+        .eval_total
+        .with_label_values(&["f;g"])
+        .inc_by(5.0);
     metrics.add_user_registry("user2", tenant_registry);
     let aggregated = registry.gather();
     let rules = aggregated
@@ -229,11 +238,9 @@ fn test_metrics_are_per_user() {
     let metrics = ManagerMetrics::new(None);
     for (user, value) in [("user1", 1.0), ("user2", 2.0), ("user3", 3.0)] {
         let registry = Arc::new(prometheus::Registry::new());
-        let gauge = prometheus::GaugeVec::new(
-            prometheus::Opts::new("test_metric", "test"),
-            &["user"],
-        )
-        .unwrap();
+        let gauge =
+            prometheus::GaugeVec::new(prometheus::Opts::new("test_metric", "test"), &["user"])
+                .unwrap();
         gauge.with_label_values(&[user]).set(value);
         registry.register(Box::new(gauge)).unwrap();
         metrics.add_user_registry(user, registry);

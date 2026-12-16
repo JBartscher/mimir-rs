@@ -115,17 +115,21 @@ struct TenantRateLimits {
 
 impl crate::rate_limited_notifier::RateLimits for TenantRateLimits {
     fn rate_limit(&self) -> f64 {
-        self.limits
-            .read(f64::INFINITY, |l, u| l.notification_rate_limit(u, &self.integration))
+        self.limits.read(f64::INFINITY, |l, u| {
+            l.notification_rate_limit(u, &self.integration)
+        })
     }
     fn burst(&self) -> i32 {
-        self.limits
-            .read(i32::MAX, |l, u| l.notification_burst_size(u, &self.integration))
+        self.limits.read(i32::MAX, |l, u| {
+            l.notification_burst_size(u, &self.integration)
+        })
     }
 }
 
 fn default_get_concurrency() -> usize {
-    std::thread::available_parallelism().map_or(8, |n| n.get()).max(8)
+    std::thread::available_parallelism()
+        .map_or(8, |n| n.get())
+        .max(8)
 }
 
 struct Maintenance {
@@ -221,7 +225,11 @@ impl Alertmanager {
 
     /// Alertmanager `api.New` `Concurrency`: values below 1 mean max(GOMAXPROCS, 8).
     pub fn set_max_concurrent_get_requests(&self, n: isize) {
-        let n = if n < 1 { default_get_concurrency() } else { n as usize };
+        let n = if n < 1 {
+            default_get_concurrency()
+        } else {
+            n as usize
+        };
         self.max_concurrent_gets.store(n, Ordering::SeqCst);
     }
 
@@ -560,7 +568,9 @@ impl Alertmanager {
             .with_metrics(&self.metrics.dispatcher);
         if let Some(tl) = tenant_limits.clone() {
             dispatcher = dispatcher.with_limit(Arc::new(move || {
-                tl.read(0, |l, u| l.alertmanager_max_dispatcher_aggregation_groups(u))
+                tl.read(0, |l, u| {
+                    l.alertmanager_max_dispatcher_aggregation_groups(u)
+                })
             }));
         }
         let dispatcher = Arc::new(dispatcher);
@@ -648,7 +658,9 @@ impl Alertmanager {
         worker.start_on(runtime.handle());
         self.metrics
             .config_hash
-            .set(crate::tenant_metrics::md5_hash_as_metric_value(raw_cfg.as_bytes()));
+            .set(crate::tenant_metrics::md5_hash_as_metric_value(
+                raw_cfg.as_bytes(),
+            ));
         Ok(())
     }
 
@@ -841,7 +853,9 @@ impl crate::provider::mem::AlertStoreCallback for TenantAlertsLimiter {
         let (max_count, max_size) = self.limits.read().as_ref().map_or((0, 0), |f| f());
         let mut limiter = self.limiter.lock();
         limiter.set_limits(max_count, max_size);
-        limiter.pre_store(alert, existing).inspect_err(|_| self.failures.inc())
+        limiter
+            .pre_store(alert, existing)
+            .inspect_err(|_| self.failures.inc())
     }
     fn post_store(&self, alert: &crate::provider::Alert, existing: bool) {
         self.limiter.lock().post_store(alert, existing);
@@ -872,17 +886,25 @@ fn register_tenant_collectors(
                 return Vec::new();
             };
             let (active, suppressed, unprocessed) = d.alert_states(&m);
-            [("active", active), ("suppressed", suppressed), ("unprocessed", unprocessed)]
-                .into_iter()
-                .map(|(state, n)| (vec![("state".to_string(), state.to_string())], n as f64))
-                .collect()
+            [
+                ("active", active),
+                ("suppressed", suppressed),
+                ("unprocessed", unprocessed),
+            ]
+            .into_iter()
+            .map(|(state, n)| (vec![("state".to_string(), state.to_string())], n as f64))
+            .collect()
         },
     ));
     let d = Arc::clone(dispatcher);
     metrics.register(GaugeFunc::single(
         "alertmanager_dispatcher_aggregation_groups",
         "Number of active aggregation groups",
-        move || d.read().as_ref().map_or(0.0, |d| d.aggr_groups_count() as f64),
+        move || {
+            d.read()
+                .as_ref()
+                .map_or(0.0, |d| d.aggr_groups_count() as f64)
+        },
     ));
     let s = Arc::clone(silences);
     metrics.register(GaugeFunc::new(
@@ -1171,7 +1193,9 @@ mod runtime_tests {
         (addr, rx)
     }
 
-    fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>) -> Vec<serde_json::Value> {
+    fn drain(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    ) -> Vec<serde_json::Value> {
         let mut out = Vec::new();
         while let Ok(v) = rx.try_recv() {
             out.push(v);
@@ -1226,7 +1250,11 @@ mod runtime_tests {
         assert_eq!(status, StatusCode::OK);
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
         let first = drain(&mut rx);
-        assert_eq!(first.len(), 1, "unchanged alert must be delivered exactly once: {first:?}");
+        assert_eq!(
+            first.len(),
+            1,
+            "unchanged alert must be delivered exactly once: {first:?}"
+        );
         assert_eq!(first[0]["alerts"][0]["status"], "firing");
         assert_eq!(first[0]["groupKey"], "{}:{alertname=\"DemoDirectCz\"}");
         assert_eq!(first[0]["alerts"][0]["fingerprint"], "67fbb9c47cafc21f");
@@ -1236,7 +1264,10 @@ mod runtime_tests {
         let (status, _) = api_call(engine.clone(), "POST", "/api/v2/alerts", alert).await;
         assert_eq!(status, StatusCode::OK);
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-        assert!(drain(&mut rx).is_empty(), "re-posting an unchanged alert must not notify");
+        assert!(
+            drain(&mut rx).is_empty(),
+            "re-posting an unchanged alert must not notify"
+        );
 
         let now = Utc::now();
         let silence = serde_json::json!({
@@ -1246,8 +1277,13 @@ mod runtime_tests {
             "createdBy": "test",
             "comment": "mute",
         });
-        let (status, body) =
-            api_call(engine.clone(), "POST", "/api/v2/silences", &silence.to_string()).await;
+        let (status, body) = api_call(
+            engine.clone(),
+            "POST",
+            "/api/v2/silences",
+            &silence.to_string(),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let changed = r#"[{"labels":{"alertname":"DemoDirectCz","team":"demo","instance":"b"}}]"#;
         let (status, _) = api_call(engine.clone(), "POST", "/api/v2/alerts", changed).await;
@@ -1258,12 +1294,21 @@ mod runtime_tests {
 
         let id: serde_json::Value = serde_json::from_str(&body).unwrap();
         let id = id["silenceID"].as_str().unwrap().to_string();
-        let (status, _) =
-            api_call(engine.clone(), "DELETE", &format!("/api/v2/silence/{id}"), "").await;
+        let (status, _) = api_call(
+            engine.clone(),
+            "DELETE",
+            &format!("/api/v2/silence/{id}"),
+            "",
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         tokio::time::sleep(std::time::Duration::from_millis(800)).await;
         let after = drain(&mut rx);
-        assert_eq!(after.len(), 1, "new alert notified once after the silence expired: {after:?}");
+        assert_eq!(
+            after.len(),
+            1,
+            "new alert notified once after the silence expired: {after:?}"
+        );
         assert_eq!(after[0]["alerts"].as_array().unwrap().len(), 2);
         am.stop();
     }
@@ -1290,7 +1335,11 @@ mod runtime_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        let count = |body: &str| serde_json::from_str::<Vec<serde_json::Value>>(body).unwrap().len();
+        let count = |body: &str| {
+            serde_json::from_str::<Vec<serde_json::Value>>(body)
+                .unwrap()
+                .len()
+        };
 
         let (status, body) = api_call(
             engine.clone(),
@@ -1301,7 +1350,13 @@ mod runtime_tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(count(&body), 1);
-        let (_, body) = api_call(engine.clone(), "GET", "/api/v2/alerts?filter=team%3Ddemo", "").await;
+        let (_, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/alerts?filter=team%3Ddemo",
+            "",
+        )
+        .await;
         assert_eq!(count(&body), 1);
         let (_, body) = api_call(
             engine.clone(),
@@ -1312,7 +1367,11 @@ mod runtime_tests {
         .await;
         assert_eq!(count(&body), 0);
         let (_, body) = api_call(engine.clone(), "GET", "/api/v2/alerts?active=bogus", "").await;
-        assert_eq!(count(&body), 0, "swag.ConvertBool maps unknown strings to false");
+        assert_eq!(
+            count(&body),
+            0,
+            "swag.ConvertBool maps unknown strings to false"
+        );
         let (_, body) = api_call(engine.clone(), "GET", "/api/v2/alerts?active=", "").await;
         assert_eq!(count(&body), 2);
 
@@ -1332,8 +1391,14 @@ mod runtime_tests {
             ("/api/v2/alerts?filter=%7B", ""),
             ("/api/v2/alerts/groups?filter=%7B", ""),
             ("/api/v2/silences?filter=%7B", ""),
-            ("/api/v2/alerts?receiver=%28", "failed to parse receiver param: "),
-            ("/api/v2/alerts/groups?receiver=%28", "failed to parse receiver param: "),
+            (
+                "/api/v2/alerts?receiver=%28",
+                "failed to parse receiver param: ",
+            ),
+            (
+                "/api/v2/alerts/groups?receiver=%28",
+                "failed to parse receiver param: ",
+            ),
             (
                 "/api/v2/alerts?receiver_matchers=%7B",
                 "failed to parse receiver_matchers param: ",
@@ -1369,13 +1434,24 @@ mod runtime_tests {
             "createdBy": "test",
             "comment": "mute",
         });
-        let (_, body) =
-            api_call(engine.clone(), "POST", "/api/v2/silences", &silence.to_string()).await;
+        let (_, body) = api_call(
+            engine.clone(),
+            "POST",
+            "/api/v2/silences",
+            &silence.to_string(),
+        )
+        .await;
         let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["silenceID"]
             .as_str()
             .unwrap()
             .to_string();
-        let (_, body) = api_call(engine.clone(), "GET", "/api/v2/alerts?filter=team%3Ddemo", "").await;
+        let (_, body) = api_call(
+            engine.clone(),
+            "GET",
+            "/api/v2/alerts?filter=team%3Ddemo",
+            "",
+        )
+        .await;
         let alerts: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
         assert_eq!(alerts[0]["status"]["state"], "suppressed");
         assert_eq!(alerts[0]["status"]["silencedBy"], serde_json::json!([id]));
@@ -1440,18 +1516,35 @@ mod runtime_tests {
     fn classic_and_fallback_matcher_parsing() {
         use crate::config::{parse_matcher_classic, parse_matcher_fallback, MatchType};
         let m = parse_matcher_classic("foo=bar").unwrap();
-        assert_eq!((m.name.as_str(), m.value.as_str(), m.match_type), ("foo", "bar", MatchType::Equal));
+        assert_eq!(
+            (m.name.as_str(), m.value.as_str(), m.match_type),
+            ("foo", "bar", MatchType::Equal)
+        );
         let m = parse_matcher_classic(" foo =~ \"ba\\\"r\" ").unwrap();
-        assert_eq!((m.value.as_str(), m.match_type), ("ba\"r", MatchType::Regex));
+        assert_eq!(
+            (m.value.as_str(), m.match_type),
+            ("ba\"r", MatchType::Regex)
+        );
         let m = parse_matcher_classic(r#"foo="\n\x""#).unwrap();
         assert_eq!(m.value, "\n\\x");
         assert_eq!(
             parse_matcher_classic("foo=\"bar").unwrap_err(),
             "matcher value contains unescaped double quote: \"bar"
         );
-        assert_eq!(parse_matcher_classic("1foo=bar").unwrap_err(), "bad matcher format: 1foo=bar");
-        assert_eq!(parse_matcher_fallback("alertname=DemoDirectCz").unwrap().value, "DemoDirectCz");
-        assert_eq!(parse_matcher_fallback("team=\"demo\"").unwrap().value, "demo");
+        assert_eq!(
+            parse_matcher_classic("1foo=bar").unwrap_err(),
+            "bad matcher format: 1foo=bar"
+        );
+        assert_eq!(
+            parse_matcher_fallback("alertname=DemoDirectCz")
+                .unwrap()
+                .value,
+            "DemoDirectCz"
+        );
+        assert_eq!(
+            parse_matcher_fallback("team=\"demo\"").unwrap().value,
+            "demo"
+        );
         assert_eq!(
             parse_matcher_fallback("{a=\"b\"}").unwrap_err(),
             "unexpected open or close brace: {a=\"b\"}"
@@ -1508,7 +1601,9 @@ mod runtime_tests {
         assert!(leftovers.is_empty(), "{leftovers:?}");
 
         let mut reloaded = retained();
-        reloaded.set_tenant_data_dir(dir.path().to_path_buf()).unwrap();
+        reloaded
+            .set_tenant_data_dir(dir.path().to_path_buf())
+            .unwrap();
         assert!(reloaded.silences.get(&active.id).is_some());
         assert!(reloaded
             .notification_log
@@ -1565,7 +1660,11 @@ mod runtime_tests {
         am.set_tenant_data_dir(dir.path().to_path_buf()).unwrap();
         assert!(am.silences.get(&s.id).is_some());
         let labels = |team: &str| {
-            [("alertname".to_string(), "A".to_string()), ("team".into(), team.into())].into()
+            [
+                ("alertname".to_string(), "A".to_string()),
+                ("team".into(), team.into()),
+            ]
+            .into()
         };
         assert_eq!(am.silencer.mutes(&labels("ops")), vec![s.id.clone()]);
         assert!(am.silencer.mutes(&labels("dev")).is_empty());
@@ -1731,7 +1830,12 @@ mod runtime_tests {
             b.silencer.mutes(&labels).is_empty(),
             "DELETE on replica A must unmute replica B"
         );
-        assert!(b.silences.get(&sil.id).unwrap().ends_at.is_some_and(|t| t.seconds <= Utc::now().timestamp()));
+        assert!(b
+            .silences
+            .get(&sil.id)
+            .unwrap()
+            .ends_at
+            .is_some_and(|t| t.seconds <= Utc::now().timestamp()));
 
         let mut original = silence(
             vec![matcher("alertname", "Paging")],
@@ -1952,7 +2056,11 @@ mod runtime_tests {
         crate::provider::Alert {
             labels: [("alertname".to_string(), name.to_string())].into(),
             starts_at: now - Duration::hours(1),
-            ends_at: if resolved { now - Duration::seconds(1) } else { now + Duration::hours(1) },
+            ends_at: if resolved {
+                now - Duration::seconds(1)
+            } else {
+                now + Duration::hours(1)
+            },
             updated_at: now,
             ..Default::default()
         }
@@ -1963,7 +2071,10 @@ mod runtime_tests {
         let am = alertmanager();
         let gone = gc_alert("gone", true);
         let live = gc_alert("live", false);
-        am.alerts.put(vec![gone.clone(), live.clone()]).await.unwrap();
+        am.alerts
+            .put(vec![gone.clone(), live.clone()])
+            .await
+            .unwrap();
         for a in [&gone, &live] {
             am.marker.set_silenced(a.fingerprint(), vec!["s".into()]);
             am.marker.set_inhibited(a.fingerprint(), vec!["i".into()]);
@@ -2014,7 +2125,10 @@ mod runtime_tests {
     async fn maintenance_collects_resolved_alerts_on_every_interval_until_stopped() {
         let am = Arc::new(alertmanager());
         am.alerts.put(vec![gc_alert("gone", true)]).await.unwrap();
-        am.start_maintenance_with_gc_interval(MAINTENANCE_PERIOD, std::time::Duration::from_millis(300));
+        am.start_maintenance_with_gc_interval(
+            MAINTENANCE_PERIOD,
+            std::time::Duration::from_millis(300),
+        );
         assert!(
             !am.alerts.list().await.unwrap().is_empty(),
             "collection waits for the first interval"
@@ -2028,8 +2142,14 @@ mod runtime_tests {
             }
             false
         };
-        assert!(wait_empty().await, "resolved alert was never garbage collected");
-        am.alerts.put(vec![gc_alert("gone-too", true)]).await.unwrap();
+        assert!(
+            wait_empty().await,
+            "resolved alert was never garbage collected"
+        );
+        am.alerts
+            .put(vec![gc_alert("gone-too", true)])
+            .await
+            .unwrap();
         assert!(wait_empty().await, "successive interval did not collect");
         let stopper = am.clone();
         tokio::task::spawn_blocking(move || stopper.stop_and_wait())
@@ -2230,7 +2350,10 @@ mod tenant_limits_tests {
         );
         assert_eq!(l.alertmanager_max_silences_count("tenant-a"), 7);
         assert_eq!(l.alertmanager_max_silence_size_bytes("tenant-a"), 99);
-        assert_eq!(l.alertmanager_max_dispatcher_aggregation_groups("tenant-a"), 3);
+        assert_eq!(
+            l.alertmanager_max_dispatcher_aggregation_groups("tenant-a"),
+            3
+        );
         assert_eq!(l.notification_rate_limit("tenant-a", "email"), 5.0);
         assert_eq!(l.notification_burst_size("tenant-a", "email"), 5);
     }

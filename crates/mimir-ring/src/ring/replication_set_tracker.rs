@@ -243,10 +243,7 @@ impl RingContext {
         self.with_cancel_cause_inner(Some(Box::new(on_cancel)))
     }
 
-    fn with_cancel_cause_inner(
-        &self,
-        on_cancel: Option<OnCancelHook>,
-    ) -> (Self, CancelCauseFunc) {
+    fn with_cancel_cause_inner(&self, on_cancel: Option<OnCancelHook>) -> (Self, CancelCauseFunc) {
         let child_state = Arc::new(CancelState {
             canceled: AtomicBool::new(false),
             payload: Mutex::new(CancelPayload::default()),
@@ -289,7 +286,11 @@ impl RingContext {
         self.with_deadline_inner(tokio::time::Instant::now() + timeout, None)
     }
 
-    pub fn with_timeout_cause(&self, timeout: Duration, cause: BoxDynError) -> (Self, CancelCauseFunc) {
+    pub fn with_timeout_cause(
+        &self,
+        timeout: Duration,
+        cause: BoxDynError,
+    ) -> (Self, CancelCauseFunc) {
         self.with_deadline_inner(tokio::time::Instant::now() + timeout, Some(cause))
     }
 
@@ -479,9 +480,7 @@ impl DefaultResultTracker {
         logger: Option<Arc<dyn TrackerLogger>>,
     ) -> Self {
         let min_succeeded = instances.len().saturating_sub(max_errors);
-        let release_txs = (0..instances.len())
-            .map(|_| watch::channel(None))
-            .collect();
+        let release_txs = (0..instances.len()).map(|_| watch::channel(None)).collect();
         Self {
             instances,
             release_txs,
@@ -504,7 +503,11 @@ impl DefaultResultTracker {
         }
     }
 
-    fn start_additional_requests_due_to_locked(&self, inner: &mut DefaultResultInner, reason: &str) {
+    fn start_additional_requests_due_to_locked(
+        &self,
+        inner: &mut DefaultResultInner,
+        reason: &str,
+    ) {
         if !inner.pending_instances.is_empty() {
             let idx = inner.pending_instances.remove(0);
             let inst = &self.instances[idx];
@@ -616,7 +619,8 @@ impl ReplicationSetResultTracker for DefaultResultTracker {
         &self,
         ctx: &RingContext,
         instance_idx: usize,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), BoxDynError>> + Send + '_>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), BoxDynError>> + Send + '_>>
+    {
         let Some((_, rx)) = self.release_txs.get(instance_idx) else {
             return Box::pin(async { Err(Arc::new(ErrResultNotNeeded) as BoxDynError) });
         };
@@ -673,7 +677,9 @@ impl DefaultContextTracker {
 impl ReplicationSetContextTracker for DefaultContextTracker {
     fn context_for(&self, instance_idx: usize) -> (RingContext, CancelCauseFunc) {
         let (ctx, cancel) = self.parent_ctx.with_cancel_cause();
-        self.cancel_funcs.lock().insert(instance_idx, cancel.clone());
+        self.cancel_funcs
+            .lock()
+            .insert(instance_idx, cancel.clone());
         (ctx, cancel)
     }
 
@@ -684,12 +690,8 @@ impl ReplicationSetContextTracker for DefaultContextTracker {
     }
 
     fn cancel_all_contexts(&self, cause: Option<BoxDynError>) {
-        let funcs: Vec<CancelCauseFunc> = self
-            .cancel_funcs
-            .lock()
-            .drain()
-            .map(|(_, c)| c)
-            .collect();
+        let funcs: Vec<CancelCauseFunc> =
+            self.cancel_funcs.lock().drain().map(|(_, c)| c).collect();
         for cancel in funcs {
             cancel.cancel(cause.clone());
         }
@@ -892,7 +894,8 @@ impl ReplicationSetResultTracker for ZoneAwareResultTracker {
         &self,
         ctx: &RingContext,
         instance_idx: usize,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), BoxDynError>> + Send + '_>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), BoxDynError>> + Send + '_>>
+    {
         let Some(inst) = self.instances.get(instance_idx) else {
             return Box::pin(async { Err(Arc::new(ErrResultNotNeeded) as BoxDynError) });
         };
@@ -1097,7 +1100,11 @@ mod cancel_publish_order_tests {
                     assert!(child.is_canceled());
                     assert_eq!(child.err(), Some(ContextError::DeadlineExceeded));
                     assert!(
-                        child.cause().unwrap().to_string().contains("query timed out"),
+                        child
+                            .cause()
+                            .unwrap()
+                            .to_string()
+                            .contains("query timed out"),
                         "derived child must inherit exact deadline cause"
                     );
                 }));

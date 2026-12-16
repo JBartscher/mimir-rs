@@ -32,8 +32,7 @@ use mimir_querier::blocks_finder_bucket_index::{
 };
 use mimir_querier::blocks_store_queryable::{
     BlocksFinder, BlocksStoreClient, BlocksStoreCompartment, BlocksStoreQueryContext,
-    BlocksStoreQueryable, BlocksStoreSet, MergedSeriesSet, QueryError, SearchStream,
-    SeriesStream,
+    BlocksStoreQueryable, BlocksStoreSet, MergedSeriesSet, QueryError, SearchStream, SeriesStream,
 };
 use mimir_querier::blocks_store_replicated_set::{
     BlocksStoreLimits, BlocksStoreReplicationSet, RANDOM_LOAD_BALANCING,
@@ -78,8 +77,8 @@ use prometheus::Registry;
 
 use crate::modules::ModuleStates;
 use crate::targets::{
-    extra_bool, extra_duration, extra_i64, extra_str, module_failure_listener,
-    start_service, stop_service,
+    extra_bool, extra_duration, extra_i64, extra_str, module_failure_listener, start_service,
+    stop_service,
 };
 
 #[path = "querier_config.rs"]
@@ -114,20 +113,15 @@ pub(crate) struct QuerierModuleOps {
     pub ingester_pool: Option<Arc<dyn mimir_distributor::query::IngesterClientPool>>,
 }
 
-type ModuleOpsRegistry = std::collections::HashMap<
-    usize,
-    (std::sync::Weak<RequestMetrics>, QuerierModuleOps),
->;
+type ModuleOpsRegistry =
+    std::collections::HashMap<usize, (std::sync::Weak<RequestMetrics>, QuerierModuleOps)>;
 
 /// Per-QuerierModule operational bindings keyed by the module's unique `Arc<RequestMetrics>`,
 /// ensuring two querier instances sharing the same `Arc<Distributor>` remain isolated.
 static MODULE_OPS: std::sync::LazyLock<parking_lot::Mutex<ModuleOpsRegistry>> =
     std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
 
-pub(crate) fn bind_module_ops(
-    request_metrics: &Arc<RequestMetrics>,
-    ops: QuerierModuleOps,
-) {
+pub(crate) fn bind_module_ops(request_metrics: &Arc<RequestMetrics>, ops: QuerierModuleOps) {
     let mut map = MODULE_OPS.lock();
     map.retain(|_, (weak, _)| weak.strong_count() > 0);
     map.insert(
@@ -281,7 +275,10 @@ impl WireRpcTracker {
     }
 
     fn finish(&self, status: &str) {
-        if !self.finished.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        if !self
+            .finished
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
             self.metrics
                 .request_duration
                 .with_label_values(&[self.operation.as_str(), status])
@@ -411,10 +408,8 @@ where
 {
     type Response = http::Response<WireInBody<B>>;
     type Error = S::Error;
-    type Future = futures::future::BoxFuture<
-        'static,
-        std::result::Result<Self::Response, Self::Error>,
-    >;
+    type Future =
+        futures::future::BoxFuture<'static, std::result::Result<Self::Response, Self::Error>>;
 
     fn poll_ready(
         &mut self,
@@ -634,19 +629,19 @@ impl WireInstrumentedIngesterQueryClient {
             >,
             tonic::Request<Req>,
         ) -> Fut,
-        Fut: std::future::Future<
-            Output = std::result::Result<tonic::Response<Resp>, tonic::Status>,
-        >,
+        Fut:
+            std::future::Future<Output = std::result::Result<tonic::Response<Resp>, tonic::Status>>,
     {
         let started = std::time::Instant::now();
         let rpc_ctx = Self::new_rpc_ctx();
-        let (request, span) = match self.build_request(req, user_id, ctx, full_method, rpc_ctx.clone()) {
-            Ok(pair) => pair,
-            Err(err) => {
-                self.observe_pre_transport_error(full_method, started, &rpc_ctx, &err);
-                return Err(err);
-            }
-        };
+        let (request, span) =
+            match self.build_request(req, user_id, ctx, full_method, rpc_ctx.clone()) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    self.observe_pre_transport_error(full_method, started, &rpc_ctx, &err);
+                    return Err(err);
+                }
+            };
         let res = crate::ingester_query_client::until_done(ctx, call(self.client.clone(), request))
             .await
             .map(|r| r.into_inner());
@@ -685,22 +680,29 @@ impl WireInstrumentedIngesterQueryClient {
     {
         let started = std::time::Instant::now();
         let rpc_ctx = Self::new_rpc_ctx();
-        let (request, span) = match self.build_request(req, user_id, ctx, full_method, rpc_ctx.clone()) {
-            Ok(pair) => pair,
-            Err(err) => {
-                self.observe_pre_transport_error(full_method, started, &rpc_ctx, &err);
-                return Err(err);
-            }
-        };
-        match crate::ingester_query_client::until_done(ctx, call(self.client.clone(), request)).await {
-            Ok(resp) => Ok(Box::new(crate::ingester_query_client::GrpcResponseStream::new(
-                resp.into_inner(),
-                ctx.clone(),
-                span,
-            )) as Box<dyn mimir_distributor::query::ResponseStream<Resp>>),
+        let (request, span) =
+            match self.build_request(req, user_id, ctx, full_method, rpc_ctx.clone()) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    self.observe_pre_transport_error(full_method, started, &rpc_ctx, &err);
+                    return Err(err);
+                }
+            };
+        match crate::ingester_query_client::until_done(ctx, call(self.client.clone(), request))
+            .await
+        {
+            Ok(resp) => Ok(
+                Box::new(crate::ingester_query_client::GrpcResponseStream::new(
+                    resp.into_inner(),
+                    ctx.clone(),
+                    span,
+                )) as Box<dyn mimir_distributor::query::ResponseStream<Resp>>,
+            ),
             Err(err) => {
                 if let Some(span) = span {
-                    span.finish(crate::ingester_query_client::query_error_grpc_code(&err, ctx));
+                    span.finish(crate::ingester_query_client::query_error_grpc_code(
+                        &err, ctx,
+                    ));
                 }
                 self.observe_pre_transport_error(full_method, started, &rpc_ctx, &err);
                 Err(err)
@@ -745,7 +747,9 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
                 }
             };
             let mut client = self.client.clone();
-            match crate::ingester_query_client::until_done(ctx, client.query_stream_raw(request)).await {
+            match crate::ingester_query_client::until_done(ctx, client.query_stream_raw(request))
+                .await
+            {
                 Ok(resp) => {
                     let traced = crate::ingester_query_client::TracedQueryStreamClient::new(
                         resp.into_inner(),
@@ -757,11 +761,15 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
                         saw_any_series: false,
                         empty_eos_ok: rpc_ctx.empty_eos_ok,
                     })
-                        as Box<dyn mimir_proto::client::streaming::QueryStreamClient>)
+                        as Box<
+                            dyn mimir_proto::client::streaming::QueryStreamClient,
+                        >)
                 }
                 Err(err) => {
                     if let Some(span) = span {
-                        span.finish(crate::ingester_query_client::query_error_grpc_code(&err, ctx));
+                        span.finish(crate::ingester_query_client::query_error_grpc_code(
+                            &err, ctx,
+                        ));
                     }
                     self.observe_pre_transport_error(
                         "/cortex.Ingester/QueryStream",
@@ -789,9 +797,13 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
     > {
         let req = req.clone();
         Box::pin(async move {
-            self.run_unary(ctx, user_id, "/cortex.Ingester/QueryExemplars", req, |mut c, r| async move {
-                c.query_exemplars(r).await
-            })
+            self.run_unary(
+                ctx,
+                user_id,
+                "/cortex.Ingester/QueryExemplars",
+                req,
+                |mut c, r| async move { c.query_exemplars(r).await },
+            )
             .await
         })
     }
@@ -810,9 +822,13 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
     > {
         let req = req.clone();
         Box::pin(async move {
-            self.run_unary(ctx, user_id, "/cortex.Ingester/LabelValues", req, |mut c, r| async move {
-                c.label_values(r).await
-            })
+            self.run_unary(
+                ctx,
+                user_id,
+                "/cortex.Ingester/LabelValues",
+                req,
+                |mut c, r| async move { c.label_values(r).await },
+            )
             .await
         })
     }
@@ -831,9 +847,13 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
     > {
         let req = req.clone();
         Box::pin(async move {
-            self.run_unary(ctx, user_id, "/cortex.Ingester/LabelNames", req, |mut c, r| async move {
-                c.label_names(r).await
-            })
+            self.run_unary(
+                ctx,
+                user_id,
+                "/cortex.Ingester/LabelNames",
+                req,
+                |mut c, r| async move { c.label_names(r).await },
+            )
             .await
         })
     }
@@ -877,9 +897,13 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
     > {
         let req = req.clone();
         Box::pin(async move {
-            self.run_unary(ctx, user_id, "/cortex.Ingester/MetricsMetadata", req, |mut c, r| async move {
-                c.metrics_metadata(r).await
-            })
+            self.run_unary(
+                ctx,
+                user_id,
+                "/cortex.Ingester/MetricsMetadata",
+                req,
+                |mut c, r| async move { c.metrics_metadata(r).await },
+            )
             .await
         })
     }
@@ -1043,9 +1067,13 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
     > {
         let req = *req;
         Box::pin(async move {
-            self.run_unary(ctx, user_id, "/cortex.Ingester/UserStats", req, |mut c, r| async move {
-                c.user_stats(r).await
-            })
+            self.run_unary(
+                ctx,
+                user_id,
+                "/cortex.Ingester/UserStats",
+                req,
+                |mut c, r| async move { c.user_stats(r).await },
+            )
             .await
         })
     }
@@ -1064,9 +1092,13 @@ impl mimir_distributor::query::IngesterQueryClient for WireInstrumentedIngesterQ
     > {
         let req = *req;
         Box::pin(async move {
-            self.run_unary(ctx, user_id, "/cortex.Ingester/AllUserStats", req, |mut c, r| async move {
-                c.all_user_stats(r).await
-            })
+            self.run_unary(
+                ctx,
+                user_id,
+                "/cortex.Ingester/AllUserStats",
+                req,
+                |mut c, r| async move { c.all_user_stats(r).await },
+            )
             .await
         })
     }
@@ -1080,7 +1112,10 @@ struct WireInstrumentedIngesterQueryPool {
     #[cfg(test)]
     tracing_override: Option<Arc<mimir_common::tracing::TracingRuntime>>,
     clients: parking_lot::Mutex<
-        std::collections::HashMap<(String, String), Arc<dyn mimir_distributor::query::IngesterQueryClient>>,
+        std::collections::HashMap<
+            (String, String),
+            Arc<dyn mimir_distributor::query::IngesterQueryClient>,
+        >,
     >,
 }
 
@@ -1103,10 +1138,7 @@ impl WireInstrumentedIngesterQueryPool {
     }
 
     #[cfg(test)]
-    fn with_tracing_override(
-        mut self,
-        rt: Arc<mimir_common::tracing::TracingRuntime>,
-    ) -> Self {
+    fn with_tracing_override(mut self, rt: Arc<mimir_common::tracing::TracingRuntime>) -> Self {
         self.tracing_override = Some(rt);
         self
     }
@@ -1178,7 +1210,8 @@ impl mimir_distributor::query::IngesterClientPool for InstrumentedIngesterClient
                 inner,
                 zone,
                 metrics,
-            }) as Arc<dyn mimir_distributor::query::IngesterQueryClient>)
+            })
+                as Arc<dyn mimir_distributor::query::IngesterQueryClient>)
         })
     }
 }
@@ -1266,9 +1299,7 @@ impl mimir_proto::client::streaming::QueryStreamClient for InstrumentedQueryStre
         use prost::Message;
         match self.inner.recv().await {
             Ok(Some(msg)) => {
-                if !msg.streaming_series.is_empty()
-                    || !msg.streaming_series_chunks.is_empty()
-                {
+                if !msg.streaming_series.is_empty() || !msg.streaming_series_chunks.is_empty() {
                     self.saw_any_series = true;
                 }
                 if msg.is_end_of_series_stream && !self.saw_any_series {
@@ -1330,8 +1361,10 @@ impl<T: prost::Message + Send + 'static> mimir_distributor::query::ResponseStrea
 {
     fn recv<'a>(
         &'a mut self,
-    ) -> futures::future::BoxFuture<'a, std::result::Result<Option<T>, mimir_distributor::query::QueryError>>
-    {
+    ) -> futures::future::BoxFuture<
+        'a,
+        std::result::Result<Option<T>, mimir_distributor::query::QueryError>,
+    > {
         Box::pin(async move {
             match self.inner.recv().await {
                 Ok(Some(msg)) => {
@@ -1384,7 +1417,10 @@ impl mimir_distributor::query::IngesterQueryClient for InstrumentedIngesterQuery
                         finished: false,
                         saw_any_series: false,
                         saw_empty_eos: false,
-                    }) as Box<dyn mimir_proto::client::streaming::QueryStreamClient>)
+                    })
+                        as Box<
+                            dyn mimir_proto::client::streaming::QueryStreamClient,
+                        >)
                 }
                 Err(err) => {
                     let status = grpc_status_label_from_query_error(&err);
@@ -1480,7 +1516,10 @@ impl mimir_distributor::query::IngesterQueryClient for InstrumentedIngesterQuery
         let started = std::time::Instant::now();
         let req_len = req.encoded_len();
         Box::pin(async move {
-            let res = self.inner.metrics_for_label_matchers(ctx, user_id, req).await;
+            let res = self
+                .inner
+                .metrics_for_label_matchers(ctx, user_id, req)
+                .await;
             self.observe_unary(
                 "/cortex.Ingester/MetricsForLabelMatchers",
                 req_len,
@@ -1756,10 +1795,7 @@ impl mimir_distributor::query::IngesterQueryClient for InstrumentedIngesterQuery
                     let status = grpc_status_label_from_query_error(&err);
                     self.metrics
                         .request_duration
-                        .with_label_values(&[
-                            "/cortex.Ingester/SearchLabelValues",
-                            status.as_str(),
-                        ])
+                        .with_label_values(&["/cortex.Ingester/SearchLabelValues", status.as_str()])
                         .observe(started.elapsed().as_secs_f64());
                     Err(err)
                 }
@@ -2109,7 +2145,10 @@ fn build_querier_worker_with_check_interval(
     mimir_querier::worker::context::log_info(
         &logger,
         &[
-            ("msg", "Starting querier worker connected to query-scheduler"),
+            (
+                "msg",
+                "Starting querier worker connected to query-scheduler",
+            ),
             ("scheduler", &cfg.scheduler_address),
         ],
     );
@@ -2140,11 +2179,12 @@ fn build_querier_worker_with_check_interval(
         frontend_clients_gauge,
         check_interval,
         health_check_timeout,
-        cfg.query_frontend_grpc_client_config.health_check_grace_period,
+        cfg.query_frontend_grpc_client_config
+            .health_check_grace_period,
     );
     let frontend_pool_service = frontend_pool.into_service();
-    processor.frontend_pool =
-        Arc::clone(&frontend_pool) as Arc<dyn mimir_querier::worker::stream_writer::FrontendClientPool>;
+    processor.frontend_pool = Arc::clone(&frontend_pool)
+        as Arc<dyn mimir_querier::worker::stream_writer::FrontendClientPool>;
     let processor: Arc<dyn mimir_querier::worker::Processor> = Arc::new(Arc::new(processor));
 
     let discovery_cfg = cfg.query_scheduler_discovery.clone();
@@ -2419,7 +2459,12 @@ fn now_ms() -> i64 {
 }
 
 fn query_engine(cfg: &MimirConfig) -> String {
-    extra_str(cfg, &["querier", "query_engine"], "querier.query-engine", "mimir")
+    extra_str(
+        cfg,
+        &["querier", "query_engine"],
+        "querier.query-engine",
+        "mimir",
+    )
 }
 
 pub(crate) fn fallback_enabled(cfg: &MimirConfig) -> bool {
@@ -2472,10 +2517,12 @@ impl mimir_common::propagation::Extractor for ConsistencyExtractor {
         if consistency == mimir_querier::api::ReadConsistencyContext::default() {
             return Ok(ctx.clone());
         }
-        Ok(ctx.with_typed_value::<mimir_querier::api::ReadConsistencyContext, _>(
-            READ_CONSISTENCY_CONTEXT_KEY,
-            consistency,
-        ))
+        Ok(
+            ctx.with_typed_value::<mimir_querier::api::ReadConsistencyContext, _>(
+                READ_CONSISTENCY_CONTEXT_KEY,
+                consistency,
+            ),
+        )
     }
 }
 
@@ -2512,12 +2559,16 @@ pub(crate) fn query_context_with_propagation(
     propagation: &mimir_common::propagation::Context,
 ) -> QueryContext {
     let base = match read_consistency(propagation) {
-        Some(consistency) => mimir_ring::ring::replication_set_tracker::RingContext::background()
-            .with_value::<mimir_querier::api::ReadConsistencyContext, _>(consistency),
+        Some(consistency) => {
+            mimir_ring::ring::replication_set_tracker::RingContext::background()
+                .with_value::<mimir_querier::api::ReadConsistencyContext, _>(consistency)
+        }
         None => mimir_ring::ring::replication_set_tracker::RingContext::background(),
     };
     match mimir_querier::query_context::query_cancellation(propagation) {
-        Some(cancellation) => QueryContext::with_ring(tenant_id, ring_context_cancelled_by(&base, cancellation)),
+        Some(cancellation) => {
+            QueryContext::with_ring(tenant_id, ring_context_cancelled_by(&base, cancellation))
+        }
         None => QueryContext::with_ring(tenant_id, base),
     }
 }
@@ -2566,7 +2617,9 @@ pub(crate) fn query_propagation(headers: &HeaderMap) -> mimir_common::propagatio
 
 /// The `propagation.MultiExtractor` initQuerier builds: the consistency extractor plus, with
 /// `-auth.label-access-control-enabled`, `querier_labelaccess.NewExtractor`.
-pub(crate) fn query_extractor(label_access_control_enabled: bool) -> mimir_common::propagation::MultiExtractor {
+pub(crate) fn query_extractor(
+    label_access_control_enabled: bool,
+) -> mimir_common::propagation::MultiExtractor {
     let mut extractors: Vec<Box<dyn mimir_common::propagation::Extractor>> =
         vec![Box::new(ConsistencyExtractor)];
     if label_access_control_enabled {
@@ -2676,13 +2729,8 @@ impl QuerierDistributor for DistributorAdapter {
     > {
         let query = self.query();
         let started = std::time::Instant::now();
-        let res = block_on(query.query_stream(
-            &Self::ctx(ctx),
-            &Self::metrics(),
-            from,
-            to,
-            matchers,
-        ));
+        let res =
+            block_on(query.query_stream(&Self::ctx(ctx), &Self::metrics(), from, to, matchers));
         observe_distributor_query_duration_direct(
             self.ops.as_ref().map(|o| &o.metrics),
             &self.distributor,
@@ -2730,11 +2778,18 @@ impl QuerierDistributor for DistributorAdapter {
         through: i64,
         hints: Option<&SelectHints>,
         matchers: &[PromLabelMatcher],
-    ) -> std::result::Result<Vec<mimir_proto::compat::PromLabels>, mimir_distributor::query::QueryError> {
+    ) -> std::result::Result<
+        Vec<mimir_proto::compat::PromLabels>,
+        mimir_distributor::query::QueryError,
+    > {
         let hints = hints.map(|h| mimir_proto::client::compat::SelectHints { limit: h.limit });
         let query = self.query();
         block_on(query.metrics_for_label_matchers(
-            &Self::ctx(ctx), from, through, hints.as_ref(), matchers,
+            &Self::ctx(ctx),
+            from,
+            through,
+            hints.as_ref(),
+            matchers,
         ))
     }
 
@@ -2750,7 +2805,12 @@ impl QuerierDistributor for DistributorAdapter {
         let hints = hints.map(|h| mimir_proto::client::compat::LabelHints { limit: h.limit });
         let query = self.query();
         block_on(query.label_values_for_label_name(
-            &Self::ctx(ctx), from, to, label_name, hints.as_ref(), matchers,
+            &Self::ctx(ctx),
+            from,
+            to,
+            label_name,
+            hints.as_ref(),
+            matchers,
         ))
     }
 
@@ -2764,9 +2824,7 @@ impl QuerierDistributor for DistributorAdapter {
     ) -> std::result::Result<Vec<String>, mimir_distributor::query::QueryError> {
         let hints = hints.map(|h| mimir_proto::client::compat::LabelHints { limit: h.limit });
         let query = self.query();
-        block_on(query.label_names(
-            &Self::ctx(ctx), from, to, hints.as_ref(), matchers,
-        ))
+        block_on(query.label_names(&Self::ctx(ctx), from, to, hints.as_ref(), matchers))
     }
 
     fn search_label_names(
@@ -2834,7 +2892,10 @@ impl QuerierDistributor for DistributorAdapter {
 }
 
 impl DistributorSearch for DistributorAdapter {
-    fn metrics_metadata(&self, request: &MetricsMetadataRequest) -> std::result::Result<Vec<ScrapeMetadata>, String> {
+    fn metrics_metadata(
+        &self,
+        request: &MetricsMetadataRequest,
+    ) -> std::result::Result<Vec<ScrapeMetadata>, String> {
         self.fetch_metrics_metadata(&QueryContext::new(self.tenant.clone()), request)
             .map_err(|e| e.to_string())
     }
@@ -2893,7 +2954,9 @@ fn distributor_fuzz_alg(
     }
 }
 
-fn distributor_search_hints(hints: Option<&SearchHints>) -> Option<mimir_tsdb::search::SearchHints> {
+fn distributor_search_hints(
+    hints: Option<&SearchHints>,
+) -> Option<mimir_tsdb::search::SearchHints> {
     use mimir_storage::lazyquery::SearchOrdering;
     use mimir_tsdb::search::SearchOrdering as TsdbOrdering;
     hints.map(|h| mimir_tsdb::search::SearchHints {
@@ -2935,7 +2998,9 @@ async fn drain_distributor_search(
     let warnings: Annotations = set.warnings().into_iter().collect();
     let err = set.err().map(|e| e.to_string());
     let _ = set.close();
-    Box::new(mimir_storage::lazyquery::VecSearchResultSet::new(results, warnings, err))
+    Box::new(mimir_storage::lazyquery::VecSearchResultSet::new(
+        results, warnings, err,
+    ))
 }
 
 /// Resolves the single tenant a querier read runs for, like dskit `tenant.TenantID`
@@ -2964,7 +3029,9 @@ pub(crate) fn querier_queryable(
         label_access_control_enabled,
         registry,
     )?;
-    Ok(Arc::new(mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(queryable)))
+    Ok(Arc::new(
+        mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(queryable),
+    ))
 }
 
 /// t.QuerierQueryable before NewQuerierHandler's error translation: the queryable the search
@@ -3084,7 +3151,10 @@ struct QuerierFanOutPoolState {
 }
 
 struct QuerierFanOutPool {
-    state: Arc<(parking_lot::Mutex<QuerierFanOutPoolState>, parking_lot::Condvar)>,
+    state: Arc<(
+        parking_lot::Mutex<QuerierFanOutPoolState>,
+        parking_lot::Condvar,
+    )>,
     max_workers: usize,
     #[cfg(test)]
     fail_spawns: std::sync::atomic::AtomicBool,
@@ -3206,9 +3276,10 @@ impl QuerierFanOutPool {
                                     st.idle_workers -= 1;
                                 }
                             };
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                                move || job.run(),
-                            ));
+                            let _ =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                                    job.run()
+                                }));
                         }
                     })
             };
@@ -3252,7 +3323,11 @@ where
     F: Fn(&dyn Querier) -> T + Send + Sync + 'static,
 {
     fn finish_in_flight(&self) {
-        if self.in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+        if self
+            .in_flight
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
+            == 1
+        {
             let _g = self.done_mu.lock();
             self.done_cv.notify_all();
         }
@@ -3262,12 +3337,15 @@ where
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
         }
-        self.in_flight.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             self.finish_in_flight();
             return None;
         }
-        let idx = self.next_task.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let idx = self
+            .next_task
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         if idx < self.inputs.len() {
             Some(idx)
         } else {
@@ -3360,7 +3438,9 @@ where
         .map(|q| parking_lot::Mutex::new(Some(q)))
         .collect();
     let rest_len = inputs.len();
-    let outputs = (0..rest_len).map(|_| parking_lot::Mutex::new(None)).collect();
+    let outputs = (0..rest_len)
+        .map(|_| parking_lot::Mutex::new(None))
+        .collect();
     let batch = Arc::new(FanOutBatch {
         inputs,
         outputs,
@@ -3527,7 +3607,8 @@ struct ResolvedQueriers {
 }
 
 fn duration_ms(d: mimir_config::ModelDuration) -> i64 {
-    d.as_std().map_or(0, |d| d.as_millis().min(i64::MAX as u128) as i64)
+    d.as_std()
+        .map_or(0, |d| d.as_millis().min(i64::MAX as u128) as i64)
 }
 
 impl MultiQuerier {
@@ -3555,7 +3636,10 @@ impl MultiQuerier {
         };
         let mut queriers = Vec::new();
         if let Some(distributor) = &self.distributor {
-            let within = limits.query_ingesters_within.as_std().unwrap_or(Duration::ZERO);
+            let within = limits
+                .query_ingesters_within
+                .as_std()
+                .unwrap_or(Duration::ZERO);
             if mimir_querier::querier::should_query_ingesters(within, now_ms, max_t) {
                 queriers.push(distributor.querier(min_t, max_t)?);
                 self.query_metrics
@@ -3636,13 +3720,20 @@ impl MultiQuerier {
         let max_query_length = duration_ms(limits.max_partial_query_length);
         if max_query_length > 0 && end_ms.saturating_sub(start_ms) > max_query_length {
             self.cleanup_later(resolved.queriers);
-            return Box::new(ErrSeriesSet(mimir_querier::querier::new_max_query_length_error(
-                end_ms.saturating_sub(start_ms),
-                max_query_length,
-            )));
+            return Box::new(ErrSeriesSet(
+                mimir_querier::querier::new_max_query_length_error(
+                    end_ms.saturating_sub(start_ms),
+                    max_query_length,
+                ),
+            ));
         }
         sp.limit = new_limit;
-        let ResolvedQueriers { ctx, limiter, queriers, .. } = resolved;
+        let ResolvedQueriers {
+            ctx,
+            limiter,
+            queriers,
+            ..
+        } = resolved;
         let matchers_owned = matchers.to_vec();
         let (set, queriers) = with_limiter_sync(limiter, || {
             let (mut sets, queriers): (Vec<Box<dyn SeriesSet>>, _) =
@@ -3675,7 +3766,11 @@ impl MultiQuerier {
         hints: Option<&LabelHints>,
         max_limit: impl Fn(&mimir_config::LimitsConfig) -> i64,
         flag: &str,
-        call: impl Fn(&dyn Querier, &LazyContext, &LabelHints) -> Result<(Vec<String>, Annotations), String>
+        call: impl Fn(
+                &dyn Querier,
+                &LazyContext,
+                &LabelHints,
+            ) -> Result<(Vec<String>, Annotations), String>
             + Send
             + Sync
             + 'static,
@@ -3686,12 +3781,22 @@ impl MultiQuerier {
         let mut hints = hints.cloned().unwrap_or_default();
         let limits = self.overrides.for_tenant(&resolved.tenant);
         let mut warnings = Annotations::new();
-        let limit = mimir_querier::querier::clamp_to_max_limit(hints.limit as i64, max_limit(&limits));
+        let limit =
+            mimir_querier::querier::clamp_to_max_limit(hints.limit as i64, max_limit(&limits));
         if limit > 0 && hints.limit as i64 != limit {
-            warnings.add(mimir_querier::querier::new_max_limit_error(hints.limit as i64, limit, flag));
+            warnings.add(mimir_querier::querier::new_max_limit_error(
+                hints.limit as i64,
+                limit,
+                flag,
+            ));
         }
         hints.limit = limit as _;
-        let ResolvedQueriers { ctx, limiter, queriers, .. } = resolved;
+        let ResolvedQueriers {
+            ctx,
+            limiter,
+            queriers,
+            ..
+        } = resolved;
         let (results, queriers) = with_limiter_sync(limiter, || {
             fan_out_queriers(queriers, move |querier| call(querier, &ctx, &hints))
         });
@@ -3728,9 +3833,17 @@ impl MultiQuerier {
             Err(err) => return mimir_storage::lazyquery::new_err_search_result_set(err),
         };
         let limits = self.overrides.for_tenant(&resolved.tenant);
-        let (hints, clamp_warn) =
-            mimir_querier::multi_searcher::clamp_search_hints_limit(hints, max_limit(&limits), flag);
-        let ResolvedQueriers { ctx, limiter, queriers, .. } = resolved;
+        let (hints, clamp_warn) = mimir_querier::multi_searcher::clamp_search_hints_limit(
+            hints,
+            max_limit(&limits),
+            flag,
+        );
+        let ResolvedQueriers {
+            ctx,
+            limiter,
+            queriers,
+            ..
+        } = resolved;
         let sets = with_limiter_sync(limiter, || {
             mimir_querier::multi_searcher::fan_out_search(&queriers, clamp_warn, |s| {
                 call(s, &ctx, &hints)
@@ -3885,7 +3998,9 @@ struct StoreLimits {
 
 impl mimir_storegateway::sharding_strategy::ShardingLimits for StoreLimits {
     fn store_gateway_tenant_shard_size(&self, user_id: &str) -> i64 {
-        self.overrides.for_tenant(user_id).store_gateway_tenant_shard_size
+        self.overrides
+            .for_tenant(user_id)
+            .store_gateway_tenant_shard_size
     }
     fn store_gateway_tenant_shard_size_per_zone(&self, user_id: &str) -> i64 {
         self.overrides
@@ -3988,7 +4103,9 @@ fn build_store_queryable(
             Some(registry),
         )
         .map_err(|e| anyhow!("creating querier metadata caching bucket: {e}"))?
-        .ok_or_else(|| anyhow!("metadata cache backend configured but no caching bucket created"))?;
+        .ok_or_else(|| {
+            anyhow!("metadata cache backend configured but no caching bucket created")
+        })?;
         let child = Registry::new();
         let loader = mimir_storage::tsdb_blocks::bucketindex::Loader::new(
             finder_cfg.index_loader,
@@ -4000,7 +4117,10 @@ fn build_store_queryable(
             .register(Box::new(BucketIndexLabeledCollector::new(
                 child,
                 vec![
-                    ("bucket".to_string(), cfg.blocks_storage.bucket.bucket_name().to_string()),
+                    (
+                        "bucket".to_string(),
+                        cfg.blocks_storage.bucket.bucket_name().to_string(),
+                    ),
                     ("component".to_string(), "querier".to_string()),
                 ],
             )))
@@ -4055,11 +4175,13 @@ fn build_store_queryable(
         .map_err(|e| anyhow!("invalid store-gateway dynamic replication config: {e}"))?;
     let replication: Arc<dyn mimir_storegateway::dynamic_replication::DynamicReplication> =
         if dynamic.enabled {
-            Arc::new(mimir_storegateway::dynamic_replication::MaxTimeDynamicReplication::new(
-                dynamic.max_time_threshold,
-                dynamic.multiple * rc.replication_factor,
-                sync_interval * 3,
-            ))
+            Arc::new(
+                mimir_storegateway::dynamic_replication::MaxTimeDynamicReplication::new(
+                    dynamic.max_time_threshold,
+                    dynamic.multiple * rc.replication_factor,
+                    sync_interval * 3,
+                ),
+            )
         } else {
             Arc::new(NopDynamicReplication::new(rc.replication_factor))
         };
@@ -4077,11 +4199,17 @@ fn build_store_queryable(
             overrides: overrides.clone(),
         }),
     );
-    let compartment = BlocksStoreCompartment::from_arcs(Arc::new(FinderAdapter(finder)), Arc::new(StoreSetAdapter(set)));
+    let compartment = BlocksStoreCompartment::from_arcs(
+        Arc::new(FinderAdapter(finder)),
+        Arc::new(StoreSetAdapter(set)),
+    );
     let query_store_after = query_store_after(cfg);
     let streaming_chunks = extra_i64(
         cfg,
-        &["querier", "streaming_chunks_per_store_gateway_series_buffer_size"],
+        &[
+            "querier",
+            "streaming_chunks_per_store_gateway_series_buffer_size",
+        ],
         "querier.streaming-chunks-per-store-gateway-buffer-size",
         256,
     )
@@ -4212,9 +4340,11 @@ impl classic::storage::Querier for ClassicQuerier {
         };
         let ctx = LazyContext {
             tenant_id: Some(self.tenant_id.clone()),
-            propagation: self.propagation.clone()
+            propagation: self.propagation.clone(),
         };
-        let set = self.inner.select(&ctx, sort_series, Some(&lazy_hints), matchers);
+        let set = self
+            .inner
+            .select(&ctx, sort_series, Some(&lazy_hints), matchers);
         Box::new(ClassicSetAdapter {
             inner: std::sync::Mutex::new(set),
             error: std::sync::Mutex::new(None),
@@ -4228,20 +4358,17 @@ impl classic::storage::Querier for ClassicQuerier {
     ) -> std::result::Result<Vec<String>, String> {
         let ctx = LazyContext {
             tenant_id: Some(self.tenant_id.clone()),
-            propagation: self.propagation.clone()
+            propagation: self.propagation.clone(),
         };
         self.inner
             .label_values(&ctx, name, None, matchers)
             .map(|(values, _)| values)
     }
 
-    fn label_names(
-        &self,
-        matchers: &[LabelMatcher],
-    ) -> std::result::Result<Vec<String>, String> {
+    fn label_names(&self, matchers: &[LabelMatcher]) -> std::result::Result<Vec<String>, String> {
         let ctx = LazyContext {
             tenant_id: Some(self.tenant_id.clone()),
-            propagation: self.propagation.clone()
+            propagation: self.propagation.clone(),
         };
         self.inner
             .label_names(&ctx, None, matchers)
@@ -4266,7 +4393,12 @@ struct ClassicSetAdapter {
 
 impl classic::storage::SeriesSet for ClassicSetAdapter {
     fn next(&mut self) -> bool {
-        if self.error.get_mut().map(|err| err.is_some()).unwrap_or(true) {
+        if self
+            .error
+            .get_mut()
+            .map(|err| err.is_some())
+            .unwrap_or(true)
+        {
             return false;
         }
         self.inner
@@ -4438,11 +4570,9 @@ impl StorageQuerier for StreamingQuerier {
         };
         let ctx = LazyContext {
             tenant_id: Some(self.tenant_id.clone()),
-            propagation: self.propagation.clone()
+            propagation: self.propagation.clone(),
         };
-        let set = self
-            .inner
-            .select(&ctx, false, Some(&lazy_hints), matchers);
+        let set = self.inner.select(&ctx, false, Some(&lazy_hints), matchers);
         Ok(Box::new(LazyStorageSeriesSet {
             inner: set,
             current: None,
@@ -4814,7 +4944,10 @@ fn build_querier_lifecycler(
         id: rc.instance_id.clone(),
         addr,
         zone: String::new(),
-        heartbeat_period: rc.heartbeat_period.as_std().unwrap_or(Duration::from_secs(15)),
+        heartbeat_period: rc
+            .heartbeat_period
+            .as_std()
+            .unwrap_or(Duration::from_secs(15)),
         heartbeat_timeout: rc
             .heartbeat_timeout
             .as_std()
@@ -4829,11 +4962,10 @@ fn build_querier_lifecycler(
             mimir_streamingpromql::planning::MAXIMUM_SUPPORTED_QUERY_PLAN_VERSION.0,
         )]),
     };
-    let mut delegate: Arc<dyn BasicLifecyclerDelegate> =
-        Arc::new(InstanceRegisterDelegate::new(
-            mimir_proto::ringpb::InstanceState::Active,
-            lifecycler_cfg.num_tokens,
-        ));
+    let mut delegate: Arc<dyn BasicLifecyclerDelegate> = Arc::new(InstanceRegisterDelegate::new(
+        mimir_proto::ringpb::InstanceState::Active,
+        lifecycler_cfg.num_tokens,
+    ));
     delegate = Arc::new(LeaveOnStoppingDelegate::new(delegate));
     let auto_forget = extra_i64(
         cfg,
@@ -4844,8 +4976,7 @@ fn build_querier_lifecycler(
     if auto_forget > 0 {
         delegate = Arc::new(AutoForgetDelegate::new(
             Duration::from_secs(
-                auto_forget.max(0) as u64
-                    * lifecycler_cfg.heartbeat_timeout.as_secs(),
+                auto_forget.max(0) as u64 * lifecycler_cfg.heartbeat_timeout.as_secs(),
             ),
             delegate,
         ));
@@ -4905,8 +5036,7 @@ fn query_limits(overrides: &Overrides) -> (QueryLimits, Duration, i64, i64) {
     let l = overrides.defaults();
     let limits = QueryLimits {
         enable_delayed_name_removal: l.enable_delayed_name_removal,
-        max_estimated_memory_consumption_per_query: l
-            .max_estimated_memory_consumption_per_query,
+        max_estimated_memory_consumption_per_query: l.max_estimated_memory_consumption_per_query,
         max_fetched_series_per_query: l.max_fetched_series_per_query.max(0) as u64,
     };
     (
@@ -4959,8 +5089,13 @@ pub(crate) fn init(
         (enabled, max.max(0) as usize)
     };
     let config = Arc::new(cfg.clone());
-    let (store_queryable, stores_ring_service) =
-        build_store_queryable(cfg, &overrides, memberlist.clone(), runtime_config.clone(), registry)?;
+    let (store_queryable, stores_ring_service) = build_store_queryable(
+        cfg,
+        &overrides,
+        memberlist.clone(),
+        runtime_config.clone(),
+        registry,
+    )?;
     let store: Arc<dyn Queryable> = store_queryable;
     let _ = store_gateway_ring;
     let planner = querier_query_planner(cfg, &engine_registries.querier)?;
@@ -4976,12 +5111,11 @@ pub(crate) fn init(
             distributor.as_ref(),
             !cfg.is_distributor_enabled(),
         )?;
-        let wire_pool: Arc<dyn mimir_distributor::query::IngesterClientPool> = Arc::new(
-            WireInstrumentedIngesterQueryPool::new(
+        let wire_pool: Arc<dyn mimir_distributor::query::IngesterClientPool> =
+            Arc::new(WireInstrumentedIngesterQueryPool::new(
                 &cfg.ingester_client,
                 Arc::clone(&op_metrics.ingester_client),
-            )?,
-        );
+            )?);
         Some(QuerierModuleOps {
             metrics: op_metrics,
             ingester_pool: Some(wire_pool),
@@ -5063,15 +5197,17 @@ pub(crate) fn init(
     // "querier-ring" module/service.
     let ring = match existing_ring {
         Some(ring) => Some(ring),
-        None if owns_ring && !cfg.is_query_frontend_enabled() => {
-            Some(build_querier_ring(cfg, memberlist, runtime_config, registry)?)
-        }
+        None if owns_ring && !cfg.is_query_frontend_enabled() => Some(build_querier_ring(
+            cfg,
+            memberlist,
+            runtime_config,
+            registry,
+        )?),
         None => None,
     };
     let register_worker_module =
         cfg.is_query_frontend_enabled() || cfg.is_query_scheduler_enabled();
-    let register_query_api =
-        !cfg.is_query_frontend_enabled() && !cfg.is_query_scheduler_enabled();
+    let register_query_api = !cfg.is_query_frontend_enabled() && !cfg.is_query_scheduler_enabled();
     let register_querier_ring = ring.is_some() && !cfg.is_query_frontend_enabled();
 
     let engine = query_engine(cfg);
@@ -5092,14 +5228,17 @@ pub(crate) fn init(
         },
         None => ServerMetrics::new(Some(registry), "cortex"),
     });
-    let dispatcher = Arc::new(Dispatcher::new(
-        Some(Arc::clone(&streaming_engine)),
-        Some(Arc::clone(&queryable)),
-        Arc::clone(&request_metrics),
-        server_metrics,
-        Arc::new(query_extractor(label_access_control_enabled)),
-        Arc::clone(&logger),
-    ).with_query_timeout(querier_timeout(cfg)));
+    let dispatcher = Arc::new(
+        Dispatcher::new(
+            Some(Arc::clone(&streaming_engine)),
+            Some(Arc::clone(&queryable)),
+            Arc::clone(&request_metrics),
+            server_metrics,
+            Arc::new(query_extractor(label_access_control_enabled)),
+            Arc::clone(&logger),
+        )
+        .with_query_timeout(querier_timeout(cfg)),
+    );
 
     let worker_cfg = effective_worker_config(cfg, grpc_port)?;
     let worker = if owns_ring && worker_cfg.is_scheduler_configured() {
@@ -5160,30 +5299,33 @@ pub(crate) fn init(
                 .map(|lc| lc.clone().into_service() as Arc<dyn Service>)
         })
         .unwrap_or_else(|| basic_service(None, None, None));
-    Ok((QuerierModule {
-        queryable,
-        search_queryable,
-        ruler_queryable,
-        request_metrics: Arc::clone(&request_metrics),
-        classic_engine,
-        streaming_engine,
-        service,
-        ring,
-        extra_services: services,
-        engine,
-        fallback,
-        overrides: overrides.clone(),
-        distributor: distributor.clone(),
-        register_query_api,
-        register_worker_module,
-        register_querier_ring,
-        tenant_federation_enabled,
-        tenant_federation_max_tenants,
-        label_access_control_enabled,
-        exemplar_tenants_queried,
-        config,
-        query_timeout: querier_timeout(cfg),
-    }, shared))
+    Ok((
+        QuerierModule {
+            queryable,
+            search_queryable,
+            ruler_queryable,
+            request_metrics: Arc::clone(&request_metrics),
+            classic_engine,
+            streaming_engine,
+            service,
+            ring,
+            extra_services: services,
+            engine,
+            fallback,
+            overrides: overrides.clone(),
+            distributor: distributor.clone(),
+            register_query_api,
+            register_worker_module,
+            register_querier_ring,
+            tenant_federation_enabled,
+            tenant_federation_max_tenants,
+            label_access_control_enabled,
+            exemplar_tenants_queried,
+            config,
+            query_timeout: querier_timeout(cfg),
+        },
+        shared,
+    ))
 }
 
 pub(crate) const QUERIER_ENGINE: &str = "querier";
@@ -5278,7 +5420,10 @@ pub(crate) fn querier_intermediate_cache_client(
     cfg: &MimirConfig,
     registry: &Registry,
 ) -> Result<Option<Arc<dyn mimir_frontend::mimir_cache::Cache>>> {
-    if !crate::targets::mimir_query_engine_config(cfg).range_vector_splitting.enabled {
+    if !crate::targets::mimir_query_engine_config(cfg)
+        .range_vector_splitting
+        .enabled
+    {
         return Ok(None);
     }
     let section = cfg
@@ -5314,11 +5459,13 @@ pub(crate) fn querier_intermediate_cache_client(
             None,
             Arc::new(mimir_frontend::mimir_cache::tracing::NoopTenantResolver),
         ));
-    Ok(Some(mimir_frontend::mimir_cache::compression::new_compression(
-        &mimir_frontend::mimir_cache::CompressionConfig { compression },
-        client,
-        None,
-    )))
+    Ok(Some(
+        mimir_frontend::mimir_cache::compression::new_compression(
+            &mimir_frontend::mimir_cache::CompressionConfig { compression },
+            client,
+            None,
+        ),
+    ))
 }
 
 /// Go `TenantQueryLimitsProvider`'s `GetMaxOutOfOrderTimeWindow` and `GetMinResultsCacheTTL`.
@@ -5417,16 +5564,17 @@ fn configure_range_vector_splitting(
         Arc::new(mimir_frontend::querymiddleware::mqe_splitandcache::ResultsCacheBackend::new(cache))
             as Arc<dyn mimir_streamingpromql::optimize::plan::rangevectorsplitting::cache::CacheBackend>
     });
-    let factory = mimir_streamingpromql::optimize::plan::rangevectorsplitting::planning::CacheFactory::new(
-        backend,
-        Arc::new(RangeVectorSplittingLimits {
-            overrides: overrides.clone(),
-        }),
-        querier_cache_prefix_generator(cfg.label_access_control_enabled),
-        registry,
-        &engine.options().metrics_const_labels,
-    )
-    .map_err(|e| anyhow!("failed to init range vector splitting cache, err: {e}"))?;
+    let factory =
+        mimir_streamingpromql::optimize::plan::rangevectorsplitting::planning::CacheFactory::new(
+            backend,
+            Arc::new(RangeVectorSplittingLimits {
+                overrides: overrides.clone(),
+            }),
+            querier_cache_prefix_generator(cfg.label_access_control_enabled),
+            registry,
+            &engine.options().metrics_const_labels,
+        )
+        .map_err(|e| anyhow!("failed to init range vector splitting cache, err: {e}"))?;
     tracing::info!(
         backend = %range_vector_splitting_backend(cfg),
         "intermediate results cache enabled"
@@ -5677,7 +5825,11 @@ pub(crate) async fn stop(module: &QuerierModule, logger: &dyn Logger) {
 
 pub(crate) fn router(module: &QuerierModule) -> Router {
     let mut router = Router::new();
-    if let Some(ring) = module.ring.as_ref().filter(|_| module.register_querier_ring) {
+    if let Some(ring) = module
+        .ring
+        .as_ref()
+        .filter(|_| module.register_querier_ring)
+    {
         let ring_get = Arc::clone(ring);
         let ring_post = Arc::clone(ring);
         let heartbeat = Duration::from_secs(60);
@@ -5755,7 +5907,10 @@ impl CachedBucketIndexBlocksFinder {
 
     #[allow(dead_code)]
     async fn stop(&self) {
-        if !self.running.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if !self
+            .running
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
             return;
         }
         self.loader.stop().await;
@@ -5780,12 +5935,17 @@ impl CachedBucketIndexBlocksFinder {
             ));
         }
         if max_t < min_t {
-            return Err(bf::BlocksFinderError::InvalidRange(bf::ERR_INVALID_BLOCKS_RANGE));
+            return Err(bf::BlocksFinderError::InvalidRange(
+                bf::ERR_INVALID_BLOCKS_RANGE,
+            ));
         }
         let idx = match self.loader.get_index(user_id).await {
             Ok(idx) => idx,
             Err(err) if err.is_index_not_found() => {
-                return Ok((mimir_storage::tsdb_blocks::bucketindex::Blocks::default(), None))
+                return Ok((
+                    mimir_storage::tsdb_blocks::bucketindex::Blocks::default(),
+                    None,
+                ))
             }
             Err(err) => return Err(err.into()),
         };
@@ -5802,13 +5962,14 @@ impl CachedBucketIndexBlocksFinder {
             .map(|elapsed| elapsed > self.cfg.max_stale_period)
             .unwrap_or(false)
         {
-            return Err(bf::BlocksFinderError::TooOld(bf::new_bucket_index_too_old_error(
-                idx.get_updated_at(),
-                self.cfg.max_stale_period,
-            )));
+            return Err(bf::BlocksFinderError::TooOld(
+                bf::new_bucket_index_too_old_error(idx.get_updated_at(), self.cfg.max_stale_period),
+            ));
         }
-        let mut matching: std::collections::HashMap<ulid::Ulid, mimir_storage::tsdb_blocks::bucketindex::Block> =
-            std::collections::HashMap::new();
+        let mut matching: std::collections::HashMap<
+            ulid::Ulid,
+            mimir_storage::tsdb_blocks::bucketindex::Block,
+        > = std::collections::HashMap::new();
         for block in idx.blocks.iter() {
             if block.within(min_t, max_t) {
                 matching.insert(block.id, block.clone());
@@ -5842,7 +6003,8 @@ struct BucketIndexLabeledCollector {
 
 impl BucketIndexLabeledCollector {
     fn new(child: Registry, labels: Vec<(String, String)>) -> Self {
-        let const_labels: std::collections::HashMap<String, String> = labels.iter().cloned().collect();
+        let const_labels: std::collections::HashMap<String, String> =
+            labels.iter().cloned().collect();
         let mut descs = Vec::new();
         for family in child.gather() {
             let variable: Vec<String> = family
@@ -5866,7 +6028,11 @@ impl BucketIndexLabeledCollector {
                 descs.push(desc);
             }
         }
-        Self { child, labels, descs }
+        Self {
+            child,
+            labels,
+            descs,
+        }
     }
 }
 
@@ -5893,7 +6059,9 @@ impl prometheus::core::Collector for BucketIndexLabeledCollector {
                     pair.set_value(value.clone());
                     metric.mut_label().push(pair);
                 }
-                metric.mut_label().sort_by(|a, b| a.get_name().cmp(b.get_name()));
+                metric
+                    .mut_label()
+                    .sort_by(|a, b| a.get_name().cmp(b.get_name()));
             }
         }
         families
@@ -5907,7 +6075,13 @@ impl BlocksFinder for FinderAdapter {
         user_id: &str,
         min_t: i64,
         max_t: i64,
-    ) -> Result<(mimir_storage::tsdb_blocks::bucketindex::Blocks, Option<mimir_storage::tsdb_blocks::bucketindex::Metadata>), QueryError> {
+    ) -> Result<
+        (
+            mimir_storage::tsdb_blocks::bucketindex::Blocks,
+            Option<mimir_storage::tsdb_blocks::bucketindex::Metadata>,
+        ),
+        QueryError,
+    > {
         let result = match &self.0 {
             FinderKind::Plain(finder) => block_on(finder.get_blocks(user_id, min_t, max_t)),
             FinderKind::Cached(finder) => block_on(finder.get_blocks(user_id, min_t, max_t)),
@@ -5964,14 +6138,24 @@ struct CompatRemoteSeriesStream {
 
 impl SeriesStream for CompatRemoteSeriesStream {
     fn recv(&mut self) -> Result<Option<mimir_proto::storepb::SeriesResponse>, QueryError> {
-        recv_remote(&mut self.stream, &mut self.metrics, self.cancel.as_ref(), None)
+        recv_remote(
+            &mut self.stream,
+            &mut self.metrics,
+            self.cancel.as_ref(),
+            None,
+        )
     }
 
     fn recv_with_cancel(
         &mut self,
         ctx: &mimir_querier::block_streaming::StreamContext,
     ) -> Result<Option<mimir_proto::storepb::SeriesResponse>, QueryError> {
-        recv_remote(&mut self.stream, &mut self.metrics, self.cancel.as_ref(), Some(ctx))
+        recv_remote(
+            &mut self.stream,
+            &mut self.metrics,
+            self.cancel.as_ref(),
+            Some(ctx),
+        )
     }
 
     fn close(&mut self) -> Result<(), QueryError> {
@@ -5988,23 +6172,38 @@ struct RemoteSeriesStream {
 
 impl SeriesStream for RemoteSeriesStream {
     fn recv(&mut self) -> Result<Option<mimir_proto::storepb::SeriesResponse>, QueryError> {
-        Ok(recv_remote_raw(&mut self.stream, &mut self.metrics, self.cancel.as_ref(), None)?
-            .map(|raw| raw.into_owned()))
+        Ok(recv_remote_raw(
+            &mut self.stream,
+            &mut self.metrics,
+            self.cancel.as_ref(),
+            None,
+        )?
+        .map(|raw| raw.into_owned()))
     }
 
     fn recv_with_cancel(
         &mut self,
         ctx: &mimir_querier::block_streaming::StreamContext,
     ) -> Result<Option<mimir_proto::storepb::SeriesResponse>, QueryError> {
-        Ok(recv_remote_raw(&mut self.stream, &mut self.metrics, self.cancel.as_ref(), Some(ctx))?
-            .map(|raw| raw.into_owned()))
+        Ok(recv_remote_raw(
+            &mut self.stream,
+            &mut self.metrics,
+            self.cancel.as_ref(),
+            Some(ctx),
+        )?
+        .map(|raw| raw.into_owned()))
     }
 
     fn recv_raw_with_cancel(
         &mut self,
         ctx: &mimir_querier::block_streaming::StreamContext,
     ) -> Result<Option<mimir_proto::storepb_dec::RawSeriesResponse>, QueryError> {
-        recv_remote_raw(&mut self.stream, &mut self.metrics, self.cancel.as_ref(), Some(ctx))
+        recv_remote_raw(
+            &mut self.stream,
+            &mut self.metrics,
+            self.cancel.as_ref(),
+            Some(ctx),
+        )
     }
 
     fn close(&mut self) -> Result<(), QueryError> {
@@ -6021,14 +6220,24 @@ struct RemoteSearchStream {
 
 impl SearchStream for RemoteSearchStream {
     fn recv(&mut self) -> Result<Option<mimir_proto::storepb::SearchResultBatch>, QueryError> {
-        recv_remote(&mut self.stream, &mut self.metrics, self.cancel.as_ref(), None)
+        recv_remote(
+            &mut self.stream,
+            &mut self.metrics,
+            self.cancel.as_ref(),
+            None,
+        )
     }
 
     fn recv_with_cancel(
         &mut self,
         ctx: &mimir_querier::block_streaming::StreamContext,
     ) -> Result<Option<mimir_proto::storepb::SearchResultBatch>, QueryError> {
-        recv_remote(&mut self.stream, &mut self.metrics, self.cancel.as_ref(), Some(ctx))
+        recv_remote(
+            &mut self.stream,
+            &mut self.metrics,
+            self.cancel.as_ref(),
+            Some(ctx),
+        )
     }
 
     fn close(&mut self) -> Result<(), QueryError> {
@@ -6061,7 +6270,8 @@ async fn either_cancelled(
         match ctx {
             Some(ctx) => {
                 ctx.cancelled().await;
-                ctx.cause().unwrap_or_else(|| "context canceled".to_string())
+                ctx.cause()
+                    .unwrap_or_else(|| "context canceled".to_string())
             }
             None => std::future::pending().await,
         }
@@ -6151,7 +6361,8 @@ impl BlocksStoreClient for RemoteStoreClient {
         let cancel = context.cancellation.clone();
         let raw = open_remote(
             cancel.as_ref(),
-            self.inner.series_raw_with_metrics(request.clone(), context.clone()),
+            self.inner
+                .series_raw_with_metrics(request.clone(), context.clone()),
         );
         match raw {
             Ok((response, metrics)) => Ok(Box::new(RemoteSeriesStream {
@@ -6221,7 +6432,8 @@ impl BlocksStoreClient for RemoteStoreClient {
         let cancel = context.cancellation.clone();
         let (response, metrics) = open_remote(
             cancel.as_ref(),
-            self.inner.search_label_values_with_metrics(request, context),
+            self.inner
+                .search_label_values_with_metrics(request, context),
         )?;
         Ok(Box::new(RemoteSearchStream {
             stream: Some(response.into_inner()),
@@ -6253,19 +6465,18 @@ impl mimir_frontend::v2::frontendv2pb::QueryResultStream for WriterStream {
         let worker_ctx = self.1.clone();
         let _ = ctx;
         let writer = Arc::clone(&self.0);
-        block_on(async move { writer.write(&worker_ctx, request.clone()).await })
-            .map_err(|err| {
-                mimir_frontend::v2::frontendv2pb::QueryResultStreamError::transport(
-                    err.to_string(),
-                )
-            })
+        block_on(async move { writer.write(&worker_ctx, request.clone()).await }).map_err(|err| {
+            mimir_frontend::v2::frontendv2pb::QueryResultStreamError::transport(err.to_string())
+        })
     }
 
     fn context(&self) -> mimir_common::propagation::Context {
         mimir_common::propagation::Context::background()
     }
 
-    fn send_and_close(&self) -> std::result::Result<(), mimir_frontend::v2::frontendv2pb::QueryResultStreamError> {
+    fn send_and_close(
+        &self,
+    ) -> std::result::Result<(), mimir_frontend::v2::frontendv2pb::QueryResultStreamError> {
         let worker_ctx = self.1.clone();
         let writer = Arc::clone(&self.0);
         block_on(async move { writer.close(&worker_ctx).await });
@@ -6402,8 +6613,10 @@ impl TenantRuleQueryable {
             tenant_id: tenant_id.clone(),
             propagation: propagation.clone(),
         });
-        let streaming =
-            mimir_ruler::query::StreamingRuleQueryable::new(Arc::clone(&self.streaming_engine), storage);
+        let streaming = mimir_ruler::query::StreamingRuleQueryable::new(
+            Arc::clone(&self.streaming_engine),
+            storage,
+        );
         match streaming.instant_query(query, timestamp_ms).await {
             Err(err) if self.fallback => match querier_api::query::not_supported_reason(&err) {
                 Some(reason) => {
@@ -6482,13 +6695,12 @@ impl mimir_ruler::query::RuleQueryable for TenantRuleQueryable {
         timestamp_ms: i64,
     ) -> Result<mimir_ruler::query::QueryResult, String> {
         let query_tenant = normalize_rule_query_tenant(tenant, source_tenants);
-        let queryable = if !source_tenants.is_empty()
-            || query_tenant.contains(tenant::TENANT_IDS_SEPARATOR)
-        {
-            Arc::clone(&self.federated_queryable)
-        } else {
-            Arc::clone(&self.queryable)
-        };
+        let queryable =
+            if !source_tenants.is_empty() || query_tenant.contains(tenant::TENANT_IDS_SEPARATOR) {
+                Arc::clone(&self.federated_queryable)
+            } else {
+                Arc::clone(&self.queryable)
+            };
         self.eval_instant(
             queryable,
             query_tenant,
@@ -6643,8 +6855,14 @@ mod fan_out_tests {
         }
 
         fn assert_concurrent(&self) {
-            assert!(!self.timed_out.load(Ordering::SeqCst), "a querier timed out at the rendezvous");
-            assert!(self.met.load(Ordering::SeqCst), "queriers did not run concurrently");
+            assert!(
+                !self.timed_out.load(Ordering::SeqCst),
+                "a querier timed out at the rendezvous"
+            );
+            assert!(
+                self.met.load(Ordering::SeqCst),
+                "queriers did not run concurrently"
+            );
         }
     }
 
@@ -6675,10 +6893,21 @@ mod fan_out_tests {
 
     impl RvQuerier {
         fn visit(&self) {
-            let limiter = mimir_proto::client::streaming::query_limiter_from_context_with_fallback();
-            self.observed.limiters.lock().unwrap().push(Arc::as_ptr(&limiter) as usize);
-            if let Ok(tracker) = mimir_proto::client::streaming::memory_consumption_tracker_from_context() {
-                self.observed.trackers.lock().unwrap().push(Arc::as_ptr(&tracker) as usize);
+            let limiter =
+                mimir_proto::client::streaming::query_limiter_from_context_with_fallback();
+            self.observed
+                .limiters
+                .lock()
+                .unwrap()
+                .push(Arc::as_ptr(&limiter) as usize);
+            if let Ok(tracker) =
+                mimir_proto::client::streaming::memory_consumption_tracker_from_context()
+            {
+                self.observed
+                    .trackers
+                    .lock()
+                    .unwrap()
+                    .push(Arc::as_ptr(&tracker) as usize);
             }
             self.rendezvous.meet();
         }
@@ -6741,7 +6970,10 @@ mod fan_out_tests {
     }
 
     fn ctx() -> LazyContext {
-        LazyContext { tenant_id: Some("user".to_string()), ..LazyContext::default() }
+        LazyContext {
+            tenant_id: Some("user".to_string()),
+            ..LazyContext::default()
+        }
     }
 
     fn with_tracker<R>(
@@ -6759,14 +6991,18 @@ mod fan_out_tests {
         let rendezvous = Rendezvous::new();
         let observed = Arc::new(Observed::default());
         let querier = multi(&rendezvous, &observed);
-        let tracker = Arc::new(mimir_proto::client::streaming::MemoryConsumptionTracker::unlimited());
+        let tracker =
+            Arc::new(mimir_proto::client::streaming::MemoryConsumptionTracker::unlimited());
         let tracker_ptr = Arc::as_ptr(&tracker) as usize;
         let mut set = with_tracker(tracker, || querier.select(&ctx(), true, None, &[]));
         while set.next() {}
         rendezvous.assert_concurrent();
         let limiters = observed.limiters.lock().unwrap().clone();
         assert_eq!(limiters.len(), 2);
-        assert_eq!(limiters[0], limiters[1], "spawned thread must see the same QueryLimiter");
+        assert_eq!(
+            limiters[0], limiters[1],
+            "spawned thread must see the same QueryLimiter"
+        );
         let trackers = observed.trackers.lock().unwrap().clone();
         assert_eq!(trackers, vec![tracker_ptr, tracker_ptr]);
     }
@@ -6825,7 +7061,9 @@ mod fan_out_tests {
         }
 
         fn make_qs(n: usize) -> Vec<Box<dyn Querier>> {
-            (0..n).map(|i| Box::new(IdQuerier(i)) as Box<dyn Querier>).collect()
+            (0..n)
+                .map(|i| Box::new(IdQuerier(i)) as Box<dyn Querier>)
+                .collect()
         }
 
         // F2: Isolated 1-worker pool, synchronized so the sole worker is inside the outer call
@@ -6841,22 +7079,23 @@ mod fan_out_tests {
                 let pool_in = Arc::clone(&pool_outer);
                 let b_in = Arc::clone(&barrier);
                 let we_in = Arc::clone(&worker_entered);
-                let (outs, restored) = fan_out_queriers_on_pool(&pool_outer, make_qs(2), move |q| {
-                    let id = q.label_names(&ctx(), None, &[]).unwrap().0[0].clone();
-                    if id == "1" {
-                        assert_ne!(
-                            std::thread::current().id(),
-                            caller_tid,
-                            "sole pool worker must execute outer task 1"
-                        );
-                        we_in.store(true, std::sync::atomic::Ordering::SeqCst);
-                    }
-                    b_in.wait();
-                    let (inner, _) = fan_out_queriers_on_pool(&pool_in, make_qs(4), |iq| {
-                        iq.label_names(&ctx(), None, &[]).unwrap().0[0].clone()
+                let (outs, restored) =
+                    fan_out_queriers_on_pool(&pool_outer, make_qs(2), move |q| {
+                        let id = q.label_names(&ctx(), None, &[]).unwrap().0[0].clone();
+                        if id == "1" {
+                            assert_ne!(
+                                std::thread::current().id(),
+                                caller_tid,
+                                "sole pool worker must execute outer task 1"
+                            );
+                            we_in.store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        b_in.wait();
+                        let (inner, _) = fan_out_queriers_on_pool(&pool_in, make_qs(4), |iq| {
+                            iq.label_names(&ctx(), None, &[]).unwrap().0[0].clone()
+                        });
+                        format!("{id}:{}", inner.join(","))
                     });
-                    format!("{id}:{}", inner.join(","))
-                });
                 assert!(worker_entered.load(std::sync::atomic::Ordering::SeqCst));
                 assert_eq!(restored.len(), 2);
                 assert_eq!(outs, vec!["0:0,1,2,3", "1:0,1,2,3"]);
@@ -6895,10 +7134,12 @@ mod fan_out_tests {
                         assert_ne!(wt, caller_tid, "task 1 must execute on pooled helper");
                         // Record a thread-local classification before unwinding (F11/F12).
                         mimir_querier::error_translate_queryable::restore_last_error_classification(
-                            Some(mimir_querier::error_translate_queryable::ErrorClassification {
-                                status: 504,
-                                error_type: "timeout",
-                            }),
+                            Some(
+                                mimir_querier::error_translate_queryable::ErrorClassification {
+                                    status: 504,
+                                    error_type: "timeout",
+                                },
+                            ),
                         );
                         tx.send(wt).unwrap();
                         panic!("simulated helper fanout panic payload");
@@ -6940,7 +7181,8 @@ mod fan_out_tests {
             });
             assert_eq!(after, vec!["0", "1"]);
             assert!(
-                mimir_querier::error_translate_queryable::take_last_error_classification().is_none(),
+                mimir_querier::error_translate_queryable::take_last_error_classification()
+                    .is_none(),
                 "caller must not inherit leaked classification from prior panicking query"
             );
             assert_eq!(pool.spawned_workers(), 1);
@@ -6972,9 +7214,7 @@ mod fan_out_tests {
                             caller_tid,
                             "blocker task 1 must run on sole pool worker, not caller"
                         );
-                        worker_busy_tx
-                            .send(())
-                            .expect("signal sole worker busy");
+                        worker_busy_tx.send(()).expect("signal sole worker busy");
                         worker_release_rx
                             .lock()
                             .unwrap()
@@ -6989,33 +7229,35 @@ mod fan_out_tests {
                 .expect("sole worker must enter blocking task 1");
 
             // While the sole worker is blocked, run completed queries with tracked memory trackers.
-            let tracked = Arc::new(mimir_proto::client::streaming::MemoryConsumptionTracker::unlimited());
+            let tracked =
+                Arc::new(mimir_proto::client::streaming::MemoryConsumptionTracker::unlimited());
             let (outs, _) = with_tracker(Arc::clone(&tracked), || {
                 fan_out_queriers_on_pool(&pool, make_qs(4), |q| {
                     q.label_names(&ctx(), None, &[]).unwrap().0[0].clone()
                 })
             });
             assert_eq!(outs, vec!["0", "1", "2", "3"]);
-            assert_eq!(pool.queue_len(), 0, "closed query must not remain queued while pool is saturated");
+            assert_eq!(
+                pool.queue_len(),
+                0,
+                "closed query must not remain queued while pool is saturated"
+            );
             assert_eq!(
                 Arc::strong_count(&tracked),
                 1,
                 "completed query context snapshot must be dropped immediately under saturation"
             );
 
-            worker_release_tx
-                .send(())
-                .expect("release sole worker");
-            task0_release_tx
-                .send(())
-                .expect("release blocker task 0");
+            worker_release_tx.send(()).expect("release sole worker");
+            task0_release_tx.send(()).expect("release blocker task 0");
             blocker.join().unwrap();
         }
 
         // F10: Spawn failure must roll back all unattempted worker reservations so capacity recovers.
         {
             let pool = Arc::new(QuerierFanOutPool::new(4));
-            pool.fail_spawns.store(true, std::sync::atomic::Ordering::Release);
+            pool.fail_spawns
+                .store(true, std::sync::atomic::Ordering::Release);
             let (outs, _) = fan_out_queriers_on_pool(&pool, make_qs(5), |q| {
                 q.label_names(&ctx(), None, &[]).unwrap().0[0].clone()
             });
@@ -7027,7 +7269,8 @@ mod fan_out_tests {
             );
 
             // Clear failure and prove all 4 workers can now spawn and run concurrently.
-            pool.fail_spawns.store(false, std::sync::atomic::Ordering::Release);
+            pool.fail_spawns
+                .store(false, std::sync::atomic::Ordering::Release);
             let barrier = Arc::new(std::sync::Barrier::new(5));
             let b_clone = Arc::clone(&barrier);
             let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -7052,13 +7295,30 @@ mod fan_out_tests {
     fn bench_fan_out_queriers_scoped_spawn_vs_pool() {
         struct NoopQuerier;
         impl Querier for NoopQuerier {
-            fn select(&self, _: &LazyContext, _: bool, _: Option<&SelectHints>, _: &[LabelMatcher]) -> Box<dyn SeriesSet> {
+            fn select(
+                &self,
+                _: &LazyContext,
+                _: bool,
+                _: Option<&SelectHints>,
+                _: &[LabelMatcher],
+            ) -> Box<dyn SeriesSet> {
                 empty_series_set()
             }
-            fn label_values(&self, _: &LazyContext, _: &str, _: Option<&LabelHints>, _: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+            fn label_values(
+                &self,
+                _: &LazyContext,
+                _: &str,
+                _: Option<&LabelHints>,
+                _: &[LabelMatcher],
+            ) -> Result<(Vec<String>, Annotations), String> {
                 Ok((Vec::new(), Annotations::new()))
             }
-            fn label_names(&self, _: &LazyContext, _: Option<&LabelHints>, _: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+            fn label_names(
+                &self,
+                _: &LazyContext,
+                _: Option<&LabelHints>,
+                _: &[LabelMatcher],
+            ) -> Result<(Vec<String>, Annotations), String> {
                 Ok((Vec::new(), Annotations::new()))
             }
             fn close(&self) -> Result<(), String> {
@@ -7066,11 +7326,16 @@ mod fan_out_tests {
             }
         }
         let iters = 300usize;
-        let qs_ref: Vec<Box<dyn Querier>> = (0..3).map(|_| Box::new(NoopQuerier) as Box<dyn Querier>).collect();
+        let qs_ref: Vec<Box<dyn Querier>> = (0..3)
+            .map(|_| Box::new(NoopQuerier) as Box<dyn Querier>)
+            .collect();
         let t0 = std::time::Instant::now();
         for _ in 0..iters {
             std::thread::scope(|scope| {
-                let handles: Vec<_> = qs_ref[1..].iter().map(|q| scope.spawn(move || q.label_names(&ctx(), None, &[]).is_ok())).collect();
+                let handles: Vec<_> = qs_ref[1..]
+                    .iter()
+                    .map(|q| scope.spawn(move || q.label_names(&ctx(), None, &[]).is_ok()))
+                    .collect();
                 let _ = qs_ref[0].label_names(&ctx(), None, &[]).is_ok();
                 for h in handles {
                     assert!(h.join().unwrap());
@@ -7079,13 +7344,16 @@ mod fan_out_tests {
         }
         let old_dur = t0.elapsed();
 
-        let mut qs_pool: Vec<Box<dyn Querier>> = (0..3).map(|_| Box::new(NoopQuerier) as Box<dyn Querier>).collect();
+        let mut qs_pool: Vec<Box<dyn Querier>> = (0..3)
+            .map(|_| Box::new(NoopQuerier) as Box<dyn Querier>)
+            .collect();
         // Warm up pool workers once before timing.
         let (_, warmed) = fan_out_queriers(qs_pool, |q| q.label_names(&ctx(), None, &[]).is_ok());
         qs_pool = warmed;
         let t1 = std::time::Instant::now();
         for _ in 0..iters {
-            let (outs, back) = fan_out_queriers(qs_pool, |q| q.label_names(&ctx(), None, &[]).is_ok());
+            let (outs, back) =
+                fan_out_queriers(qs_pool, |q| q.label_names(&ctx(), None, &[]).is_ok());
             assert_eq!(outs, vec![true, true, true]);
             qs_pool = back;
         }
@@ -7117,13 +7385,30 @@ mod fan_out_tests {
             }
         }
         impl Querier for TestEmptyQuerier {
-            fn select(&self, _: &LazyContext, _: bool, _: Option<&SelectHints>, _: &[mimir_tsdb::matcher::LabelMatcher]) -> Box<dyn SeriesSet> {
+            fn select(
+                &self,
+                _: &LazyContext,
+                _: bool,
+                _: Option<&SelectHints>,
+                _: &[mimir_tsdb::matcher::LabelMatcher],
+            ) -> Box<dyn SeriesSet> {
                 Box::new(mimir_storage::series::ConcreteSeriesSet::from_sorted_series(Vec::new()))
             }
-            fn label_values(&self, _: &LazyContext, _: &str, _: Option<&LabelHints>, _: &[mimir_tsdb::matcher::LabelMatcher]) -> std::result::Result<(Vec<String>, Annotations), String> {
+            fn label_values(
+                &self,
+                _: &LazyContext,
+                _: &str,
+                _: Option<&LabelHints>,
+                _: &[mimir_tsdb::matcher::LabelMatcher],
+            ) -> std::result::Result<(Vec<String>, Annotations), String> {
                 Ok((Vec::new(), Annotations::new()))
             }
-            fn label_names(&self, _: &LazyContext, _: Option<&LabelHints>, _: &[mimir_tsdb::matcher::LabelMatcher]) -> std::result::Result<(Vec<String>, Annotations), String> {
+            fn label_names(
+                &self,
+                _: &LazyContext,
+                _: Option<&LabelHints>,
+                _: &[mimir_tsdb::matcher::LabelMatcher],
+            ) -> std::result::Result<(Vec<String>, Annotations), String> {
                 Ok((Vec::new(), Annotations::new()))
             }
             fn close(&self) -> std::result::Result<(), String> {
@@ -7167,8 +7452,8 @@ mod fan_out_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn querier_operational_metrics_observe_real_wire_ingester_and_native_histogram_cardinality()
-    {
+    async fn querier_operational_metrics_observe_real_wire_ingester_and_native_histogram_cardinality(
+    ) {
         use futures::future::BoxFuture;
         use futures::FutureExt;
         use mimir_distributor::distributor::{
@@ -7221,8 +7506,10 @@ mod fan_out_tests {
             async fn push(
                 &self,
                 _: tonic::Request<mimir_proto::cortexpb::WriteRequest>,
-            ) -> std::result::Result<tonic::Response<mimir_proto::cortexpb::WriteResponse>, tonic::Status>
-            {
+            ) -> std::result::Result<
+                tonic::Response<mimir_proto::cortexpb::WriteResponse>,
+                tonic::Status,
+            > {
                 Err(tonic::Status::unimplemented("unused"))
             }
 
@@ -7231,7 +7518,8 @@ mod fan_out_tests {
             async fn query_stream(
                 &self,
                 req: tonic::Request<ingesterpb::QueryRequest>,
-            ) -> std::result::Result<tonic::Response<Self::QueryStreamStream>, tonic::Status> {
+            ) -> std::result::Result<tonic::Response<Self::QueryStreamStream>, tonic::Status>
+            {
                 let metric = req
                     .into_inner()
                     .matchers
@@ -7239,51 +7527,55 @@ mod fan_out_tests {
                     .find(|m| m.name == "__name__")
                     .map(|m| m.value)
                     .unwrap_or_default();
-                let frames: Vec<std::result::Result<ingesterpb::QueryStreamResponse, tonic::Status>> =
-                    match metric.as_str() {
-                        "empty_eos" => vec![Ok(ingesterpb::QueryStreamResponse {
+                let frames: Vec<
+                    std::result::Result<ingesterpb::QueryStreamResponse, tonic::Status>,
+                > = match metric.as_str() {
+                    "empty_eos" => vec![Ok(ingesterpb::QueryStreamResponse {
+                        is_end_of_series_stream: true,
+                        ..Default::default()
+                    })],
+                    "midstream_fail" => vec![
+                        Ok(ingesterpb::QueryStreamResponse {
+                            streaming_series: vec![ingesterpb::QueryStreamSeries {
+                                labels: vec![mimir_proto::cortexpb::LabelPair::from_static(
+                                    "__name__",
+                                    "midstream_fail",
+                                )],
+                                chunk_count: 1,
+                            }],
+                            ..Default::default()
+                        }),
+                        Err(tonic::Status::unavailable("mid-stream trailer unavailable")),
+                    ],
+                    _ => vec![
+                        Ok(ingesterpb::QueryStreamResponse {
+                            streaming_series: vec![ingesterpb::QueryStreamSeries {
+                                labels: vec![mimir_proto::cortexpb::LabelPair::from_static(
+                                    "__name__", "up",
+                                )],
+                                chunk_count: 0,
+                            }],
+                            ..Default::default()
+                        }),
+                        Ok(ingesterpb::QueryStreamResponse {
                             is_end_of_series_stream: true,
                             ..Default::default()
-                        })],
-                        "midstream_fail" => vec![
-                            Ok(ingesterpb::QueryStreamResponse {
-                                streaming_series: vec![ingesterpb::QueryStreamSeries {
-                                    labels: vec![mimir_proto::cortexpb::LabelPair::from_static(
-                                        "__name__",
-                                        "midstream_fail",
-                                    )],
-                                    chunk_count: 1,
-                                }],
-                                ..Default::default()
-                            }),
-                            Err(tonic::Status::unavailable("mid-stream trailer unavailable")),
-                        ],
-                        _ => vec![
-                            Ok(ingesterpb::QueryStreamResponse {
-                                streaming_series: vec![ingesterpb::QueryStreamSeries {
-                                    labels: vec![mimir_proto::cortexpb::LabelPair::from_static(
-                                        "__name__",
-                                        "up",
-                                    )],
-                                    chunk_count: 0,
-                                }],
-                                ..Default::default()
-                            }),
-                            Ok(ingesterpb::QueryStreamResponse {
-                                is_end_of_series_stream: true,
-                                ..Default::default()
-                            }),
-                        ],
-                    };
+                        }),
+                    ],
+                };
                 Ok(tonic::Response::new(Box::pin(tokio_stream::iter(frames))))
             }
 
             async fn query_exemplars(
                 &self,
                 _: tonic::Request<ingesterpb::ExemplarQueryRequest>,
-            ) -> std::result::Result<tonic::Response<ingesterpb::ExemplarQueryResponse>, tonic::Status>
-            {
-                Ok(tonic::Response::new(ingesterpb::ExemplarQueryResponse::default()))
+            ) -> std::result::Result<
+                tonic::Response<ingesterpb::ExemplarQueryResponse>,
+                tonic::Status,
+            > {
+                Ok(tonic::Response::new(
+                    ingesterpb::ExemplarQueryResponse::default(),
+                ))
             }
 
             async fn label_values(
@@ -7321,7 +7613,9 @@ mod fan_out_tests {
             ) -> std::result::Result<tonic::Response<ingesterpb::UserStatsResponse>, tonic::Status>
             {
                 // Empty protobuf message (encoded_len == 0, wire frame == 5 bytes).
-                Ok(tonic::Response::new(ingesterpb::UserStatsResponse::default()))
+                Ok(tonic::Response::new(
+                    ingesterpb::UserStatsResponse::default(),
+                ))
             }
 
             async fn all_user_stats(
@@ -7329,7 +7623,9 @@ mod fan_out_tests {
                 _: tonic::Request<ingesterpb::UserStatsRequest>,
             ) -> std::result::Result<tonic::Response<ingesterpb::UsersStatsResponse>, tonic::Status>
             {
-                Ok(tonic::Response::new(ingesterpb::UsersStatsResponse::default()))
+                Ok(tonic::Response::new(
+                    ingesterpb::UsersStatsResponse::default(),
+                ))
             }
 
             async fn metrics_for_label_matchers(
@@ -7347,8 +7643,10 @@ mod fan_out_tests {
             async fn metrics_metadata(
                 &self,
                 _: tonic::Request<ingesterpb::MetricsMetadataRequest>,
-            ) -> std::result::Result<tonic::Response<ingesterpb::MetricsMetadataResponse>, tonic::Status>
-            {
+            ) -> std::result::Result<
+                tonic::Response<ingesterpb::MetricsMetadataResponse>,
+                tonic::Status,
+            > {
                 Ok(tonic::Response::new(
                     ingesterpb::MetricsMetadataResponse::default(),
                 ))
@@ -7358,13 +7656,11 @@ mod fan_out_tests {
             async fn label_names_and_values(
                 &self,
                 _: tonic::Request<ingesterpb::LabelNamesAndValuesRequest>,
-            ) -> std::result::Result<
-                tonic::Response<Self::LabelNamesAndValuesStream>,
-                tonic::Status,
-            > {
-                Ok(tonic::Response::new(Box::pin(tokio_stream::iter(vec![Ok(
-                    ingesterpb::LabelNamesAndValuesResponse::default(),
-                )]))))
+            ) -> std::result::Result<tonic::Response<Self::LabelNamesAndValuesStream>, tonic::Status>
+            {
+                Ok(tonic::Response::new(Box::pin(tokio_stream::iter(vec![
+                    Ok(ingesterpb::LabelNamesAndValuesResponse::default()),
+                ]))))
             }
 
             type LabelValuesCardinalityStream =
@@ -7376,16 +7672,17 @@ mod fan_out_tests {
                 tonic::Response<Self::LabelValuesCardinalityStream>,
                 tonic::Status,
             > {
-                Ok(tonic::Response::new(Box::pin(tokio_stream::iter(vec![Ok(
-                    ingesterpb::LabelValuesCardinalityResponse::default(),
-                )]))))
+                Ok(tonic::Response::new(Box::pin(tokio_stream::iter(vec![
+                    Ok(ingesterpb::LabelValuesCardinalityResponse::default()),
+                ]))))
             }
 
             type ActiveSeriesStream = BoxStream<ingesterpb::ActiveSeriesResponse>;
             async fn active_series(
                 &self,
                 _: tonic::Request<ingesterpb::ActiveSeriesRequest>,
-            ) -> std::result::Result<tonic::Response<Self::ActiveSeriesStream>, tonic::Status> {
+            ) -> std::result::Result<tonic::Response<Self::ActiveSeriesStream>, tonic::Status>
+            {
                 let frame1 = ingesterpb::ActiveSeriesResponse {
                     metric: vec![mimir_proto::cortexpb::Metric {
                         labels: vec![mimir_proto::cortexpb::LabelPair::from_static(
@@ -7432,7 +7729,11 @@ mod fan_out_tests {
         async fn start_ingester(
             svc: WireTestIngester,
             gzip: bool,
-        ) -> (String, tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+        ) -> (
+            String,
+            tokio::sync::oneshot::Sender<()>,
+            tokio::task::JoinHandle<()>,
+        ) {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap().to_string();
             let (tx, rx) = tokio::sync::oneshot::channel::<()>();
@@ -7637,8 +7938,12 @@ mod fan_out_tests {
         // 2. Pre-send local validation failure (invalid metadata newline) charges ZERO wire bytes.
         let before_invalid = scrape_bytes(&reg_a, "zone-b");
         let invalid_res = client_b
-            .user_stats(&rctx, "bad
-tenant", &empty_req)
+            .user_stats(
+                &rctx,
+                "bad
+tenant",
+                &empty_req,
+            )
             .await;
         assert!(invalid_res.is_err());
         assert_eq!(
@@ -7662,7 +7967,10 @@ tenant", &empty_req)
             .unwrap();
         let uncompressed_len = ln_resp.encoded_len() as u64;
         let comp_delta = scrape_bytes(&reg_a, "zone-a") - before_comp;
-        assert!(uncompressed_len > 5_000, "sanity: large response ({uncompressed_len})");
+        assert!(
+            uncompressed_len > 5_000,
+            "sanity: large response ({uncompressed_len})"
+        );
         assert!(
             comp_delta > 10 && comp_delta < uncompressed_len / 2,
             "gzip response must charge compressed wire length + framing + headers/trailers ({comp_delta}), not uncompressed encoded_len ({uncompressed_len})"
@@ -7674,7 +7982,11 @@ tenant", &empty_req)
         // - native gRPC Unavailable -> "Unavailable"
         *mode_b.lock() = "http_429".to_string();
         assert!(client_b
-            .label_values(&rctx, "tenant-a", &ingesterpb::LabelValuesRequest::default())
+            .label_values(
+                &rctx,
+                "tenant-a",
+                &ingesterpb::LabelValuesRequest::default()
+            )
             .await
             .is_err());
         assert_eq!(scrape_rpc(&reg_a, "/cortex.Ingester/LabelValues", "4xx"), 1);
@@ -7682,7 +7994,11 @@ tenant", &empty_req)
 
         *mode_b.lock() = "unavailable".to_string();
         assert!(client_b
-            .label_values(&rctx, "tenant-a", &ingesterpb::LabelValuesRequest::default())
+            .label_values(
+                &rctx,
+                "tenant-a",
+                &ingesterpb::LabelValuesRequest::default()
+            )
             .await
             .is_err());
         assert_eq!(
@@ -7730,7 +8046,13 @@ tenant", &empty_req)
         };
         let qs_empty = with_query_context(async {
             adapter_a
-                .query_stream(&lazy_ctx, &qm, 0, 2000, std::slice::from_ref(&empty_matcher))
+                .query_stream(
+                    &lazy_ctx,
+                    &qm,
+                    0,
+                    2000,
+                    std::slice::from_ref(&empty_matcher),
+                )
                 .expect("empty EOS QueryStream must succeed")
         })
         .await;
@@ -7768,9 +8090,15 @@ tenant", &empty_req)
         struct TestNoopQuerier;
         struct TestEmptySet;
         impl mimir_storage::series::SeriesSet for TestEmptySet {
-            fn next(&mut self) -> bool { false }
-            fn at(&mut self) -> Option<Arc<dyn mimir_storage::series::Series>> { None }
-            fn err(&self) -> Option<String> { None }
+            fn next(&mut self) -> bool {
+                false
+            }
+            fn at(&mut self) -> Option<Arc<dyn mimir_storage::series::Series>> {
+                None
+            }
+            fn err(&self) -> Option<String> {
+                None
+            }
             fn warnings(&self) -> mimir_storage::series::Annotations {
                 mimir_storage::series::Annotations::new()
             }
@@ -7791,7 +8119,8 @@ tenant", &empty_req)
                 _: &str,
                 _: Option<&LabelHints>,
                 _: &[mimir_tsdb::matcher::LabelMatcher],
-            ) -> std::result::Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+            ) -> std::result::Result<(Vec<String>, mimir_storage::series::Annotations), String>
+            {
                 Ok((Vec::new(), mimir_storage::series::Annotations::new()))
             }
             fn label_names(
@@ -7799,17 +8128,21 @@ tenant", &empty_req)
                 _: &LazyContext,
                 _: Option<&LabelHints>,
                 _: &[mimir_tsdb::matcher::LabelMatcher],
-            ) -> std::result::Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+            ) -> std::result::Result<(Vec<String>, mimir_storage::series::Annotations), String>
+            {
                 Ok((Vec::new(), mimir_storage::series::Annotations::new()))
             }
-            fn close(&self) -> std::result::Result<(), String> { Ok(()) }
+            fn close(&self) -> std::result::Result<(), String> {
+                Ok(())
+            }
         }
         impl Queryable for TestNoopQ {
             fn querier(
                 &self,
                 _: i64,
                 _: i64,
-            ) -> std::result::Result<Box<dyn mimir_storage::lazyquery::Querier>, String> {
+            ) -> std::result::Result<Box<dyn mimir_storage::lazyquery::Querier>, String>
+            {
                 Ok(Box::new(TestNoopQuerier))
             }
         }
@@ -7922,7 +8255,10 @@ tenant", &empty_req)
         assert_eq!(rr_hist.get_sample_count(), 0);
         assert!(rr_hist.get_bucket().is_empty());
         assert_eq!(
-            rr_hist.unknown_fields.get(5).and_then(|v| v.varint.first().copied()),
+            rr_hist
+                .unknown_fields
+                .get(5)
+                .and_then(|v| v.varint.first().copied()),
             Some(6),
             "native histogram schema=3 (zigzag 6) required"
         );
@@ -7938,10 +8274,8 @@ tenant", &empty_req)
         );
 
         // 10. Ruler-only path (ops=None) falls back to distributor.metrics.query_duration (F33).
-        let ruler_adapter = DistributorAdapter::with_tenant(
-            Arc::clone(&shared_dist),
-            "tenant-a".to_string(),
-        );
+        let ruler_adapter =
+            DistributorAdapter::with_tenant(Arc::clone(&shared_dist), "tenant-a".to_string());
         observe_distributor_query_duration_direct(
             ruler_adapter.ops.as_ref().map(|o| &o.metrics),
             &shared_dist,
@@ -7981,7 +8315,10 @@ tenant", &empty_req)
         ) {
             let shutdown_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let modules = crate::modules::ModuleStates::new();
-            modules.add("query-frontend", Arc::new(|| mimir_common::services::State::Running));
+            modules.add(
+                "query-frontend",
+                Arc::new(|| mimir_common::services::State::Running),
+            );
             let health = crate::grpc::HealthService::new(Arc::clone(&shutdown_flag), modules);
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap().to_string();
@@ -8044,7 +8381,8 @@ tenant", &empty_req)
         wcfg.scheduler_address = "127.0.0.1:1".to_string();
         // Default querier_id is empty -> must resolve real OS hostname (NOT literal "querier").
         wcfg.querier_id.clear();
-        wcfg.query_frontend_grpc_client_config.health_check_grace_period = Duration::ZERO;
+        wcfg.query_frontend_grpc_client_config
+            .health_check_grace_period = Duration::ZERO;
 
         let (_worker, pool, resolved_id) = build_querier_worker_with_check_interval(
             wcfg,
@@ -8063,10 +8401,9 @@ tenant", &empty_req)
             "default querier_id must resolve OS hostname, not literal 'querier', got {resolved_id:?}"
         );
         assert!(
-            logs.lock()
-                .iter()
-                .any(|l| l.contains("Starting querier worker connected to query-scheduler")
-                    && l.contains("127.0.0.1:1")),
+            logs.lock().iter().any(|l| l
+                .contains("Starting querier worker connected to query-scheduler")
+                && l.contains("127.0.0.1:1")),
             "worker startup log missing: {:?}",
             *logs.lock()
         );
@@ -8145,7 +8482,10 @@ tenant", &empty_req)
             ("10µs", Some(Duration::from_micros(10))),
             ("10μs", Some(Duration::from_micros(10))),
             ("1.001s", Some(Duration::from_nanos(1_001_000_000))),
-            ("9223372036854775807ns", Some(Duration::from_nanos(i64::MAX as u64))),
+            (
+                "9223372036854775807ns",
+                Some(Duration::from_nanos(i64::MAX as u64)),
+            ),
             ("9223372036854775808ns", None),
             ("3000000h", None),
             ("-5s", None),
@@ -8181,7 +8521,10 @@ tenant", &empty_req)
                 raw.to_string(),
             );
             let mqe_prop = ConsistencyExtractor
-                .extract_from_carrier(&mimir_common::propagation::Context::background(), &MapCarrier(map))
+                .extract_from_carrier(
+                    &mimir_common::propagation::Context::background(),
+                    &MapCarrier(map),
+                )
                 .unwrap();
             let mqe_cons = read_consistency(&mqe_prop).expect("MQE consistency context");
             assert_eq!(mqe_cons.level.as_deref(), Some("eventual"));
@@ -8217,7 +8560,8 @@ tenant", &empty_req)
                 &self,
                 _: i64,
                 _: i64,
-            ) -> std::result::Result<Box<dyn mimir_storage::lazyquery::Querier>, String> {
+            ) -> std::result::Result<Box<dyn mimir_storage::lazyquery::Querier>, String>
+            {
                 Ok(Box::new(CaptureDelayQuerier(Arc::clone(&self.0))))
             }
         }
@@ -8238,7 +8582,8 @@ tenant", &empty_req)
                 _: &str,
                 _: Option<&LabelHints>,
                 _: &[mimir_tsdb::matcher::LabelMatcher],
-            ) -> std::result::Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+            ) -> std::result::Result<(Vec<String>, mimir_storage::series::Annotations), String>
+            {
                 Ok((Vec::new(), mimir_storage::series::Annotations::new()))
             }
             fn label_names(
@@ -8246,7 +8591,8 @@ tenant", &empty_req)
                 _: &LazyContext,
                 _: Option<&LabelHints>,
                 _: &[mimir_tsdb::matcher::LabelMatcher],
-            ) -> std::result::Result<(Vec<String>, mimir_storage::series::Annotations), String> {
+            ) -> std::result::Result<(Vec<String>, mimir_storage::series::Annotations), String>
+            {
                 Ok((Vec::new(), mimir_storage::series::Annotations::new()))
             }
             fn close(&self) -> std::result::Result<(), String> {
@@ -8315,5 +8661,4 @@ tenant", &empty_req)
             "UTF-8 10µs header must survive httpgrpc -> serve_query_http -> Queryable::select"
         );
     }
-
 }

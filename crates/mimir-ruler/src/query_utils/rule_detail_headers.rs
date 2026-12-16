@@ -160,11 +160,26 @@ mod tests {
             });
         let mut map = std::collections::BTreeMap::new();
         inject_rule_detail_headers(&ctx, &mut map).unwrap();
-        assert_eq!(map.get(RULE_NAME_HEADER).map(String::as_str), Some("日本語ルール"));
-        assert_eq!(map.get(RULE_TYPE_HEADER).map(String::as_str), Some("alerting"));
-        assert_eq!(map.get(RULE_SOURCE_HEADER).map(String::as_str), Some(RULE_SOURCE_MIMIR_RULER));
-        assert_eq!(map.get(RULE_NAMESPACE_HEADER).map(String::as_str), Some("名前空間"));
-        assert_eq!(map.get(RULE_GROUP_HEADER).map(String::as_str), Some("グループ-α"));
+        assert_eq!(
+            map.get(RULE_NAME_HEADER).map(String::as_str),
+            Some("日本語ルール")
+        );
+        assert_eq!(
+            map.get(RULE_TYPE_HEADER).map(String::as_str),
+            Some("alerting")
+        );
+        assert_eq!(
+            map.get(RULE_SOURCE_HEADER).map(String::as_str),
+            Some(RULE_SOURCE_MIMIR_RULER)
+        );
+        assert_eq!(
+            map.get(RULE_NAMESPACE_HEADER).map(String::as_str),
+            Some("名前空間")
+        );
+        assert_eq!(
+            map.get(RULE_GROUP_HEADER).map(String::as_str),
+            Some("グループ-α")
+        );
 
         let overlong_ctx = crate::query_utils::QueryContext::default()
             .with_rule_detail(RuleDetail::new(long_name, "recording"));

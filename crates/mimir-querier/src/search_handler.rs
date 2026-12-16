@@ -422,7 +422,6 @@ pub fn parse_search_request(
     })
 }
 
-
 /// Parses a Prometheus / Mimir `util.ParseTime` timestamp: float Unix seconds or RFC3339 -> ms.
 pub fn parse_search_time_ms(s: &str) -> Result<i64, String> {
     if let Ok(secs) = s.parse::<f64>() {

@@ -15,9 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use mimir_common::block_on_for_tests;
 use mimir_conformance::free_test_port;
-use mimir_conformance::oracle::{
-    invoke_oracle, VerifyTsdbDirRequest, VerifyTsdbDirResponse,
-};
+use mimir_conformance::oracle::{invoke_oracle, VerifyTsdbDirRequest, VerifyTsdbDirResponse};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -45,7 +43,9 @@ use mimir_tsdb::head::{Head, HeadOptions};
 use mimir_tsdb::head_chunks::{HeadChunksError, HeadChunksReader, HeadChunksWriter};
 use mimir_tsdb::labels::Labels;
 use mimir_tsdb::matcher::{LabelMatcher, MatchType};
-use mimir_tsdb::record::{RecordDecoder, RecordEncoder, RefExemplar, RefSample, RefSeries, Tombstone};
+use mimir_tsdb::record::{
+    RecordDecoder, RecordEncoder, RefExemplar, RefSample, RefSeries, Tombstone,
+};
 use mimir_tsdb::search::{apply_search_hints, FuzzAlg, SearchHints, SearchOrdering};
 use mimir_tsdb::tombstones::{add_interval, write_tombstones_file, Interval, MemTombstones};
 use mimir_tsdb::wlog::{CompressionType, WlogReader, WlogWriter};
@@ -71,8 +71,10 @@ fn lp(name: &str, value: &str) -> cortexpb::LabelPair {
 
 fn with_org<T>(org: &str, msg: T) -> tonic::Request<T> {
     let mut req = tonic::Request::new(msg);
-    req.metadata_mut()
-        .insert("x-scope-orgid", MetadataValue::try_from(org).expect("ascii org"));
+    req.metadata_mut().insert(
+        "x-scope-orgid",
+        MetadataValue::try_from(org).expect("ascii org"),
+    );
     req
 }
 
@@ -234,11 +236,23 @@ fn w11_twin_process_regex_exemplar_reload_and_unicode_search_parity() {
             vec![("__name__", "rx_test"), ("k", "-"), ("kind", "dash")],
             vec![("__name__", "rx_test"), ("k", "z"), ("kind", "zeta")],
             vec![("__name__", "rx_test"), ("k", "+"), ("kind", "plus")],
-            vec![("__name__", "rx_test"), ("k", "b]"), ("kind", "nested_close")],
+            vec![
+                ("__name__", "rx_test"),
+                ("k", "b]"),
+                ("kind", "nested_close"),
+            ],
             vec![("__name__", "rx_test"), ("k", "0"), ("kind", "ascii_digit")],
-            vec![("__name__", "rx_test"), ("k", "\u{0660}"), ("kind", "arabic_digit")],
+            vec![
+                ("__name__", "rx_test"),
+                ("k", "\u{0660}"),
+                ("kind", "arabic_digit"),
+            ],
             vec![("__name__", "rx_test"), ("k", "\u{00a0}"), ("kind", "nbsp")],
-            vec![("__name__", "rx_test"), ("k", "a{01}"), ("kind", "non_repeat_brace")],
+            vec![
+                ("__name__", "rx_test"),
+                ("k", "a{01}"),
+                ("kind", "non_repeat_brace"),
+            ],
             vec![("__name__", "rx_test"), ("k", "İSTANBUL"), ("kind", "tr_i")],
             vec![("__name__", "rx_test"), ("k", "ΟΣ"), ("kind", "gr_sigma")],
         ];
@@ -269,18 +283,8 @@ fn w11_twin_process_regex_exemplar_reload_and_unicode_search_parity() {
 
         // P0-3 regex dialect queries
         for pat in [
-            r"\<foo\>",
-            "[a&&b]",
-            r"\Qa+b\E",
-            r"\Qa+",
-            r"\101",
-            r"[\d-z]",
-            "[!--z]",
-            "[a[b]]",
-            r"\d",
-            r"\s",
-            r"\w",
-            "a{01}",
+            r"\<foo\>", "[a&&b]", r"\Qa+b\E", r"\Qa+", r"\101", r"[\d-z]", "[!--z]", "[a[b]]",
+            r"\d", r"\s", r"\w", "a{01}",
         ] {
             let matchers = vec![
                 ingesterpb::LabelMatcher {
@@ -294,8 +298,11 @@ fn w11_twin_process_regex_exemplar_reload_and_unicode_search_parity() {
                     value: pat.to_string(),
                 },
             ];
-            let g = query_stream_series_names(&mut go.ing, tenant, base, base + 5000, matchers.clone()).await;
-            let r = query_stream_series_names(&mut rust.ing, tenant, base, base + 5000, matchers).await;
+            let g =
+                query_stream_series_names(&mut go.ing, tenant, base, base + 5000, matchers.clone())
+                    .await;
+            let r =
+                query_stream_series_names(&mut rust.ing, tenant, base, base + 5000, matchers).await;
             assert_eq!(r, g, "regex pattern {pat:?} mismatch: rust={r:?} go={g:?}");
         }
 
@@ -306,8 +313,11 @@ fn w11_twin_process_regex_exemplar_reload_and_unicode_search_parity() {
                 name: String::new(),
                 value: "a*".to_string(),
             }];
-            let g = query_stream_series_names(&mut go.ing, tenant, base, base + 5000, matchers.clone()).await;
-            let r = query_stream_series_names(&mut rust.ing, tenant, base, base + 5000, matchers).await;
+            let g =
+                query_stream_series_names(&mut go.ing, tenant, base, base + 5000, matchers.clone())
+                    .await;
+            let r =
+                query_stream_series_names(&mut rust.ing, tenant, base, base + 5000, matchers).await;
             assert_eq!(r.len(), series_defs.len());
             assert_eq!(r, g, "empty label name regex mismatch");
         }
@@ -328,8 +338,18 @@ fn w11_twin_process_regex_exemplar_reload_and_unicode_search_parity() {
                 ordering: ingesterpb::SearchOrdering::OrderByValueAsc as i32,
                 limit: 10,
             };
-            let mut g_stream = go.ing.search_label_values(with_org(tenant, req.clone())).await.unwrap().into_inner();
-            let mut r_stream = rust.ing.search_label_values(with_org(tenant, req)).await.unwrap().into_inner();
+            let mut g_stream = go
+                .ing
+                .search_label_values(with_org(tenant, req.clone()))
+                .await
+                .unwrap()
+                .into_inner();
+            let mut r_stream = rust
+                .ing
+                .search_label_values(with_org(tenant, req))
+                .await
+                .unwrap()
+                .into_inner();
             let mut g_vals = Vec::new();
             while let Some(b) = g_stream.next().await {
                 g_vals.extend(b.unwrap().results.into_iter().map(|x| x.value));
@@ -359,13 +379,18 @@ fn w11_twin_process_regex_exemplar_reload_and_unicode_search_parity() {
             }],
             ..Default::default()
         };
-        go.ing.push(with_org(tenant, ex_push_0.clone())).await.unwrap();
+        go.ing
+            .push(with_org(tenant, ex_push_0.clone()))
+            .await
+            .unwrap();
         rust.ing.push(with_org(tenant, ex_push_0)).await.unwrap();
 
-        let rt_v2 = format!("overrides:
+        let rt_v2 = format!(
+            "overrides:
   {tenant}:
     max_global_exemplars_per_user: 100
-");
+"
+        );
         for &which in &IMPLS {
             fs::write(tmp.path().join(which.name()).join("runtime.yaml"), &rt_v2).unwrap();
         }
@@ -406,7 +431,10 @@ fn w11_twin_process_regex_exemplar_reload_and_unicode_search_parity() {
             ..Default::default()
         };
         go.ing.push(with_org(tenant, ex_req.clone())).await.unwrap();
-        rust.ing.push(with_org(tenant, ex_req.clone())).await.unwrap();
+        rust.ing
+            .push(with_org(tenant, ex_req.clone()))
+            .await
+            .unwrap();
         // Push duplicate exemplar too (must be a no-op in both).
         go.ing.push(with_org(tenant, ex_req.clone())).await.unwrap();
         rust.ing.push(with_org(tenant, ex_req)).await.unwrap();
@@ -422,8 +450,18 @@ fn w11_twin_process_regex_exemplar_reload_and_unicode_search_parity() {
                 }],
             }],
         };
-        let g_ex = go.ing.query_exemplars(with_org(tenant, q_ex.clone())).await.unwrap().into_inner();
-        let r_ex = rust.ing.query_exemplars(with_org(tenant, q_ex)).await.unwrap().into_inner();
+        let g_ex = go
+            .ing
+            .query_exemplars(with_org(tenant, q_ex.clone()))
+            .await
+            .unwrap()
+            .into_inner();
+        let r_ex = rust
+            .ing
+            .query_exemplars(with_org(tenant, q_ex))
+            .await
+            .unwrap()
+            .into_inner();
         let g_cnt: usize = g_ex.timeseries.iter().map(|s| s.exemplars.len()).sum();
         assert_eq!(g_cnt, 1, "expected 1 exemplar after 0 -> 100 reload");
         assert_eq!(r_ex.timeseries, g_ex.timeseries, "exemplar query mismatch");
@@ -473,33 +511,76 @@ fn w11_p0_3_and_p2_3_regex_oracle_and_set_matches_parity() {
     for (p, go_err) in patterns.iter().zip(go_errs.errors.iter()) {
         let rust_res = LabelMatcher::new(MatchType::RegexMatch, "x", *p);
         if go_err.is_empty() {
-            assert!(rust_res.is_ok(), "pattern {p:?} valid in Go, failed in Rust: {rust_res:?}");
+            assert!(
+                rust_res.is_ok(),
+                "pattern {p:?} valid in Go, failed in Rust: {rust_res:?}"
+            );
         } else {
             let r_err = rust_res.unwrap_err().to_string();
             assert_eq!(r_err, *go_err, "error text mismatch for {p:?}");
         }
     }
 
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"\<foo\>").unwrap().matches("<foo>"));
-    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", r"\<foo\>").unwrap().matches("foo"));
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", "[a&&b]").unwrap().matches("&"));
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", "[!--z]").unwrap().matches("+"));
-    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", "[!--z]").unwrap().matches("a"));
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", "[a~~b]").unwrap().matches("~"));
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", "[a[b]]").unwrap().matches("a]"));
-    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", "[a[b]]").unwrap().matches("a"));
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"\Qa*b\E+").unwrap().matches("a*bb"));
-    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", r"\Qa*b\E+").unwrap().matches("a*ba*b"));
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"\Qab").unwrap().matches("ab"));
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"\101").unwrap().matches("A"));
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"\0").unwrap().matches("\0"));
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"[\d-z]").unwrap().matches("-"));
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"[\d-z]").unwrap().matches("5"));
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", "a{01}").unwrap().matches("a{01}"));
-    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", "a{01}").unwrap().matches("a"));
-    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", r"\d").unwrap().matches("\u{0660}"));
-    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", r"\s").unwrap().matches("\u{00a0}"));
-    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", r"\w").unwrap().matches("é"));
+    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"\<foo\>")
+        .unwrap()
+        .matches("<foo>"));
+    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", r"\<foo\>")
+        .unwrap()
+        .matches("foo"));
+    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", "[a&&b]")
+        .unwrap()
+        .matches("&"));
+    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", "[!--z]")
+        .unwrap()
+        .matches("+"));
+    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", "[!--z]")
+        .unwrap()
+        .matches("a"));
+    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", "[a~~b]")
+        .unwrap()
+        .matches("~"));
+    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", "[a[b]]")
+        .unwrap()
+        .matches("a]"));
+    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", "[a[b]]")
+        .unwrap()
+        .matches("a"));
+    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"\Qa*b\E+")
+        .unwrap()
+        .matches("a*bb"));
+    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", r"\Qa*b\E+")
+        .unwrap()
+        .matches("a*ba*b"));
+    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"\Qab")
+        .unwrap()
+        .matches("ab"));
+    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"\101")
+        .unwrap()
+        .matches("A"));
+    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"\0")
+        .unwrap()
+        .matches("\0"));
+    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"[\d-z]")
+        .unwrap()
+        .matches("-"));
+    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", r"[\d-z]")
+        .unwrap()
+        .matches("5"));
+    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", "a{01}")
+        .unwrap()
+        .matches("a{01}"));
+    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", "a{01}")
+        .unwrap()
+        .matches("a"));
+    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", r"\d")
+        .unwrap()
+        .matches("\u{0660}"));
+    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", r"\s")
+        .unwrap()
+        .matches("\u{00a0}"));
+    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", r"\w")
+        .unwrap()
+        .matches("é"));
 
     // P2-3: (?i) must NOT populate set_matches; deduplicated alternating literals at 255 vs 256
     let m_ci = LabelMatcher::new(MatchType::RegexMatch, "x", "(?i)abc").unwrap();
@@ -514,7 +595,10 @@ fn w11_p0_3_and_p2_3_regex_oracle_and_set_matches_parity() {
     let m_255 = LabelMatcher::new(MatchType::RegexMatch, "x", &dup_255).unwrap();
     assert_eq!(m_255.set_matches().map(<[String]>::len), Some(255));
 
-    let unique_256 = (0..256).map(|i| format!("v{i}")).collect::<Vec<_>>().join("|");
+    let unique_256 = (0..256)
+        .map(|i| format!("v{i}"))
+        .collect::<Vec<_>>()
+        .join("|");
     let m_256 = LabelMatcher::new(MatchType::RegexMatch, "x", &unique_256).unwrap();
     assert_eq!(m_256.set_matches(), None);
 }
@@ -623,11 +707,24 @@ fn w11_p0_1_ooo_compaction_last_mmap_ref_concurrency_and_go_verify() {
     )
     .expect("go-oracle verify-tsdb-dir");
     assert_eq!(go_out.series.len(), 2);
-    let s1_samples: Vec<(i64, f64)> = go_out.series[0].samples.iter().map(|s| (s.t, s.v)).collect();
-    let s2_samples: Vec<(i64, f64)> = go_out.series[1].samples.iter().map(|s| (s.t, s.v)).collect();
+    let s1_samples: Vec<(i64, f64)> = go_out.series[0]
+        .samples
+        .iter()
+        .map(|s| (s.t, s.v))
+        .collect();
+    let s2_samples: Vec<(i64, f64)> = go_out.series[1]
+        .samples
+        .iter()
+        .map(|s| (s.t, s.v))
+        .collect();
     assert_eq!(
         s1_samples,
-        vec![(50_000, 10.0), (150_000, 30.0), (500_000, 1.0), (500_100, 2.0)]
+        vec![
+            (50_000, 10.0),
+            (150_000, 30.0),
+            (500_000, 1.0),
+            (500_100, 2.0)
+        ]
     );
     assert_eq!(s2_samples, vec![(40_000, 20.0), (500_000, 1.0)]);
 }
@@ -659,7 +756,9 @@ fn w11_p0_2_truncate_memory_no_wal_tombstone_and_evict_pending_tombstones_gate()
     let mut r = WlogReader::open_dir(dir.path().join("wal")).unwrap();
     let dec = RecordDecoder::new();
     while let Some(raw) = r.next_record().unwrap() {
-        if let mimir_tsdb::record::DecodedRecord::Tombstones(stones) = dec.decode_record(raw).unwrap() {
+        if let mimir_tsdb::record::DecodedRecord::Tombstones(stones) =
+            dec.decode_record(raw).unwrap()
+        {
             for s in stones {
                 assert!(
                     !(s.mint == i64::MIN && s.maxt == i64::MAX),
@@ -678,7 +777,15 @@ fn w11_p0_2_truncate_memory_no_wal_tombstone_and_evict_pending_tombstones_gate()
         let pts: Vec<(i64, f64)> = res[0]
             .samples
             .iter()
-            .map(|s| (s.t, match s.value { SampleValue::Float(v) => v, _ => unreachable!() }))
+            .map(|s| {
+                (
+                    s.t,
+                    match s.value {
+                        SampleValue::Float(v) => v,
+                        _ => unreachable!(),
+                    },
+                )
+            })
             .collect();
         assert_eq!(pts, vec![(1_000, 1.0), (20_500, 3.0)]);
         db.close().unwrap();
@@ -734,7 +841,10 @@ fn w11_p0_2_truncate_memory_no_wal_tombstone_and_evict_pending_tombstones_gate()
             .unwrap()
             .expect("chunks present");
         let has_new = q.1.iter().any(|c| c.max_time >= 5_000 + round);
-        assert!(has_new, "post-eviction sample lost on WAL replay (round {round})");
+        assert!(
+            has_new,
+            "post-eviction sample lost on WAL replay (round {round})"
+        );
         reopened.close().unwrap();
     }
 }
@@ -764,16 +874,46 @@ fn w11_p0_4_duplicate_series_wal_replay_resets_obsolete_head_chunks() {
         let enc = RecordEncoder::new(false);
         let mut w = WlogWriter::open(&wal_dir, CompressionType::None).unwrap();
         w.log(&[
-            &enc.series(&[RefSeries { ref_id: 1, labels: labels.clone() }], Vec::new()),
+            &enc.series(
+                &[RefSeries {
+                    ref_id: 1,
+                    labels: labels.clone(),
+                }],
+                Vec::new(),
+            ),
             &enc.samples(
                 &[
-                    RefSample { ref_id: 1, st: 0, t: 100, v: 1.0 },
-                    RefSample { ref_id: 1, st: 0, t: 150, v: 1.5 },
+                    RefSample {
+                        ref_id: 1,
+                        st: 0,
+                        t: 100,
+                        v: 1.0,
+                    },
+                    RefSample {
+                        ref_id: 1,
+                        st: 0,
+                        t: 150,
+                        v: 1.5,
+                    },
                 ],
                 Vec::new(),
             ),
-            &enc.series(&[RefSeries { ref_id: 2, labels: labels.clone() }], Vec::new()),
-            &enc.samples(&[RefSample { ref_id: 2, st: 0, t: 350, v: 3.5 }], Vec::new()),
+            &enc.series(
+                &[RefSeries {
+                    ref_id: 2,
+                    labels: labels.clone(),
+                }],
+                Vec::new(),
+            ),
+            &enc.samples(
+                &[RefSample {
+                    ref_id: 2,
+                    st: 0,
+                    t: 350,
+                    v: 3.5,
+                }],
+                Vec::new(),
+            ),
         ])
         .unwrap();
         w.close().unwrap();
@@ -787,7 +927,10 @@ fn w11_p0_4_duplicate_series_wal_replay_resets_obsolete_head_chunks() {
         let ref_id = head
             .get_ref_by_sorted_pairs(&[("__name__", "dup_series_metric"), ("job", "wal")])
             .unwrap();
-        let (_, chks, _) = head.series_chunks(ref_id, i64::MIN, i64::MAX).unwrap().unwrap();
+        let (_, chks, _) = head
+            .series_chunks(ref_id, i64::MIN, i64::MAX)
+            .unwrap()
+            .unwrap();
         assert_eq!(chks.len(), 2, "chunks={chks:?}");
         assert_eq!((chks[0].min_time, chks[0].max_time), (200, 300));
         assert_eq!((chks[1].min_time, chks[1].max_time), (350, 350));
@@ -805,10 +948,18 @@ fn w11_p1_2_and_p2_1_exemplar_resize_and_iteration_order() {
     let s2 = Labels::from_pairs([("__name__", "m2")]);
     let ex_l = |id: &str| Labels::from_pairs([("trace_id", id)]);
 
-    store.add_exemplar(&s1, Exemplar::new(ex_l("a"), 1.0, 100_000)).unwrap();
-    store.add_exemplar(&s2, Exemplar::new(ex_l("b"), 2.0, 100_500)).unwrap();
-    store.add_exemplar(&s1, Exemplar::new(ex_l("c"), 3.0, 50_000)).unwrap();
-    store.add_exemplar(&s2, Exemplar::new(ex_l("b"), 2.0, 100_500)).unwrap();
+    store
+        .add_exemplar(&s1, Exemplar::new(ex_l("a"), 1.0, 100_000))
+        .unwrap();
+    store
+        .add_exemplar(&s2, Exemplar::new(ex_l("b"), 2.0, 100_500))
+        .unwrap();
+    store
+        .add_exemplar(&s1, Exemplar::new(ex_l("c"), 3.0, 50_000))
+        .unwrap();
+    store
+        .add_exemplar(&s2, Exemplar::new(ex_l("b"), 2.0, 100_500))
+        .unwrap();
     assert_eq!(store.appended_count(), 3);
 
     let mut iter_order = Vec::new();
@@ -827,7 +978,11 @@ fn w11_p1_2_and_p2_1_exemplar_resize_and_iteration_order() {
     let res = store.select(0, 200_000, &[all]);
     assert_eq!(res.len(), 2);
     assert_eq!(
-        res[0].exemplars.iter().map(|e| e.timestamp_ms).collect::<Vec<_>>(),
+        res[0]
+            .exemplars
+            .iter()
+            .map(|e| e.timestamp_ms)
+            .collect::<Vec<_>>(),
         vec![50_000, 100_000]
     );
 }
@@ -844,10 +999,38 @@ fn w11_p1_3_parallel_wal_replay_ordered_deletes() {
         let l = Labels::from_pairs([("__name__", "del_metric")]);
         let mut w = WlogWriter::open(&wal_dir, CompressionType::None).unwrap();
         w.log(&[
-            &enc.series(&[RefSeries { ref_id: 1, labels: l }], Vec::new()),
-            &enc.samples(&[RefSample { ref_id: 1, st: 0, t: 1_000, v: 1.0 }], Vec::new()),
-            &enc.tombstones(&[Tombstone { ref_id: 1, mint: i64::MIN, maxt: i64::MAX }], Vec::new()),
-            &enc.tombstones(&[Tombstone { ref_id: 1, mint: i64::MIN, maxt: i64::MAX }], Vec::new()),
+            &enc.series(
+                &[RefSeries {
+                    ref_id: 1,
+                    labels: l,
+                }],
+                Vec::new(),
+            ),
+            &enc.samples(
+                &[RefSample {
+                    ref_id: 1,
+                    st: 0,
+                    t: 1_000,
+                    v: 1.0,
+                }],
+                Vec::new(),
+            ),
+            &enc.tombstones(
+                &[Tombstone {
+                    ref_id: 1,
+                    mint: i64::MIN,
+                    maxt: i64::MAX,
+                }],
+                Vec::new(),
+            ),
+            &enc.tombstones(
+                &[Tombstone {
+                    ref_id: 1,
+                    mint: i64::MIN,
+                    maxt: i64::MAX,
+                }],
+                Vec::new(),
+            ),
             &enc.exemplars(
                 &[RefExemplar {
                     ref_id: 1,
@@ -902,7 +1085,8 @@ fn w11_p1_4_zero_or_st_matches_wal_replay() {
     let p_fh = [("__name__", "st_fhist")];
     let head = Head::open(dir.path(), opts, i64::MIN).unwrap();
     let mut app = head.appender();
-    app.append_float_with_st(None, &p_f, 900, 10_000, 1.0).unwrap();
+    app.append_float_with_st(None, &p_f, 900, 10_000, 1.0)
+        .unwrap();
     app.append_histogram(
         None,
         &p_h,
@@ -912,7 +1096,10 @@ fn w11_p1_4_zero_or_st_matches_wal_replay() {
             count: 1,
             sum: 1.0,
             schema: 0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![1],
             ..Histogram::default()
         },
@@ -927,7 +1114,10 @@ fn w11_p1_4_zero_or_st_matches_wal_replay() {
             count: 1.0,
             sum: 1.0,
             schema: 0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![1.0],
             ..FloatHistogram::default()
         },
@@ -938,8 +1128,12 @@ fn w11_p1_4_zero_or_st_matches_wal_replay() {
     for p in [p_f, p_h, p_fh] {
         let r = head.get_ref_by_sorted_pairs(&p).unwrap();
         let (_, chks, _) = head.series_chunks(r, i64::MIN, i64::MAX).unwrap().unwrap();
-        let samples = mimir_tsdb::compact::decode_chunk_samples(chks[0].chunk.as_ref().unwrap()).unwrap();
-        assert_eq!(samples[0].st, 0, "st must be 0 when enable_st_storage=false");
+        let samples =
+            mimir_tsdb::compact::decode_chunk_samples(chks[0].chunk.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            samples[0].st, 0,
+            "st must be 0 when enable_st_storage=false"
+        );
     }
     head.close().unwrap();
 }
@@ -967,7 +1161,10 @@ fn w11_p1_5_6_7_and_p2_2_5_6_correctness() {
     )
     .unwrap();
     let vals: BTreeSet<String> = res.into_iter().map(|r| r.value).collect();
-    assert_eq!(vals, BTreeSet::from(["İSTANBUL".to_string(), "ΟΣ".to_string()]));
+    assert_eq!(
+        vals,
+        BTreeSet::from(["İSTANBUL".to_string(), "ΟΣ".to_string()])
+    );
 
     // P1-7: compact_blocks scopes tombstones strictly per input block
     let dir = tempfile::tempdir().unwrap();
@@ -1059,7 +1256,10 @@ fn w11_p1_5_6_7_and_p2_2_5_6_correctness() {
                 count: 5,
                 sum: 5.0,
                 schema: 0,
-                positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+                positive_spans: vec![HistogramSpan {
+                    offset: 0,
+                    length: 1,
+                }],
                 positive_buckets: vec![5],
                 ..Histogram::default()
             },
@@ -1078,7 +1278,10 @@ fn w11_p1_5_6_7_and_p2_2_5_6_correctness() {
                 count: 5.0,
                 sum: 5.0,
                 schema: 0,
-                positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+                positive_spans: vec![HistogramSpan {
+                    offset: 0,
+                    length: 1,
+                }],
                 positive_buckets: vec![5.0],
                 ..FloatHistogram::default()
             },
@@ -1125,7 +1328,10 @@ fn w11_p1_5_6_7_and_p2_2_5_6_correctness() {
     let mut bad_reader = HeadChunksReader::open_no_repair(bad_dir.path()).unwrap();
     let recs = bad_reader.collect_all_chunks().unwrap();
     let err = bad_reader.chunk(recs[0].chunk_ref).unwrap_err();
-    assert!(matches!(err, HeadChunksError::Corruption { .. }), "got {err:?}");
+    assert!(
+        matches!(err, HeadChunksError::Corruption { .. }),
+        "got {err:?}"
+    );
     bad_reader.delete_corrupted(&err).unwrap();
     assert!(!bad_dir.path().join("000001").exists());
 
@@ -1153,19 +1359,31 @@ fn w11_p1_5_6_7_and_p2_2_5_6_correctness() {
         let mut app = h_cp.appender();
         let name = format!("pad_{seg}");
         for j in 0..500 {
-            app.append_float(None, &[("__name__", &name), ("j", &j.to_string())], 25_000, 1.0)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", &name), ("j", &j.to_string())],
+                25_000,
+                1.0,
+            )
+            .unwrap();
         }
         app.commit().unwrap();
     }
     h_cp.truncate(10_000).unwrap();
     let mut found_cp_deleted = false;
-    if let Some((cp_path, _)) = mimir_tsdb::wlog::last_checkpoint(&cp_dir.path().join("wal")).unwrap() {
+    if let Some((cp_path, _)) =
+        mimir_tsdb::wlog::last_checkpoint(&cp_dir.path().join("wal")).unwrap()
+    {
         let mut r = WlogReader::open_dir(&cp_path).unwrap();
         let dec = RecordDecoder::new();
         while let Some(raw) = r.next_record().unwrap() {
-            if let mimir_tsdb::record::DecodedRecord::Series(series) = dec.decode_record(raw).unwrap() {
-                if series.iter().any(|s| s.labels.get("__name__") == "cp_deleted") {
+            if let mimir_tsdb::record::DecodedRecord::Series(series) =
+                dec.decode_record(raw).unwrap()
+            {
+                if series
+                    .iter()
+                    .any(|s| s.labels.get("__name__") == "cp_deleted")
+                {
                     found_cp_deleted = true;
                 }
             }

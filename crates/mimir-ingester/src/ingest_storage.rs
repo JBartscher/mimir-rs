@@ -151,9 +151,7 @@ pub fn ingester_err_to_pusher_err(err: IngesterError) -> PusherError {
 }
 
 impl PreCommitNotifier for IngesterStorageAdapter {
-    fn notify_pre_commit(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+    fn notify_pre_commit(&self) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
         // The fsyncs are blocking: run them on the blocking pool, not on the reader task.
         let ingester = Arc::clone(&self.0);
         Box::pin(async move {
@@ -239,11 +237,7 @@ struct WorkerArena {
 }
 
 #[inline]
-fn try_append_stringlabel_pair(
-    buf: &mut Vec<u8>,
-    name: &[u8],
-    value: &[u8],
-) -> Result<(), String> {
+fn try_append_stringlabel_pair(buf: &mut Vec<u8>, name: &[u8], value: &[u8]) -> Result<(), String> {
     if name.len() >= (1 << 24) || value.len() >= (1 << 24) {
         return Err("label string exceeds 16 MiB stringlabels limit".to_string());
     }
@@ -305,12 +299,13 @@ impl MetadataStash {
         // record's first series so metadata of small tenants (one ideal shard in Go) flushes
         // with its series as one request, else from the record offset as a well-distributed
         // stand-in.
-        let start = first_series_shard
-            .unwrap_or((item.record_offset as u64 % num_shards as u64) as usize);
+        let start =
+            first_series_shard.unwrap_or((item.record_offset as u64 % num_shards as u64) as usize);
         for (i, m) in metadata.enumerate() {
             let shard = (start + i % spread) % num_shards;
             let name_start = self.bytes.len();
-            self.bytes.extend_from_slice(m.metric_family_name.as_bytes());
+            self.bytes
+                .extend_from_slice(m.metric_family_name.as_bytes());
             let help_start = self.bytes.len();
             self.bytes.extend_from_slice(m.help.as_bytes());
             let unit_start = self.bytes.len();
@@ -681,8 +676,8 @@ impl IngesterShardedBatchConsumer {
                 if k.ingestion_concurrency_max <= 0 {
                     return 1;
                 }
-                let expected = bytes as i64
-                    / k.ingestion_concurrency_estimated_bytes_per_sample.max(1);
+                let expected =
+                    bytes as i64 / k.ingestion_concurrency_estimated_bytes_per_sample.max(1);
                 let ideal = expected
                     / k.ingestion_concurrency_batch_size.max(1)
                     / k.ingestion_concurrency_target_flushes_per_shard.max(1);
@@ -737,8 +732,7 @@ impl IngesterShardedBatchConsumer {
             } = arena;
             let propagators = mimir_common::tracing::PropagatorSet::tracecontext_only();
             let topic_name = &self.kafka_cfg.topic;
-            let mut tmp_ex: Vec<crate::push::ConvertedExemplarResult> =
-                Vec::new();
+            let mut tmp_ex: Vec<crate::push::ConvertedExemplarResult> = Vec::new();
             let mut bucket_bases = [0usize; 16];
             let mut hist_bucket_bases = [0usize; 16];
             for (local_i, rec) in slice.iter().enumerate() {
@@ -786,12 +780,8 @@ impl IngesterShardedBatchConsumer {
                                 }
                                 let is_empty = rec_series_count == 0 && rec_metadata.is_empty();
                                 if !is_empty || is_sequential {
-                                    tenant_key_errors.push((
-                                        rec_seq,
-                                        rec.offset,
-                                        tenant_idx,
-                                        is_empty,
-                                    ));
+                                    tenant_key_errors
+                                        .push((rec_seq, rec.offset, tenant_idx, is_empty));
                                 }
                             }
                             Err(e) => {
@@ -811,12 +801,8 @@ impl IngesterShardedBatchConsumer {
                                 let is_empty =
                                     borrowed.timeseries_len() == 0 && borrowed.metadata_len() == 0;
                                 if !is_empty || is_sequential {
-                                    tenant_key_errors.push((
-                                        rec_seq,
-                                        rec.offset,
-                                        tenant_idx,
-                                        is_empty,
-                                    ));
+                                    tenant_key_errors
+                                        .push((rec_seq, rec.offset, tenant_idx, is_empty));
                                 }
                             }
                             Err(e) => {
@@ -851,8 +837,7 @@ impl IngesterShardedBatchConsumer {
                         let rt = mimir_common::tracing::global_tracing();
                         let (span_ctx, parent_span_id, tracing_enabled) =
                             mimir_common::tracing::start_kafka_sampled_span_context_with_runtime(
-                                rt,
-                                &extracted,
+                                rt, &extracted,
                             );
                         if tracing_enabled {
                             if let Some(rt) = rt {
@@ -872,15 +857,17 @@ impl IngesterShardedBatchConsumer {
                                             attributes: vec![
                                                 mimir_common::tracing::SpanAttribute {
                                                     key: "messaging.system".to_string(),
-                                                    value: mimir_common::tracing::SpanAttrValue::String(
-                                                        "kafka".to_string(),
-                                                    ),
+                                                    value:
+                                                        mimir_common::tracing::SpanAttrValue::String(
+                                                            "kafka".to_string(),
+                                                        ),
                                                 },
                                                 mimir_common::tracing::SpanAttribute {
                                                     key: "messaging.destination.name".to_string(),
-                                                    value: mimir_common::tracing::SpanAttrValue::String(
-                                                        topic_name.clone(),
-                                                    ),
+                                                    value:
+                                                        mimir_common::tracing::SpanAttrValue::String(
+                                                            topic_name.clone(),
+                                                        ),
                                                 },
                                             ],
                                             status_error: false,
@@ -897,9 +884,8 @@ impl IngesterShardedBatchConsumer {
                     }
                 };
 
-                let version = parse_record_version(
-                    rec.headers.iter().map(|(k, v)| (k.as_str(), v.as_ref())),
-                );
+                let version =
+                    parse_record_version(rec.headers.iter().map(|(k, v)| (k.as_str(), v.as_ref())));
                 if (0..=2).contains(&version) {
                     if let Some(tb) = ref_leaks_tracker
                         .as_ref()
@@ -945,14 +931,12 @@ impl IngesterShardedBatchConsumer {
                                     Some(ref rr) => (rr.start, rr.len()),
                                     None => (label_bytes_start, label_bytes_len),
                                 };
-                            let prom_hash = if !ts.bad_utf8
-                                && ts.labels_sorted_unique
-                                && label_bytes_len > 0
-                            {
-                                xxh64(ts.encoded_labels, 0)
-                            } else {
-                                0
-                            };
+                            let prom_hash =
+                                if !ts.bad_utf8 && ts.labels_sorted_unique && label_bytes_len > 0 {
+                                    xxh64(ts.encoded_labels, 0)
+                                } else {
+                                    0
+                                };
 
                             let shard = shard_for(tenant_idx, prom_hash);
                             let mut min_ts = ts.min_sample_ts;
@@ -980,32 +964,23 @@ impl IngesterShardedBatchConsumer {
                                 }
                                 exemplars_arena.append(&mut tmp_ex);
                             }
-                            let Some((
-                                lbs,
-                                lbl,
-                                rlbs,
-                                rlbl,
-                                ss,
-                                sl,
-                                hs,
-                                hl,
-                                es,
-                                el,
-                            )) = (|| {
+                            let Some((lbs, lbl, rlbs, rlbl, ss, sl, hs, hl, es, el)) = (|| {
                                 Some((
                                     checked_arena_u32(label_bytes_start)?,
                                     checked_arena_u32(label_bytes_len)?,
                                     checked_arena_u32(raw_label_bytes_start)?,
                                     checked_arena_u32(raw_label_bytes_len)?,
                                     checked_arena_u32(ts.samples_range.start)?,
-                                    checked_arena_u32(ts.samples_range.end - ts.samples_range.start)?,
+                                    checked_arena_u32(
+                                        ts.samples_range.end - ts.samples_range.start,
+                                    )?,
                                     checked_arena_u32(hist_start)?,
                                     checked_arena_u32(hist_len)?,
                                     checked_arena_u32(ex_start)?,
                                     checked_arena_u32(ex_len)?,
                                 ))
-                            })()
-                            else {
+                            })(
+                            ) else {
                                 arena_overflow = true;
                                 return;
                             };
@@ -1039,7 +1014,9 @@ impl IngesterShardedBatchConsumer {
                     );
 
                     if arena_overflow {
-                        error!("ingest batch worker arena exceeded u32::MAX bytes; skipping record");
+                        error!(
+                            "ingest batch worker arena exceeded u32::MAX bytes; skipping record"
+                        );
                         label_bytes_arena.truncate(label_bytes_base);
                         samples_arena.truncate(samples_base);
                         exemplars_arena.truncate(ex_base);
@@ -1122,16 +1099,15 @@ impl IngesterShardedBatchConsumer {
                     continue;
                 }
 
-                let borrowed =
-                    match deserialize_record_content(&rec.value, version, wr_scratch) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            let err_msg = format!("parsing ingest consumer write request: {e}");
-                            error!(err = %err_msg, "failed to parse write request; skipping");
-                            wr_scratch.clear();
-                            continue;
-                        }
-                    };
+                let borrowed = match deserialize_record_content(&rec.value, version, wr_scratch) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        let err_msg = format!("parsing ingest consumer write request: {e}");
+                        error!(err = %err_msg, "failed to parse write request; skipping");
+                        wr_scratch.clear();
+                        continue;
+                    }
+                };
 
                 let label_bytes_base = label_bytes_arena.len();
                 let samples_base = samples_arena.len();
@@ -1364,7 +1340,8 @@ impl IngesterShardedBatchConsumer {
                             checked_arena_u32(ex_start)?,
                             checked_arena_u32(ex_len)?,
                         ))
-                    })() else {
+                    })(
+                    ) else {
                         label_encode_err = Some("worker arena exceeded u32::MAX bytes".to_string());
                         break;
                     };
@@ -1512,7 +1489,10 @@ impl IngesterShardedBatchConsumer {
             for &(t_idx, _) in &pushers {
                 est_total +=
                     tenant_bytes.get(t_idx as usize).copied().unwrap_or(0) / bytes_per_sample;
-                active_shards += tenant_shard_spread.get(t_idx as usize).copied().unwrap_or(1);
+                active_shards += tenant_shard_spread
+                    .get(t_idx as usize)
+                    .copied()
+                    .unwrap_or(1);
             }
             if est_total > 0 {
                 self.metrics
@@ -1677,12 +1657,12 @@ impl IngesterShardedBatchConsumer {
             // batch plus (on the tenant's first flush in this shard) its metadata, all under a
             // single `startPushRequest` and `pushErrorHandler.IsServerError` accounting.
             let flush_batch = |tenant_idx: u32,
-                                   source_raw: i32,
-                                   min_ts: i64,
-                                   last_off: i64,
-                                   last_series_rec: Option<(u32, u16, u32)>,
-                                   batch_vec: &mut Vec<PrehashedSeriesItem<'_>>,
-                                   metas: &[ShardMetadataItem]|
+                               source_raw: i32,
+                               min_ts: i64,
+                               last_off: i64,
+                               last_series_rec: Option<(u32, u16, u32)>,
+                               batch_vec: &mut Vec<PrehashedSeriesItem<'_>>,
+                               metas: &[ShardMetadataItem]|
              -> Result<(), String> {
                 if batch_vec.is_empty() && metas.is_empty() {
                     return Ok(());
@@ -1693,12 +1673,13 @@ impl IngesterShardedBatchConsumer {
                     .unwrap_or(cortexpb::write_request::SourceEnum::Api);
                 let m = &self.metrics.storage_pusher_metrics;
                 let processing_hist = match (batch_vec.is_empty(), metas.is_empty()) {
-                    (false, false) => self
-                        .processing_time_timeseries_and_metadata
-                        .get_or_init(|| {
-                            m.processing_time
-                                .with_label_values(&["timeseries_and_metadata"])
-                        }),
+                    (false, false) => {
+                        self.processing_time_timeseries_and_metadata
+                            .get_or_init(|| {
+                                m.processing_time
+                                    .with_label_values(&["timeseries_and_metadata"])
+                            })
+                    }
                     (false, true) => self
                         .processing_time_timeseries
                         .get_or_init(|| m.processing_time.with_label_values(&["timeseries"])),
@@ -1760,10 +1741,11 @@ impl IngesterShardedBatchConsumer {
                         Ok(())
                     }
                     Err(err) => {
-                        if self
-                            .error_handler
-                            .is_server_error(tenant_id, sampled_trace_id, Some(&err))
-                        {
+                        if self.error_handler.is_server_error(
+                            tenant_id,
+                            sampled_trace_id,
+                            Some(&err),
+                        ) {
                             if !is_sequential {
                                 m.batching_queue_metrics.flush_errors_total.inc();
                             }
@@ -1819,11 +1801,12 @@ impl IngesterShardedBatchConsumer {
             let Some(first_item) = items_for_shard.first() else {
                 return flush_metadata_only_before((u32::MAX, i32::MAX), &mut meta_pos);
             };
-            let mut arena_hists: SmallVec<[parking_lot::MutexGuard<'_, Vec<ConvertedHistogram>>; 8]> =
-                arenas_ref
-                    .iter()
-                    .map(|a| a.histograms_buckets[shard_idx].lock())
-                    .collect();
+            let mut arena_hists: SmallVec<
+                [parking_lot::MutexGuard<'_, Vec<ConvertedHistogram>>; 8],
+            > = arenas_ref
+                .iter()
+                .map(|a| a.histograms_buckets[shard_idx].lock())
+                .collect();
             let mut batch_hists: Vec<ConvertedHistogram> = Vec::new();
             let mut batch_min_ts = i64::MAX;
             let mut batch_last_rec: Option<(u32, u16, u32)> = None;
@@ -1852,7 +1835,8 @@ impl IngesterShardedBatchConsumer {
                         let hlen = it.histograms_len as usize;
                         if hlen > 0 {
                             let hstart = it.histograms_start as usize;
-                            let src = &mut arena_hists[it.worker_idx as usize][hstart..hstart + hlen];
+                            let src =
+                                &mut arena_hists[it.worker_idx as usize][hstart..hstart + hlen];
                             for h in src.iter_mut() {
                                 batch_hists.push(std::mem::take(h));
                             }
@@ -1904,13 +1888,7 @@ impl IngesterShardedBatchConsumer {
                     });
                 }
                 flush_batch(
-                    tenant_idx,
-                    source_raw,
-                    min_ts,
-                    last_off,
-                    last_rec,
-                    &mut batch,
-                    metas,
+                    tenant_idx, source_raw, min_ts, last_off, last_rec, &mut batch, metas,
                 )
             };
 
@@ -2057,10 +2035,11 @@ impl IngesterShardedBatchConsumer {
                             .is_server_error(tenant_id, sampled_trace_id, None);
                     }
                     Err(err) => {
-                        if self
-                            .error_handler
-                            .is_server_error(tenant_id, sampled_trace_id, Some(&err))
-                        {
+                        if self.error_handler.is_server_error(
+                            tenant_id,
+                            sampled_trace_id,
+                            Some(&err),
+                        ) {
                             first_err = Some(format!(
                                 "consuming record at offset {offset} for tenant {tenant_key}: {err}"
                             ));
@@ -2118,28 +2097,27 @@ impl RecordBatchConsumer for ShardedConsumerHandle {
     }
 }
 
-pub async fn start_ingest_reader(ingester: Arc<Ingester>) -> Result<Arc<IngestReaderHandle>, ReaderError> {
+pub async fn start_ingest_reader(
+    ingester: Arc<Ingester>,
+) -> Result<Arc<IngestReaderHandle>, ReaderError> {
     let tsdb_dir = PathBuf::from(&ingester.blocks_cfg.tsdb.dir);
     let adapter = Arc::new(IngesterStorageAdapter(Arc::clone(&ingester)));
     let notifier: Arc<dyn PreCommitNotifier> = adapter;
 
     // Go `NewPusherConsumer(pusher, clusterCfg, NewPusherConsumerMetrics(reg), ...)`.
-    let consumer_factory =
-        |kafka_cfg: &KafkaConfig, reg: Option<&prometheus::Registry>| -> Arc<dyn RecordBatchConsumer> {
-            Arc::new(ShardedConsumerHandle(Arc::new(IngesterShardedBatchConsumer::new(
+    let consumer_factory = |kafka_cfg: &KafkaConfig,
+                            reg: Option<&prometheus::Registry>|
+     -> Arc<dyn RecordBatchConsumer> {
+        Arc::new(ShardedConsumerHandle(Arc::new(
+            IngesterShardedBatchConsumer::new(
                 Arc::clone(&ingester),
                 kafka_cfg.clone(),
                 PusherConsumerMetrics::new(reg),
-            ))))
-        };
-    let max_replay_period = Duration::from_nanos(
-        ingester
-            .blocks_cfg
-            .tsdb
-            .retention_period
-            .as_nanos()
-            .max(0) as u64,
-    );
+            ),
+        )))
+    };
+    let max_replay_period =
+        Duration::from_nanos(ingester.blocks_cfg.tsdb.retention_period.as_nanos().max(0) as u64);
 
     let compartments = ingester.compartments_config();
     let reader = if compartments.enabled {
@@ -2150,8 +2128,7 @@ pub async fn start_ingest_reader(ingester: Arc<Ingester>) -> Result<Arc<IngestRe
             .topic
             .replace(READ_COMPARTMENT_ID_PLACEHOLDER, &rc_id.to_string());
         let num_wc = compartments.write.num_compartments.max(1) as usize;
-        let cluster_configs =
-            write_compartment_configs(&ingester.ingest_cfg.kafka, num_wc, &topic);
+        let cluster_configs = write_compartment_configs(&ingester.ingest_cfg.kafka, num_wc, &topic);
         let offset_paths = (0..cluster_configs.len())
             .map(|w| Some(tsdb_dir.join(format!("kafka-offset-wc-{w}.json"))))
             .collect();
@@ -2295,8 +2272,10 @@ mod tests {
         let db = ing.get_or_create_tsdb("tenant-a").unwrap();
         {
             let mut app = db.db.appender();
-            app.append_float(None, &[("__name__", "m1")], 1000, 1.0).unwrap();
-            app.append_float(None, &[("__name__", "m2")], 1000, 2.0).unwrap();
+            app.append_float(None, &[("__name__", "m1")], 1000, 1.0)
+                .unwrap();
+            app.append_float(None, &[("__name__", "m2")], 1000, 2.0)
+                .unwrap();
             app.commit().unwrap();
         }
         assert_eq!(db.db.head().num_series(), 2);
@@ -2306,7 +2285,9 @@ mod tests {
         assert_eq!(ing.get_instance_limits().unwrap().max_series, 1);
         {
             let mut app = db.db.appender();
-            assert!(app.append_float(None, &[("__name__", "m3")], 1000, 3.0).is_err());
+            assert!(app
+                .append_float(None, &[("__name__", "m3")], 1000, 3.0)
+                .is_err());
         }
 
         // H6: path-traversal tenant ID in Kafka record key is rejected and never creates TSDB dir.
@@ -2337,11 +2318,19 @@ mod tests {
         assert!(ing.get_tsdb("../mimir_traversal_probe").is_none());
         assert!(!tmp.path().join("../mimir_traversal_probe").exists());
         assert_eq!(
-            consumer.metrics.storage_pusher_metrics.server_err_requests.get(),
+            consumer
+                .metrics
+                .storage_pusher_metrics
+                .server_err_requests
+                .get(),
             1.0
         );
         assert_eq!(
-            consumer.metrics.storage_pusher_metrics.client_err_requests.get(),
+            consumer
+                .metrics
+                .storage_pusher_metrics
+                .client_err_requests
+                .get(),
             0.0
         );
     }
@@ -2438,7 +2427,9 @@ mod consumer_tests {
     fn processing_count(reg: &prometheus::Registry, contents: &str) -> u64 {
         reg.gather()
             .iter()
-            .find(|mf| mf.get_name() == "cortex_ingest_storage_reader_pusher_processing_time_seconds")
+            .find(|mf| {
+                mf.get_name() == "cortex_ingest_storage_reader_pusher_processing_time_seconds"
+            })
             .and_then(|mf| {
                 mf.get_metric()
                     .iter()
@@ -2504,10 +2495,17 @@ mod consumer_tests {
             let m = &c.metrics.storage_pusher_metrics;
             // All entries in one request (Go: a single ideal shard for a small tenant).
             assert_eq!(m.total_requests.get(), 1.0);
-            let meta_only_contents = if v2 { "timeseries_and_metadata" } else { "metadata" };
+            let meta_only_contents = if v2 {
+                "timeseries_and_metadata"
+            } else {
+                "metadata"
+            };
             assert_eq!(processing_count(&reg, meta_only_contents), 1);
             if !v2 {
-                assert!(ing.get_tsdb("tenant-a").is_none(), "metadata-only must not create a TSDB");
+                assert!(
+                    ing.get_tsdb("tenant-a").is_none(),
+                    "metadata-only must not create a TSDB"
+                );
             }
             let stored = ing
                 .get_user_metadata("tenant-a")
@@ -2524,7 +2522,10 @@ mod consumer_tests {
             c.consume_records_sync(&records(version, "tenant-a", &mixed, 2))
                 .unwrap();
             assert_eq!(m.total_requests.get(), 2.0);
-            assert_eq!(processing_count(&reg, "timeseries_and_metadata"), 1 + u64::from(v2));
+            assert_eq!(
+                processing_count(&reg, "timeseries_and_metadata"),
+                1 + u64::from(v2)
+            );
             assert_eq!(processing_count(&reg, "timeseries"), 0);
             assert_eq!(
                 ing.get_user_metadata("tenant-a")
@@ -2552,8 +2553,14 @@ mod consumer_tests {
         let err = c
             .consume_records_sync(&records(RecordVersion::V1, "tenant-a", &meta_only, 7))
             .unwrap_err();
-        assert!(err.contains("consuming record at offset 7 for tenant tenant-a"), "{err}");
-        assert_eq!(c.metrics.storage_pusher_metrics.server_err_requests.get(), 1.0);
+        assert!(
+            err.contains("consuming record at offset 7 for tenant tenant-a"),
+            "{err}"
+        );
+        assert_eq!(
+            c.metrics.storage_pusher_metrics.server_err_requests.get(),
+            1.0
+        );
         assert!(ing.get_user_metadata("tenant-a").is_none());
     }
 
@@ -2595,7 +2602,10 @@ mod consumer_tests {
             // Sample commits, exemplar is not stored when max_global_exemplars_per_user == 0.
             let db = ing.get_tsdb("tenant-a").unwrap();
             let mut ex_count = 0usize;
-            db.db.head().exemplars().iterate_exemplars(|_, _| ex_count += 1);
+            db.db
+                .head()
+                .exemplars()
+                .iterate_exemplars(|_, _| ex_count += 1);
             assert_eq!(ex_count, 0);
 
             // Exemplar-only series with invalid UTF-8 labels must be treated as a 4xx client error
@@ -2693,7 +2703,8 @@ mod consumer_tests {
             enabled: true,
             ..Default::default()
         };
-        ingest_cfg.kafka.address = mimir_config::types::StringSliceCSV(vec!["127.0.0.1:9092".to_string()]);
+        ingest_cfg.kafka.address =
+            mimir_config::types::StringSliceCSV(vec!["127.0.0.1:9092".to_string()]);
         ingest_cfg.kafka.topic = "ingest-<read-compartment-id>".to_string();
         ingest_cfg.kafka.ingestion_concurrency_max = 8;
 
@@ -2721,15 +2732,18 @@ mod consumer_tests {
         let seen: std::sync::Arc<parking_lot::Mutex<Vec<(String, i64)>>> =
             std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
         let seen_c = Arc::clone(&seen);
-        let factory = |kafka_cfg: &KafkaConfig, reg: Option<&prometheus::Registry>| -> Arc<dyn RecordBatchConsumer> {
+        let factory = |kafka_cfg: &KafkaConfig,
+                       reg: Option<&prometheus::Registry>|
+         -> Arc<dyn RecordBatchConsumer> {
             let consumer = IngesterShardedBatchConsumer::new(
                 Arc::clone(&ing),
                 kafka_cfg.clone(),
                 PusherConsumerMetrics::new(reg),
             );
-            seen_c
-                .lock()
-                .push((consumer.kafka_cfg.topic.clone(), consumer.kafka_cfg.ingestion_concurrency_max));
+            seen_c.lock().push((
+                consumer.kafka_cfg.topic.clone(),
+                consumer.kafka_cfg.ingestion_concurrency_max,
+            ));
             Arc::new(ShardedConsumerHandle(Arc::new(consumer)))
         };
 
@@ -2749,10 +2763,7 @@ mod consumer_tests {
         let captured = seen.lock().clone();
         assert_eq!(
             captured,
-            vec![
-                ("ingest-3".to_string(), 4),
-                ("ingest-3".to_string(), 4),
-            ]
+            vec![("ingest-3".to_string(), 4), ("ingest-3".to_string(), 4),]
         );
     }
 
@@ -2785,8 +2796,11 @@ mod consumer_tests {
             ingestion_concurrency_max: 4,
             ..KafkaConfig::default()
         };
-        let consumer =
-            IngesterShardedBatchConsumer::new(Arc::clone(&ing), kcfg, PusherConsumerMetrics::new(None));
+        let consumer = IngesterShardedBatchConsumer::new(
+            Arc::clone(&ing),
+            kcfg,
+            PusherConsumerMetrics::new(None),
+        );
         let ser = RecordSerializer::new(RecordVersion::V1);
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2794,7 +2808,9 @@ mod consumer_tests {
             .as_millis() as i64;
 
         let mk_rec = |offset: i64, wr: &cortexpb::WriteRequest| {
-            let (mut recs, _) = ser.to_records("ingest", 0, "t-utf8", wr, 1_048_576).unwrap();
+            let (mut recs, _) = ser
+                .to_records("ingest", 0, "t-utf8", wr, 1_048_576)
+                .unwrap();
             let r = recs.pop().unwrap();
             FetchedRecord {
                 offset,
@@ -2808,7 +2824,10 @@ mod consumer_tests {
         let wr_good1 = cortexpb::WriteRequest {
             timeseries: vec![cortexpb::TimeSeries {
                 labels: vec![cortexpb::LabelPair::from_strs("__name__", "good_before")],
-                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: ts }],
+                samples: vec![cortexpb::Sample {
+                    value: 1.0,
+                    timestamp_ms: ts,
+                }],
                 ..Default::default()
             }],
             source: cortexpb::write_request::SourceEnum::Api as i32,
@@ -2823,7 +2842,10 @@ mod consumer_tests {
                         value: Bytes::from_static(&[0xff, 0xfe]),
                     },
                 ],
-                samples: vec![cortexpb::Sample { value: 2.0, timestamp_ms: ts }],
+                samples: vec![cortexpb::Sample {
+                    value: 2.0,
+                    timestamp_ms: ts,
+                }],
                 ..Default::default()
             }],
             source: cortexpb::write_request::SourceEnum::Api as i32,
@@ -2832,7 +2854,10 @@ mod consumer_tests {
         let wr_good2 = cortexpb::WriteRequest {
             timeseries: vec![cortexpb::TimeSeries {
                 labels: vec![cortexpb::LabelPair::from_strs("__name__", "good_after")],
-                samples: vec![cortexpb::Sample { value: 3.0, timestamp_ms: ts }],
+                samples: vec![cortexpb::Sample {
+                    value: 3.0,
+                    timestamp_ms: ts,
+                }],
                 ..Default::default()
             }],
             source: cortexpb::write_request::SourceEnum::Api as i32,
@@ -2840,7 +2865,11 @@ mod consumer_tests {
         };
 
         // Small (< 32 KiB) 3-record batch runs on 1 decode worker so wr_bad sits at label_bytes_start > 0.
-        let batch = vec![mk_rec(1, &wr_good1), mk_rec(2, &wr_bad), mk_rec(3, &wr_good2)];
+        let batch = vec![
+            mk_rec(1, &wr_good1),
+            mk_rec(2, &wr_bad),
+            mk_rec(3, &wr_good2),
+        ];
         consumer.consume_records_sync(&batch).unwrap();
         let db = ing.get_tsdb("t-utf8").unwrap();
         assert_eq!(db.db.head().num_series(), 2);

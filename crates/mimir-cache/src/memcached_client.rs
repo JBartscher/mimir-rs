@@ -1065,7 +1065,9 @@ impl MemcachedClient {
                     },
                     None => None,
                 };
-                let result = self.get_multi_value_pairs_single(&ctx, batch_keys, &opts).await;
+                let result = self
+                    .get_multi_value_pairs_single(&ctx, batch_keys, &opts)
+                    .await;
                 match result {
                     Ok(items) => (items, None),
                     Err(err) => (Vec::new(), Some(err)),
@@ -1148,11 +1150,17 @@ impl MemcachedClient {
                 Ok(addr) => addr,
                 Err(_) => return keys.to_vec(),
             };
-            let at = match groups.iter().position(|(known, _)| Arc::ptr_eq(known, &addr)) {
+            let at = match groups
+                .iter()
+                .position(|(known, _)| Arc::ptr_eq(known, &addr))
+            {
                 Some(at) => at,
                 None => {
                     let name = addr.as_string();
-                    match groups.iter().position(|(known, _)| known.as_string() == name) {
+                    match groups
+                        .iter()
+                        .position(|(known, _)| known.as_string() == name)
+                    {
                         Some(at) => at,
                         None => {
                             groups.push((addr, Vec::new()));
@@ -1256,7 +1264,9 @@ impl MemcachedClient {
                     })
                     .join()
                     .unwrap_or_else(|_| {
-                        Err(CacheError::Other("memcached address resolution panicked".into()))
+                        Err(CacheError::Other(
+                            "memcached address resolution panicked".into(),
+                        ))
                     })
             }),
         };
@@ -1363,7 +1373,8 @@ impl ClientCore {
                 ],
             );
         }
-        self.metrics.observe_data_size(operation, value.len() as f64);
+        self.metrics
+            .observe_data_size(operation, value.len() as f64);
         self.metrics
             .observe_duration(operation, start.elapsed().as_secs_f64());
         err
@@ -1401,10 +1412,7 @@ impl ClientCore {
                     .wrap(format!("for set operation on {} {ttl:?}", item.key))),
                 Some(ttl_seconds) => {
                     item.expiration = ttl_seconds;
-                    self.client
-                        .set(&item)
-                        .await
-                        .map_err(CacheError::Memcache)
+                    self.client.set(&item).await.map_err(CacheError::Memcache)
                 }
             },
         };
@@ -1894,7 +1902,10 @@ mod tests {
                         for key in line.trim_end().split(' ').skip(1) {
                             if !key.starts_with("miss") {
                                 let value = format!("v-{key}");
-                                out.push_str(&format!("VALUE {key} 0 {}\r\n{value}\r\n", value.len()));
+                                out.push_str(&format!(
+                                    "VALUE {key} 0 {}\r\n{value}\r\n",
+                                    value.len()
+                                ));
                             }
                         }
                         out.push_str("END\r\n");
@@ -1922,7 +1933,9 @@ mod tests {
         assert!(timed_out.is_err());
         assert_eq!(gate.inflight.get(), 0.0);
         let second = tokio::time::timeout(Duration::from_millis(500), gate.start(&ctx)).await;
-        assert!(second.expect("slot must be free after the dropped read").is_ok());
+        assert!(second
+            .expect("slot must be free after the dropped read")
+            .is_ok());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1961,10 +1974,10 @@ mod tests {
         assert_eq!(touched.get_sample_count(), 1);
         assert_eq!(touched.get_sample_sum(), 1.0);
 
-        let (items, err) = client.get_multi_single(&ctx, &keys[..2], &[]).await.map_or_else(
-            |e| (HashMap::new(), Some(e)),
-            |i| (i, None),
-        );
+        let (items, err) = client
+            .get_multi_single(&ctx, &keys[..2], &[])
+            .await
+            .map_or_else(|e| (HashMap::new(), Some(e)), |i| (i, None));
         assert!(err.is_none());
         assert_eq!(items.len(), 2);
 
@@ -1990,9 +2003,15 @@ mod distinct_value_bytes_tests {
             ("a".to_string(), vec![0u8; 3]),
         ];
         assert_eq!(8, distinct_value_bytes(&items));
-        let items = vec![("a".to_string(), vec![0u8; 3]), ("a".to_string(), vec![0u8; 4])];
+        let items = vec![
+            ("a".to_string(), vec![0u8; 3]),
+            ("a".to_string(), vec![0u8; 4]),
+        ];
         assert_eq!(4, distinct_value_bytes(&items));
-        let distinct = vec![("a".to_string(), vec![0u8; 3]), ("b".to_string(), vec![0u8; 5])];
+        let distinct = vec![
+            ("a".to_string(), vec![0u8; 3]),
+            ("b".to_string(), vec![0u8; 5]),
+        ];
         assert_eq!(8, distinct_value_bytes(&distinct));
         assert_eq!(0, distinct_value_bytes(&[]));
     }

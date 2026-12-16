@@ -16,7 +16,11 @@ pub struct Range {
 
 /// Go `queryTimeRangeForSplit`: a single range is evaluated as an instant query, multiple ranges
 /// as a range query with one step per split range.
-pub fn query_time_range_for_split(start: i64, end: i64, step: i64) -> (QueryTimeRange, RangeParams) {
+pub fn query_time_range_for_split(
+    start: i64,
+    end: i64,
+    step: i64,
+) -> (QueryTimeRange, RangeParams) {
     let override_range_params = RangeParams {
         is_set: true,
         range: Duration::from_millis(step.max(0) as u64),

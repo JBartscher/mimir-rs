@@ -761,10 +761,7 @@ mod tests {
             &["instance"],
         );
         assert_eq!(h_without, h_without_direct);
-        assert_eq!(
-            h_without,
-            hash_for_labels(&[("job", "api")], &["job"])
-        );
+        assert_eq!(h_without, hash_for_labels(&[("job", "api")], &["job"]));
     }
 
     #[test]

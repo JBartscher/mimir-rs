@@ -164,20 +164,23 @@ async fn dropping_a_deletion_mark_write_still_completes_the_local_and_global_mar
     let counter = Counter::new("marked", "marked").unwrap();
 
     let bucket = g.bucket.clone();
-    let task = tokio::spawn(async move {
-        mark_block_for_deletion(&bucket, id, "test", &counter).await
-    });
+    let task =
+        tokio::spawn(async move { mark_block_for_deletion(&bucket, id, "test", &counter).await });
     g.store.reached.notified().await;
-    assert!(exists(&g.bucket, &format!("{id}/deletion-mark.json")).await, "local marker lands first");
+    assert!(
+        exists(&g.bucket, &format!("{id}/deletion-mark.json")).await,
+        "local marker lands first"
+    );
     assert!(!exists(&g.bucket, &format!("markers/{id}-deletion-mark.json")).await);
 
     task.abort();
     let _ = task.await;
     g.store.release.send_replace(true);
 
-    eventually("the global marker of an aborted job must still be written", async || {
-        exists(&g.bucket, &format!("markers/{id}-deletion-mark.json")).await
-    })
+    eventually(
+        "the global marker of an aborted job must still be written",
+        async || exists(&g.bucket, &format!("markers/{id}-deletion-mark.json")).await,
+    )
     .await;
 }
 
@@ -231,15 +234,19 @@ async fn dropping_a_block_upload_midway_cleans_up_the_partial_block() {
     });
     g.store.reached.notified().await;
     let chunk = format!("{id}/chunks/000001");
-    assert!(exists(&g.bucket, &chunk).await, "the chunk file is uploaded before the index");
+    assert!(
+        exists(&g.bucket, &chunk).await,
+        "the chunk file is uploaded before the index"
+    );
 
     task.abort();
     let _ = task.await;
     g.store.release.send_replace(true);
 
-    eventually("an aborted upload must not leave a partial block behind", async || {
-        !exists(&g.bucket, &chunk).await
-    })
+    eventually(
+        "an aborted upload must not leave a partial block behind",
+        async || !exists(&g.bucket, &chunk).await,
+    )
     .await;
     assert!(!exists(&g.bucket, &format!("{id}/meta.json")).await);
 }
@@ -260,15 +267,24 @@ async fn dropping_a_block_upload_during_meta_publication_keeps_the_block_intact(
     g.store.reached.notified().await;
     let chunk = format!("{id}/chunks/000001");
     let index = format!("{id}/index");
-    assert!(exists(&g.bucket, &format!("{id}/meta.json")).await, "the store accepted meta.json");
+    assert!(
+        exists(&g.bucket, &format!("{id}/meta.json")).await,
+        "the store accepted meta.json"
+    );
 
     task.abort();
     let _ = task.await;
     g.store.release.send_replace(true);
     tokio::time::sleep(Duration::from_millis(200)).await;
 
-    assert!(exists(&g.bucket, &chunk).await, "chunks must survive an aborted meta.json upload");
-    assert!(exists(&g.bucket, &index).await, "index must survive an aborted meta.json upload");
+    assert!(
+        exists(&g.bucket, &chunk).await,
+        "chunks must survive an aborted meta.json upload"
+    );
+    assert!(
+        exists(&g.bucket, &index).await,
+        "index must survive an aborted meta.json upload"
+    );
     assert!(exists(&g.bucket, &format!("{id}/meta.json")).await);
 }
 

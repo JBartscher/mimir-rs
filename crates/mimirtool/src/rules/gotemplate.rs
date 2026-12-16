@@ -1559,8 +1559,7 @@ fn parse_float_ok(s: &str) -> bool {
 fn check_number(text: &str, typ: ItemType) -> Result<(), String> {
     match typ {
         ItemType::CharConstant => {
-            let (_, tail) =
-                unquote_char(&text[1..], text.as_bytes()[0]).map_err(str::to_string)?;
+            let (_, tail) = unquote_char(&text[1..], text.as_bytes()[0]).map_err(str::to_string)?;
             if tail != "'" {
                 return Err(format!("malformed character constant: {text}"));
             }
@@ -1644,33 +1643,69 @@ mod tests {
             ("{{ else }}", "template: t:1: unexpected {{else}}"),
             ("{{ if true }}", "template: t:1: unexpected EOF"),
             ("{{ .Labels", "template: t:1: unclosed action"),
-            ("a\n{{ .Labels\n", "template: t:3: unclosed action started at t:2"),
+            (
+                "a\n{{ .Labels\n",
+                "template: t:3: unclosed action started at t:2",
+            ),
             ("{{ break }}", "template: t:1: {{break}} outside {{range}}"),
-            ("{{ . | 1 }}", "template: t:1: non executable command in pipeline stage 2"),
+            (
+                "{{ . | 1 }}",
+                "template: t:1: non executable command in pipeline stage 2",
+            ),
             ("{{ }}", "template: t:1: missing value for command"),
             ("{{ 08 }}", "template: t:1: integer overflow: \"08\""),
-            ("{{ 1__0 }}", "template: t:1: illegal number syntax: \"1__0\""),
+            (
+                "{{ 1__0 }}",
+                "template: t:1: illegal number syntax: \"1__0\"",
+            ),
             ("{{ 3k }}", "template: t:1: bad number syntax: \"3k\""),
             ("{{ \"\\q\" }}", "template: t:1: invalid syntax"),
-            ("{{ 'ab' }}", "template: t:1: malformed character constant: 'ab'"),
-            ("{{ \"unterminated }}", "template: t:1: unterminated quoted string"),
+            (
+                "{{ 'ab' }}",
+                "template: t:1: malformed character constant: 'ab'",
+            ),
+            (
+                "{{ \"unterminated }}",
+                "template: t:1: unterminated quoted string",
+            ),
             ("{{ ) }}", "template: t:1: unexpected right paren"),
             ("{{ ( }}", "template: t:1: unclosed left paren"),
             ("{{ # }}", "template: t:1: unexpected \"#\" in command"),
             ("{{ 1 2 = }}", "template: t:1: unexpected \"=\" in operand"),
-            ("{{ \"x\".y }}", "template: t:1: unexpected . after term \"\\\"x\\\"\""),
-            ("{{/* x */ y }}", "template: t:1: comment ends before closing delimiter"),
-            ("{{ /* x */ }}", "template: t:1: unexpected \"/\" in command"),
+            (
+                "{{ \"x\".y }}",
+                "template: t:1: unexpected . after term \"\\\"x\\\"\"",
+            ),
+            (
+                "{{/* x */ y }}",
+                "template: t:1: comment ends before closing delimiter",
+            ),
+            (
+                "{{ /* x */ }}",
+                "template: t:1: unexpected \"/\" in command",
+            ),
             ("{{/* x ", "template: t:1: unclosed comment"),
             (
                 "{{ define \"a\" }}x{{ end }}{{ define \"a\" }}y{{ end }}",
                 "template: t:1: template: multiple definition of template \"a\"",
             ),
-            ("{{ range $a, $b, $c := . }}{{ end }}", "template: t:1: too many declarations in range"),
-            ("{{ if . }}{{ else }}{{ else }}{{ end }}", "template: t:1: expected end; found {{else}}"),
-            ("{{ template foo }}", "template: t:1: unexpected \"foo\" in template clause"),
+            (
+                "{{ range $a, $b, $c := . }}{{ end }}",
+                "template: t:1: too many declarations in range",
+            ),
+            (
+                "{{ if . }}{{ else }}{{ else }}{{ end }}",
+                "template: t:1: expected end; found {{else}}",
+            ),
+            (
+                "{{ template foo }}",
+                "template: t:1: unexpected \"foo\" in template clause",
+            ),
             ("{{ .x€ }}", "template: t:1: bad character U+20AC '€'"),
-            ("{{ € }}", "template: t:1: unrecognized character in action: U+20AC '€'"),
+            (
+                "{{ € }}",
+                "template: t:1: unrecognized character in action: U+20AC '€'",
+            ),
             ("{{ $a@ }}", "template: t:1: bad character U+0040 '@'"),
             (
                 "{{ define abcdefghijklmnop }}",

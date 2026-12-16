@@ -19,15 +19,15 @@ use crate::chunks_block::{chunk_raw_num_samples, BlockChunksError, ChunkMeta};
 use crate::compact::{
     compact_chunk_series_merge, decode_chunk_samples, merge_chunks_with_tombstones,
     merge_chunks_with_tombstones_and_float_encoding,
-    merge_head_chunks_with_tombstones_and_float_encoding,
-    reencode_chunk_without_tombstones, DecodedSample,
+    merge_head_chunks_with_tombstones_and_float_encoding, reencode_chunk_without_tombstones,
+    DecodedSample,
 };
 use crate::head::{
     Head, HeadChunkSnapshot, HeadError, HeadReadGuard, HeadReadIsolation, SeriesEntry,
 };
 use crate::head_chunks::ChunkDiskMapperRef;
-use crate::isolation::{IsolationState, IsolationStateInfo};
 use crate::index::IndexError;
+use crate::isolation::{IsolationState, IsolationStateInfo};
 use crate::labels::{decode_stringlabel_size, Labels};
 use crate::matcher::LabelMatcher;
 use crate::postings::PostingsError;
@@ -89,7 +89,10 @@ pub struct LazyBlockChunkRef {
 #[derive(Clone, Debug)]
 pub enum LazyChunkSource {
     Head(u64),
-    Block { block_idx: u16, ref_id: u64 },
+    Block {
+        block_idx: u16,
+        ref_id: u64,
+    },
     Multi(Box<[(u16, u64)]>),
     /// Resolved block chunk metas (with optional Head ref) captured during Pass 1.
     Resolved {
@@ -187,10 +190,9 @@ pub(crate) fn snapshot_head_query_source(
     if head.is_closed() {
         return None;
     }
-    let max_ooo_mmap_ref_to_skip = last_gc_mmap_ref
-        .map_or(ChunkDiskMapperRef(0), |a| {
-            ChunkDiskMapperRef(a.load(AtomicOrdering::Acquire))
-        });
+    let max_ooo_mmap_ref_to_skip = last_gc_mmap_ref.map_or(ChunkDiskMapperRef(0), |a| {
+        ChunkDiskMapperRef(a.load(AtomicOrdering::Acquire))
+    });
     let evicting = head.evicting_series();
     let head_min_time = head.min_time();
     let head_max_time = head.max_time();
@@ -311,8 +313,7 @@ pub(crate) fn snapshot_query_sources_with_lock(
     mode: HeadSnapshotMode,
 ) -> Result<QuerySourceSnapshot, QuerierError> {
     let lock_guard = blocks_lock.map(|l| l.read());
-    if closed.is_some_and(|c| c.load(AtomicOrdering::Acquire))
-        || head.is_some_and(Head::is_closed)
+    if closed.is_some_and(|c| c.load(AtomicOrdering::Acquire)) || head.is_some_and(Head::is_closed)
     {
         drop(lock_guard);
         return Err(QuerierError::Closed);
@@ -333,9 +334,8 @@ pub(crate) fn snapshot_query_sources_with_lock(
             block_guards.push(bg);
         }
     }
-    let head_snap = head.and_then(|h| {
-        snapshot_head_query_source(h, last_gc_mmap_ref, mint, maxt, mode)
-    });
+    let head_snap =
+        head.and_then(|h| snapshot_head_query_source(h, last_gc_mmap_ref, mint, maxt, mode));
     drop(lock_guard);
     Ok(QuerySourceSnapshot {
         blocks,
@@ -550,10 +550,12 @@ impl<'a> TsdbQuerier<'a> {
             || self.head.is_some_and(Head::is_closed)
     }
 
-
-
     /// Records per block querier [`BlockSelectStats`] of chunk selects into `sink`.
-    pub fn set_select_stats(&mut self, sink: BlockSelectStatsSink, filter: Option<SeriesStatsFilter>) {
+    pub fn set_select_stats(
+        &mut self,
+        sink: BlockSelectStatsSink,
+        filter: Option<SeriesStatsFilter>,
+    ) {
         self.select_stats = Some(sink);
         self.select_stats_filter = filter;
     }
@@ -615,7 +617,10 @@ impl<'a> TsdbQuerier<'a> {
     /// Holds `blocks_lock.read()` ONLY long enough to check `is_closed()`, clone
     /// overlapping `Block`s with `BlockReadGuard`s, register a `HeadReadGuard`, and capture
     /// `HeadReadIsolation`, then drops `blocks_lock.read()` immediately.
-    fn snapshot_sources(&self, mode: HeadSnapshotMode) -> Result<QuerySourceSnapshot, QuerierError> {
+    fn snapshot_sources(
+        &self,
+        mode: HeadSnapshotMode,
+    ) -> Result<QuerySourceSnapshot, QuerierError> {
         snapshot_query_sources_with_lock(
             self.head,
             &self.blocks,
@@ -690,8 +695,6 @@ impl<'a> TsdbQuerier<'a> {
         }
         Ok(all_match && idx == prepared.overlapping_blocks.len())
     }
-
-
 
     /// Queries samples for all series matching `matchers` in `[mint, maxt]`.
     pub fn select(
@@ -968,7 +971,10 @@ impl<'a> TsdbQuerier<'a> {
             self.record_select_stats(
                 Some(BlockSelectStats {
                     selected_postings: refs.len() as u64,
-                    series: out.iter().filter(|s| self.counts_for_stats(&s.labels)).count() as u64,
+                    series: out
+                        .iter()
+                        .filter(|s| self.counts_for_stats(&s.labels))
+                        .count() as u64,
                     head: true,
                     overlaps_ooo: head_overlaps_ooo,
                     block_min_time: 0,
@@ -987,18 +993,14 @@ impl<'a> TsdbQuerier<'a> {
             blocks: Vec<(ChunkMeta, Vec<Interval>)>,
         }
 
-        let est = prepared
-            .head_refs
-            .as_ref()
-            .map_or(0, |r| r.len())
-            .max(
-                prepared
-                    .block_refs
-                    .iter()
-                    .map(|(_, r)| r.len())
-                    .max()
-                    .unwrap_or(0),
-            );
+        let est = prepared.head_refs.as_ref().map_or(0, |r| r.len()).max(
+            prepared
+                .block_refs
+                .iter()
+                .map(|(_, r)| r.len())
+                .max()
+                .unwrap_or(0),
+        );
         let mut per_series: hashbrown::HashMap<Labels, SeriesSources> =
             hashbrown::HashMap::with_capacity(est);
 
@@ -1078,13 +1080,14 @@ impl<'a> TsdbQuerier<'a> {
         } else {
             Encoding::Xor
         };
-        let merge_head = |items: Vec<(ChunkMeta, Vec<Interval>)>| -> Result<Vec<ChunkMeta>, QuerierError> {
-            Ok(merge_chunks_with_tombstones_and_float_encoding(
-                items,
-                false,
-                head_float_enc,
-            )?)
-        };
+        let merge_head =
+            |items: Vec<(ChunkMeta, Vec<Interval>)>| -> Result<Vec<ChunkMeta>, QuerierError> {
+                Ok(merge_chunks_with_tombstones_and_float_encoding(
+                    items,
+                    false,
+                    head_float_enc,
+                )?)
+            };
         let merge_cross_source = |items: Vec<(ChunkMeta, Vec<Interval>)>,
                                   allow_non_overlapping_raw: bool|
          -> Result<Vec<ChunkMeta>, QuerierError> {
@@ -1210,7 +1213,11 @@ impl<'a> TsdbQuerier<'a> {
             F: FnMut(LazyStreamEvent<'_>) -> Result<bool, QuerierError>,
         {
             #[inline]
-            fn on_series(&mut self, labels: &Labels, chunk_count: u32) -> Result<bool, QuerierError> {
+            fn on_series(
+                &mut self,
+                labels: &Labels,
+                chunk_count: u32,
+            ) -> Result<bool, QuerierError> {
                 (self.0)(LazyStreamEvent::Series(labels, chunk_count))
             }
             #[inline]
@@ -1287,7 +1294,11 @@ impl<'a> TsdbQuerier<'a> {
             F: FnMut(LazyRawStreamEvent<'_>) -> Result<bool, QuerierError>,
         {
             #[inline]
-            fn on_series(&mut self, labels: &Labels, chunk_count: u32) -> Result<bool, QuerierError> {
+            fn on_series(
+                &mut self,
+                labels: &Labels,
+                chunk_count: u32,
+            ) -> Result<bool, QuerierError> {
                 (self.0)(LazyRawStreamEvent::Series(labels, chunk_count))
             }
             #[inline]
@@ -1474,7 +1485,9 @@ impl<'a> TsdbQuerier<'a> {
             let mut entries: Vec<HeadOnlyEntry> = match (head, prepared.head_refs) {
                 (Some(h), Some(refs)) => {
                     let est_cap = match shard {
-                        Some((_, count)) if count > 1 => ((refs.len() as u64 / count) as usize).max(16),
+                        Some((_, count)) if count > 1 => {
+                            ((refs.len() as u64 / count) as usize).max(16)
+                        }
                         _ => refs.len(),
                     };
                     let cached_head_hashes = if shard.is_some() {
@@ -1485,16 +1498,17 @@ impl<'a> TsdbQuerier<'a> {
                     };
                     let mut v = Vec::with_capacity(est_cap);
                     for (pos_i, &r) in refs.iter().enumerate() {
-                        let inner_shard = if let (Some((shard_idx, shard_count)), Some(ref hashes)) =
-                            (shard, &cached_head_hashes)
-                        {
-                            if hashes[pos_i] % shard_count != shard_idx {
-                                continue;
-                            }
-                            None
-                        } else {
-                            shard
-                        };
+                        let inner_shard =
+                            if let (Some((shard_idx, shard_count)), Some(ref hashes)) =
+                                (shard, &cached_head_hashes)
+                            {
+                                if hashes[pos_i] % shard_count != shard_idx {
+                                    continue;
+                                }
+                                None
+                            } else {
+                                shard
+                            };
                         let res = h.series_lazy_chunk_count_with_snapshot_and_shard(
                             r,
                             mint,
@@ -1520,13 +1534,14 @@ impl<'a> TsdbQuerier<'a> {
                 _ => Vec::new(),
             };
             self.record_select_stats(
-                head.and(selected_postings).map(|selected_postings| BlockSelectStats {
-                    selected_postings,
-                    series: entries.len() as u64,
-                    head: true,
-                    overlaps_ooo: head_overlaps_ooo,
-                    block_min_time: 0,
-                }),
+                head.and(selected_postings)
+                    .map(|selected_postings| BlockSelectStats {
+                        selected_postings,
+                        series: entries.len() as u64,
+                        head: true,
+                        overlaps_ooo: head_overlaps_ooo,
+                        block_min_time: 0,
+                    }),
                 &[],
                 &empty_block_min_times,
             );
@@ -1601,7 +1616,9 @@ impl<'a> TsdbQuerier<'a> {
 
                     // Pass A: snapshot under `entry.inner` with NO `chunk_reader` guard held.
                     for series_idx in pos..end {
-                        let e_idx = order.as_ref().map_or(series_idx, |o| o[series_idx] as usize);
+                        let e_idx = order
+                            .as_ref()
+                            .map_or(series_idx, |o| o[series_idx] as usize);
                         let entry = &mut entries[e_idx];
                         let r = entry.ref_id;
                         let head_entry = entry.entry.take();
@@ -1661,7 +1678,9 @@ impl<'a> TsdbQuerier<'a> {
                             }
                         } else {
                             drop(guard);
-                            return Err(QuerierError::Head(crate::head::HeadError::from(crate::head_chunks::HeadChunksError::Closed)));
+                            return Err(QuerierError::Head(crate::head::HeadError::from(
+                                crate::head_chunks::HeadChunksError::Closed,
+                            )));
                         }
                         drop(guard);
                     }
@@ -1694,9 +1713,10 @@ impl<'a> TsdbQuerier<'a> {
                                     tx_iso,
                                 )?,
                                 None => match entry {
-                                    Some(ref he) => h.series_final_chunks_for_entry_with_tx_isolation(
-                                        he, mint, maxt, head_iso, tx_iso,
-                                    )?,
+                                    Some(ref he) => h
+                                        .series_final_chunks_for_entry_with_tx_isolation(
+                                            he, mint, maxt, head_iso, tx_iso,
+                                        )?,
                                     None => h.series_final_chunks_only_with_tx_isolation(
                                         ref_id, mint, maxt, head_iso, tx_iso,
                                     )?,
@@ -1755,42 +1775,43 @@ impl<'a> TsdbQuerier<'a> {
                 chks: SingleBlockChks,
                 chunk_count: u32,
             }
-            let materialize_single_block =
-                |bcs: &[LazyBlockChunkRef], tombs: &[Interval]| -> Result<Vec<ChunkMeta>, QuerierError> {
-                    let mut block_items: Vec<(ChunkMeta, Vec<Interval>)> =
-                        Vec::with_capacity(bcs.len());
-                    for bc in bcs {
-                        let chk_tombs = if bc.has_tombstones { tombs } else { &[] };
-                        if !chk_tombs.is_empty()
-                            && chk_tombs
-                                .iter()
-                                .any(|iv| iv.is_subrange(bc.min_time, bc.max_time))
-                        {
-                            continue;
-                        }
-                        let enc = blk.chunks().chunk(bc.chunk_ref)?;
-                        block_items.push((
-                            ChunkMeta {
-                                ref_id: bc.chunk_ref,
-                                min_time: bc.min_time,
-                                max_time: bc.max_time,
-                                chunk: Some(enc),
-                            },
-                            chk_tombs.to_vec(),
-                        ));
+            let materialize_single_block = |bcs: &[LazyBlockChunkRef],
+                                            tombs: &[Interval]|
+             -> Result<Vec<ChunkMeta>, QuerierError> {
+                let mut block_items: Vec<(ChunkMeta, Vec<Interval>)> =
+                    Vec::with_capacity(bcs.len());
+                for bc in bcs {
+                    let chk_tombs = if bc.has_tombstones { tombs } else { &[] };
+                    if !chk_tombs.is_empty()
+                        && chk_tombs
+                            .iter()
+                            .any(|iv| iv.is_subrange(bc.min_time, bc.max_time))
+                    {
+                        continue;
                     }
-                    if unordered {
-                        merge_or_collect(block_items, true)
-                    } else {
-                        let mut all_chks = Vec::with_capacity(block_items.len());
-                        for (cm, ts) in block_items {
-                            if let Some(c) = reencode_chunk_without_tombstones(cm, &ts)? {
-                                all_chks.push(c);
-                            }
+                    let enc = blk.chunks().chunk(bc.chunk_ref)?;
+                    block_items.push((
+                        ChunkMeta {
+                            ref_id: bc.chunk_ref,
+                            min_time: bc.min_time,
+                            max_time: bc.max_time,
+                            chunk: Some(enc),
+                        },
+                        chk_tombs.to_vec(),
+                    ));
+                }
+                if unordered {
+                    merge_or_collect(block_items, true)
+                } else {
+                    let mut all_chks = Vec::with_capacity(block_items.len());
+                    for (cm, ts) in block_items {
+                        if let Some(c) = reencode_chunk_without_tombstones(cm, &ts)? {
+                            all_chks.push(c);
                         }
-                        Ok(compact_chunk_series_merge(all_chks, float_enc)?)
                     }
-                };
+                    Ok(compact_chunk_series_merge(all_chks, float_enc)?)
+                }
+            };
 
             let mut entries: Vec<SingleBlockEntry> = Vec::with_capacity(est_cap);
             let mut chks_buf: Vec<ChunkMeta> = Vec::new();
@@ -1923,7 +1944,9 @@ impl<'a> TsdbQuerier<'a> {
 
             let total = entries.len();
             for series_idx in 0..total {
-                let e_idx = order.as_ref().map_or(series_idx, |o| o[series_idx] as usize);
+                let e_idx = order
+                    .as_ref()
+                    .map_or(series_idx, |o| o[series_idx] as usize);
                 let chks = std::mem::replace(
                     &mut entries[e_idx].chks,
                     SingleBlockChks::Lazy(SmallVec::new()),
@@ -1965,18 +1988,14 @@ impl<'a> TsdbQuerier<'a> {
             has_block_tombstone_overlap: bool,
         }
 
-        let raw_est = prepared
-            .head_refs
-            .as_ref()
-            .map_or(0, |r| r.len())
-            .max(
-                prepared
-                    .block_refs
-                    .iter()
-                    .map(|(_, r)| r.len())
-                    .max()
-                    .unwrap_or(0),
-            );
+        let raw_est = prepared.head_refs.as_ref().map_or(0, |r| r.len()).max(
+            prepared
+                .block_refs
+                .iter()
+                .map(|(_, r)| r.len())
+                .max()
+                .unwrap_or(0),
+        );
         let est = match shard {
             Some((_, count)) if count > 1 => ((raw_est as u64 / count) as usize).max(16),
             _ => raw_est,
@@ -2080,7 +2099,10 @@ impl<'a> TsdbQuerier<'a> {
                 block_min_time: blk.min_time(),
             };
             let cached_shard_hashes = if shard.is_some() {
-                let slot = prepared.block_shard_hashes.get(b_idx).and_then(|s| s.as_ref());
+                let slot = prepared
+                    .block_shard_hashes
+                    .get(b_idx)
+                    .and_then(|s| s.as_ref());
                 blk.resolve_shard_hashes_in_slot(refs, slot)?
                     .filter(|hashes| hashes.len() == refs.len())
             } else {
@@ -2278,7 +2300,12 @@ impl<'a> TsdbQuerier<'a> {
                         block_chks: meta.block_chks.into_vec().into_boxed_slice(),
                     }
                 };
-                (cnt, meta.head_entry.take(), meta.head_snapshot.take(), source)
+                (
+                    cnt,
+                    meta.head_entry.take(),
+                    meta.head_snapshot.take(),
+                    source,
+                )
             } else {
                 let head_chks = if let (Some(h), Some(r)) = (head, meta.head_ref) {
                     match meta.head_snapshot.take() {
@@ -2376,7 +2403,9 @@ impl<'a> TsdbQuerier<'a> {
 
             // Pass A: snapshot Head entries under `entry.inner` with NO `chunk_reader` lock.
             for series_idx in pos..end {
-                let e_idx = order.as_ref().map_or(series_idx, |o| o[series_idx] as usize);
+                let e_idx = order
+                    .as_ref()
+                    .map_or(series_idx, |o| o[series_idx] as usize);
                 let entry = &mut entries[e_idx];
                 let head_entry = entry.head_entry.take();
                 let snap = entry.head_snapshot.take();
@@ -2524,42 +2553,46 @@ impl<'a> TsdbQuerier<'a> {
                         }
                     } else {
                         drop(guard);
-                        return Err(QuerierError::Head(crate::head::HeadError::from(crate::head_chunks::HeadChunksError::Closed)));
+                        return Err(QuerierError::Head(crate::head::HeadError::from(
+                            crate::head_chunks::HeadChunksError::Closed,
+                        )));
                     }
                     drop(guard);
                 }
             }
 
-            let can_emit_direct = |head_chks: &[ChunkMeta], block_chks: &[LazyBlockChunkRef]| -> bool {
-                if block_chks.iter().any(|bc| bc.has_tombstones) {
-                    return false;
-                }
-                if unordered {
-                    // `head_chks` is already post-merge; check `block_chks` don't overlap each other.
-                    if block_chks.len() <= 1 {
+            let can_emit_direct =
+                |head_chks: &[ChunkMeta], block_chks: &[LazyBlockChunkRef]| -> bool {
+                    if block_chks.iter().any(|bc| bc.has_tombstones) {
+                        return false;
+                    }
+                    if unordered {
+                        // `head_chks` is already post-merge; check `block_chks` don't overlap each other.
+                        if block_chks.len() <= 1 {
+                            return true;
+                        }
+                        let mut ivs: SmallVec<[(i64, i64); 8]> =
+                            SmallVec::with_capacity(block_chks.len());
+                        for bc in block_chks {
+                            ivs.push((bc.min_time, bc.max_time));
+                        }
+                        ivs.sort_unstable();
+                        return ivs.windows(2).all(|w| w[1].0 > w[0].1);
+                    }
+                    let total_len = head_chks.len() + block_chks.len();
+                    if total_len <= 1 {
                         return true;
                     }
-                    let mut ivs: SmallVec<[(i64, i64); 8]> = SmallVec::with_capacity(block_chks.len());
+                    let mut ivs: SmallVec<[(i64, i64); 8]> = SmallVec::with_capacity(total_len);
+                    for c in head_chks {
+                        ivs.push((c.min_time, c.max_time));
+                    }
                     for bc in block_chks {
                         ivs.push((bc.min_time, bc.max_time));
                     }
                     ivs.sort_unstable();
-                    return ivs.windows(2).all(|w| w[1].0 > w[0].1);
-                }
-                let total_len = head_chks.len() + block_chks.len();
-                if total_len <= 1 {
-                    return true;
-                }
-                let mut ivs: SmallVec<[(i64, i64); 8]> = SmallVec::with_capacity(total_len);
-                for c in head_chks {
-                    ivs.push((c.min_time, c.max_time));
-                }
-                for bc in block_chks {
-                    ivs.push((bc.min_time, bc.max_time));
-                }
-                ivs.sort_unstable();
-                ivs.windows(2).all(|w| w[1].0 > w[0].1)
-            };
+                    ivs.windows(2).all(|w| w[1].0 > w[0].1)
+                };
 
             // Pass C: resolve fallbacks + load Block chunks + emit `on_event` with ZERO Head locks held.
             for (series_idx, state) in batch.drain(..) {
@@ -2695,12 +2728,9 @@ impl<'a> TsdbQuerier<'a> {
             let mut out = Vec::with_capacity(refs.len());
             for &r in refs.iter() {
                 let labels_opt = match head_iso {
-                    Some(iso) => head.series_has_chunks_in_range_with_isolation(
-                        r,
-                        self.mint,
-                        self.maxt,
-                        iso,
-                    ),
+                    Some(iso) => {
+                        head.series_has_chunks_in_range_with_isolation(r, self.mint, self.maxt, iso)
+                    }
                     None => head.series_has_chunks_in_range(r, self.mint, self.maxt),
                 };
                 if let Some(labels) = labels_opt {
@@ -2718,12 +2748,9 @@ impl<'a> TsdbQuerier<'a> {
             let refs = head.postings_for_matchers_with_concurrent(matchers, self.concurrent)?;
             for &r in refs.iter() {
                 let labels_opt = match head_iso {
-                    Some(iso) => head.series_has_chunks_in_range_with_isolation(
-                        r,
-                        self.mint,
-                        self.maxt,
-                        iso,
-                    ),
+                    Some(iso) => {
+                        head.series_has_chunks_in_range_with_isolation(r, self.mint, self.maxt, iso)
+                    }
                     None => head.series_has_chunks_in_range(r, self.mint, self.maxt),
                 };
                 if let Some(labels) = labels_opt {
@@ -2740,7 +2767,9 @@ impl<'a> TsdbQuerier<'a> {
                 let tombs = tombr.get(r);
                 let any_chunk = chks.iter().any(|cm| {
                     cm.overlaps_closed_interval(self.mint, self.maxt)
-                        && !tombs.iter().any(|iv| iv.is_subrange(cm.min_time, cm.max_time))
+                        && !tombs
+                            .iter()
+                            .any(|iv| iv.is_subrange(cm.min_time, cm.max_time))
                 });
                 if any_chunk {
                     set.insert(labels);
@@ -3285,9 +3314,15 @@ fn common_prefix_len(a: &[u8], b: &[u8]) -> usize {
 #[inline]
 fn pack_24_be(buf: &[u8; 24]) -> [u64; 3] {
     [
-        u64::from_be_bytes([buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]]),
-        u64::from_be_bytes([buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15]]),
-        u64::from_be_bytes([buf[16], buf[17], buf[18], buf[19], buf[20], buf[21], buf[22], buf[23]]),
+        u64::from_be_bytes([
+            buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
+        ]),
+        u64::from_be_bytes([
+            buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15],
+        ]),
+        u64::from_be_bytes([
+            buf[16], buf[17], buf[18], buf[19], buf[20], buf[21], buf[22], buf[23],
+        ]),
     ]
 }
 
@@ -3430,16 +3465,14 @@ fn cmp_raw_stringlabels_from(a: &[u8], b: &[u8], pair_offset: usize) -> Ordering
                     continue;
                 }
                 match a[an_start..an_end].cmp(&b[bn_start..bn_end]) {
-                    Ordering::Equal => {
-                        match a[an_end + 1..av_end].cmp(&b[bn_end + 1..bv_end]) {
-                            Ordering::Equal => {
-                                pa = av_end;
-                                pb = bv_end;
-                                continue;
-                            }
-                            ord => return ord,
+                    Ordering::Equal => match a[an_end + 1..av_end].cmp(&b[bn_end + 1..bv_end]) {
+                        Ordering::Equal => {
+                            pa = av_end;
+                            pb = bv_end;
+                            continue;
                         }
-                    }
+                        ord => return ord,
+                    },
                     ord => return ord,
                 }
             }
@@ -3583,57 +3616,55 @@ where
         return None;
     }
     let mut any_nul = false;
-        // Collect raw byte slices once so the entire sort avoids entry_labels() / Bytes::as_slice().
-        let slices: Vec<&[u8]> = items.iter().map(|it| get_labels(it).as_bytes()).collect();
+    // Collect raw byte slices once so the entire sort avoids entry_labels() / Bytes::as_slice().
+    let slices: Vec<&[u8]> = items.iter().map(|it| get_labels(it).as_bytes()).collect();
 
-        // 1. Find longest common byte prefix across all entries in 1 linear pass.
-        let b0 = slices[0];
-        let mut lcp = b0.len();
-        for &s in &slices[1..] {
-            lcp = common_prefix_len(&b0[..lcp], s);
-            if lcp == 0 {
-                break;
+    // 1. Find longest common byte prefix across all entries in 1 linear pass.
+    let b0 = slices[0];
+    let mut lcp = b0.len();
+    for &s in &slices[1..] {
+        lcp = common_prefix_len(&b0[..lcp], s);
+        if lcp == 0 {
+            break;
+        }
+    }
+
+    // 2. Snap `lcp` down to the largest pair boundary in `b0` and check if the next
+    //    label's name is also identical across all entries.
+    let mut skip_bytes = 0usize;
+    let mut pos = 0usize;
+    let mut value_offset: Option<usize> = None;
+    while pos < b0.len() {
+        let (nlen, nstart) = decode_stringlabel_size(b0, pos);
+        let name_end = nstart + nlen;
+        let (vlen, vstart) = decode_stringlabel_size(b0, name_end);
+        let next_pos = vstart + vlen;
+        if next_pos <= lcp {
+            skip_bytes = next_pos;
+            pos = next_pos;
+        } else {
+            if name_end <= lcp {
+                value_offset = Some(name_end);
             }
+            break;
         }
+    }
 
-        // 2. Snap `lcp` down to the largest pair boundary in `b0` and check if the next
-        //    label's name is also identical across all entries.
-        let mut skip_bytes = 0usize;
-        let mut pos = 0usize;
-        let mut value_offset: Option<usize> = None;
-        while pos < b0.len() {
-            let (nlen, nstart) = decode_stringlabel_size(b0, pos);
-            let name_end = nstart + nlen;
-            let (vlen, vstart) = decode_stringlabel_size(b0, name_end);
-            let next_pos = vstart + vlen;
-            if next_pos <= lcp {
-                skip_bytes = next_pos;
-                pos = next_pos;
-            } else {
-                if name_end <= lcp {
-                    value_offset = Some(name_end);
-                }
-                break;
-            }
-        }
-
-        // 2b. Fast uniform-schema check: if all series share identical label names after `skip_bytes`
-        //     (<= 32 labels), pack ONLY varying values into 24 bytes (skipping identical columns).
-        //     Store raw length-prefixed pair & name slices so constant columns match in 1 memcmp.
-        let mut schema: SmallVec<[(&[u8], &[u8]); 16]> = SmallVec::new();
-        let mut p = skip_bytes;
-        while p < b0.len() && schema.len() < 32 {
-            let (nlen, nstart) = fast_stringlabel_size(b0, p);
-            let nend = nstart + nlen;
-            let (vlen, vstart) = fast_stringlabel_size(b0, nend);
-            let vend = vstart + vlen;
-            schema.push((&b0[p..vend], &b0[p..nend]));
-            p = vend;
-        }
-        let check_uniform_slice = |sub: &[&[u8]],
-                                   schema_ref: &[(&[u8], &[u8])],
-                                   col0_name_verified: bool|
-         -> (bool, u32) {
+    // 2b. Fast uniform-schema check: if all series share identical label names after `skip_bytes`
+    //     (<= 32 labels), pack ONLY varying values into 24 bytes (skipping identical columns).
+    //     Store raw length-prefixed pair & name slices so constant columns match in 1 memcmp.
+    let mut schema: SmallVec<[(&[u8], &[u8]); 16]> = SmallVec::new();
+    let mut p = skip_bytes;
+    while p < b0.len() && schema.len() < 32 {
+        let (nlen, nstart) = fast_stringlabel_size(b0, p);
+        let nend = nstart + nlen;
+        let (vlen, vstart) = fast_stringlabel_size(b0, nend);
+        let vend = vstart + vlen;
+        schema.push((&b0[p..vend], &b0[p..nend]));
+        p = vend;
+    }
+    let check_uniform_slice =
+        |sub: &[&[u8]], schema_ref: &[(&[u8], &[u8])], col0_name_verified: bool| -> (bool, u32) {
             let mut local_mask = 0u32;
             for &s in sub {
                 let mut sp = skip_bytes;
@@ -3669,178 +3700,166 @@ where
             (true, local_mask)
         };
 
-        let mut uniform_schema = p == b0.len() && !schema.is_empty();
-        let mut varying_mask = 0u32;
-        if uniform_schema {
-            let col0_name_verified = value_offset.is_some();
-            let schema_ref: &[(&[u8], &[u8])] = &schema;
-            if n < PARALLEL_SORT_THRESHOLD {
-                let (ok, mask) = check_uniform_slice(&slices[1..], schema_ref, col0_name_verified);
-                uniform_schema = ok;
-                varying_mask = mask;
-            } else {
-                let pool = read_sort_pool();
-                let tail = &slices[1..];
-                let q1 = tail.len() / 4;
-                let q2 = tail.len() / 2;
-                let q3 = (3 * tail.len()) / 4;
-                let subs = [&tail[..q1], &tail[q1..q2], &tail[q2..q3], &tail[q3..]];
-                let results = [
-                    Mutex::new((true, 0u32)),
-                    Mutex::new((true, 0u32)),
-                    Mutex::new((true, 0u32)),
-                    Mutex::new((true, 0u32)),
-                ];
-                pool.scoped_execute(4, |tid| {
-                    let res = check_uniform_slice(subs[tid], schema_ref, col0_name_verified);
-                    *results[tid].lock() = res;
-                });
-                for r in &results {
-                    let (ok, m) = *r.lock();
-                    if !ok {
-                        uniform_schema = false;
-                        break;
-                    }
-                    varying_mask |= m;
-                }
-            }
-        }
-        let mut varying_skips: SmallVec<[usize; 8]> = SmallVec::new();
-        if uniform_schema {
-            let mut acc_skip = 0usize;
-            for (col, &(raw_pair, raw_name)) in schema.iter().enumerate() {
-                if (varying_mask & (1u32 << col)) != 0 {
-                    varying_skips.push(acc_skip + raw_name.len());
-                    acc_skip = 0;
-                } else {
-                    acc_skip += raw_pair.len();
-                }
-            }
-        }
-        drop(schema);
-
-        // 3 & 4. Extract 24-byte `[u64; 3]` sort keys and sort.
-        let slices_ref: &[&[u8]] = &slices;
-        let skips_ref: &[usize] = &varying_skips;
+    let mut uniform_schema = p == b0.len() && !schema.is_empty();
+    let mut varying_mask = 0u32;
+    if uniform_schema {
+        let col0_name_verified = value_offset.is_some();
+        let schema_ref: &[(&[u8], &[u8])] = &schema;
         if n < PARALLEL_SORT_THRESHOLD {
-            let mut keys: Vec<([u64; 3], u32)> = if uniform_schema {
-                slices_ref
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &s)| {
-                        let (k, has_nul) = extract_uniform_varying_key_24(s, skip_bytes, skips_ref);
-                        if has_nul {
-                            any_nul = true;
-                        }
-                        (k, i as u32)
-                    })
-                    .collect()
-            } else {
-                slices_ref
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &s)| {
-                        let (k, has_nul) = extract_sort_key_24(s, skip_bytes, value_offset);
-                        if has_nul {
-                            any_nul = true;
-                        }
-                        (k, i as u32)
-                    })
-                    .collect()
-            };
-            if any_nul {
-                return None;
-            }
-            keys.sort_unstable_by(|a, b| cmp_sort_keys_raw(slices_ref, skip_bytes, a, b));
-            Some(keys.into_iter().map(|(_, idx)| idx).collect())
+            let (ok, mask) = check_uniform_slice(&slices[1..], schema_ref, col0_name_verified);
+            uniform_schema = ok;
+            varying_mask = mask;
         } else {
             let pool = read_sort_pool();
-            let q1_end = n / 4;
-            let q2_end = n / 2;
-            let q3_end = (3 * n) / 4;
-            let mut keys = vec![([0u64; 3], 0u32); n];
-            let any_nul_atomic = AtomicBool::new(false);
-            {
-                let (s0, rest) = keys.split_at_mut(q1_end);
-                let (s1, rest) = rest.split_at_mut(q2_end - q1_end);
-                let (s2, s3) = rest.split_at_mut(q3_end - q2_end);
-                let tasks = [
-                    Mutex::new(Some((0usize, s0))),
-                    Mutex::new(Some((q1_end, s1))),
-                    Mutex::new(Some((q2_end, s2))),
-                    Mutex::new(Some((q3_end, s3))),
-                ];
-                pool.scoped_execute(4, |tid| {
-                    if let Some((base, dst)) = tasks[tid].lock().take() {
-                        let mut local_nul = false;
-                        if uniform_schema {
-                            for (off, slot) in dst.iter_mut().enumerate() {
-                                let i = base + off;
-                                let (k, has_nul) = extract_uniform_varying_key_24(
-                                    slices_ref[i],
-                                    skip_bytes,
-                                    skips_ref,
-                                );
-                                if has_nul {
-                                    local_nul = true;
-                                }
-                                *slot = (k, i as u32);
-                            }
-                        } else {
-                            for (off, slot) in dst.iter_mut().enumerate() {
-                                let i = base + off;
-                                let (k, has_nul) = extract_sort_key_24(
-                                    slices_ref[i],
-                                    skip_bytes,
-                                    value_offset,
-                                );
-                                if has_nul {
-                                    local_nul = true;
-                                }
-                                *slot = (k, i as u32);
-                            }
-                        }
-                        if local_nul {
-                            any_nul_atomic.store(true, AtomicOrdering::Relaxed);
-                        } else if !any_nul_atomic.load(AtomicOrdering::Relaxed) {
-                            dst.sort_unstable_by(|a, b| {
-                                cmp_sort_keys_raw(slices_ref, skip_bytes, a, b)
-                            });
-                        }
-                    }
-                });
+            let tail = &slices[1..];
+            let q1 = tail.len() / 4;
+            let q2 = tail.len() / 2;
+            let q3 = (3 * tail.len()) / 4;
+            let subs = [&tail[..q1], &tail[q1..q2], &tail[q2..q3], &tail[q3..]];
+            let results = [
+                Mutex::new((true, 0u32)),
+                Mutex::new((true, 0u32)),
+                Mutex::new((true, 0u32)),
+                Mutex::new((true, 0u32)),
+            ];
+            pool.scoped_execute(4, |tid| {
+                let res = check_uniform_slice(subs[tid], schema_ref, col0_name_verified);
+                *results[tid].lock() = res;
+            });
+            for r in &results {
+                let (ok, m) = *r.lock();
+                if !ok {
+                    uniform_schema = false;
+                    break;
+                }
+                varying_mask |= m;
             }
-            if any_nul_atomic.load(AtomicOrdering::Relaxed) {
-                return None;
-            }
-            let (left_in, right_in) = keys.split_at(q2_end);
-            let (q0, q1) = left_in.split_at(q1_end);
-            let (q2, q3) = right_in.split_at(q3_end - q2_end);
-
-            let mut left = Vec::with_capacity(q0.len() + q1.len());
-            let mut right = Vec::with_capacity(q2.len() + q3.len());
-            {
-                let pairs = [(q0, q1), (q2, q3)];
-                let outs = [Mutex::new(Some(&mut left)), Mutex::new(Some(&mut right))];
-                pool.scoped_execute(2, |tid| {
-                    if let Some(out) = outs[tid].lock().take() {
-                        merge_sorted_keys_raw(
-                            slices_ref,
-                            skip_bytes,
-                            pairs[tid].0,
-                            pairs[tid].1,
-                            out,
-                        );
-                    }
-                });
-            }
-            Some(merge_sorted_keys_to_indices(
-                slices_ref,
-                skip_bytes,
-                &left,
-                &right,
-            ))
         }
+    }
+    let mut varying_skips: SmallVec<[usize; 8]> = SmallVec::new();
+    if uniform_schema {
+        let mut acc_skip = 0usize;
+        for (col, &(raw_pair, raw_name)) in schema.iter().enumerate() {
+            if (varying_mask & (1u32 << col)) != 0 {
+                varying_skips.push(acc_skip + raw_name.len());
+                acc_skip = 0;
+            } else {
+                acc_skip += raw_pair.len();
+            }
+        }
+    }
+    drop(schema);
+
+    // 3 & 4. Extract 24-byte `[u64; 3]` sort keys and sort.
+    let slices_ref: &[&[u8]] = &slices;
+    let skips_ref: &[usize] = &varying_skips;
+    if n < PARALLEL_SORT_THRESHOLD {
+        let mut keys: Vec<([u64; 3], u32)> = if uniform_schema {
+            slices_ref
+                .iter()
+                .enumerate()
+                .map(|(i, &s)| {
+                    let (k, has_nul) = extract_uniform_varying_key_24(s, skip_bytes, skips_ref);
+                    if has_nul {
+                        any_nul = true;
+                    }
+                    (k, i as u32)
+                })
+                .collect()
+        } else {
+            slices_ref
+                .iter()
+                .enumerate()
+                .map(|(i, &s)| {
+                    let (k, has_nul) = extract_sort_key_24(s, skip_bytes, value_offset);
+                    if has_nul {
+                        any_nul = true;
+                    }
+                    (k, i as u32)
+                })
+                .collect()
+        };
+        if any_nul {
+            return None;
+        }
+        keys.sort_unstable_by(|a, b| cmp_sort_keys_raw(slices_ref, skip_bytes, a, b));
+        Some(keys.into_iter().map(|(_, idx)| idx).collect())
+    } else {
+        let pool = read_sort_pool();
+        let q1_end = n / 4;
+        let q2_end = n / 2;
+        let q3_end = (3 * n) / 4;
+        let mut keys = vec![([0u64; 3], 0u32); n];
+        let any_nul_atomic = AtomicBool::new(false);
+        {
+            let (s0, rest) = keys.split_at_mut(q1_end);
+            let (s1, rest) = rest.split_at_mut(q2_end - q1_end);
+            let (s2, s3) = rest.split_at_mut(q3_end - q2_end);
+            let tasks = [
+                Mutex::new(Some((0usize, s0))),
+                Mutex::new(Some((q1_end, s1))),
+                Mutex::new(Some((q2_end, s2))),
+                Mutex::new(Some((q3_end, s3))),
+            ];
+            pool.scoped_execute(4, |tid| {
+                if let Some((base, dst)) = tasks[tid].lock().take() {
+                    let mut local_nul = false;
+                    if uniform_schema {
+                        for (off, slot) in dst.iter_mut().enumerate() {
+                            let i = base + off;
+                            let (k, has_nul) = extract_uniform_varying_key_24(
+                                slices_ref[i],
+                                skip_bytes,
+                                skips_ref,
+                            );
+                            if has_nul {
+                                local_nul = true;
+                            }
+                            *slot = (k, i as u32);
+                        }
+                    } else {
+                        for (off, slot) in dst.iter_mut().enumerate() {
+                            let i = base + off;
+                            let (k, has_nul) =
+                                extract_sort_key_24(slices_ref[i], skip_bytes, value_offset);
+                            if has_nul {
+                                local_nul = true;
+                            }
+                            *slot = (k, i as u32);
+                        }
+                    }
+                    if local_nul {
+                        any_nul_atomic.store(true, AtomicOrdering::Relaxed);
+                    } else if !any_nul_atomic.load(AtomicOrdering::Relaxed) {
+                        dst.sort_unstable_by(|a, b| {
+                            cmp_sort_keys_raw(slices_ref, skip_bytes, a, b)
+                        });
+                    }
+                }
+            });
+        }
+        if any_nul_atomic.load(AtomicOrdering::Relaxed) {
+            return None;
+        }
+        let (left_in, right_in) = keys.split_at(q2_end);
+        let (q0, q1) = left_in.split_at(q1_end);
+        let (q2, q3) = right_in.split_at(q3_end - q2_end);
+
+        let mut left = Vec::with_capacity(q0.len() + q1.len());
+        let mut right = Vec::with_capacity(q2.len() + q3.len());
+        {
+            let pairs = [(q0, q1), (q2, q3)];
+            let outs = [Mutex::new(Some(&mut left)), Mutex::new(Some(&mut right))];
+            pool.scoped_execute(2, |tid| {
+                if let Some(out) = outs[tid].lock().take() {
+                    merge_sorted_keys_raw(slices_ref, skip_bytes, pairs[tid].0, pairs[tid].1, out);
+                }
+            });
+        }
+        Some(merge_sorted_keys_to_indices(
+            slices_ref, skip_bytes, &left, &right,
+        ))
+    }
 }
 
 /// Sorts `items` in exact `Labels::cmp` lexicographical order, skipping the shared
@@ -3889,7 +3908,10 @@ pub struct DeletedIterator {
 }
 
 impl DeletedIterator {
-    pub fn new(chunk: &EncodedChunk, intervals: crate::tombstones::Intervals) -> Result<Self, ChunkError> {
+    pub fn new(
+        chunk: &EncodedChunk,
+        intervals: crate::tombstones::Intervals,
+    ) -> Result<Self, ChunkError> {
         let samples = crate::compact::decode_chunk_samples(chunk)?;
         Ok(Self {
             samples,
@@ -3899,7 +3921,11 @@ impl DeletedIterator {
         })
     }
 
-    pub fn reset(&mut self, chunk: &EncodedChunk, intervals: crate::tombstones::Intervals) -> Result<(), ChunkError> {
+    pub fn reset(
+        &mut self,
+        chunk: &EncodedChunk,
+        intervals: crate::tombstones::Intervals,
+    ) -> Result<(), ChunkError> {
         self.samples = crate::compact::decode_chunk_samples(chunk)?;
         self.intervals = intervals;
         self.pos = None;
@@ -3965,7 +3991,12 @@ impl<'a> TsdbQuerier<'a> {
             Ok(concrete) => {
                 let mut res = self.select(sort_series, &concrete.index_matchers)?;
                 if !concrete.scan_matchers.is_empty() {
-                    res.retain(|s| concrete.scan_matchers.iter().all(|m| m.matches(s.labels.get(&m.name))));
+                    res.retain(|s| {
+                        concrete
+                            .scan_matchers
+                            .iter()
+                            .all(|m| m.matches(s.labels.get(&m.name)))
+                    });
                 }
                 Ok(res)
             }
@@ -3987,7 +4018,12 @@ impl<'a> TsdbChunkQuerier<'a> {
             Ok(concrete) => {
                 let mut res = self.select(sort_series, &concrete.index_matchers)?;
                 if !concrete.scan_matchers.is_empty() {
-                    res.retain(|s| concrete.scan_matchers.iter().all(|m| m.matches(s.labels.get(&m.name))));
+                    res.retain(|s| {
+                        concrete
+                            .scan_matchers
+                            .iter()
+                            .all(|m| m.matches(s.labels.get(&m.name)))
+                    });
                 }
                 Ok(res)
             }
@@ -4099,7 +4135,10 @@ mod sort_tests {
 
         // Single-worker schema change (only worker 3 gets an extra label): must still return Some
         // and match exact Labels::cmp order.
-        let mut schema_change = big_actual.iter().map(|e| make_entry(e.labels.clone())).collect::<Vec<_>>();
+        let mut schema_change = big_actual
+            .iter()
+            .map(|e| make_entry(e.labels.clone()))
+            .collect::<Vec<_>>();
         let w3_idx = (3 * total) / 4 + 7;
         schema_change[w3_idx] = make_entry(Labels::from_pairs([
             ("__name__", "container_cpu_usage_seconds_total"),
@@ -4111,16 +4150,25 @@ mod sort_tests {
             ("pod", "pod-0001-suffix-0"),
             ("series", "000000"),
         ]));
-        let mut schema_exp = schema_change.iter().map(|e| make_entry(e.labels.clone())).collect::<Vec<_>>();
+        let mut schema_exp = schema_change
+            .iter()
+            .map(|e| make_entry(e.labels.clone()))
+            .collect::<Vec<_>>();
         schema_exp.sort_unstable_by(|a, b| a.labels.cmp(&b.labels));
         let perm_sc = sort_label_indices(&schema_change, LazySeriesEntry::entry_labels)
             .expect("heterogeneous schema without NUL must still return Some");
         for (idx, (&orig_i, e)) in perm_sc.iter().zip(schema_exp.iter()).enumerate() {
-            assert_eq!(schema_change[orig_i as usize].labels, e.labels, "schema_change mismatch at {idx}");
+            assert_eq!(
+                schema_change[orig_i as usize].labels, e.labels,
+                "schema_change mismatch at {idx}"
+            );
         }
 
         // Single-worker varying column (worker 2 changes `cluster` which is constant in workers 0/1/3).
-        let mut vary_col = big_actual.iter().map(|e| make_entry(e.labels.clone())).collect::<Vec<_>>();
+        let mut vary_col = big_actual
+            .iter()
+            .map(|e| make_entry(e.labels.clone()))
+            .collect::<Vec<_>>();
         let w2_idx = total / 2 + 11;
         vary_col[w2_idx] = make_entry(Labels::from_pairs([
             ("__name__", "container_cpu_usage_seconds_total"),
@@ -4131,17 +4179,26 @@ mod sort_tests {
             ("pod", "pod-0000-suffix-0"),
             ("series", "000000"),
         ]));
-        let mut vary_exp = vary_col.iter().map(|e| make_entry(e.labels.clone())).collect::<Vec<_>>();
+        let mut vary_exp = vary_col
+            .iter()
+            .map(|e| make_entry(e.labels.clone()))
+            .collect::<Vec<_>>();
         vary_exp.sort_unstable_by(|a, b| a.labels.cmp(&b.labels));
         let perm_vc = sort_label_indices(&vary_col, LazySeriesEntry::entry_labels)
             .expect("single-worker varying column must return Some");
         for (idx, (&orig_i, e)) in perm_vc.iter().zip(vary_exp.iter()).enumerate() {
-            assert_eq!(vary_col[orig_i as usize].labels, e.labels, "vary_col mismatch at {idx}");
+            assert_eq!(
+                vary_col[orig_i as usize].labels, e.labels,
+                "vary_col mismatch at {idx}"
+            );
         }
 
         // Single-worker embedded NUL (only worker 3 contains a NUL byte): `sort_label_indices`
         // MUST return None so `sort_lazy_entries` falls back to exact `Labels::cmp`.
-        let mut nul_case = big_actual.iter().map(|e| make_entry(e.labels.clone())).collect::<Vec<_>>();
+        let mut nul_case = big_actual
+            .iter()
+            .map(|e| make_entry(e.labels.clone()))
+            .collect::<Vec<_>>();
         let mut raw_nul_worker = Vec::new();
         for (k, v) in [
             ("__name__", "container_cpu_usage_seconds_total"),
@@ -4157,12 +4214,17 @@ mod sort_tests {
             raw_nul_worker.push(v.len() as u8);
             raw_nul_worker.extend_from_slice(v.as_bytes());
         }
-        nul_case[w3_idx] = make_entry(Labels::from_raw_stringlabels_bytes(Bytes::from(raw_nul_worker)));
+        nul_case[w3_idx] = make_entry(Labels::from_raw_stringlabels_bytes(Bytes::from(
+            raw_nul_worker,
+        )));
         assert!(
             sort_label_indices(&nul_case, LazySeriesEntry::entry_labels).is_none(),
             "embedded NUL in worker 3 must force fallback (None)"
         );
-        let mut nul_exp = nul_case.iter().map(|e| make_entry(e.labels.clone())).collect::<Vec<_>>();
+        let mut nul_exp = nul_case
+            .iter()
+            .map(|e| make_entry(e.labels.clone()))
+            .collect::<Vec<_>>();
         nul_exp.sort_unstable_by(|a, b| a.labels.cmp(&b.labels));
         sort_lazy_entries(&mut nul_case);
         for (idx, (a, e)) in nul_case.iter().zip(nul_exp.iter()).enumerate() {
@@ -4222,7 +4284,10 @@ mod wave3_tests {
         // Pre-Head.MinTime() OOO-only window [400_000, 600_000]:
         let q_ooo = TsdbQuerier::new(Some(&head), Vec::new(), 400_000, 600_000);
         assert!(q_ooo.label_names(&[]).unwrap().is_empty());
-        assert!(q_ooo.label_values("head_lbl", None, &[]).unwrap().is_empty());
+        assert!(q_ooo
+            .label_values("head_lbl", None, &[])
+            .unwrap()
+            .is_empty());
         assert!(q_ooo
             .search_label_names(&SearchHints::default(), &[])
             .unwrap()
@@ -4231,7 +4296,8 @@ mod wave3_tests {
             .search_label_values("head_lbl", &SearchHints::default(), &[])
             .unwrap()
             .is_empty());
-        let all_m = [LabelMatcher::new(crate::matcher::MatchType::RegexMatch, "__name__", ".+").unwrap()];
+        let all_m =
+            [LabelMatcher::new(crate::matcher::MatchType::RegexMatch, "__name__", ".+").unwrap()];
         assert_eq!(q_ooo.select(true, &all_m).unwrap().len(), 1);
         assert_eq!(q_ooo.select_raw_labels(true, &all_m).unwrap().len(), 1);
 
@@ -4239,7 +4305,10 @@ mod wave3_tests {
         // for label discovery (matching Go headIndexReader.{LabelNames,LabelValues} in head_read.go:88-115).
         let q_after = TsdbQuerier::new(Some(&head), Vec::new(), 2_000_000, 3_000_000);
         assert!(q_after.label_names(&[]).unwrap().is_empty());
-        assert!(q_after.label_values("head_lbl", None, &[]).unwrap().is_empty());
+        assert!(q_after
+            .label_values("head_lbl", None, &[])
+            .unwrap()
+            .is_empty());
         assert!(q_after
             .search_label_names(&SearchHints::default(), &[])
             .unwrap()
@@ -4251,8 +4320,14 @@ mod wave3_tests {
 
         // Overlapping in-order Head [1_000_000, 1_000_000]:
         let q_ino = TsdbQuerier::new(Some(&head), Vec::new(), 1_000_000, 1_000_000);
-        assert_eq!(q_ino.label_names(&[]).unwrap(), vec!["__name__", "head_lbl"]);
-        assert_eq!(q_ino.label_values("head_lbl", None, &[]).unwrap(), vec!["hv"]);
+        assert_eq!(
+            q_ino.label_names(&[]).unwrap(),
+            vec!["__name__", "head_lbl"]
+        );
+        assert_eq!(
+            q_ino.label_values("head_lbl", None, &[]).unwrap(),
+            vec!["hv"]
+        );
         head.close().unwrap();
     }
 }
@@ -4453,13 +4528,19 @@ mod wave4_tests {
         let block_path = blk_dir.join(meta.ulid.to_string());
         let blk_opened = Block::open(&block_path).unwrap();
         let ref_x2 = blk_opened
-            .postings_for_matchers(&[LabelMatcher::new(MatchType::Equal, "__name__", "s_x2").unwrap()])
+            .postings_for_matchers(&[
+                LabelMatcher::new(MatchType::Equal, "__name__", "s_x2").unwrap()
+            ])
             .unwrap()[0];
         let ref_hst = blk_opened
-            .postings_for_matchers(&[LabelMatcher::new(MatchType::Equal, "__name__", "s_hst").unwrap()])
+            .postings_for_matchers(&[
+                LabelMatcher::new(MatchType::Equal, "__name__", "s_hst").unwrap()
+            ])
             .unwrap()[0];
         let ref_gone = blk_opened
-            .postings_for_matchers(&[LabelMatcher::new(MatchType::Equal, "__name__", "s_gone").unwrap()])
+            .postings_for_matchers(&[
+                LabelMatcher::new(MatchType::Equal, "__name__", "s_gone").unwrap()
+            ])
             .unwrap()[0];
         drop(blk_opened);
 
@@ -4695,7 +4776,13 @@ mod wave4_tests {
                     &[("__name__", "ih_noreset")],
                     0,
                     ts,
-                    make_ih(5 + k, 2, (20 + k) as f64, 2, CounterResetHint::UnknownCounterReset),
+                    make_ih(
+                        5 + k,
+                        2,
+                        (20 + k) as f64,
+                        2,
+                        CounterResetHint::UnknownCounterReset,
+                    ),
                 )
                 .unwrap();
                 app.append_histogram(
@@ -4703,7 +4790,13 @@ mod wave4_tests {
                     &[("__name__", "ih_reset")],
                     0,
                     ts,
-                    make_ih(10 + k, 2, (30 + k) as f64, 2, CounterResetHint::UnknownCounterReset),
+                    make_ih(
+                        10 + k,
+                        2,
+                        (30 + k) as f64,
+                        2,
+                        CounterResetHint::UnknownCounterReset,
+                    ),
                 )
                 .unwrap();
                 app.append_float_histogram(
@@ -4711,7 +4804,13 @@ mod wave4_tests {
                     &[("__name__", "fh_noreset")],
                     0,
                     ts,
-                    make_fh(5.0 + k as f64, 2.0, 20.0 + k as f64, 2, CounterResetHint::UnknownCounterReset),
+                    make_fh(
+                        5.0 + k as f64,
+                        2.0,
+                        20.0 + k as f64,
+                        2,
+                        CounterResetHint::UnknownCounterReset,
+                    ),
                 )
                 .unwrap();
                 app.append_float_histogram(
@@ -4719,7 +4818,13 @@ mod wave4_tests {
                     &[("__name__", "fh_reset")],
                     0,
                     ts,
-                    make_fh(10.0 + k as f64, 2.0, 30.0 + k as f64, 2, CounterResetHint::UnknownCounterReset),
+                    make_fh(
+                        10.0 + k as f64,
+                        2.0,
+                        30.0 + k as f64,
+                        2,
+                        CounterResetHint::UnknownCounterReset,
+                    ),
                 )
                 .unwrap();
                 app.commit().unwrap();
@@ -4908,10 +5013,11 @@ mod wave4_tests {
         // Inverted query [3000, 2000] overlapping Head [1000, 5000] must include Head.
         let q = TsdbQuerier::new(Some(&head), Vec::new(), 3_000, 2_000);
         assert_eq!(q.label_names(&[]).unwrap(), vec!["__name__", "env"]);
-        assert_eq!(q.label_values("env", None, &[]).unwrap(), vec!["dev", "prod"]);
-        let sn = q
-            .search_label_names(&SearchHints::default(), &[])
-            .unwrap();
+        assert_eq!(
+            q.label_values("env", None, &[]).unwrap(),
+            vec!["dev", "prod"]
+        );
+        let sn = q.search_label_names(&SearchHints::default(), &[]).unwrap();
         assert_eq!(
             sn.iter().map(|r| r.value.as_str()).collect::<Vec<_>>(),
             vec!["__name__", "env"]
@@ -4930,13 +5036,19 @@ mod wave4_tests {
         // Inverted query [6000, 2000] with mint > head.max_time() returns empty.
         let q_past_max = TsdbQuerier::new(Some(&head), Vec::new(), 6_000, 2_000);
         assert!(q_past_max.label_names(&[]).unwrap().is_empty());
-        assert!(q_past_max.label_values("env", None, &[]).unwrap().is_empty());
+        assert!(q_past_max
+            .label_values("env", None, &[])
+            .unwrap()
+            .is_empty());
         assert!(q_past_max.select_chunks(true, &all_m).unwrap().is_empty());
 
         // Inverted query [3000, 500] with maxt < head.min_time() returns empty.
         let q_before_min = TsdbQuerier::new(Some(&head), Vec::new(), 3_000, 500);
         assert!(q_before_min.label_names(&[]).unwrap().is_empty());
-        assert!(q_before_min.label_values("env", None, &[]).unwrap().is_empty());
+        assert!(q_before_min
+            .label_values("env", None, &[])
+            .unwrap()
+            .is_empty());
         assert!(q_before_min.select_chunks(true, &all_m).unwrap().is_empty());
 
         head.close().unwrap();
@@ -5047,13 +5159,7 @@ mod wave4_tests {
                         idx,
                         cs.chunks
                             .into_iter()
-                            .map(|c| {
-                                (
-                                    c.min_time,
-                                    c.max_time,
-                                    c.chunk.unwrap().as_bytes().to_vec(),
-                                )
-                            })
+                            .map(|c| (c.min_time, c.max_time, c.chunk.unwrap().as_bytes().to_vec()))
                             .collect(),
                     ));
                 }
@@ -5134,21 +5240,14 @@ mod wave4_tests {
             let cq = db_q.chunk_querier(0, 500_000);
             let prep = cq.prepare_select(&matchers).unwrap();
             let mut signaled = false;
-            cq.stream_prepared_chunks_lazy_with_shard(
-                prep,
-                &matchers,
-                true,
-                None,
-                None,
-                |ev| {
-                    if matches!(ev, LazyStreamEvent::SeriesChunks(_, _)) && !signaled {
-                        signaled = true;
-                        let _ = cb_entered_tx.send(());
-                        let _ = cb_release_rx.recv();
-                    }
-                    Ok(true)
-                },
-            )
+            cq.stream_prepared_chunks_lazy_with_shard(prep, &matchers, true, None, None, |ev| {
+                if matches!(ev, LazyStreamEvent::SeriesChunks(_, _)) && !signaled {
+                    signaled = true;
+                    let _ = cb_entered_tx.send(());
+                    let _ = cb_release_rx.recv();
+                }
+                Ok(true)
+            })
             .unwrap();
         });
         cb_entered_rx
@@ -5287,7 +5386,10 @@ mod wave4_tests {
                 };
                 // Independent eager oracle (F13): select_chunks_with_mode does NOT use the lazy
                 // single-block selector.
-                let eager_all = cq_oracle.inner.select_chunks_with_mode(true, &matchers, unordered).unwrap();
+                let eager_all = cq_oracle
+                    .inner
+                    .select_chunks_with_mode(true, &matchers, unordered)
+                    .unwrap();
                 assert_eq!(
                     eager_all.len(),
                     exp_total_unsharded,
@@ -5459,10 +5561,22 @@ mod wave4_tests {
                         assert!(borrowed_mmap_checks >= expected_series.len());
                     }
 
-                    assert_eq!(owned_series, expected_series, "owned vs eager series ({mint},{maxt})");
-                    assert_eq!(owned_chunks, expected_chunks, "owned vs eager chunks ({mint},{maxt})");
-                    assert_eq!(raw_series, expected_series, "raw vs eager series ({mint},{maxt})");
-                    assert_eq!(raw_chunks, expected_chunks, "raw vs eager chunks ({mint},{maxt})");
+                    assert_eq!(
+                        owned_series, expected_series,
+                        "owned vs eager series ({mint},{maxt})"
+                    );
+                    assert_eq!(
+                        owned_chunks, expected_chunks,
+                        "owned vs eager chunks ({mint},{maxt})"
+                    );
+                    assert_eq!(
+                        raw_series, expected_series,
+                        "raw vs eager series ({mint},{maxt})"
+                    );
+                    assert_eq!(
+                        raw_chunks, expected_chunks,
+                        "raw vs eager chunks ({mint},{maxt})"
+                    );
                     for w in raw_series.windows(2) {
                         assert!(w[0].0 < w[1].0);
                     }
@@ -5497,7 +5611,10 @@ mod wave4_tests {
             )
             .unwrap();
         assert!(saw_end);
-        assert!(!saw_chunks_after_stop, "no SeriesChunks callbacks may fire after Ok(false) on SeriesEnd");
+        assert!(
+            !saw_chunks_after_stop,
+            "no SeriesChunks callbacks may fire after Ok(false) on SeriesEnd"
+        );
 
         db.close().unwrap();
     }
@@ -5524,7 +5641,8 @@ mod wave4_tests {
         // C is skipped, and announced counts match emitted chunks for both owned & raw sinks.
         for (raw_mode, unordered) in [(true, false), (true, true), (false, false), (false, true)] {
             let sub = tempfile::tempdir().unwrap();
-            let sub_db = crate::db::Tsdb::open(sub.path(), crate::db::TsdbOptions::default()).unwrap();
+            let sub_db =
+                crate::db::Tsdb::open(sub.path(), crate::db::TsdbOptions::default()).unwrap();
             {
                 let mut app = sub_db.appender();
                 for step in 0..5i64 {
@@ -5558,7 +5676,8 @@ mod wave4_tests {
             let m_a_c = m_a.clone();
             let m_c_c = m_c.clone();
             let filter = move |lbls: &Labels| -> bool {
-                if lbls.get("pod") == "b" && !deleted_mid_scan_c.swap(true, AtomicOrdering::SeqCst) {
+                if lbls.get("pod") == "b" && !deleted_mid_scan_c.swap(true, AtomicOrdering::SeqCst)
+                {
                     sub_blk_c.delete(1_000, 5_000, &m_a_c).unwrap();
                     sub_blk_c.delete(1_000, 5_000, &m_c_c).unwrap();
                 }
@@ -5583,7 +5702,8 @@ mod wave4_tests {
                             LazyRawStreamEvent::SeriesEnd => {}
                             LazyRawStreamEvent::SeriesChunks(idx, chks) => {
                                 assert_eq!(idx, emitted.len());
-                                emitted.push(chks.iter().map(|c| (c.min_time, c.max_time)).collect());
+                                emitted
+                                    .push(chks.iter().map(|c| (c.min_time, c.max_time)).collect());
                             }
                         }
                         Ok(true)
@@ -5606,7 +5726,8 @@ mod wave4_tests {
                             LazyStreamEvent::SeriesEnd => {}
                             LazyStreamEvent::SeriesChunks(idx, chks) => {
                                 assert_eq!(idx, emitted.len());
-                                emitted.push(chks.iter().map(|c| (c.min_time, c.max_time)).collect());
+                                emitted
+                                    .push(chks.iter().map(|c| (c.min_time, c.max_time)).collect());
                             }
                         }
                         Ok(true)
@@ -5624,11 +5745,19 @@ mod wave4_tests {
             for ((_, cnt), ranges) in announced.iter().zip(emitted.iter()) {
                 assert_eq!(ranges.len(), *cnt as usize);
             }
-            assert_eq!(emitted[0], vec![(3_000, 5_000)], "A must reflect its Phase 1 partial tombstone snapshot");
+            assert_eq!(
+                emitted[0],
+                vec![(3_000, 5_000)],
+                "A must reflect its Phase 1 partial tombstone snapshot"
+            );
             assert_eq!(emitted[1], vec![(1_000, 5_000)]);
 
             // Subsequent query observes both deletes.
-            let after = sub_db.chunk_querier(0, 10_000).inner.select_chunks(true, &m_all).unwrap();
+            let after = sub_db
+                .chunk_querier(0, 10_000)
+                .inner
+                .select_chunks(true, &m_all)
+                .unwrap();
             let after_pods: Vec<&str> = after.iter().map(|s| s.labels.get("pod")).collect();
             assert_eq!(after_pods, vec!["b"]);
             sub_db.close().unwrap();
@@ -5640,7 +5769,8 @@ mod wave4_tests {
         // its clean Phase 1 snapshot while a subsequent query omits A.
         for (raw_mode, unordered) in [(true, false), (true, true), (false, false), (false, true)] {
             let sub = tempfile::tempdir().unwrap();
-            let sub_db = crate::db::Tsdb::open(sub.path(), crate::db::TsdbOptions::default()).unwrap();
+            let sub_db =
+                crate::db::Tsdb::open(sub.path(), crate::db::TsdbOptions::default()).unwrap();
             {
                 let mut app = sub_db.appender();
                 for step in 0..5i64 {
@@ -5696,7 +5826,8 @@ mod wave4_tests {
                             }
                             LazyRawStreamEvent::SeriesEnd => {}
                             LazyRawStreamEvent::SeriesChunks(_, chks) => {
-                                emitted.push(chks.iter().map(|c| (c.min_time, c.max_time)).collect());
+                                emitted
+                                    .push(chks.iter().map(|c| (c.min_time, c.max_time)).collect());
                             }
                         }
                         Ok(true)
@@ -5718,7 +5849,8 @@ mod wave4_tests {
                             }
                             LazyStreamEvent::SeriesEnd => {}
                             LazyStreamEvent::SeriesChunks(_, chks) => {
-                                emitted.push(chks.iter().map(|c| (c.min_time, c.max_time)).collect());
+                                emitted
+                                    .push(chks.iter().map(|c| (c.min_time, c.max_time)).collect());
                             }
                         }
                         Ok(true)
@@ -5729,7 +5861,11 @@ mod wave4_tests {
             assert!(deleted_a.load(AtomicOrdering::SeqCst));
             assert_eq!(announced, vec![("a".to_string(), 1), ("b".to_string(), 1)]);
             assert_eq!(emitted, vec![vec![(1_000, 5_000)], vec![(1_000, 5_000)]]);
-            let after = sub_db.chunk_querier(0, 10_000).inner.select_chunks(true, &m_all).unwrap();
+            let after = sub_db
+                .chunk_querier(0, 10_000)
+                .inner
+                .select_chunks(true, &m_all)
+                .unwrap();
             let after_pods: Vec<&str> = after.iter().map(|s| s.labels.get("pod")).collect();
             assert_eq!(after_pods, vec!["b"]);
             sub_db.close().unwrap();
@@ -5755,7 +5891,8 @@ mod wave4_tests {
             (false, true, true),
         ] {
             let sub = tempfile::tempdir().unwrap();
-            let sub_db = crate::db::Tsdb::open(sub.path(), crate::db::TsdbOptions::default()).unwrap();
+            let sub_db =
+                crate::db::Tsdb::open(sub.path(), crate::db::TsdbOptions::default()).unwrap();
             {
                 let mut app = sub_db.appender();
                 // Write > 120 samples so series `a` splits across at least 2 chunks in 1 block.
@@ -5775,10 +5912,19 @@ mod wave4_tests {
             let m_two = [LabelMatcher::new(MatchType::Equal, "__name__", "two_chk").unwrap()];
             let sid = sub_blk.postings_for_matchers(&m_two).unwrap()[0];
             let (_, block_chks) = sub_blk.index().series(sid).unwrap();
-            assert!(block_chks.len() >= 2, "fixture must produce >= 2 chunks per series");
-            let expected_ranges: Vec<(i64, i64)> =
-                block_chks.iter().map(|c| (c.min_time, c.max_time)).collect();
-            let target_hook_idx = if fire_at_last { block_chks.len() - 1 } else { 0 };
+            assert!(
+                block_chks.len() >= 2,
+                "fixture must produce >= 2 chunks per series"
+            );
+            let expected_ranges: Vec<(i64, i64)> = block_chks
+                .iter()
+                .map(|c| (c.min_time, c.max_time))
+                .collect();
+            let target_hook_idx = if fire_at_last {
+                block_chks.len() - 1
+            } else {
+                0
+            };
             let (del_mint, del_maxt) = if fire_at_last {
                 (block_chks[0].min_time, block_chks[0].max_time)
             } else {
@@ -5870,7 +6016,11 @@ mod wave4_tests {
 
             // Subsequent query observes the delete.
             drop(_reset);
-            let after = sub_db.chunk_querier(0, 1_000_000).inner.select_chunks(true, &m_two).unwrap();
+            let after = sub_db
+                .chunk_querier(0, 1_000_000)
+                .inner
+                .select_chunks(true, &m_two)
+                .unwrap();
             assert_eq!(after.len(), 1);
             assert_eq!(after[0].chunks.len(), block_chks.len() - 1);
             sub_db.close().unwrap();
@@ -5880,7 +6030,8 @@ mod wave4_tests {
         // chunk 2 firing at SeriesEnd before Phase 2 materialization.
         for (raw_mode, unordered) in [(true, false), (true, true), (false, false), (false, true)] {
             let sub = tempfile::tempdir().unwrap();
-            let sub_db = crate::db::Tsdb::open(sub.path(), crate::db::TsdbOptions::default()).unwrap();
+            let sub_db =
+                crate::db::Tsdb::open(sub.path(), crate::db::TsdbOptions::default()).unwrap();
             {
                 let mut app = sub_db.appender();
                 for step in 0..160i64 {
@@ -5901,7 +6052,9 @@ mod wave4_tests {
             let (_, block_chks) = sub_blk.index().series(sid).unwrap();
             assert_eq!(block_chks.len(), 2);
             // Seed partial tombstone on chunk 1 so Phase 1 selects NeedsMaterialize with snapshot.
-            sub_blk.delete(block_chks[0].min_time, block_chks[0].min_time, &m_two).unwrap();
+            sub_blk
+                .delete(block_chks[0].min_time, block_chks[0].min_time, &m_two)
+                .unwrap();
             let c2_mint = block_chks[1].min_time;
             let c2_maxt = block_chks[1].max_time;
 
@@ -5965,11 +6118,22 @@ mod wave4_tests {
                 .unwrap();
             }
             assert_eq!(announced_count, Some(2));
-            assert_eq!(emitted_ranges.len(), 2, "Phase 2 must honor Phase 1 snapshot after SeriesEnd");
-            assert_eq!(emitted_ranges[0], (block_chks[0].min_time + 1_000, block_chks[0].max_time));
+            assert_eq!(
+                emitted_ranges.len(),
+                2,
+                "Phase 2 must honor Phase 1 snapshot after SeriesEnd"
+            );
+            assert_eq!(
+                emitted_ranges[0],
+                (block_chks[0].min_time + 1_000, block_chks[0].max_time)
+            );
             assert_eq!(emitted_ranges[1], (c2_mint, c2_maxt));
 
-            let after = sub_db.chunk_querier(0, 1_000_000).inner.select_chunks(true, &m_two).unwrap();
+            let after = sub_db
+                .chunk_querier(0, 1_000_000)
+                .inner
+                .select_chunks(true, &m_two)
+                .unwrap();
             assert_eq!(after.len(), 1);
             assert_eq!(after[0].chunks.len(), 1);
             sub_db.close().unwrap();
@@ -5978,7 +6142,8 @@ mod wave4_tests {
         // Race 2c (F8): Multi-source path (Head + Block) with Block::delete firing at SeriesEnd.
         for (raw_mode, unordered) in [(true, false), (true, true), (false, false), (false, true)] {
             let sub = tempfile::tempdir().unwrap();
-            let sub_db = crate::db::Tsdb::open(sub.path(), crate::db::TsdbOptions::default()).unwrap();
+            let sub_db =
+                crate::db::Tsdb::open(sub.path(), crate::db::TsdbOptions::default()).unwrap();
             {
                 let mut app = sub_db.appender();
                 for step in 0..5i64 {
@@ -6064,7 +6229,11 @@ mod wave4_tests {
             assert_eq!(announced_count, Some(2));
             assert_eq!(emitted_count, 2);
 
-            let after = sub_db.chunk_querier(0, 9_000_000).inner.select_chunks(true, &m_multi).unwrap();
+            let after = sub_db
+                .chunk_querier(0, 9_000_000)
+                .inner
+                .select_chunks(true, &m_multi)
+                .unwrap();
             assert_eq!(after.len(), 1);
             assert_eq!(after[0].chunks.len(), 1);
             sub_db.close().unwrap();
@@ -6089,7 +6258,10 @@ mod wave4_tests {
                         zero_count: (step + 1) as u64,
                         count: (step + 3) as u64,
                         sum: (s as f64) + (step as f64) * 1.5,
-                        positive_spans: vec![crate::chunkenc::HistogramSpan { offset: 0, length: 1 }],
+                        positive_spans: vec![crate::chunkenc::HistogramSpan {
+                            offset: 0,
+                            length: 1,
+                        }],
                         positive_buckets: vec![2],
                         ..crate::chunkenc::Histogram::default()
                     };
@@ -6132,11 +6304,15 @@ mod wave4_tests {
         )
         .unwrap();
 
-        let matchers = [LabelMatcher::new(MatchType::Equal, "__name__", "hist_raw_parity").unwrap()];
+        let matchers =
+            [LabelMatcher::new(MatchType::Equal, "__name__", "hist_raw_parity").unwrap()];
         type HistChunkTuple = (Encoding, i64, i64, usize, Vec<u8>);
         for shard in [None, Some((0, 2)), Some((1, 2))] {
             let cq = db.chunk_querier(0, 10_000);
-            let eager = cq.inner.select_chunks_with_mode(true, &matchers, false).unwrap();
+            let eager = cq
+                .inner
+                .select_chunks_with_mode(true, &matchers, false)
+                .unwrap();
             let expected: Vec<(Labels, Vec<HistChunkTuple>)> = eager
                 .into_iter()
                 .filter(|s| match shard {
@@ -6149,7 +6325,13 @@ mod wave4_tests {
                         .into_iter()
                         .map(|c| {
                             let enc = c.chunk.unwrap();
-                            (enc.encoding(), c.min_time, c.max_time, enc.num_samples(), enc.into_bytes())
+                            (
+                                enc.encoding(),
+                                c.min_time,
+                                c.max_time,
+                                enc.num_samples(),
+                                enc.into_bytes(),
+                            )
                         })
                         .collect();
                     (s.labels, chks)
@@ -6175,7 +6357,15 @@ mod wave4_tests {
                         LazyRawStreamEvent::SeriesChunks(_, chks) => {
                             got_chunks.push(
                                 chks.iter()
-                                    .map(|c| (c.encoding, c.min_time, c.max_time, c.num_samples, c.data.to_vec()))
+                                    .map(|c| {
+                                        (
+                                            c.encoding,
+                                            c.min_time,
+                                            c.max_time,
+                                            c.num_samples,
+                                            c.data.to_vec(),
+                                        )
+                                    })
                                     .collect(),
                             );
                         }
@@ -6185,7 +6375,10 @@ mod wave4_tests {
             )
             .unwrap();
             let actual: Vec<_> = got_series.into_iter().zip(got_chunks).collect();
-            assert_eq!(actual, expected, "histogram ST + tombstone raw stream mismatch for shard={shard:?}");
+            assert_eq!(
+                actual, expected,
+                "histogram ST + tombstone raw stream mismatch for shard={shard:?}"
+            );
         }
         db.close().unwrap();
     }

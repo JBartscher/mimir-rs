@@ -26,17 +26,15 @@ use kafka_protocol::messages::offset_commit_response::{
 use kafka_protocol::messages::offset_fetch_response::{
     OffsetFetchResponsePartition, OffsetFetchResponseTopic,
 };
-use kafka_protocol::messages::produce_response::{
-    PartitionProduceResponse, TopicProduceResponse,
-};
+use kafka_protocol::messages::produce_response::{PartitionProduceResponse, TopicProduceResponse};
 use kafka_protocol::messages::{
     ApiKey, ApiVersionsRequest, ApiVersionsResponse, BrokerId, CreateTopicsRequest,
     CreateTopicsResponse, FetchRequest, FetchResponse, FindCoordinatorRequest,
     FindCoordinatorResponse, ListOffsetsRequest, ListOffsetsResponse, MetadataRequest,
     MetadataResponse, OffsetCommitRequest, OffsetCommitResponse, OffsetFetchRequest,
     OffsetFetchResponse, ProduceRequest, ProduceResponse, RequestHeader, ResponseHeader,
-    SaslAuthenticateRequest, SaslAuthenticateResponse, SaslHandshakeRequest,
-    SaslHandshakeResponse, TopicName,
+    SaslAuthenticateRequest, SaslAuthenticateResponse, SaslHandshakeRequest, SaslHandshakeResponse,
+    TopicName,
 };
 use kafka_protocol::protocol::{Decodable, Encodable, HeaderVersion, StrBytes};
 use kafka_protocol::records::{
@@ -94,7 +92,9 @@ pub enum HookAction<Resp> {
 }
 
 pub type CreateTopicsHook = Arc<
-    dyn Fn(CreateTopicsRequest) -> Pin<Box<dyn Future<Output = HookAction<CreateTopicsResponse>> + Send>>
+    dyn Fn(
+            CreateTopicsRequest,
+        ) -> Pin<Box<dyn Future<Output = HookAction<CreateTopicsResponse>> + Send>>
         + Send
         + Sync,
 >;
@@ -109,17 +109,23 @@ pub type FetchHook = Arc<
         + Sync,
 >;
 pub type ListOffsetsHook = Arc<
-    dyn Fn(ListOffsetsRequest) -> Pin<Box<dyn Future<Output = HookAction<ListOffsetsResponse>> + Send>>
+    dyn Fn(
+            ListOffsetsRequest,
+        ) -> Pin<Box<dyn Future<Output = HookAction<ListOffsetsResponse>> + Send>>
         + Send
         + Sync,
 >;
 pub type OffsetCommitHook = Arc<
-    dyn Fn(OffsetCommitRequest) -> Pin<Box<dyn Future<Output = HookAction<OffsetCommitResponse>> + Send>>
+    dyn Fn(
+            OffsetCommitRequest,
+        ) -> Pin<Box<dyn Future<Output = HookAction<OffsetCommitResponse>> + Send>>
         + Send
         + Sync,
 >;
 pub type OffsetFetchHook = Arc<
-    dyn Fn(OffsetFetchRequest) -> Pin<Box<dyn Future<Output = HookAction<OffsetFetchResponse>> + Send>>
+    dyn Fn(
+            OffsetFetchRequest,
+        ) -> Pin<Box<dyn Future<Output = HookAction<OffsetFetchResponse>> + Send>>
         + Send
         + Sync,
 >;
@@ -367,7 +373,8 @@ impl FakeKafkaCluster {
             match api_key {
                 ApiKey::ApiVersions => {
                     let _ = ApiVersionsRequest::decode(&mut buf, api_ver);
-                    let resp = encode_resp(api_key, api_ver, corr_id, &build_api_versions_response());
+                    let resp =
+                        encode_resp(api_key, api_ver, corr_id, &build_api_versions_response());
                     if resp_tx.send(resp).await.is_err() {
                         break;
                     }
@@ -587,10 +594,7 @@ impl FakeKafkaCluster {
                 "PLAIN",
             ) => {
                 let parts: Vec<&[u8]> = req.auth_bytes.split(|&b| b == 0).collect();
-                if parts.len() == 3
-                    && parts[1] == eu.as_bytes()
-                    && parts[2] == ep.as_bytes()
-                {
+                if parts.len() == 3 && parts[1] == eu.as_bytes() && parts[2] == ep.as_bytes() {
                     resp.error_code = 0;
                     return (resp, true);
                 }
@@ -708,7 +712,8 @@ impl FakeKafkaCluster {
                         lr_p.offset = p.high_watermark();
                         lr_p.timestamp = -1;
                     } else {
-                        if let Some(found) = p.records.iter().find(|r| r.timestamp_ms >= rp.timestamp)
+                        if let Some(found) =
+                            p.records.iter().find(|r| r.timestamp_ms >= rp.timestamp)
                         {
                             lr_p.offset = found.offset;
                             lr_p.timestamp = found.timestamp_ms;
@@ -989,18 +994,18 @@ fn handle_scram_step(
             st.client_first_bare, st.server_first, without_proof
         );
         let client_sig = alg.hmac(&st.stored_key, auth_msg.as_bytes());
-        let expected_client_key_xor: Vec<u8> = match mimir_storage::ingest::base64_decode(proof_part)
-        {
-            Ok(proof) if proof.len() == client_sig.len() => proof
-                .iter()
-                .zip(client_sig.iter())
-                .map(|(a, b)| a ^ b)
-                .collect(),
-            _ => {
-                resp.error_code = ResponseError::SaslAuthenticationFailed.code();
-                return (resp, false);
-            }
-        };
+        let expected_client_key_xor: Vec<u8> =
+            match mimir_storage::ingest::base64_decode(proof_part) {
+                Ok(proof) if proof.len() == client_sig.len() => proof
+                    .iter()
+                    .zip(client_sig.iter())
+                    .map(|(a, b)| a ^ b)
+                    .collect(),
+                _ => {
+                    resp.error_code = ResponseError::SaslAuthenticationFailed.code();
+                    return (resp, false);
+                }
+            };
         if alg.hash(&expected_client_key_xor) != st.stored_key {
             resp.error_code = ResponseError::SaslAuthenticationFailed.code();
             return (resp, false);
@@ -1121,11 +1126,7 @@ pub fn mock_timeseries(metric_name: &str) -> cortexpb::TimeSeries {
     mock_timeseries_with_sample(metric_name, 1, 2.0)
 }
 
-pub fn mock_timeseries_with_sample(
-    metric_name: &str,
-    ts: i64,
-    val: f64,
-) -> cortexpb::TimeSeries {
+pub fn mock_timeseries_with_sample(metric_name: &str, ts: i64, val: f64) -> cortexpb::TimeSeries {
     cortexpb::TimeSeries {
         labels: vec![cortexpb::LabelPair::from_strs("__name__", metric_name)],
         samples: vec![cortexpb::Sample {
@@ -1250,11 +1251,7 @@ pub fn get_histogram_count_and_sum(
     None
 }
 
-pub fn get_summary_quantile(
-    reg: &Registry,
-    name: &str,
-    quantile: f64,
-) -> Option<f64> {
+pub fn get_summary_quantile(reg: &Registry, name: &str, quantile: f64) -> Option<f64> {
     for mf in reg.gather() {
         if mf.get_name() != name || mf.get_field_type() != MetricType::SUMMARY {
             continue;

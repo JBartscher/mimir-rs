@@ -188,7 +188,12 @@ pub struct UniformBytesPartitioner {
 }
 
 impl UniformBytesPartitioner {
-    pub fn new(bytes: usize, adaptive: bool, keys: bool, hasher: Option<PartitionerHasher>) -> Self {
+    pub fn new(
+        bytes: usize,
+        adaptive: bool,
+        keys: bool,
+        hasher: Option<PartitionerHasher>,
+    ) -> Self {
         Self {
             bytes,
             adaptive,

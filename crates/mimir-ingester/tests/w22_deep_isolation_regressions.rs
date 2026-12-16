@@ -28,8 +28,8 @@ use tempfile::TempDir;
 use tonic::metadata::MetadataMap;
 
 use common::{
-    default_ingester_test_config, default_limits_test_config,
-    prepare_ingester_with_blocks_storage, start_and_wait_healthy,
+    default_ingester_test_config, default_limits_test_config, prepare_ingester_with_blocks_storage,
+    start_and_wait_healthy,
 };
 
 fn wait_until(label: &str, mut cond: impl FnMut() -> bool) {
@@ -126,7 +126,10 @@ async fn w22_deep_01_atomic_snapshot_across_concurrent_head_ooo_selected_and_blo
     let dir = TempDir::new().unwrap();
     let (mut cfg, mut blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
     cfg.push_grpc_method_enabled = true;
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_enabled = true;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_enabled = true;
     blocks_cfg
         .tsdb
         .index_lookup_planning
@@ -140,8 +143,14 @@ async fn w22_deep_01_atomic_snapshot_across_concurrent_head_ooo_selected_and_blo
     limits.out_of_order_time_window = ModelDuration(3600 * 1_000_000_000);
 
     let reg = Registry::new();
-    let (ing, _, _) =
-        prepare_ingester_with_blocks_storage(dir.path(), cfg, blocks_cfg, ingest_cfg, limits, Some(&reg));
+    let (ing, _, _) = prepare_ingester_with_blocks_storage(
+        dir.path(),
+        cfg,
+        blocks_cfg,
+        ingest_cfg,
+        limits,
+        Some(&reg),
+    );
     start_and_wait_healthy(&ing).await;
 
     let user = "user-w22-deep01";
@@ -214,17 +223,18 @@ async fn w22_deep_01_atomic_snapshot_across_concurrent_head_ooo_selected_and_blo
     );
     let mut head_cq: Box<dyn ChunkQuerier> = Box::new(MirroredChunkQuerierAdapter(
         MirroredChunkQuerier::new_with_meta(
-        user,
-        ing.metrics.index_lookup_comparison_outcomes.clone(),
-        0,
-        30_000,
-        mimir_ingester::mirror_querier::ChunkBlockMeta {
-            ulid: mimir_ingester::lookupplan::HEAD_ULID,
-            min_time: head_snap.min_time,
-            max_time: head_snap.max_time,
-        },
-        Box::new(pq_head),
-    )));
+            user,
+            ing.metrics.index_lookup_comparison_outcomes.clone(),
+            0,
+            30_000,
+            mimir_ingester::mirror_querier::ChunkBlockMeta {
+                ulid: mimir_ingester::lookupplan::HEAD_ULID,
+                min_time: head_snap.min_time,
+                max_time: head_snap.max_time,
+            },
+            Box::new(pq_head),
+        ),
+    ));
     if head_snap.overlaps_ooo {
         head_cq = Box::new(HeadAndOOOChunkQuerier::new_with_snapshot(
             Arc::clone(&db.db),
@@ -402,7 +412,10 @@ async fn w22_deep_02_1_planned_query_stream_during_paused_truncate_ooo_single_co
     let dir = TempDir::new().unwrap();
     let (mut cfg, mut blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
     cfg.push_grpc_method_enabled = true;
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_enabled = true;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_enabled = true;
     blocks_cfg
         .tsdb
         .index_lookup_planning
@@ -434,7 +447,9 @@ async fn w22_deep_02_1_planned_query_stream_during_paused_truncate_ooo_single_co
         ooo_done_bg.store(true, Ordering::Release);
     });
 
-    wait_until("OOO block visible in Tsdb", || !db.db.block_ulids().is_empty());
+    wait_until("OOO block visible in Tsdb", || {
+        !db.db.block_ulids().is_empty()
+    });
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert!(
         !ooo_done.load(Ordering::Acquire),

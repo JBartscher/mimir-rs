@@ -282,7 +282,9 @@ impl<T: BucketIndexStore + ?Sized> BucketIndexStore for Arc<T> {
 #[async_trait]
 impl BucketIndexStore for crate::tsdb_blocks::bucketcache::caching_bucket::CachingBucket {
     async fn upload(&self, name: &str, data: Bytes) -> Result<(), BucketIndexError> {
-        Self::upload(self, name, data).await.map_err(BucketIndexError::from)
+        Self::upload(self, name, data)
+            .await
+            .map_err(BucketIndexError::from)
     }
 
     async fn download(&self, name: &str) -> Result<Bytes, BucketIndexError> {
@@ -290,25 +292,37 @@ impl BucketIndexStore for crate::tsdb_blocks::bucketcache::caching_bucket::Cachi
     }
 
     async fn delete(&self, name: &str) -> Result<(), BucketIndexError> {
-        Self::delete(self, name).await.map_err(BucketIndexError::from)
-    }
-
-    async fn exists(&self, name: &str) -> Result<bool, BucketIndexError> {
-        Self::exists(self, name).await.map_err(BucketIndexError::from)
-    }
-
-    async fn iter_dir(&self, dir: &str) -> Result<Vec<String>, BucketIndexError> {
-        Self::iter_dir(self, dir).await.map_err(BucketIndexError::from)
-    }
-
-    async fn list_all(&self, prefix: &str) -> Result<Vec<String>, BucketIndexError> {
-        Self::iter(self, prefix, crate::tsdb_blocks::bucketcache::IterOptions { recursive: true })
+        Self::delete(self, name)
             .await
             .map_err(BucketIndexError::from)
     }
 
+    async fn exists(&self, name: &str) -> Result<bool, BucketIndexError> {
+        Self::exists(self, name)
+            .await
+            .map_err(BucketIndexError::from)
+    }
+
+    async fn iter_dir(&self, dir: &str) -> Result<Vec<String>, BucketIndexError> {
+        Self::iter_dir(self, dir)
+            .await
+            .map_err(BucketIndexError::from)
+    }
+
+    async fn list_all(&self, prefix: &str) -> Result<Vec<String>, BucketIndexError> {
+        Self::iter(
+            self,
+            prefix,
+            crate::tsdb_blocks::bucketcache::IterOptions { recursive: true },
+        )
+        .await
+        .map_err(BucketIndexError::from)
+    }
+
     async fn attributes(&self, name: &str) -> Result<ObjectAttributes, BucketIndexError> {
-        Self::attributes(self, name).await.map_err(BucketIndexError::from)
+        Self::attributes(self, name)
+            .await
+            .map_err(BucketIndexError::from)
     }
 
     fn for_user(&self, user_id: &str) -> Arc<dyn BucketIndexStore> {
@@ -333,7 +347,11 @@ impl UserPrefixedCachingBucket {
     fn strip(&self, names: Vec<String>) -> Vec<String> {
         names
             .into_iter()
-            .map(|n| n.strip_prefix(&self.prefix).map(str::to_string).unwrap_or(n))
+            .map(|n| {
+                n.strip_prefix(&self.prefix)
+                    .map(str::to_string)
+                    .unwrap_or(n)
+            })
             .collect()
     }
 }

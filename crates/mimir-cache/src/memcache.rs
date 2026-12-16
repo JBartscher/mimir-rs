@@ -862,18 +862,16 @@ impl Client {
         let allocator = opts.allocator();
         loop {
             if let Some(ctx_err) = ctx.err() {
-                let discard = match timeout(
-                    5 * self.net_timeout(),
-                    self.try_discard_lines(stream, line),
-                )
-                .await
-                {
-                    Ok(res) => res,
-                    Err(_) => Err(MemcacheError::Io(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "i/o timeout",
-                    ))),
-                };
+                let discard =
+                    match timeout(5 * self.net_timeout(), self.try_discard_lines(stream, line))
+                        .await
+                    {
+                        Ok(res) => res,
+                        Err(_) => Err(MemcacheError::Io(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "i/o timeout",
+                        ))),
+                    };
                 return match discard {
                     Ok(()) => Ok(()),
                     Err(e) => Err(MemcacheError::Other(format!(
@@ -1304,11 +1302,17 @@ impl Client {
                 return Err(MemcacheError::MalformedKey);
             }
             let addr = self.selector.pick_server(key)?;
-            let at = match groups.iter().position(|(known, _)| Arc::ptr_eq(known, &addr)) {
+            let at = match groups
+                .iter()
+                .position(|(known, _)| Arc::ptr_eq(known, &addr))
+            {
                 Some(at) => at,
                 None => {
                     let name = addr.as_string();
-                    match groups.iter().position(|(known, _)| known.as_string() == name) {
+                    match groups
+                        .iter()
+                        .position(|(known, _)| known.as_string() == name)
+                    {
                         Some(at) => at,
                         None => {
                             groups.push((addr, Vec::new()));
@@ -1337,7 +1341,9 @@ impl Client {
                         .conn
                         .as_mut()
                         .ok_or_else(|| {
-                            MemcacheError::Other("memcache: connection already released".to_string())
+                            MemcacheError::Other(
+                                "memcache: connection already released".to_string(),
+                            )
                         })?
                         .stream;
                     stream.write_all(b"flush_all\r\n").await?;
@@ -1559,7 +1565,9 @@ impl Client {
                         .conn
                         .as_mut()
                         .ok_or_else(|| {
-                            MemcacheError::Other("memcache: connection already released".to_string())
+                            MemcacheError::Other(
+                                "memcache: connection already released".to_string(),
+                            )
                         })?
                         .stream;
                     stream.write_all(b"version\r\n").await?;
@@ -1873,7 +1881,10 @@ mod perf_w2_memcache_tests {
 
     fn varying_payload(seed: usize, len: usize) -> Vec<u8> {
         (0..len)
-            .map(|pos| ((seed.wrapping_mul(31) ^ pos.wrapping_mul(17) ^ (pos >> 8).wrapping_mul(13)) & 0xff) as u8)
+            .map(|pos| {
+                ((seed.wrapping_mul(31) ^ pos.wrapping_mul(17) ^ (pos >> 8).wrapping_mul(13))
+                    & 0xff) as u8
+            })
             .collect()
     }
 
@@ -1883,7 +1894,9 @@ mod perf_w2_memcache_tests {
         let addr = listener.local_addr().unwrap();
 
         let num_keys = 128usize;
-        let keys: Vec<String> = (0..num_keys).map(|i| format!("idx:block01:series:{i:05}")).collect();
+        let keys: Vec<String> = (0..num_keys)
+            .map(|i| format!("idx:block01:series:{i:05}"))
+            .collect();
         let expected_cmd = Arc::new(format!("gets {}\r\n", keys.join(" ")).into_bytes());
         let mut expected_vals: HashMap<String, Vec<u8>> = HashMap::with_capacity(num_keys);
         let mut resp_bytes = Vec::new();
@@ -1948,7 +1961,11 @@ mod perf_w2_memcache_tests {
         let warm = client.get_multi_values(&ctx, &keys, &[]).await.unwrap();
         assert_eq!(warm.len(), num_keys);
         for (k, exp) in &expected_vals {
-            assert_eq!(warm.get(k).map(Vec::as_slice), Some(exp.as_slice()), "warm mismatch for {k}");
+            assert_eq!(
+                warm.get(k).map(Vec::as_slice),
+                Some(exp.as_slice()),
+                "warm mismatch for {k}"
+            );
         }
 
         let t0 = Instant::now();
@@ -1957,7 +1974,11 @@ mod perf_w2_memcache_tests {
             let got = client.get_multi_values(&ctx, &keys, &[]).await.unwrap();
             assert_eq!(got.len(), num_keys);
             for (k, v) in got {
-                assert_eq!(v.as_slice(), expected_vals[&k].as_slice(), "round mismatch for {k}");
+                assert_eq!(
+                    v.as_slice(),
+                    expected_vals[&k].as_slice(),
+                    "round mismatch for {k}"
+                );
                 total_bytes += k.len() + v.len();
                 recycle_subrange_buf(v);
             }
@@ -1998,17 +2019,21 @@ mod perf_w2_memcache_tests {
                                         let mut resp = Vec::new();
                                         resp.extend_from_slice(b"VALUE k1 0 2 1\r\nok\r\n");
                                         resp.extend_from_slice(b"VALUE k2 0 3 2\r\nEND\r\n");
-                                        resp.extend_from_slice(b"VALUE k3 0 13 3\r\nfoo\r\nEND\r\nbar\r\n");
+                                        resp.extend_from_slice(
+                                            b"VALUE k3 0 13 3\r\nfoo\r\nEND\r\nbar\r\n",
+                                        );
                                         resp.extend_from_slice(b"VALUE k4 0 4 4\r\ntail\r\n");
                                         resp.extend_from_slice(b"END\r\n");
                                         if dripped {
                                             // Send k1 first so client cancels before k2 arrives, then drip k2..END.
                                             let split = b"VALUE k1 0 2 1\r\nok\r\n".len();
-                                            let _ = reader.get_mut().write_all(&resp[..split]).await;
+                                            let _ =
+                                                reader.get_mut().write_all(&resp[..split]).await;
                                             let _ = reader.get_mut().flush().await;
                                             for chunk in resp[split..].chunks(3) {
                                                 tokio::time::sleep(Duration::from_millis(1)).await;
-                                                if reader.get_mut().write_all(chunk).await.is_err() {
+                                                if reader.get_mut().write_all(chunk).await.is_err()
+                                                {
                                                     return;
                                                 }
                                                 let _ = reader.get_mut().flush().await;
@@ -2020,7 +2045,9 @@ mod perf_w2_memcache_tests {
                                     } else if line == b"gets next_key\r\n" {
                                         let _ = reader
                                             .get_mut()
-                                            .write_all(b"VALUE next_key 0 10 9\r\nnext_value\r\nEND\r\n")
+                                            .write_all(
+                                                b"VALUE next_key 0 10 9\r\nnext_value\r\nEND\r\n",
+                                            )
                                             .await;
                                         let _ = reader.get_mut().flush().await;
                                     } else {
@@ -2054,14 +2081,21 @@ mod perf_w2_memcache_tests {
                     },
                 )
                 .await;
-            assert!(res.is_ok(), "dripped={dripped} expected clean drain, got {res:?}");
+            assert!(
+                res.is_ok(),
+                "dripped={dripped} expected clean drain, got {res:?}"
+            );
             assert_eq!(seen, vec![("k1".to_string(), b"ok".to_vec())]);
 
             // Connection must be pooled and cleanly framed for the next request.
             let next = client.get("next_key", &[]).await.unwrap();
             assert_eq!(next.key, "next_key");
             assert_eq!(next.value, b"next_value");
-            assert_eq!(accept_count.load(Ordering::SeqCst), 1, "dripped={dripped} should reuse pooled socket");
+            assert_eq!(
+                accept_count.load(Ordering::SeqCst),
+                1,
+                "dripped={dripped} should reuse pooled socket"
+            );
 
             client.close();
             server_task.abort();
@@ -2219,7 +2253,9 @@ mod perf_w2_memcache_tests {
             client.max_idle_conns = 4;
 
             let keys = vec!["k1".to_string(), "k2".to_string()];
-            let res = client.get_multi(&CacheContext::background(), &keys, &[]).await;
+            let res = client
+                .get_multi(&CacheContext::background(), &keys, &[])
+                .await;
             if expect_ok {
                 let items = res.expect("pre-buffered header at exact limit must succeed");
                 assert_eq!(items.get("k1").unwrap().value, b"hi");
@@ -2483,8 +2519,14 @@ mod perf_w2_memcache_tests {
 
             let alloc = BoundedRecordingAllocator::new(128 * 1024);
             let alloc_dyn: Arc<dyn Allocator> = alloc.clone();
-            let err = client.get("k", &[with_allocator(alloc_dyn)]).await.unwrap_err();
-            assert!(!err.resumable(), "case {name}: error must not be resumable: {err:?}");
+            let err = client
+                .get("k", &[with_allocator(alloc_dyn)])
+                .await
+                .unwrap_err();
+            assert!(
+                !err.resumable(),
+                "case {name}: error must not be resumable: {err:?}"
+            );
 
             let reqs = alloc.requests.lock().clone();
             if expect_parse_error {
@@ -2501,7 +2543,11 @@ mod perf_w2_memcache_tests {
                     matches!(&err, MemcacheError::Other(msg) if msg.contains("unexpected EOF")),
                     "case {name}: expected EOF error, got {err:?}"
                 );
-                assert_eq!(reqs.len(), 1, "case {name}: expected 1 initial allocation request");
+                assert_eq!(
+                    reqs.len(),
+                    1,
+                    "case {name}: expected 1 initial allocation request"
+                );
                 assert!(
                     reqs[0] <= VALUE_READ_CHUNK_BYTES,
                     "case {name}: initial allocation request {} exceeded 64 KiB",
@@ -2565,7 +2611,8 @@ mod perf_w2_memcache_tests {
                                         for &k in &parts[1..] {
                                             if let Some(val) = store.lock().get(k).cloned() {
                                                 out.extend_from_slice(
-                                                    format!("VALUE {k} 0 {} 1\r\n", val.len()).as_bytes(),
+                                                    format!("VALUE {k} 0 {} 1\r\n", val.len())
+                                                        .as_bytes(),
                                                 );
                                                 out.extend_from_slice(&val);
                                                 out.extend_from_slice(b"\r\n");
@@ -2621,9 +2668,16 @@ mod perf_w2_memcache_tests {
             .unwrap();
 
         assert_eq!(client.get("k64k", &[]).await.unwrap().value, val_64k);
-        assert_eq!(client.get("k64k1", &[]).await.unwrap().value, val_64k_plus_1);
+        assert_eq!(
+            client.get("k64k1", &[]).await.unwrap().value,
+            val_64k_plus_1
+        );
         assert_eq!(client.get("kshort", &[]).await.unwrap().value, val_short);
-        assert_eq!(accept_count.load(Ordering::SeqCst), 1, "all ops must reuse one socket");
+        assert_eq!(
+            accept_count.load(Ordering::SeqCst),
+            1,
+            "all ops must reuse one socket"
+        );
 
         // Verify pooled buffers stay within retention caps.
         let shard = client.pick_shard(&addr.to_string());
@@ -2670,7 +2724,10 @@ mod perf_w2_memcache_tests {
         });
         let err1 = client.get_multi(&ctx1, &keys, &[]).await.unwrap_err();
         let _ = c1.await;
-        assert!(!err1.is_timeout(), "get_multi must report cancellation, not timeout: {err1:?}");
+        assert!(
+            !err1.is_timeout(),
+            "get_multi must report cancellation, not timeout: {err1:?}"
+        );
         assert!(err1.to_string().contains("context canceled"), "got: {err1}");
 
         // Test get_multi_values single-server shortcut
@@ -2679,16 +2736,21 @@ mod perf_w2_memcache_tests {
             tokio::time::sleep(Duration::from_millis(15)).await;
             cancel2.cancel();
         });
-        let err2 = client.get_multi_values(&ctx2, &keys, &[]).await.unwrap_err();
+        let err2 = client
+            .get_multi_values(&ctx2, &keys, &[])
+            .await
+            .unwrap_err();
         let _ = c2.await;
-        assert!(!err2.is_timeout(), "get_multi_values must report cancellation, not timeout: {err2:?}");
+        assert!(
+            !err2.is_timeout(),
+            "get_multi_values must report cancellation, not timeout: {err2:?}"
+        );
         assert!(err2.to_string().contains("context canceled"), "got: {err2}");
 
         client.close();
         server_task.abort();
     }
 }
-
 
 #[cfg(test)]
 mod group_keys_by_server_tests {

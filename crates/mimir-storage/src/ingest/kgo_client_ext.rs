@@ -155,7 +155,9 @@ impl CoordinatorRegistry {
     pub fn delete_stale_coordinators_by_node(&self, node: i32) {
         let entries: Vec<(CoordinatorKey, Arc<CoordinatorLoad>)> = {
             let map = self.coordinators.lock().unwrap();
-            map.iter().map(|(k, v)| (k.clone(), Arc::clone(v))).collect()
+            map.iter()
+                .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                .collect()
         };
         let mut to_delete = Vec::new();
         for (k, v) in entries {
@@ -260,7 +262,12 @@ pub struct ShareCursor {
 }
 
 impl ShareCursor {
-    pub fn new(topic: &str, topic_id: [u8; 16], partition: i32, source: Arc<ShareSource>) -> Arc<Self> {
+    pub fn new(
+        topic: &str,
+        topic_id: [u8; 16],
+        partition: i32,
+        source: Arc<ShareSource>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             topic: topic.to_string(),
             topic_id,
@@ -346,7 +353,11 @@ impl ShareConsumerCoordinator {
         });
     }
 
-    pub fn migrate_share_cursor_to(&self, cursor: &Arc<ShareCursor>, target_source: Arc<ShareSource>) {
+    pub fn migrate_share_cursor_to(
+        &self,
+        cursor: &Arc<ShareCursor>,
+        target_source: Arc<ShareSource>,
+    ) {
         self.inc_worker();
         let _src = self.sources_mu.lock().unwrap();
         let old_src = {
@@ -437,12 +448,18 @@ impl ShareGroupBrokerState {
                 ShareAckStatus::Accept => {
                     r.ack = Some(ShareAckStatus::Accept);
                     r.archived = true;
-                    self.committed_acks.lock().unwrap().insert(r.key, ShareAckStatus::Accept);
+                    self.committed_acks
+                        .lock()
+                        .unwrap()
+                        .insert(r.key, ShareAckStatus::Accept);
                 }
                 ShareAckStatus::Reject => {
                     r.ack = Some(ShareAckStatus::Reject);
                     r.archived = true;
-                    self.committed_acks.lock().unwrap().insert(r.key, ShareAckStatus::Reject);
+                    self.committed_acks
+                        .lock()
+                        .unwrap()
+                        .insert(r.key, ShareAckStatus::Reject);
                 }
                 ShareAckStatus::Release => {
                     r.ack = None;

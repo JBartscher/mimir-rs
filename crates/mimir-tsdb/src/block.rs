@@ -25,7 +25,10 @@ use crate::postings::{postings_for_matchers, PostingsError};
 use crate::postings_cache::{
     next_postings_cache_source_id, PostingsForMatchersCache, PostingsForMatchersCacheConfig,
 };
-use crate::tombstones::{read_tombstones_file, write_tombstones_file, Interval, MemTombstones, TombstoneError, TOMBSTONES_FILENAME};
+use crate::tombstones::{
+    read_tombstones_file, write_tombstones_file, Interval, MemTombstones, TombstoneError,
+    TOMBSTONES_FILENAME,
+};
 
 pub const META_FILENAME: &str = "meta.json";
 pub const META_VERSION_1: i32 = 1;
@@ -97,17 +100,41 @@ mod ulid_vec_serde {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockStats {
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "is_zero_u64")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "is_zero_u64"
+    )]
     pub num_samples: u64,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "is_zero_u64")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "is_zero_u64"
+    )]
     pub num_float_samples: u64,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "is_zero_u64")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "is_zero_u64"
+    )]
     pub num_histogram_samples: u64,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "is_zero_u64")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "is_zero_u64"
+    )]
     pub num_series: u64,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "is_zero_u64")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "is_zero_u64"
+    )]
     pub num_chunks: u64,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "is_zero_u64")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "is_zero_u64"
+    )]
     pub num_tombstones: u64,
 }
 
@@ -141,39 +168,65 @@ pub struct BlockDesc {
 pub struct BlockMetaCompaction {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub level: i32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "ulid_vec_serde")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "ulid_vec_serde"
+    )]
     pub sources: Vec<Ulid>,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "is_false")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "is_false"
+    )]
     pub deletable: bool,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub parents: Vec<BlockDesc>,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "is_false")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "is_false"
+    )]
     pub failed: bool,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub hints: Vec<String>,
 }
 
 impl BlockMetaCompaction {
     pub fn set_out_of_order(&mut self) {
         if !self.from_out_of_order() {
-            self.hints.push(COMPACTION_HINT_FROM_OUT_OF_ORDER.to_string());
+            self.hints
+                .push(COMPACTION_HINT_FROM_OUT_OF_ORDER.to_string());
             self.hints.sort();
         }
     }
 
     pub fn from_out_of_order(&self) -> bool {
-        self.hints.iter().any(|h| h == COMPACTION_HINT_FROM_OUT_OF_ORDER)
+        self.hints
+            .iter()
+            .any(|h| h == COMPACTION_HINT_FROM_OUT_OF_ORDER)
     }
 
     pub fn set_stale_series(&mut self) {
         if !self.from_stale_series() {
-            self.hints.push(COMPACTION_HINT_FROM_STALE_SERIES.to_string());
+            self.hints
+                .push(COMPACTION_HINT_FROM_STALE_SERIES.to_string());
             self.hints.sort();
         }
     }
 
     pub fn from_stale_series(&self) -> bool {
-        self.hints.iter().any(|h| h == COMPACTION_HINT_FROM_STALE_SERIES)
+        self.hints
+            .iter()
+            .any(|h| h == COMPACTION_HINT_FROM_STALE_SERIES)
     }
 
     pub fn set_selected_series(&mut self) {
@@ -203,7 +256,11 @@ pub struct ThanosDownsample {
 pub struct ThanosFile {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub rel_path: String,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "is_zero_i64")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "is_zero_i64"
+    )]
     pub size_bytes: i64,
 }
 
@@ -214,7 +271,11 @@ fn is_zero_i64(v: &i64) -> bool {
 /// Thanos extension in `meta.json` (`block.ThanosMeta`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThanosMeta {
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "is_zero_i32")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "is_zero_i32"
+    )]
     pub version: i32,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub labels: BTreeMap<String, String>,
@@ -222,9 +283,17 @@ pub struct ThanosMeta {
     pub downsample: ThanosDownsample,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub source: String,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub segment_files: Vec<String>,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub files: Vec<ThanosFile>,
 }
 
@@ -550,7 +619,9 @@ impl Hasher for FastU64Hasher {
     fn write(&mut self, bytes: &[u8]) {
         let mut h = self.0;
         for &b in bytes {
-            h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(u64::from(b));
+            h = h
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .wrapping_add(u64::from(b));
         }
         self.0 = h;
     }
@@ -735,10 +806,7 @@ impl Block {
 
     /// Returns the cached index lookup planner for this block, initializing it once on first use.
     #[inline]
-    pub fn get_or_init_lookup_planner<F>(
-        &self,
-        init: F,
-    ) -> &Arc<dyn Any + Send + Sync>
+    pub fn get_or_init_lookup_planner<F>(&self, init: F) -> &Arc<dyn Any + Send + Sync>
     where
         F: FnOnce() -> Arc<dyn Any + Send + Sync>,
     {
@@ -784,12 +852,13 @@ impl Block {
         matchers: &[LabelMatcher],
         concurrent: bool,
     ) -> Result<(Arc<[u64]>, Option<crate::postings_cache::ShardHashSlot>), PostingsError> {
-        self.postings_cache.get_or_compute_with_shard_slot_for_source(
-            self.postings_cache_source_id,
-            matchers,
-            concurrent,
-            || postings_for_matchers(&self.index, matchers),
-        )
+        self.postings_cache
+            .get_or_compute_with_shard_slot_for_source(
+                self.postings_cache_source_id,
+                matchers,
+                concurrent,
+                || postings_for_matchers(&self.index, matchers),
+            )
     }
 
     #[inline]
@@ -944,7 +1013,13 @@ impl Block {
                 let last_max = chks[chks.len() - 1].max_time;
                 let tmin = mint.max(first_min);
                 let tmax = maxt.min(last_max);
-                self.tombstones.add_interval(r, Interval { mint: tmin, maxt: tmax });
+                self.tombstones.add_interval(
+                    r,
+                    Interval {
+                        mint: tmin,
+                        maxt: tmax,
+                    },
+                );
             }
         }
         let tomb_n = write_tombstones_file(&self.dir, &self.tombstones)?;
@@ -1045,7 +1120,10 @@ mod tests {
         };
         write_meta_file(dir.path(), &mut meta).unwrap();
         let text = fs::read_to_string(dir.path().join(META_FILENAME)).unwrap();
-        assert!(text.contains(r#""stats": {}"#), "expected empty stats object in {text}");
+        assert!(
+            text.contains(r#""stats": {}"#),
+            "expected empty stats object in {text}"
+        );
         assert_eq!(read_meta_file(dir.path()).unwrap(), meta);
 
         // Backward-compatibility: JSON omitting "stats" still deserializes to default BlockStats.
@@ -1116,8 +1194,14 @@ mod tests {
         .unwrap();
 
         let disk_meta = read_meta_file(&bdir).unwrap();
-        assert!(disk_meta.compaction.failed, "Block::delete must preserve compaction.failed");
-        assert!(disk_meta.compaction.deletable, "Block::delete must preserve compaction.deletable");
+        assert!(
+            disk_meta.compaction.failed,
+            "Block::delete must preserve compaction.failed"
+        );
+        assert!(
+            disk_meta.compaction.deletable,
+            "Block::delete must preserve compaction.deletable"
+        );
         assert!(disk_meta.stats.num_tombstones > 0);
     }
 
@@ -1129,8 +1213,13 @@ mod tests {
             let mut app = db.appender();
             for i in 0..64 {
                 let pod = format!("p-{i:03}");
-                app.append_float(None, &[("__name__", "shard_metric"), ("pod", pod.as_str())], 1_000, i as f64)
-                    .unwrap();
+                app.append_float(
+                    None,
+                    &[("__name__", "shard_metric"), ("pod", pod.as_str())],
+                    1_000,
+                    i as f64,
+                )
+                .unwrap();
             }
             app.commit().unwrap();
             let uid = db.compact_head_all().unwrap().unwrap();
@@ -1139,12 +1228,11 @@ mod tests {
         };
         let bdir = dir.path().join(uid.to_string());
         let blk = Arc::new(Block::open(&bdir).unwrap());
-        let matchers = [LabelMatcher::new(
-            crate::matcher::MatchType::Equal,
-            "__name__",
-            "shard_metric",
-        )
-        .unwrap()];
+        let matchers =
+            [
+                LabelMatcher::new(crate::matcher::MatchType::Equal, "__name__", "shard_metric")
+                    .unwrap(),
+            ];
 
         // Uncached / non-concurrent lookup returns no shard-hash slot.
         let (_direct_refs, no_slot) = blk
@@ -1165,7 +1253,9 @@ mod tests {
             let r = Arc::clone(&cached_refs);
             let s = Arc::clone(&slot);
             handles.push(std::thread::spawn(move || {
-                b.resolve_shard_hashes_in_slot(&r, Some(&s)).unwrap().unwrap()
+                b.resolve_shard_hashes_in_slot(&r, Some(&s))
+                    .unwrap()
+                    .unwrap()
             }));
         }
         let first = handles.remove(0).join().unwrap();
@@ -1183,8 +1273,10 @@ mod tests {
         drop(first);
         drop(slot);
         drop(cached_refs);
-        blk.postings_cache.invalidate_source(blk.postings_cache_source_id);
-        blk.postings_cache.remove_source(blk.postings_cache_source_id);
+        blk.postings_cache
+            .invalidate_source(blk.postings_cache_source_id);
+        blk.postings_cache
+            .remove_source(blk.postings_cache_source_id);
         assert!(
             weak_hashes.upgrade().is_none(),
             "shard hashes must be freed immediately when postings cache entry is removed"
@@ -1227,9 +1319,13 @@ mod tests {
             let cache = crate::postings_cache::PostingsForMatchersCache::new(
                 crate::postings_cache::PostingsForMatchersCacheConfig::default(),
             );
-            let sm = [LabelMatcher::new(crate::matcher::MatchType::Equal, "__name__", "slot").unwrap()];
+            let sm = [
+                LabelMatcher::new(crate::matcher::MatchType::Equal, "__name__", "slot").unwrap(),
+            ];
             cache
-                .get_or_compute_with_shard_slot_for_source(1, &sm, true, || Ok::<Vec<u64>, ()>(vec![1]))
+                .get_or_compute_with_shard_slot_for_source(1, &sm, true, || {
+                    Ok::<Vec<u64>, ()>(vec![1])
+                })
                 .unwrap()
                 .1
                 .unwrap()
@@ -1274,12 +1370,28 @@ mod tests {
         // Invalid ref must return error and must not poison the cache or slot (F14).
         let bad_slot = fresh_slot();
         let comp_before_bad = blk.shard_hash_computations.load(Ordering::Relaxed);
-        assert!(blk.resolve_shard_hashes_in_slot(&[u64::MAX / 32], Some(&bad_slot)).is_err());
-        assert!(bad_slot.lock().is_none(), "failed lookup must leave slot uninitialized");
-        assert_eq!(blk.shard_hash_computations.load(Ordering::Relaxed), comp_before_bad + 1);
-        assert!(blk.resolve_shard_hashes_in_slot(&[u64::MAX / 32], Some(&bad_slot)).is_err());
-        assert!(bad_slot.lock().is_none(), "repeated failed lookup must leave slot uninitialized");
-        assert_eq!(blk.shard_hash_computations.load(Ordering::Relaxed), comp_before_bad + 2);
+        assert!(blk
+            .resolve_shard_hashes_in_slot(&[u64::MAX / 32], Some(&bad_slot))
+            .is_err());
+        assert!(
+            bad_slot.lock().is_none(),
+            "failed lookup must leave slot uninitialized"
+        );
+        assert_eq!(
+            blk.shard_hash_computations.load(Ordering::Relaxed),
+            comp_before_bad + 1
+        );
+        assert!(blk
+            .resolve_shard_hashes_in_slot(&[u64::MAX / 32], Some(&bad_slot))
+            .is_err());
+        assert!(
+            bad_slot.lock().is_none(),
+            "repeated failed lookup must leave slot uninitialized"
+        );
+        assert_eq!(
+            blk.shard_hash_computations.load(Ordering::Relaxed),
+            comp_before_bad + 2
+        );
         assert!(blk.series_stable_hash_cached(u64::MAX / 32).is_err());
         assert_eq!(blk.shard_hash_cache.get().unwrap().read().len(), refs.len());
 

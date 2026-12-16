@@ -32,6 +32,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use ulid::Ulid;
 
+use mimir_common::backoff::BackoffConfig;
 use mimir_common::block_on_for_tests;
 use mimir_common::services::ServiceContext;
 use mimir_config::ingester::EtcdConfig;
@@ -50,11 +51,9 @@ use mimir_ring::kv::{cas_typed, get_typed, KvClient, StringCodec};
 use mimir_ring::partition_ring::model::partition_ring_desc_codec;
 use mimir_ring::ring::model::ring_desc_codec;
 use mimir_storage::bucket::BucketClient;
-use mimir_common::backoff::BackoffConfig;
 use mimir_storage::ingest::{
     ConcurrentFetchers, FetcherMetrics, GenericOffsetReader, KafkaClient, KafkaCompression,
-    PartitionOffsetClient, ProduceRecord, RangeErrorPolicy,
-    SingleClusterPartitionOffsetReader,
+    PartitionOffsetClient, ProduceRecord, RangeErrorPolicy, SingleClusterPartitionOffsetReader,
 };
 use mimir_storage::shipper::{
     upload_block_to_bucket, BlockMeta, BlockMetaCompaction, BlockStats, Shipper, ShipperError,
@@ -162,11 +161,16 @@ impl Redpanda3 {
         };
         cluster.wait_seed_ready().await?;
 
-        let starts = (1..3).map(|node| Self::build_node_request(node, &network, &names, &ports).start());
-        for (idx, r) in futures::future::join_all(starts).await.into_iter().enumerate() {
-            cluster.nodes.push(
-                r.with_context(|| format!("starting Redpanda node {} via testcontainers", idx + 1))?,
-            );
+        let starts =
+            (1..3).map(|node| Self::build_node_request(node, &network, &names, &ports).start());
+        for (idx, r) in futures::future::join_all(starts)
+            .await
+            .into_iter()
+            .enumerate()
+        {
+            cluster.nodes.push(r.with_context(|| {
+                format!("starting Redpanda node {} via testcontainers", idx + 1)
+            })?);
         }
         cluster.wait_all_brokers_ready().await?;
         Ok(cluster)
@@ -179,11 +183,9 @@ impl Redpanda3 {
                 let logs = self.dump_logs().await;
                 bail!("Redpanda seed node 0 exited during startup:\n{logs}");
             }
-            let out = tokio::time::timeout(
-                Duration::from_secs(15),
-                self.rpk(0, &["cluster", "info"]),
-            )
-            .await;
+            let out =
+                tokio::time::timeout(Duration::from_secs(15), self.rpk(0, &["cluster", "info"]))
+                    .await;
             if let Ok(Ok(text)) = &out {
                 if text.contains("BROKERS") {
                     return Ok(());
@@ -202,7 +204,13 @@ impl Redpanda3 {
         let _ = self
             .rpk(
                 0,
-                &["cluster", "config", "set", "storage_space_alert_free_threshold_percent", "0"],
+                &[
+                    "cluster",
+                    "config",
+                    "set",
+                    "storage_space_alert_free_threshold_percent",
+                    "0",
+                ],
             )
             .await;
         self.wait_nodes_healthy(&["0", "1", "2"]).await
@@ -233,13 +241,13 @@ impl Redpanda3 {
                     bail!("Redpanda node {i} exited before cluster became healthy:\n{logs}");
                 }
             }
-            let out = tokio::time::timeout(
-                Duration::from_secs(30),
-                self.rpk(0, &["cluster", "health"]),
-            )
-            .await;
+            let out =
+                tokio::time::timeout(Duration::from_secs(30), self.rpk(0, &["cluster", "health"]))
+                    .await;
             if let Ok(Ok(text)) = &out {
-                let healthy = text.lines().any(|l| l.contains("Healthy:") && l.contains("true"));
+                let healthy = text
+                    .lines()
+                    .any(|l| l.contains("Healthy:") && l.contains("true"));
                 let all_up = text
                     .lines()
                     .any(|l| l.contains("All nodes:") && expected.iter().all(|n| l.contains(n)));
@@ -362,7 +370,8 @@ fn test_w11_p0_2_three_broker_redpanda_sharded_list_offsets() -> Result<()> {
                             tokio::time::sleep(Duration::from_millis(200)).await;
                         }
                         Err(e) => {
-                            return Err(e).with_context(|| format!("producing partition {p} seq {seq}"));
+                            return Err(e)
+                                .with_context(|| format!("producing partition {p} seq {seq}"));
                         }
                     }
                 };
@@ -380,7 +389,10 @@ fn test_w11_p0_2_three_broker_redpanda_sharded_list_offsets() -> Result<()> {
             .await
             .context("fetch_partitions_last_produced_offsets")?;
         let pmap = got.get(topic).context("missing topic in offset result")?;
-        ensure!(pmap.get(&0) == Some(&-1), "expected -1 for empty p0, got {pmap:?}");
+        ensure!(
+            pmap.get(&0) == Some(&-1),
+            "expected -1 for empty p0, got {pmap:?}"
+        );
         for p in 1..num_partitions as i32 {
             let expected = (p - 1) as i64;
             ensure!(
@@ -495,7 +507,10 @@ fn test_w11_p0_1_memberlist_expired_tombstone_left_and_partition_deleted_merge()
             if r_ok && p_ok {
                 break;
             }
-            ensure!(Instant::now() < dl, "timed out waiting for gossip sync to node B");
+            ensure!(
+                Instant::now() < dl,
+                "timed out waiting for gossip sync to node B"
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
@@ -805,7 +820,9 @@ fn test_w11_p0_3_etcd_watch_failover_auth_empty_prefix_delete_and_compaction() -
     block_on_for_tests(async {
         let etcd_port = free_test_port();
         let container = GenericImage::new(ETCD_IMAGE, ETCD_TAG)
-            .with_wait_for(WaitFor::message_on_either_std("ready to serve client requests"))
+            .with_wait_for(WaitFor::message_on_either_std(
+                "ready to serve client requests",
+            ))
             .with_entrypoint("etcd")
             .with_cmd([
                 "--name=w11-etcd",
@@ -954,12 +971,10 @@ fn test_w11_p0_3_etcd_watch_failover_auth_empty_prefix_delete_and_compaction() -
         // Go dskit/kv/etcd/etcd.go:220-231 passes event.Kv.Value (nil on DELETE) through
         // codec.Decode, which yields "" for StringCodec.
         direct.delete("watch/k1").await?;
-        ensure!(
-            recv_skipping(&mut wk_rx, Duration::from_secs(5), &probe)
-                .await?
-                .context("delete")?
-                .is_empty()
-        );
+        ensure!(recv_skipping(&mut wk_rx, Duration::from_secs(5), &probe)
+            .await?
+            .context("delete")?
+            .is_empty());
         ctx_wk.cancel();
         let _ = h_wk.await;
 
@@ -1153,7 +1168,13 @@ fn test_w11_p1_3_and_p1_4_shipper_go_nulls_and_delete_order() -> Result<()> {
             .await
             .err()
             .context("missing index must fail upload")?;
-        ensure!(matches!(err, ShipperError::Upload { file_type: "index", .. }));
+        ensure!(matches!(
+            err,
+            ShipperError::Upload {
+                file_type: "index",
+                ..
+            }
+        ));
         ensure!(
             !bkt.exists(&format!("tenant-null/{fail_id}/{META_FILENAME}"))
                 .await?,
@@ -1205,7 +1226,8 @@ impl tracing::Subscriber for CaptureErrorsSubscriber {
 
 #[test]
 fn test_w11_redpanda_restart_concurrent_fetchers_and_50ms_offset_reader_recovers() -> Result<()> {
-    if skip_docker("test_w11_redpanda_restart_concurrent_fetchers_and_50ms_offset_reader_recovers") {
+    if skip_docker("test_w11_redpanda_restart_concurrent_fetchers_and_50ms_offset_reader_recovers")
+    {
         return Ok(());
     }
     block_on_for_tests(async {
@@ -1213,7 +1235,8 @@ fn test_w11_redpanda_restart_concurrent_fetchers_and_50ms_offset_reader_recovers
             std::sync::OnceLock::new();
         let logs = Arc::clone(LOGS.get_or_init(|| {
             let buf = Arc::new(parking_lot::Mutex::new(Vec::new()));
-            let _ = tracing::subscriber::set_global_default(CaptureErrorsSubscriber(Arc::clone(&buf)));
+            let _ =
+                tracing::subscriber::set_global_default(CaptureErrorsSubscriber(Arc::clone(&buf)));
             buf
         }));
         logs.lock().clear();
@@ -1243,7 +1266,9 @@ fn test_w11_redpanda_restart_concurrent_fetchers_and_50ms_offset_reader_recovers
         let dl = Instant::now() + Duration::from_secs(60);
         loop {
             let res = container
-                .exec(ExecCommand::new(["rpk", "topic", "create", topic, "-p", "1", "-r", "1"]))
+                .exec(ExecCommand::new([
+                    "rpk", "topic", "create", topic, "-p", "1", "-r", "1",
+                ]))
                 .await?;
             let code = loop {
                 if let Some(c) = res.exit_code().await? {
@@ -1267,11 +1292,7 @@ fn test_w11_redpanda_restart_concurrent_fetchers_and_50ms_offset_reader_recovers
             ..Default::default()
         };
         let client = Arc::new(KafkaClient::from_config(&cfg)?);
-        let offset_client = PartitionOffsetClient::with_config(
-            Arc::clone(&client),
-            &cfg,
-            None,
-        );
+        let offset_client = PartitionOffsetClient::with_config(Arc::clone(&client), &cfg, None);
 
         // Produce initial records 0..5.
         for i in 0..5 {
@@ -1340,7 +1361,10 @@ fn test_w11_redpanda_restart_concurrent_fetchers_and_50ms_offset_reader_recovers
         let mut got_pre = Vec::new();
         let pre_dl = Instant::now() + Duration::from_secs(15);
         while got_pre.len() < 5 {
-            ensure!(Instant::now() < pre_dl, "timed out reading pre-restart records: {got_pre:?}");
+            ensure!(
+                Instant::now() < pre_dl,
+                "timed out reading pre-restart records: {got_pre:?}"
+            );
             if let Some(res) = fetchers.poll_fetches(Duration::from_secs(2)).await {
                 if res.err.is_none() {
                     for r in res.records {

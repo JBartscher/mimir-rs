@@ -447,10 +447,7 @@ pub(crate) fn counter_reset_hint_from_header(
 }
 
 #[doc(hidden)]
-pub fn adjust_for_inserts(
-    spans: &[HistogramSpan],
-    inserts: &[Insert],
-) -> Vec<HistogramSpan> {
+pub fn adjust_for_inserts(spans: &[HistogramSpan], inserts: &[Insert]) -> Vec<HistogramSpan> {
     if inserts.is_empty() {
         return spans.to_vec();
     }
@@ -522,7 +519,13 @@ mod tests {
     fn zero_length_spans_decode_above_quarter_bit_budget_c2() {
         // 60 zero-length spans encode at 2 bits/span (120 bits), which would fail
         // an overly tight remaining_bits() / 4 precheck.
-        let spans = vec![HistogramSpan { offset: 0, length: 0 }; 60];
+        let spans = vec![
+            HistogramSpan {
+                offset: 0,
+                length: 0
+            };
+            60
+        ];
         let mut bs = BitStream::new();
         write_histogram_chunk_layout(&mut bs, 0, 0.0, &[], &spans, &[]);
         put_varbit_int(&mut bs, 0); // t
@@ -533,7 +536,10 @@ mod tests {
         let mut br = BitReader::new(bs.bytes());
         let layout = read_histogram_chunk_layout(&mut br).unwrap();
         assert_eq!(layout.negative_spans.len(), 60);
-        assert!(layout.negative_spans.iter().all(|s| s.offset == 0 && s.length == 0));
+        assert!(layout
+            .negative_spans
+            .iter()
+            .all(|s| s.offset == 0 && s.length == 0));
     }
 
     #[test]
@@ -547,15 +553,47 @@ mod tests {
         let out_min = insert_buckets(&[i64::MIN], 2, &inserts, true);
         assert_eq!(out_min, vec![0, i64::MIN]);
 
-        let out_add = insert_buckets(&[i64::MAX, 10], 3, &[Insert { pos: 1, num: 1, bucket_idx: 2 }], true);
-        assert_eq!(out_add, vec![i64::MAX, i64::MAX.wrapping_neg(), 10i64.wrapping_add(i64::MAX)]);
+        let out_add = insert_buckets(
+            &[i64::MAX, 10],
+            3,
+            &[Insert {
+                pos: 1,
+                num: 1,
+                bucket_idx: 2,
+            }],
+            true,
+        );
+        assert_eq!(
+            out_add,
+            vec![
+                i64::MAX,
+                i64::MAX.wrapping_neg(),
+                10i64.wrapping_add(i64::MAX)
+            ]
+        );
 
-        let a = [HistogramSpan { offset: i32::MAX, length: 1 }];
-        let b = [HistogramSpan { offset: i32::MIN + 1, length: 1 }];
+        let a = [HistogramSpan {
+            offset: i32::MAX,
+            length: 1,
+        }];
+        let b = [HistogramSpan {
+            offset: i32::MIN + 1,
+            length: 1,
+        }];
         let (_pf, _pb, merged) = expand_spans_both_ways(&a, &b);
         assert_eq!(merged.len(), 2);
 
-        let adj = adjust_for_inserts(&[HistogramSpan { offset: i32::MAX, length: 1 }], &[Insert { pos: 0, num: 1, bucket_idx: i64::MAX }]);
+        let adj = adjust_for_inserts(
+            &[HistogramSpan {
+                offset: i32::MAX,
+                length: 1,
+            }],
+            &[Insert {
+                pos: 0,
+                num: 1,
+                bucket_idx: i64::MAX,
+            }],
+        );
         assert!(!adj.is_empty());
     }
 }

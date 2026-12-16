@@ -34,8 +34,8 @@ use mimir_cmd::http::{
 };
 use mimir_cmd::modules::{ModuleStates, StateCell};
 use mimir_cmd::protobuf_codec::{
-    CounterResetHint, FPoint, FloatHistogram, HPoint, HistSpan, Label, PromqlResult,
-    ProtobufCodec, QueryData, ResponseData, Sample, Series, V1Response,
+    CounterResetHint, FPoint, FloatHistogram, HPoint, HistSpan, Label, PromqlResult, ProtobufCodec,
+    QueryData, ResponseData, Sample, Series, V1Response,
 };
 use mimir_cmd::server::gzip::{gzip_handler, GzipConfig, GzipRouteEnabled};
 use mimir_cmd::server::Server;
@@ -479,7 +479,10 @@ async fn test_activity_tracking_middleware_slow_upload() {
         .expect("handler did not start before body was sent: middleware is buffering")
         .unwrap();
 
-    pipe_tx.send(Ok(Bytes::from_static(BODY_CONTENT))).await.unwrap();
+    pipe_tx
+        .send(Ok(Bytes::from_static(BODY_CONTENT)))
+        .await
+        .unwrap();
     drop(pipe_tx);
 
     let resp = tokio::time::timeout(Duration::from_secs(1), handle)
@@ -642,7 +645,11 @@ async fn test_api_gzip() {
         if !tc.accept_encoding.is_empty() {
             rb = rb.header(header::ACCEPT_ENCODING, tc.accept_encoding);
         }
-        let resp = app.clone().oneshot(rb.body(Body::empty()).unwrap()).await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(rb.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "{}", tc.name);
         let ce = resp
             .headers()
@@ -652,7 +659,11 @@ async fn test_api_gzip() {
         if tc.expected_gzip {
             assert_eq!(ce, "gzip", "{}", tc.name);
         } else {
-            assert!(ce.is_empty(), "{}: unexpected Content-Encoding={ce}", tc.name);
+            assert!(
+                ce.is_empty(),
+                "{}: unexpected Content-Encoding={ce}",
+                tc.name
+            );
         }
     }
 }
@@ -674,7 +685,8 @@ async fn test_api_register_ingester_partition_rings() {
         cfg.ingester.ring.instance_id = "ingester-0".to_string();
         cfg.blocks_storage.tsdb.dir = dir.to_string_lossy().into_owned();
 
-        let kv: Arc<dyn mimir_ring::kv::KvClient> = Arc::new(InMemoryKv::new(partition_ring_desc_codec()));
+        let kv: Arc<dyn mimir_ring::kv::KvClient> =
+            Arc::new(InMemoryKv::new(partition_ring_desc_codec()));
         let token_table = Arc::new(PartitionTokenTable::new(0, None).unwrap());
         let opts = PartitionRingOptions {
             token_generator: Some(token_table),
@@ -775,7 +787,8 @@ async fn test_api_register_ingester_partition_rings() {
         assert!(body.contains("partition-ring/compartment-1"));
 
         for c in 0..2 {
-            let (status, _) = get_path(&app, &format!("/ingester/partition-ring/compartment-{c}")).await;
+            let (status, _) =
+                get_path(&app, &format!("/ingester/partition-ring/compartment-{c}")).await;
             assert_eq!(status, 200);
         }
     }
@@ -1114,20 +1127,29 @@ fn test_is_retryable_api_error() {
     impl StdError for PlainErr {}
 
     let retryable: Vec<Box<dyn StdError>> = vec![
-        Box::new(ApiError::new(ErrorType::Internal, ErrorType::Internal.as_str())),
+        Box::new(ApiError::new(
+            ErrorType::Internal,
+            ErrorType::Internal.as_str(),
+        )),
         Box::new(ContextError::Canceled),
         Box::new(ContextError::DeadlineExceeded),
         Box::new(PlainErr("something bad")),
     ];
     for err in &retryable {
-        assert!(is_retryable_api_error(err.as_ref()), "expected retryable: {err}");
+        assert!(
+            is_retryable_api_error(err.as_ref()),
+            "expected retryable: {err}"
+        );
     }
 
     let non_retryable = [
         ApiError::new(ErrorType::None, "none"),
         ApiError::new(ErrorType::NotFound, ErrorType::NotFound.as_str()),
         ApiError::new(ErrorType::Timeout, ErrorType::Timeout.as_str()),
-        ApiError::new(ErrorType::TooManyRequests, ErrorType::TooManyRequests.as_str()),
+        ApiError::new(
+            ErrorType::TooManyRequests,
+            ErrorType::TooManyRequests.as_str(),
+        ),
         ApiError::new(ErrorType::NotAcceptable, ErrorType::NotAcceptable.as_str()),
         ApiError::new(ErrorType::Unavailable, ErrorType::Unavailable.as_str()),
         ApiError::new(ErrorType::Canceled, ErrorType::Canceled.as_str()),
@@ -1136,7 +1158,10 @@ fn test_is_retryable_api_error() {
         ApiError::new(ErrorType::TooLargeEntry, ErrorType::TooLargeEntry.as_str()),
     ];
     for err in &non_retryable {
-        assert!(!is_retryable_api_error(err), "expected non-retryable: {err}");
+        assert!(
+            !is_retryable_api_error(err),
+            "expected non-retryable: {err}"
+        );
     }
 }
 
@@ -1168,9 +1193,21 @@ fn test_type_for_error() {
     let fallback = ErrorType::NotAcceptable;
 
     let cases: Vec<(&str, Box<dyn StdError + Send + Sync>, ErrorType)> = vec![
-        ("generic error", Box::new(PlainErr("something went wrong")), fallback),
-        ("context canceled", Box::new(ContextError::Canceled), ErrorType::Canceled),
-        ("context deadline exceeded", Box::new(ContextError::DeadlineExceeded), ErrorType::Timeout),
+        (
+            "generic error",
+            Box::new(PlainErr("something went wrong")),
+            fallback,
+        ),
+        (
+            "context canceled",
+            Box::new(ContextError::Canceled),
+            ErrorType::Canceled,
+        ),
+        (
+            "context deadline exceeded",
+            Box::new(ContextError::DeadlineExceeded),
+            ErrorType::Timeout,
+        ),
         (
             "storage error",
             Box::new(PromqlErrStorage(Box::new(PlainErr("could not load data")))),
@@ -1188,7 +1225,10 @@ fn test_type_for_error() {
         ),
         (
             "APIError",
-            Box::new(ApiError::new(ErrorType::NotAcceptable, "request is not acceptable")),
+            Box::new(ApiError::new(
+                ErrorType::NotAcceptable,
+                "request is not acceptable",
+            )),
             ErrorType::NotAcceptable,
         ),
         (
@@ -1203,7 +1243,9 @@ fn test_type_for_error() {
         ),
         (
             "gRPC error with invalid argument code",
-            Box::new(tonic::Status::invalid_argument("request has invalid argument")),
+            Box::new(tonic::Status::invalid_argument(
+                "request has invalid argument",
+            )),
             ErrorType::BadData,
         ),
         (
@@ -1235,7 +1277,9 @@ fn test_type_for_error() {
         ),
         (
             "other resource exhausted gRPC error",
-            Box::new(tonic::Status::resource_exhausted("something else went wrong")),
+            Box::new(tonic::Status::resource_exhausted(
+                "something else went wrong",
+            )),
             fallback,
         ),
     ];
@@ -1243,7 +1287,11 @@ fn test_type_for_error() {
     for (name, err, expected) in cases {
         assert_eq!(type_for_error(err.as_ref(), fallback), expected, "{name}");
         let wrapped = WrappedErr(err);
-        assert_eq!(type_for_error(&wrapped, fallback), expected, "{name} (wrapped)");
+        assert_eq!(
+            type_for_error(&wrapped, fallback),
+            expected,
+            "{name} (wrapped)"
+        );
     }
 }
 
@@ -1286,7 +1334,10 @@ fn test_index_page_content() {
 fn test_resolve_base_url() {
     assert_eq!(resolve_base_url("/mimir", "/config"), "/mimir/config");
     assert_eq!(resolve_base_url("/mimir/", "/config"), "/mimir/config");
-    assert_eq!(resolve_base_url("/mimir", "runtime_config"), "runtime_config");
+    assert_eq!(
+        resolve_base_url("/mimir", "runtime_config"),
+        "runtime_config"
+    );
 }
 
 // Upstream: pkg/api/handlers_test.go::TestConfigDiffHandler
@@ -1364,13 +1415,10 @@ my_nested_struct:
 // Upstream: pkg/api/handlers_test.go::TestConfigOverrideHandler
 #[tokio::test]
 async fn test_config_override_handler() {
-    let custom: ConfigHandlerFn = Arc::new(|_actual, _default, _mode| {
-        (StatusCode::OK, "config").into_response()
-    });
-    let app = build_http_router_with_custom_config(
-        test_http_state(MimirConfig::default()),
-        Some(custom),
-    );
+    let custom: ConfigHandlerFn =
+        Arc::new(|_actual, _default, _mode| (StatusCode::OK, "config").into_response());
+    let app =
+        build_http_router_with_custom_config(test_http_state(MimirConfig::default()), Some(custom));
     let resp = app
         .oneshot(
             Request::builder()
@@ -1455,12 +1503,24 @@ fn test_protobuf_codec_encode() {
             count: 9001.0,
             sum: 789.1,
             positive_spans: vec![
-                HistSpan { offset: 4, length: 1 },
-                HistSpan { offset: 3, length: 2 },
+                HistSpan {
+                    offset: 4,
+                    length: 1,
+                },
+                HistSpan {
+                    offset: 3,
+                    length: 2,
+                },
             ],
             negative_spans: vec![
-                HistSpan { offset: 7, length: 3 },
-                HistSpan { offset: 9, length: 1 },
+                HistSpan {
+                    offset: 7,
+                    length: 3,
+                },
+                HistSpan {
+                    offset: 9,
+                    length: 1,
+                },
             ],
             positive_buckets: vec![100.0, 200.0, 300.0],
             negative_buckets: vec![400.0, 500.0, 600.0, 700.0],
@@ -1477,12 +1537,24 @@ fn test_protobuf_codec_encode() {
             count: 9001.0,
             sum: 789.1,
             positive_spans: vec![
-                BucketSpan { offset: 4, length: 1 },
-                BucketSpan { offset: 3, length: 2 },
+                BucketSpan {
+                    offset: 4,
+                    length: 1,
+                },
+                BucketSpan {
+                    offset: 3,
+                    length: 2,
+                },
             ],
             negative_spans: vec![
-                BucketSpan { offset: 7, length: 3 },
-                BucketSpan { offset: 9, length: 1 },
+                BucketSpan {
+                    offset: 7,
+                    length: 3,
+                },
+                BucketSpan {
+                    offset: 9,
+                    length: 1,
+                },
             ],
             positive_buckets: vec![100.0, 200.0, 300.0],
             negative_buckets: vec![400.0, 500.0, 600.0, 700.0],
@@ -1499,12 +1571,24 @@ fn test_protobuf_codec_encode() {
             count: 90010.0,
             sum: 7890.1,
             positive_spans: vec![
-                HistSpan { offset: 40, length: 1 },
-                HistSpan { offset: 30, length: 2 },
+                HistSpan {
+                    offset: 40,
+                    length: 1,
+                },
+                HistSpan {
+                    offset: 30,
+                    length: 2,
+                },
             ],
             negative_spans: vec![
-                HistSpan { offset: 70, length: 3 },
-                HistSpan { offset: 90, length: 1 },
+                HistSpan {
+                    offset: 70,
+                    length: 3,
+                },
+                HistSpan {
+                    offset: 90,
+                    length: 1,
+                },
             ],
             positive_buckets: vec![1000.0, 2000.0, 3000.0],
             negative_buckets: vec![4000.0, 5000.0, 6000.0, 7000.0],
@@ -1521,12 +1605,24 @@ fn test_protobuf_codec_encode() {
             count: 90010.0,
             sum: 7890.1,
             positive_spans: vec![
-                BucketSpan { offset: 40, length: 1 },
-                BucketSpan { offset: 30, length: 2 },
+                BucketSpan {
+                    offset: 40,
+                    length: 1,
+                },
+                BucketSpan {
+                    offset: 30,
+                    length: 2,
+                },
             ],
             negative_spans: vec![
-                BucketSpan { offset: 70, length: 3 },
-                BucketSpan { offset: 90, length: 1 },
+                BucketSpan {
+                    offset: 70,
+                    length: 3,
+                },
+                BucketSpan {
+                    offset: 90,
+                    length: 1,
+                },
             ],
             positive_buckets: vec![1000.0, 2000.0, 3000.0],
             negative_buckets: vec![4000.0, 5000.0, 6000.0, 7000.0],
@@ -1942,10 +2038,7 @@ fn test_protobuf_codec_encode() {
             "matrix with single series with many points",
             q_ok(PromqlResult::Matrix(vec![Series {
                 metric: vec![lbl("name-1", "value-1"), lbl("name-2", "value-2")],
-                floats: vec![
-                    FPoint { t: 1234, f: 5.67 },
-                    FPoint { t: 5678, f: 9.01 },
-                ],
+                floats: vec![FPoint { t: 1234, f: 5.67 }, FPoint { t: 5678, f: 9.01 }],
                 histograms: vec![],
             }])),
             QueryResponse {
@@ -1982,18 +2075,12 @@ fn test_protobuf_codec_encode() {
             q_ok(PromqlResult::Matrix(vec![
                 Series {
                     metric: vec![lbl("name-1", "value-1")],
-                    floats: vec![
-                        FPoint { t: 1234, f: 5.67 },
-                        FPoint { t: 5678, f: 9.01 },
-                    ],
+                    floats: vec![FPoint { t: 1234, f: 5.67 }, FPoint { t: 5678, f: 9.01 }],
                     histograms: vec![],
                 },
                 Series {
                     metric: vec![lbl("name-2", "value-2")],
-                    floats: vec![
-                        FPoint { t: 12340, f: 50.67 },
-                        FPoint { t: 56780, f: 90.01 },
-                    ],
+                    floats: vec![FPoint { t: 12340, f: 50.67 }, FPoint { t: 56780, f: 90.01 }],
                     histograms: vec![],
                 },
             ])),
@@ -2074,10 +2161,7 @@ fn test_protobuf_codec_encode() {
             "matrix with series with both float and histogram values",
             q_ok(PromqlResult::Matrix(vec![Series {
                 metric: vec![lbl("name-1", "value-1"), lbl("name-2", "value-2")],
-                floats: vec![
-                    FPoint { t: 5678, f: 9.01 },
-                    FPoint { t: 56780, f: 90.01 },
-                ],
+                floats: vec![FPoint { t: 5678, f: 9.01 }, FPoint { t: 56780, f: 90.01 }],
                 histograms: vec![
                     HPoint {
                         t: 1234,
@@ -2146,14 +2230,70 @@ fn test_protobuf_codec_encode() {
 async fn test_new_tenant_validation_middleware() {
     let long_header = "123".repeat(MAX_TENANT_ID_LENGTH);
     let cases = [
-        ("federation disabled, invalid tenant header", false, 0, long_header.as_str(), 401, "tenant ID is too long"),
-        ("federation disabled, single tenant", false, 0, "tenant-a", 200, ""),
-        ("federation disabled, multiple tenants", false, 0, "tenant-a|tenant-b", 422, "too many tenant IDs present"),
-        ("federation enabled, invalid tenant header", true, 0, long_header.as_str(), 401, "tenant ID is too long"),
-        ("federation enabled, single tenant no limit", true, 0, "tenant-a", 200, ""),
-        ("federation enabled, multiple tenants no limit", true, 0, "tenant-a|tenant-b|tenant-c", 200, ""),
-        ("federation enabled, multiple tenants under limit", true, 2, "tenant-a|tenant-b", 200, ""),
-        ("federation enabled, multiple tenants over limit", true, 2, "tenant-a|tenant-b|tenant-c", 422, "too many tenant IDs present"),
+        (
+            "federation disabled, invalid tenant header",
+            false,
+            0,
+            long_header.as_str(),
+            401,
+            "tenant ID is too long",
+        ),
+        (
+            "federation disabled, single tenant",
+            false,
+            0,
+            "tenant-a",
+            200,
+            "",
+        ),
+        (
+            "federation disabled, multiple tenants",
+            false,
+            0,
+            "tenant-a|tenant-b",
+            422,
+            "too many tenant IDs present",
+        ),
+        (
+            "federation enabled, invalid tenant header",
+            true,
+            0,
+            long_header.as_str(),
+            401,
+            "tenant ID is too long",
+        ),
+        (
+            "federation enabled, single tenant no limit",
+            true,
+            0,
+            "tenant-a",
+            200,
+            "",
+        ),
+        (
+            "federation enabled, multiple tenants no limit",
+            true,
+            0,
+            "tenant-a|tenant-b|tenant-c",
+            200,
+            "",
+        ),
+        (
+            "federation enabled, multiple tenants under limit",
+            true,
+            2,
+            "tenant-a|tenant-b",
+            200,
+            "",
+        ),
+        (
+            "federation enabled, multiple tenants over limit",
+            true,
+            2,
+            "tenant-a|tenant-b|tenant-c",
+            422,
+            "too many tenant IDs present",
+        ),
     ];
 
     for (name, federation, max_tenants, hdr, expected_status, expected_body) in cases {

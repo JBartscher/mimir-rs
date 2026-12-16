@@ -209,7 +209,10 @@ impl std::fmt::Debug for CardinalityEstimationConfig {
         f.debug_struct("CardinalityEstimationConfig")
             .field("bucket_size", &self.bucket_size)
             .field("ttl", &self.ttl)
-            .field("max_buckets_read_per_selector", &self.max_buckets_read_per_selector)
+            .field(
+                "max_buckets_read_per_selector",
+                &self.max_buckets_read_per_selector,
+            )
             .field("estimate_update_threshold", &self.estimate_update_threshold)
             .field("use_cryptographic_hash", &self.use_cryptographic_hash)
             .finish()
@@ -231,7 +234,8 @@ impl Default for CardinalityEstimationConfig {
             prefix_context: None,
             bucket_size: DEFAULT_CARDINALITY_ESTIMATION_BUCKET_SIZE,
             ttl: DEFAULT_CARDINALITY_ESTIMATION_TTL,
-            max_buckets_read_per_selector: DEFAULT_CARDINALITY_ESTIMATION_MAX_BUCKETS_READ_PER_SELECTOR,
+            max_buckets_read_per_selector:
+                DEFAULT_CARDINALITY_ESTIMATION_MAX_BUCKETS_READ_PER_SELECTOR,
             estimate_update_threshold: DEFAULT_CARDINALITY_ESTIMATION_ESTIMATE_UPDATE_THRESHOLD,
             use_cryptographic_hash: false,
         }
@@ -249,7 +253,9 @@ impl CardinalityEstimationConfig {
         self.backend = backend;
         let version = if self.use_cryptographic_hash { 2 } else { 1 };
         self.cache_key_generator = CacheKeyGenerator::new(
-            Some(crate::caching::versioning_and_item_type_prefix_generator("SC", version)),
+            Some(crate::caching::versioning_and_item_type_prefix_generator(
+                "SC", version,
+            )),
             Some(cache_prefix_generator),
             self.use_cryptographic_hash,
         );
@@ -612,14 +618,23 @@ impl CardinalityEstimator for CacheCardinalityEstimator {
             generated_keys += keys.len();
             for key in &keys {
                 generated_key_bytes += key.size();
-                self.cfg.metrics.read_cache_key_size.observe(key.size() as f64);
+                self.cfg
+                    .metrics
+                    .read_cache_key_size
+                    .observe(key.size() as f64);
                 keys_to_look_up.insert(key.hashed.clone());
             }
             selectors_to_look_up.push((to_stats_matchers(&sr.matchers), keys));
         }
 
-        self.cfg.metrics.read_cache_keys_per_query.observe(generated_keys as f64);
-        self.cfg.metrics.read_cache_keys_per_query_bytes.observe(generated_key_bytes as f64);
+        self.cfg
+            .metrics
+            .read_cache_keys_per_query
+            .observe(generated_keys as f64);
+        self.cfg
+            .metrics
+            .read_cache_keys_per_query_bytes
+            .observe(generated_key_bytes as f64);
 
         if keys_to_look_up.is_empty() {
             return Ok(None);
@@ -761,7 +776,10 @@ impl CardinalityStoringPostProcessor {
 
                 let group = seen_groups.entry(group_key).or_insert_with(|| {
                     unique_key_bytes += key.size();
-                    self.cfg.metrics.seen_cache_key_size.observe(key.size() as f64);
+                    self.cfg
+                        .metrics
+                        .seen_cache_key_size
+                        .observe(key.size() as f64);
                     BucketedSelectorCardinality {
                         cardinality_by_sharding_factor: BTreeMap::new(),
                         unsharded_cardinality: 0,
@@ -785,8 +803,14 @@ impl CardinalityStoringPostProcessor {
             }
         }
 
-        self.cfg.metrics.seen_cache_keys_per_query.observe(seen_groups.len() as f64);
-        self.cfg.metrics.seen_cache_keys_per_query_bytes.observe(unique_key_bytes as f64);
+        self.cfg
+            .metrics
+            .seen_cache_keys_per_query
+            .observe(seen_groups.len() as f64);
+        self.cfg
+            .metrics
+            .seen_cache_keys_per_query_bytes
+            .observe(unique_key_bytes as f64);
         Ok(seen_groups)
     }
 
@@ -847,11 +871,20 @@ impl CardinalityStoringPostProcessor {
             prost::Message::encode(&entry, &mut data).map_err(|e| e.to_string())?;
             entries.insert(group.cache_key.hashed.clone(), data);
             written_key_bytes += group.cache_key.size();
-            self.cfg.metrics.write_cache_key_size.observe(group.cache_key.size() as f64);
+            self.cfg
+                .metrics
+                .write_cache_key_size
+                .observe(group.cache_key.size() as f64);
         }
 
-        self.cfg.metrics.write_cache_keys_per_query.observe(entries.len() as f64);
-        self.cfg.metrics.write_cache_keys_per_query_bytes.observe(written_key_bytes as f64);
+        self.cfg
+            .metrics
+            .write_cache_keys_per_query
+            .observe(entries.len() as f64);
+        self.cfg
+            .metrics
+            .write_cache_keys_per_query_bytes
+            .observe(written_key_bytes as f64);
 
         if entries.is_empty() {
             return Ok(());
@@ -879,7 +912,9 @@ fn parse_shard_id_label_value(value: &str) -> Result<(u64, u64), String> {
 }
 
 /// Go `setupCardinalityEstimationTest`: an in-memory backend and a configuration using it.
-pub fn test_config(use_cryptographic_hash: bool) -> (Arc<InMemoryCache>, CardinalityEstimationConfig) {
+pub fn test_config(
+    use_cryptographic_hash: bool,
+) -> (Arc<InMemoryCache>, CardinalityEstimationConfig) {
     let backend = Arc::new(InMemoryCache::new());
     let mut cfg = CardinalityEstimationConfig {
         backend: backend.clone(),

@@ -9,12 +9,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_common::errors::{ErrorDetails, ErrorWithStatus};
 use mimir_config::{LimitsConfig, ModelDuration, Overrides, ReactiveLimiterConfig};
-use mimir_ring::partition_ring::ring::PartitionKeys;
 use mimir_proto::cortexpb::{
     Exemplar, Histogram, LabelPair, MetricMetadata, Sample, TimeSeries, WriteRequest, WriteResponse,
 };
 use mimir_proto::ingesterpb::{LabelValueSeriesCount, LabelValues, LabelValuesCardinalityResponse};
 use mimir_proto::sharding::shard_by_metric_name;
+use mimir_ring::partition_ring::ring::PartitionKeys;
 use mimir_ring::partition_ring::{ActivePartitionBatchRing, PartitionRing as IngestPartitionRing};
 use mimir_ring::ring::batch::{do_batch, DoBatchRing};
 use mimir_ring::ring::replication_set_tracker::{BoxDynError, RingContext};
@@ -24,8 +24,8 @@ use prometheus::{Counter, CounterVec, Gauge, GaugeVec, HistogramVec, Opts, Regis
 use prost::Message;
 use rand::Rng;
 
-use crate::errors::HaDedupeError;
 use crate::errors::Error as _;
+use crate::errors::HaDedupeError;
 use crate::errors::{
     error_cause_to_grpc_status_code, is_ingestion_client_error, to_error_with_grpc_status,
     wrap_deadline_exceeded_push_error, wrap_ingester_push_error, ActiveSeriesLimitedError,
@@ -306,9 +306,9 @@ impl SharedPushRequest {
         let Some(raw) = &self.raw_timeseries else {
             return false;
         };
-        self.indexes
-            .iter()
-            .any(|&i| i < self.initial_metadata_index && raw.get(i).and_then(Option::as_ref).is_some())
+        self.indexes.iter().any(|&i| {
+            i < self.initial_metadata_index && raw.get(i).and_then(Option::as_ref).is_some()
+        })
     }
 
     /// Materializes a `PreallocWriteRequestMessage` preserving unmodified RW1 raw wire bytes.
@@ -365,7 +365,10 @@ fn write_request_slice_size(
         let len = if let Some(metadata) = field {
             metadata.encoded_len()
         } else if i < initial_metadata_index {
-            if let Some(raw) = raw_timeseries.and_then(|r| r.get(i)).and_then(Option::as_ref) {
+            if let Some(raw) = raw_timeseries
+                .and_then(|r| r.get(i))
+                .and_then(Option::as_ref)
+            {
                 raw.len()
             } else {
                 match request.timeseries.get(i) {
@@ -569,9 +572,7 @@ fn write_request_encoded_len_with_raw(
     req: &WriteRequest,
     raw_timeseries: &[Option<bytes::Bytes>],
 ) -> usize {
-    if raw_timeseries.len() != req.timeseries.len()
-        || !raw_timeseries.iter().any(Option::is_some)
-    {
+    if raw_timeseries.len() != req.timeseries.len() || !raw_timeseries.iter().any(Option::is_some) {
         return prost::Message::encoded_len(req);
     }
     let mut len = 0usize;
@@ -637,18 +638,25 @@ fn partition_write_requests(
     let series_len = req.timeseries.len().min(initial_metadata_index);
     let total = initial_metadata_index + req.metadata.len();
     let mut seen = vec![false; total];
-    let movable = partition_keys.iter().flat_map(|pk| pk.indexes.iter()).all(|&i| {
-        i < total
-            && (i >= initial_metadata_index || i < series_len)
-            && !std::mem::replace(&mut seen[i], true)
-    });
+    let movable = partition_keys
+        .iter()
+        .flat_map(|pk| pk.indexes.iter())
+        .all(|&i| {
+            i < total
+                && (i >= initial_metadata_index || i < series_len)
+                && !std::mem::replace(&mut seen[i], true)
+        });
     if !movable {
         return cloned(&req, raw_ref, partition_keys, initial_metadata_index);
     }
-    let mut timeseries: Vec<Option<TimeSeries>> =
-        std::mem::take(&mut req.timeseries).into_iter().map(Some).collect();
-    let mut metadata: Vec<Option<MetricMetadata>> =
-        std::mem::take(&mut req.metadata).into_iter().map(Some).collect();
+    let mut timeseries: Vec<Option<TimeSeries>> = std::mem::take(&mut req.timeseries)
+        .into_iter()
+        .map(Some)
+        .collect();
+    let mut metadata: Vec<Option<MetricMetadata>> = std::mem::take(&mut req.metadata)
+        .into_iter()
+        .map(Some)
+        .collect();
     partition_keys
         .into_iter()
         .map(|pk| {
@@ -701,7 +709,9 @@ impl std::fmt::Display for JoinedPushErrors {
 
 impl std::error::Error for JoinedPushErrors {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.0.first().map(|err| err.as_ref() as &(dyn std::error::Error + 'static))
+        self.0
+            .first()
+            .map(|err| err.as_ref() as &(dyn std::error::Error + 'static))
     }
 }
 
@@ -1071,7 +1081,8 @@ macro_rules! per_tenant_accessor {
             self.$field
                 .get_or_init(|| {
                     let vec: &Option<$vec> = &metrics.$name;
-                    vec.as_ref().map(|v| v.with_label_values(&[self.user.as_str()]))
+                    vec.as_ref()
+                        .map(|v| v.with_label_values(&[self.user.as_str()]))
                 })
                 .as_ref()
         }
@@ -1137,7 +1148,12 @@ impl PerTenantMetrics {
         Gauge,
         GaugeVec
     );
-    per_tenant_accessor!(sample_delay, sample_delay, prometheus::Histogram, HistogramVec);
+    per_tenant_accessor!(
+        sample_delay,
+        sample_delay,
+        prometheus::Histogram,
+        HistogramVec
+    );
     per_tenant_accessor!(received_requests, received_requests, Counter, CounterVec);
     per_tenant_accessor!(received_samples, received_samples, Counter, CounterVec);
     per_tenant_accessor!(
@@ -1265,8 +1281,10 @@ fn delete_partial_match_user(counter: &CounterVec, user: &str) {
         .filter(|labels| labels.iter().any(|(k, v)| k == "user" && v == user))
         .collect();
     for labels in label_sets {
-        let map: std::collections::HashMap<&str, &str> =
-            labels.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let map: std::collections::HashMap<&str, &str> = labels
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         let _ = counter.remove(&map);
     }
 }
@@ -1843,19 +1861,18 @@ impl DistributorBuilder {
             .query_client_pool
             .unwrap_or_else(|| Arc::new(EmptyQueryClientPool));
         let query_pool_instrumented = raw_query_pool.attach_client_metrics(client_metrics);
-        let query_pool: Arc<dyn crate::query::IngesterClientPool> =
-            if !query_pool_instrumented {
-                if let Some(hist) = &metrics.ingester_client_request_duration {
-                    Arc::new(crate::query::InstrumentedQueryClientPool::new(
-                        raw_query_pool,
-                        hist.clone(),
-                    ))
-                } else {
-                    raw_query_pool
-                }
+        let query_pool: Arc<dyn crate::query::IngesterClientPool> = if !query_pool_instrumented {
+            if let Some(hist) = &metrics.ingester_client_request_duration {
+                Arc::new(crate::query::InstrumentedQueryClientPool::new(
+                    raw_query_pool,
+                    hist.clone(),
+                ))
             } else {
                 raw_query_pool
-            };
+            }
+        } else {
+            raw_query_pool
+        };
         let mut query = DistributorQuery::new(
             QueryConfig {
                 ingest_storage_enabled: self.cfg.ingest_storage_enabled,
@@ -2537,12 +2554,7 @@ impl Distributor {
         if raw_timeseries.len() != req.timeseries.len() {
             raw_timeseries.clear();
         }
-        self.apply_push_middlewares_with_raw(
-            user_id,
-            tenant_limits,
-            &mut req,
-            &mut raw_timeseries,
-        );
+        self.apply_push_middlewares_with_raw(user_id, tenant_limits, &mut req, &mut raw_timeseries);
         let outcome = self.validate_request_with_limits_and_raw(
             user_id,
             tenant_limits,
@@ -2627,10 +2639,10 @@ impl Distributor {
         self.update_received_metrics(user_id, &req, uncompressed_body_size);
         let (keys, initial_metadata_index) = Self::get_series_and_metadata_tokens(user_id, &req);
         let req = Arc::new(req);
-        let raw_timeseries: Option<Arc<[Option<bytes::Bytes>]>> =
-            (raw_timeseries.len() == req.timeseries.len()
-                && raw_timeseries.iter().any(Option::is_some))
-            .then(|| Arc::from(raw_timeseries));
+        let raw_timeseries: Option<Arc<[Option<bytes::Bytes>]>> = (raw_timeseries.len()
+            == req.timeseries.len()
+            && raw_timeseries.iter().any(Option::is_some))
+        .then(|| Arc::from(raw_timeseries));
         let remote_deadline = LazyDeadline::new(self.cfg.remote_timeout);
         let partitions_deadline = if self.cfg.ingest_storage_send_to_ingesters
             && !self.cfg.ingest_storage_max_wait_time.is_zero()
@@ -2708,12 +2720,10 @@ impl Distributor {
                     err = combined;
                 }
             }
-            if let Some(combined) =
-                crate::errors::merge_status_rejected_samples_including_active(
-                    &err,
-                    rejected_samples,
-                )
-            {
+            if let Some(combined) = crate::errors::merge_status_rejected_samples_including_active(
+                &err,
+                rejected_samples,
+            ) {
                 err = combined;
             }
             return Err(err);
@@ -2962,13 +2972,15 @@ impl Distributor {
         let batch_ring = ring
             .active_partition_batch_ring(user_id, shard_size)
             .map_err(|err| self.handle_push_error(&MessageError(err)))?;
-        let partition_keys = batch_ring.get_keys_by_partition(None, keys).map_err(|err| {
-            let wrapped = crate::errors::wrap_push_error(
-                "send data to partitions",
-                Arc::new(MessageError(err.to_string())),
-            );
-            self.handle_push_error(wrapped.as_ref())
-        })?;
+        let partition_keys = batch_ring
+            .get_keys_by_partition(None, keys)
+            .map_err(|err| {
+                let wrapped = crate::errors::wrap_push_error(
+                    "send data to partitions",
+                    Arc::new(MessageError(err.to_string())),
+                );
+                self.handle_push_error(wrapped.as_ref())
+            })?;
         let requests =
             partition_write_requests(req, raw_timeseries, partition_keys, initial_metadata_index);
         let topic = ring.topic();
@@ -3021,11 +3033,12 @@ impl Distributor {
                         ct.compartment_id
                     ))) as crate::errors::PushError);
                 };
-                let partition_keys = subring
-                    .get_keys_by_partition(None, &ct.tokens)
-                    .map_err(|err| {
-                        Box::new(MessageError(err.to_string())) as crate::errors::PushError
-                    })?;
+                let partition_keys =
+                    subring
+                        .get_keys_by_partition(None, &ct.tokens)
+                        .map_err(|err| {
+                            Box::new(MessageError(err.to_string())) as crate::errors::PushError
+                        })?;
                 let requests = partition_keys
                     .into_iter()
                     .map(|pk| {
@@ -3042,12 +3055,7 @@ impl Distributor {
                     })
                     .collect();
                 match writer
-                    .write_partitions(
-                        &ct.topic,
-                        user_id,
-                        requests,
-                        Some(deadline.remaining()),
-                    )
+                    .write_partitions(&ct.topic, user_id, requests, Some(deadline.remaining()))
                     .await
                 {
                     Ok(()) => Ok(None),
@@ -3076,7 +3084,8 @@ impl Distributor {
         if soft_errors.is_empty() {
             return Ok(());
         }
-        let joined: Arc<dyn std::error::Error + Send + Sync> = Arc::new(JoinedPushErrors(soft_errors));
+        let joined: Arc<dyn std::error::Error + Send + Sync> =
+            Arc::new(JoinedPushErrors(soft_errors));
         let wrapped = crate::errors::wrap_push_error("send data to partitions", joined);
         Err(self.handle_push_error(wrapped.as_ref()))
     }
@@ -3131,9 +3140,8 @@ impl Distributor {
                     let client = pool.get_client_for_instance(&instance).await?;
                     let (ctx, cancel) =
                         RingContext::background().with_timeout(remote_deadline.remaining());
-                    let ctx = ctx.with_value::<PushDeadline, _>(PushDeadline(
-                        remote_deadline.instant(),
-                    ));
+                    let ctx =
+                        ctx.with_value::<PushDeadline, _>(PushDeadline(remote_deadline.instant()));
                     let mut metadata = tonic::metadata::MetadataMap::new();
                     metadata.insert(
                         mimir_proto::grpcutil::METADATA_MESSAGE_SIZE,
@@ -3325,10 +3333,20 @@ impl Distributor {
                 remove_series.push(idx);
                 first_err = series_res.first_err.take();
             } else {
-                let samples_changed =
-                    Self::validate_samples(&mut series_res, now_ms, ts, &cfg, sample_delay.as_ref());
-                let histograms_changed =
-                    Self::validate_histograms(&mut series_res, now_ms, ts, &cfg, sample_delay.as_ref());
+                let samples_changed = Self::validate_samples(
+                    &mut series_res,
+                    now_ms,
+                    ts,
+                    &cfg,
+                    sample_delay.as_ref(),
+                );
+                let histograms_changed = Self::validate_histograms(
+                    &mut series_res,
+                    now_ms,
+                    ts,
+                    &cfg,
+                    sample_delay.as_ref(),
+                );
                 if series_res.rejected_samples > 0
                     && ts.samples.is_empty()
                     && ts.histograms.is_empty()
@@ -3389,8 +3407,7 @@ impl Distributor {
         if !remove_series.is_empty() {
             req.timeseries = remove_indices(std::mem::take(&mut req.timeseries), &remove_series);
             if track_raw {
-                *raw_timeseries =
-                    remove_indices(std::mem::take(raw_timeseries), &remove_series);
+                *raw_timeseries = remove_indices(std::mem::take(raw_timeseries), &remove_series);
             }
         }
 
@@ -3451,8 +3468,13 @@ impl Distributor {
             if let Some(observer) = observer {
                 observer.observe((now_ms - sample.timestamp_ms) as f64 / 1000.0);
             }
-            if !crate::validate::validate_sample_pairs(res, now_ms, &cfg.samples, &ts.labels, &sample)
-            {
+            if !crate::validate::validate_sample_pairs(
+                res,
+                now_ms,
+                &cfg.samples,
+                &ts.labels,
+                &sample,
+            ) {
                 continue;
             }
             ts.samples[write_idx] = sample;

@@ -238,7 +238,11 @@ async fn bug_w17_kv_01_multikv_mirror_timeout_records_secondary_500_metrics() {
         histogram_count(
             &reg,
             "kv_request_duration_seconds",
-            &[("role", "primary"), ("operation", "CAS"), ("status_code", "200")]
+            &[
+                ("role", "primary"),
+                ("operation", "CAS"),
+                ("status_code", "200")
+            ]
         ),
         1
     );
@@ -312,7 +316,8 @@ async fn bug_w17_kv_02_consul_whitespace_token_file_fallback_and_unix_socket() {
                         .find(|(k, _)| k.eq_ignore_ascii_case("x-consul-token"))
                         .map(|(_, v)| v.clone());
                     seen.lock().unwrap().push(tok);
-                    let resp = "HTTP/1.1 404 Not Found\r\nX-Consul-Index: 1\r\nContent-Length: 0\r\n\r\n";
+                    let resp =
+                        "HTTP/1.1 404 Not Found\r\nX-Consul-Index: 1\r\nContent-Length: 0\r\n\r\n";
                     let _ = sock.write_all(resp.as_bytes()).await;
                 }
             });
@@ -355,7 +360,10 @@ async fn bug_w17_kv_02_consul_whitespace_token_file_fallback_and_unix_socket() {
         Ok(_) => panic!("empty unix:// path must fail"),
         Err(e) => e,
     };
-    assert!(matches!(err, KvError::InvalidConfig(_)), "unexpected err: {err}");
+    assert!(
+        matches!(err, KvError::InvalidConfig(_)),
+        "unexpected err: {err}"
+    );
 
     let sock_path = tmp.path().join("consul.sock");
     let unix_listener = tokio::net::UnixListener::bind(&sock_path).expect("bind unix");
@@ -377,7 +385,8 @@ async fn bug_w17_kv_02_consul_whitespace_token_file_fallback_and_unix_socket() {
                     let resp = match method {
                         "PUT" => {
                             store.lock().unwrap().insert(key, req.body);
-                            "HTTP/1.1 200 OK\r\nX-Consul-Index: 2\r\nContent-Length: 4\r\n\r\ntrue".to_string()
+                            "HTTP/1.1 200 OK\r\nX-Consul-Index: 2\r\nContent-Length: 4\r\n\r\ntrue"
+                                .to_string()
                         }
                         "GET" => {
                             if let Some(val) = store.lock().unwrap().get(&key).cloned() {
@@ -393,7 +402,8 @@ async fn bug_w17_kv_02_consul_whitespace_token_file_fallback_and_unix_socket() {
                                 "HTTP/1.1 404 Not Found\r\nX-Consul-Index: 1\r\nContent-Length: 0\r\n\r\n".to_string()
                             }
                         }
-                        _ => "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n".to_string(),
+                        _ => "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
+                            .to_string(),
                     };
                     let _ = sock.write_all(resp.as_bytes()).await;
                 }
@@ -419,9 +429,7 @@ async fn bug_w17_kv_02_consul_whitespace_token_file_fallback_and_unix_socket() {
         .await
         .expect("unix cas");
     let got = unix_consul.get("ring").await.expect("unix get");
-    let got_str = got
-        .and_then(|v| v.downcast::<String>().ok())
-        .map(|s| *s);
+    let got_str = got.and_then(|v| v.downcast::<String>().ok()).map(|s| *s);
     assert_eq!(got_str.as_deref(), Some("unix-ok"));
     unix_srv.abort();
 }
@@ -555,8 +563,8 @@ async fn bug_w17_cmp_01_non_owned_ooo_only_series_evicted_after_compact_ooo_head
 }
 
 #[tokio::test]
-async fn bug_w17_cmp_02_close_idle_tsdb_serializes_with_compaction_and_matches_go_series_count_on_error()
-{
+async fn bug_w17_cmp_02_close_idle_tsdb_serializes_with_compaction_and_matches_go_series_count_on_error(
+) {
     // Part A: close_and_delete_user_tsdb_if_idle must report CloseFailed and keep the tenant when
     // UserTsdb::close() fails, with Go's seriesCount accounting (pkg/ingester/ingester_tsdb.go:
     // `i.seriesCount.Sub(int64(userDB.Head().NumSeries()))` runs before `userDB.Close()` and is
@@ -582,9 +590,11 @@ async fn bug_w17_cmp_02_close_idle_tsdb_serializes_with_compaction_and_matches_g
     udb.deletion_mark_found.store(true, Ordering::Release);
 
     // Inject a WAL write/flush fault so Head::close() -> wal.close() fails deterministically.
-    udb.db.head().set_wal_write_fault_hook_for_test(Some(Arc::new(|_| {
-        WriteFaultAction::Error(std::io::ErrorKind::Other)
-    })));
+    udb.db
+        .head()
+        .set_wal_write_fault_hook_for_test(Some(Arc::new(|_| {
+            WriteFaultAction::Error(std::io::ErrorKind::Other)
+        })));
     // Write one more sample so the WAL page buffer has unflushed bytes for wal.close() to flush.
     {
         let mut app = udb.db.appender();
@@ -598,7 +608,10 @@ async fn bug_w17_cmp_02_close_idle_tsdb_serializes_with_compaction_and_matches_g
         .close_and_delete_user_tsdb_if_idle("u-fail", Duration::from_secs(60))
         .await;
     assert_eq!(res, TsdbCloseCheckResult::CloseFailed);
-    assert!(ing.get_tsdb("u-fail").is_some(), "tenant must stay registered after CloseFailed");
+    assert!(
+        ing.get_tsdb("u-fail").is_some(),
+        "tenant must stay registered after CloseFailed"
+    );
     assert_eq!(
         ing.series_count.load(Ordering::Relaxed),
         0,
@@ -635,7 +648,10 @@ async fn bug_w17_cmp_02_close_idle_tsdb_serializes_with_compaction_and_matches_g
         TsdbCloseCheckResult::TenantMarkedForDeletion,
         "close must serialize with compaction and remove dir cleanly"
     );
-    assert!(!u2_dir.exists(), "closed TSDB dir must be completely removed");
+    assert!(
+        !u2_dir.exists(),
+        "closed TSDB dir must be completely removed"
+    );
     assert_eq!(ing.series_count.load(Ordering::Relaxed), 0);
 }
 
@@ -662,7 +678,10 @@ async fn bug_w17_cmp_03_flush_re_reads_ship_tx_and_user_tsdb_sets_block_ranges()
     //     Prometheus derives `ExponentialBlockRanges(min, 10, 3)` capped at MaxBlockDuration,
     //     so intermediate configured entries never become compactor ranges.
     for (cfg_hours, want_ms) in [
-        (vec![2i64, 12, 24], vec![7_200_000i64, 21_600_000, 64_800_000]),
+        (
+            vec![2i64, 12, 24],
+            vec![7_200_000i64, 21_600_000, 64_800_000],
+        ),
         (vec![2, 6], vec![7_200_000, 21_600_000]),
         (vec![2], vec![7_200_000]),
         (vec![1, 4], vec![3_600_000, 10_800_000]),

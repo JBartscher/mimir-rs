@@ -545,7 +545,10 @@ fn a2_f3_split_ooo_head_chunk_filters_subchunks_by_query_range() {
     assert_eq!(res_100_150[0].chunks[0].max_time, 100);
 
     let cq_gap = db.chunk_querier(150, 250);
-    assert!(cq_gap.select(true, std::slice::from_ref(&m)).unwrap().is_empty());
+    assert!(cq_gap
+        .select(true, std::slice::from_ref(&m))
+        .unwrap()
+        .is_empty());
     assert!(cq_gap
         .select_raw_labels(true, std::slice::from_ref(&m))
         .unwrap()
@@ -560,18 +563,12 @@ fn a2_f3_split_ooo_head_chunk_filters_subchunks_by_query_range() {
     let prepared_gap = cq_gap.prepare_select(std::slice::from_ref(&m)).unwrap();
     let mut lazy_series_count = 0usize;
     cq_gap
-        .stream_prepared_chunks_lazy(
-            prepared_gap,
-            std::slice::from_ref(&m),
-            true,
-            None,
-            |ev| {
-                if matches!(ev, LazyStreamEvent::Series(_, _)) {
-                    lazy_series_count += 1;
-                }
-                Ok(true)
-            },
-        )
+        .stream_prepared_chunks_lazy(prepared_gap, std::slice::from_ref(&m), true, None, |ev| {
+            if matches!(ev, LazyStreamEvent::Series(_, _)) {
+                lazy_series_count += 1;
+            }
+            Ok(true)
+        })
         .unwrap();
     assert_eq!(lazy_series_count, 0);
 
@@ -612,15 +609,21 @@ fn a2_f4_gc_preserves_metrics_and_last_sample_when_retained_by_ooo_or_exemplar()
     {
         let mut app = head.appender();
         // Series 1: stale in-order at t=1_000 + OOO float at t=500.
-        let r1 = app.append_float(None, &stale_ooo_pairs, 1_000, stale_nan()).unwrap();
-        app.append_float(Some(r1), &stale_ooo_pairs, 500, 1.0).unwrap();
+        let r1 = app
+            .append_float(None, &stale_ooo_pairs, 1_000, stale_nan())
+            .unwrap();
+        app.append_float(Some(r1), &stale_ooo_pairs, 500, 1.0)
+            .unwrap();
         // Series 2: native histogram (2 buckets) at t=1_000 + OOO float at t=500.
         let r2 = app
             .append_histogram(None, &hist_ooo_pairs, 0, 1_000, make_hist(4.0))
             .unwrap();
-        app.append_float(Some(r2), &hist_ooo_pairs, 500, 2.0).unwrap();
+        app.append_float(Some(r2), &hist_ooo_pairs, 500, 2.0)
+            .unwrap();
         // Series 3: stale in-order at t=1_000 + recent exemplar at t=2_500.
-        let r3 = app.append_float(None, &stale_ex_pairs, 1_000, stale_nan()).unwrap();
+        let r3 = app
+            .append_float(None, &stale_ex_pairs, 1_000, stale_nan())
+            .unwrap();
         app.append_exemplar(
             Some(r3),
             &stale_ex_pairs,
@@ -630,7 +633,10 @@ fn a2_f4_gc_preserves_metrics_and_last_sample_when_retained_by_ooo_or_exemplar()
         app.commit().unwrap();
     }
 
-    assert_eq!(metric_value(&reg, "prometheus_tsdb_head_stale_series", &[]), 2.0);
+    assert_eq!(
+        metric_value(&reg, "prometheus_tsdb_head_stale_series", &[]),
+        2.0
+    );
     assert_eq!(
         metric_value(&reg, "prometheus_tsdb_head_native_histogram_series", &[]),
         1.0
@@ -645,7 +651,10 @@ fn a2_f4_gc_preserves_metrics_and_last_sample_when_retained_by_ooo_or_exemplar()
     // Gauges MUST remain 2, 1, 2 (not dropped to 0!).
     head.truncate_memory(2_000).unwrap();
     assert_eq!(head.num_series(), 3);
-    assert_eq!(metric_value(&reg, "prometheus_tsdb_head_stale_series", &[]), 2.0);
+    assert_eq!(
+        metric_value(&reg, "prometheus_tsdb_head_stale_series", &[]),
+        2.0
+    );
     assert_eq!(
         metric_value(&reg, "prometheus_tsdb_head_native_histogram_series", &[]),
         1.0
@@ -659,7 +668,10 @@ fn a2_f4_gc_preserves_metrics_and_last_sample_when_retained_by_ooo_or_exemplar()
     // (stale_series drops from 2 to 1), while Series 1 & 2 stay retained by OOO.
     head.truncate_memory(3_000).unwrap();
     assert_eq!(head.num_series(), 2);
-    assert_eq!(metric_value(&reg, "prometheus_tsdb_head_stale_series", &[]), 1.0);
+    assert_eq!(
+        metric_value(&reg, "prometheus_tsdb_head_stale_series", &[]),
+        1.0
+    );
     assert_eq!(
         metric_value(&reg, "prometheus_tsdb_head_native_histogram_series", &[]),
         1.0
@@ -673,7 +685,10 @@ fn a2_f4_gc_preserves_metrics_and_last_sample_when_retained_by_ooo_or_exemplar()
     head.clear_ooo_data_before(i64::MAX).unwrap();
     head.truncate_memory(4_000).unwrap();
     assert_eq!(head.num_series(), 0);
-    assert_eq!(metric_value(&reg, "prometheus_tsdb_head_stale_series", &[]), 0.0);
+    assert_eq!(
+        metric_value(&reg, "prometheus_tsdb_head_stale_series", &[]),
+        0.0
+    );
     assert_eq!(
         metric_value(&reg, "prometheus_tsdb_head_native_histogram_series", &[]),
         0.0
@@ -703,7 +718,9 @@ fn a2_f5_startup_gc_does_not_truncate_chunks_head_and_seq_stays_monotonic() {
         let mut r = None;
         for i in 0..12i64 {
             let mut app = head.appender();
-            let id = app.append_float(r, &pairs, 1_000 + i * 100, i as f64).unwrap();
+            let id = app
+                .append_float(r, &pairs, 1_000 + i * 100, i as f64)
+                .unwrap();
             r = Some(id);
             app.commit().unwrap();
         }
@@ -726,8 +743,13 @@ fn a2_f5_startup_gc_does_not_truncate_chunks_head_and_seq_stays_monotonic() {
         // HeadChunksWriter.seq must remain >= 1 so the next mmap cut writes 000002!
         {
             let mut app = head.appender();
-            app.append_float(None, &[("__name__", "f5_init"), ("job", "seq")], 20_000, 1.0)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "f5_init"), ("job", "seq")],
+                20_000,
+                1.0,
+            )
+            .unwrap();
             app.commit().unwrap();
         }
         head.truncate_memory(50_000).unwrap();

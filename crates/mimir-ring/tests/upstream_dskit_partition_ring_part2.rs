@@ -240,7 +240,8 @@ fn test_partition_ring_shuffle_shard_subring_indexes() {
                             assert_eq!(active, ids);
                         }
                         let expected =
-                            PartitionRing::with_options(shard.desc().clone(), opts.clone()).unwrap();
+                            PartitionRing::with_options(shard.desc().clone(), opts.clone())
+                                .unwrap();
                         assert!(expected.subring_indexes_eq(&shard));
                         assert!(!parent.cache_ptr_eq(&shard));
                         assert!(!shard.desc().owners.contains_key("orphan"));
@@ -365,7 +366,11 @@ fn assert_partition_ring_watcher_metrics(
     );
     assert_eq!(
         Some(inactive),
-        gather_metric(reg, "partition_ring_partitions", Some(("state", "Inactive")))
+        gather_metric(
+            reg,
+            "partition_ring_partitions",
+            Some(("state", "Inactive"))
+        )
     );
     assert_eq!(
         Some(max_id),
@@ -422,16 +427,21 @@ async fn test_partition_ring_watcher_should_watch_updates() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(10), || {
-        let w = Arc::clone(&watcher);
-        let d = Arc::clone(&delegate);
-        async move {
-            w.partition_ring().partitions_count() == 1
-                && d.partition_state(1) == PartitionState::PartitionActive
-        }
-    })
-    .await);
-    assert_eq!(1, watcher.partition_ring().options().shuffle_shard_cache_size);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(10), || {
+            let w = Arc::clone(&watcher);
+            let d = Arc::clone(&delegate);
+            async move {
+                w.partition_ring().partitions_count() == 1
+                    && d.partition_state(1) == PartitionState::PartitionActive
+            }
+        })
+        .await
+    );
+    assert_eq!(
+        1,
+        watcher.partition_ring().options().shuffle_shard_cache_size
+    );
     assert_partition_ring_watcher_metrics(&reg, 0.0, 1.0, 0.0, 1.0, -1.0);
 
     // Add INACTIVE partition 2 with derived tokens
@@ -454,21 +464,21 @@ async fn test_partition_ring_watcher_should_watch_updates() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(10), || {
-        let w = Arc::clone(&watcher);
-        let d = Arc::clone(&delegate);
-        async move {
-            w.partition_ring().partitions_count() == 2
-                && d.partition_state(2) == PartitionState::PartitionInactive
-        }
-    })
-    .await);
-    assert_partition_ring_watcher_metrics(&reg, 0.0, 1.0, 1.0, 2.0, 2.0);
     assert!(
-        watcher.partition_ring().desc().partitions[&2]
-            .tokens
-            .is_empty()
+        poll(Duration::from_secs(1), Duration::from_millis(10), || {
+            let w = Arc::clone(&watcher);
+            let d = Arc::clone(&delegate);
+            async move {
+                w.partition_ring().partitions_count() == 2
+                    && d.partition_state(2) == PartitionState::PartitionInactive
+            }
+        })
+        .await
     );
+    assert_partition_ring_watcher_metrics(&reg, 0.0, 1.0, 1.0, 2.0, 2.0);
+    assert!(watcher.partition_ring().desc().partitions[&2]
+        .tokens
+        .is_empty());
     assert_eq!(
         OPTIMAL_TOKENS_PER_INSTANCE,
         watcher.partition_ring().partition_tokens(2).unwrap().len()
@@ -490,15 +500,17 @@ async fn test_partition_ring_watcher_should_watch_updates() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(10), || {
-        let w = Arc::clone(&watcher);
-        let d = Arc::clone(&delegate);
-        async move {
-            w.partition_ring().partitions_count() == 3
-                && d.partition_state(3) == PartitionState::PartitionPending
-        }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(10), || {
+            let w = Arc::clone(&watcher);
+            let d = Arc::clone(&delegate);
+            async move {
+                w.partition_ring().partitions_count() == 3
+                    && d.partition_state(3) == PartitionState::PartitionPending
+            }
+        })
+        .await
+    );
     assert_partition_ring_watcher_metrics(&reg, 1.0, 1.0, 1.0, 3.0, 2.0);
 
     // Switch partition 1 to Inactive
@@ -521,16 +533,18 @@ async fn test_partition_ring_watcher_should_watch_updates() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(10), || {
-        let w = Arc::clone(&watcher);
-        let d = Arc::clone(&delegate);
-        async move {
-            w.partition_ring().desc().partitions[&1].partition_state()
-                == PartitionState::PartitionInactive
-                && d.partition_state(1) == PartitionState::PartitionInactive
-        }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(10), || {
+            let w = Arc::clone(&watcher);
+            let d = Arc::clone(&delegate);
+            async move {
+                w.partition_ring().desc().partitions[&1].partition_state()
+                    == PartitionState::PartitionInactive
+                    && d.partition_state(1) == PartitionState::PartitionInactive
+            }
+        })
+        .await
+    );
 
     stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
         .await
@@ -713,13 +727,8 @@ fn test_partition_ring_watcher_shard_reuse_during_partition_creation() {
     let sizes = [0usize, 1, 5, 12];
     let descs = partition_creation_descs(40, 4);
     let store: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(partition_ring_desc_codec()));
-    let watcher = PartitionRingWatcher::new(
-        "test",
-        "test",
-        store,
-        PartitionRingOptions::default(),
-        None,
-    );
+    let watcher =
+        PartitionRingWatcher::new("test", "test", store, PartitionRingOptions::default(), None);
     let lookback = Duration::from_secs(3600);
     let now = UNIX_EPOCH + Duration::from_secs(3625);
 
@@ -736,7 +745,10 @@ fn test_partition_ring_watcher_shard_reuse_during_partition_creation() {
 
         for (j, &size) in sizes.iter().enumerate() {
             let tenant = format!("tenant-{j}");
-            let got = watcher.partition_ring().shuffle_shard(&tenant, size).unwrap();
+            let got = watcher
+                .partition_ring()
+                .shuffle_shard(&tenant, size)
+                .unwrap();
             let want = fresh.shuffle_shard(&tenant, size).unwrap();
             assert_eq!(want.partition_ids(), got.partition_ids());
             if pending_only {
@@ -812,11 +824,16 @@ async fn test_partition_ring_watchers_single_watcher() {
     start_and_await_running(ServiceContext::background(), svc.as_ref())
         .await
         .unwrap();
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(10), || {
-        let w = Arc::clone(&w);
-        async move { w.partition_ring(0).is_some_and(|r| r.partitions_count() > 0) }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(10), || {
+            let w = Arc::clone(&w);
+            async move {
+                w.partition_ring(0)
+                    .is_some_and(|r| r.partitions_count() > 0)
+            }
+        })
+        .await
+    );
 
     assert_eq!(1, w.count());
     assert_eq!(3, w.partition_ring(0).unwrap().partitions_count());
@@ -840,20 +857,43 @@ async fn test_partition_ring_watchers_multiple_watchers() {
     write_partitions(kv.as_ref(), "ring-2", &[0, 1, 2]).await;
 
     let w = PartitionRingWatchers::new(vec![
-        PartitionRingWatcher::new("ring-0", "ring-0", Arc::clone(&kv), PartitionRingOptions::default(), None),
-        PartitionRingWatcher::new("ring-1", "ring-1", Arc::clone(&kv), PartitionRingOptions::default(), None),
-        PartitionRingWatcher::new("ring-2", "ring-2", Arc::clone(&kv), PartitionRingOptions::default(), None),
+        PartitionRingWatcher::new(
+            "ring-0",
+            "ring-0",
+            Arc::clone(&kv),
+            PartitionRingOptions::default(),
+            None,
+        ),
+        PartitionRingWatcher::new(
+            "ring-1",
+            "ring-1",
+            Arc::clone(&kv),
+            PartitionRingOptions::default(),
+            None,
+        ),
+        PartitionRingWatcher::new(
+            "ring-2",
+            "ring-2",
+            Arc::clone(&kv),
+            PartitionRingOptions::default(),
+            None,
+        ),
     ])
     .unwrap();
     let svc = Arc::clone(&w).into_service().unwrap();
     start_and_await_running(ServiceContext::background(), svc.as_ref())
         .await
         .unwrap();
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(10), || {
-        let w = Arc::clone(&w);
-        async move { w.partition_ring(0).is_some_and(|r| r.partitions_count() > 0) }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(10), || {
+            let w = Arc::clone(&w);
+            async move {
+                w.partition_ring(0)
+                    .is_some_and(|r| r.partitions_count() > 0)
+            }
+        })
+        .await
+    );
 
     assert_eq!(3, w.count());
     assert_eq!(3, w.all().len());
@@ -872,15 +912,40 @@ async fn test_partition_ring_watchers_multiple_watchers() {
 
 // Upstream: github.com/grafana/dskit/ring/partition_ring_watchers_test.go::TestPartitionRingWatchers_DoesNotPanicWithRealRegistererAndDistinctlyNamedWatchers
 #[tokio::test]
-async fn test_partition_ring_watchers_does_not_panic_with_real_registerer_and_distinctly_named_watchers() {
+async fn test_partition_ring_watchers_does_not_panic_with_real_registerer_and_distinctly_named_watchers(
+) {
     let kv: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(partition_ring_desc_codec()));
     let reg = Registry::new();
     let r: &dyn AsRegisterer = &reg;
     let w = PartitionRingWatchers::new(vec![
-        PartitionRingWatcher::new("ring-0", "ring-0", Arc::clone(&kv), PartitionRingOptions::default(), Some(r)),
-        PartitionRingWatcher::new("ring-1", "ring-1", Arc::clone(&kv), PartitionRingOptions::default(), Some(r)),
-        PartitionRingWatcher::new("ring-2", "ring-2", Arc::clone(&kv), PartitionRingOptions::default(), Some(r)),
-        PartitionRingWatcher::new("ring-3", "ring-3", Arc::clone(&kv), PartitionRingOptions::default(), Some(r)),
+        PartitionRingWatcher::new(
+            "ring-0",
+            "ring-0",
+            Arc::clone(&kv),
+            PartitionRingOptions::default(),
+            Some(r),
+        ),
+        PartitionRingWatcher::new(
+            "ring-1",
+            "ring-1",
+            Arc::clone(&kv),
+            PartitionRingOptions::default(),
+            Some(r),
+        ),
+        PartitionRingWatcher::new(
+            "ring-2",
+            "ring-2",
+            Arc::clone(&kv),
+            PartitionRingOptions::default(),
+            Some(r),
+        ),
+        PartitionRingWatcher::new(
+            "ring-3",
+            "ring-3",
+            Arc::clone(&kv),
+            PartitionRingOptions::default(),
+            Some(r),
+        ),
     ])
     .unwrap();
     assert_eq!(4, w.count());
@@ -908,8 +973,20 @@ fn test_partition_ring_watchers_returns_error_when_no_watchers_provided() {
 fn test_resolve_ring_tokens() {
     let desc = PartitionRingDesc {
         partitions: HashMap::from([
-            (1, PartitionDesc { tokens: vec![1, 5, 8], ..Default::default() }),
-            (2, PartitionDesc { tokens: vec![3, 4, 9], ..Default::default() }),
+            (
+                1,
+                PartitionDesc {
+                    tokens: vec![1, 5, 8],
+                    ..Default::default()
+                },
+            ),
+            (
+                2,
+                PartitionDesc {
+                    tokens: vec![3, 4, 9],
+                    ..Default::default()
+                },
+            ),
         ]),
         owners: HashMap::new(),
     };
@@ -925,7 +1002,13 @@ fn test_resolve_ring_tokens() {
 #[test]
 fn test_resolve_partition_tokens_partition_does_not_exist() {
     let desc = PartitionRingDesc {
-        partitions: HashMap::from([(1, PartitionDesc { tokens: vec![1], ..Default::default() })]),
+        partitions: HashMap::from([(
+            1,
+            PartitionDesc {
+                tokens: vec![1],
+                ..Default::default()
+            },
+        )]),
         owners: HashMap::new(),
     };
     let err = mimir_ring::partition_ring::resolve_partition_tokens(
@@ -995,7 +1078,11 @@ fn test_generate_partition_tokens_matches_add_partition() {
         assert_eq!((max_id + 1) as usize, tokens.len());
         let mut desc = PartitionRingDesc::default();
         for id in 0..=max_id {
-            desc.add_partition(id, PartitionState::PartitionActive, UNIX_EPOCH + Duration::from_secs(1));
+            desc.add_partition(
+                id,
+                PartitionState::PartitionActive,
+                UNIX_EPOCH + Duration::from_secs(1),
+            );
             assert_eq!(tokens[id as usize], desc.partitions[&id].tokens);
             let from_table = table.tokens_for(id).unwrap();
             assert_eq!(tokens[id as usize].as_slice(), from_table);
@@ -1095,47 +1182,79 @@ fn random_string(rnd: &mut GoRand, len: usize) -> String {
 #[test]
 fn test_partition_ring_active_partition_for_key() {
     let tokens_for_partition = |pid: i32| -> Vec<u32> {
-        let tg = SpreadMinimizingTokenGenerator::for_instance_and_zone_id(
-            "",
-            pid as usize,
-            0,
-            false,
-        );
-        mimir_ring::token_gen::TokenGenerator::generate_tokens(&tg, OPTIMAL_TOKENS_PER_INSTANCE, &[])
+        let tg =
+            SpreadMinimizingTokenGenerator::for_instance_and_zone_id("", pid as usize, 0, false);
+        mimir_ring::token_gen::TokenGenerator::generate_tokens(
+            &tg,
+            OPTIMAL_TOKENS_PER_INSTANCE,
+            &[],
+        )
     };
 
     let cases: Vec<(Vec<PartitionState>, u32, Result<i32, PartitionRingError>)> = vec![
         (vec![], 1, Err(PartitionRingError::NoActivePartitionFound)),
         (vec![PartitionState::PartitionActive], 1, Ok(0)),
-        (vec![PartitionState::PartitionInactive], 1, Err(PartitionRingError::NoActivePartitionFound)),
-        (vec![PartitionState::PartitionDeleted], 1, Err(PartitionRingError::NoActivePartitionFound)),
         (
-            vec![PartitionState::PartitionActive, PartitionState::PartitionActive, PartitionState::PartitionActive],
+            vec![PartitionState::PartitionInactive],
+            1,
+            Err(PartitionRingError::NoActivePartitionFound),
+        ),
+        (
+            vec![PartitionState::PartitionDeleted],
+            1,
+            Err(PartitionRingError::NoActivePartitionFound),
+        ),
+        (
+            vec![
+                PartitionState::PartitionActive,
+                PartitionState::PartitionActive,
+                PartitionState::PartitionActive,
+            ],
             tokens_for_partition(2)[123] - 10,
             Ok(2),
         ),
         (
-            vec![PartitionState::PartitionActive, PartitionState::PartitionActive, PartitionState::PartitionInactive],
+            vec![
+                PartitionState::PartitionActive,
+                PartitionState::PartitionActive,
+                PartitionState::PartitionInactive,
+            ],
             tokens_for_partition(2)[123] - 10,
             Ok(1),
         ),
         (
-            vec![PartitionState::PartitionActive, PartitionState::PartitionInactive, PartitionState::PartitionInactive],
+            vec![
+                PartitionState::PartitionActive,
+                PartitionState::PartitionInactive,
+                PartitionState::PartitionInactive,
+            ],
             tokens_for_partition(2)[123] - 10,
             Ok(0),
         ),
         (
-            vec![PartitionState::PartitionActive, PartitionState::PartitionActive, PartitionState::PartitionPending],
+            vec![
+                PartitionState::PartitionActive,
+                PartitionState::PartitionActive,
+                PartitionState::PartitionPending,
+            ],
             tokens_for_partition(2)[123] - 10,
             Ok(1),
         ),
         (
-            vec![PartitionState::PartitionActive, PartitionState::PartitionPending, PartitionState::PartitionPending],
+            vec![
+                PartitionState::PartitionActive,
+                PartitionState::PartitionPending,
+                PartitionState::PartitionPending,
+            ],
             tokens_for_partition(2)[123] - 10,
             Ok(0),
         ),
         (
-            vec![PartitionState::PartitionActive, PartitionState::PartitionActive, PartitionState::PartitionActive],
+            vec![
+                PartitionState::PartitionActive,
+                PartitionState::PartitionActive,
+                PartitionState::PartitionActive,
+            ],
             tokens_for_partition(1)[123],
             Ok(0),
         ),
@@ -1150,7 +1269,10 @@ fn test_partition_ring_active_partition_for_key() {
         let actual = pr.active_partition_for_key(key);
         match expected {
             Ok(exp_id) => assert_eq!(exp_id, actual.unwrap()),
-            Err(_) => assert!(matches!(actual, Err(PartitionRingError::NoActivePartitionFound))),
+            Err(_) => assert!(matches!(
+                actual,
+                Err(PartitionRingError::NoActivePartitionFound)
+            )),
         }
     }
 }
@@ -1180,11 +1302,17 @@ fn test_partition_ring_shuffle_shard() {
         for shard_size in 1..=NUM_ACTIVE {
             let subring = ring.shuffle_shard("tenant-id", shard_size).unwrap();
             assert_eq!(shard_size, subring.partitions_count());
-            assert_eq!(subring.partitions_count(), ring.shuffle_shard_size(shard_size));
+            assert_eq!(
+                subring.partitions_count(),
+                ring.shuffle_shard_size(shard_size)
+            );
         }
         let subring = ring.shuffle_shard("tenant-id", NUM_ACTIVE + 1).unwrap();
         assert_eq!(NUM_ACTIVE, subring.partitions_count());
-        assert_eq!(subring.partitions_count(), ring.shuffle_shard_size(NUM_ACTIVE + 1));
+        assert_eq!(
+            subring.partitions_count(),
+            ring.shuffle_shard_size(NUM_ACTIVE + 1)
+        );
         assert_eq!(
             opts.shuffle_shard_cache_size,
             subring.options().shuffle_shard_cache_size
@@ -1199,7 +1327,10 @@ fn test_partition_ring_shuffle_shard() {
             for p in subring.partitions() {
                 assert_eq!(PartitionState::PartitionActive, p.partition_state());
             }
-            assert_eq!(subring.partitions_count(), ring.shuffle_shard_size(shard_size));
+            assert_eq!(
+                subring.partitions_count(),
+                ring.shuffle_shard_size(shard_size)
+            );
         }
     }
 }
@@ -1234,7 +1365,8 @@ fn test_partition_ring_shuffle_shard_shuffling() {
         (3, 0.00085),
     ];
 
-    let ring = create_partition_ring_with_partitions(PartitionRingOptions::default(), NUM_ACTIVE, 0, 0);
+    let ring =
+        create_partition_ring_with_partitions(PartitionRingOptions::default(), NUM_ACTIVE, 0, 0);
     let mut partitions_by_tenant: Vec<Vec<i32>> = Vec::with_capacity(NUM_TENANTS);
     for i in 1..=NUM_TENANTS {
         let sub = ring.shuffle_shard(&i.to_string(), SHARD_SIZE).unwrap();
@@ -1673,14 +1805,22 @@ fn test_partition_ring_shuffle_shard_with_lookback_correctness_with_fuzzy() {
                 let pending = ring.pending_partition_ids();
                 if !pending.is_empty() {
                     let pid = pending[(rnd.uint32() as usize) % pending.len()];
-                    let _ = desc.update_partition_state(pid, PartitionState::PartitionActive, curr_time);
+                    let _ = desc.update_partition_state(
+                        pid,
+                        PartitionState::PartitionActive,
+                        curr_time,
+                    );
                     ring = PartitionRing::new(desc).unwrap();
                 }
             } else if r < 80 {
                 let active = ring.active_partition_ids();
                 if !active.is_empty() {
                     let pid = active[(rnd.uint32() as usize) % active.len()];
-                    let _ = desc.update_partition_state(pid, PartitionState::PartitionInactive, curr_time);
+                    let _ = desc.update_partition_state(
+                        pid,
+                        PartitionState::PartitionInactive,
+                        curr_time,
+                    );
                     ring = PartitionRing::new(desc).unwrap();
                 }
             } else if r < 90 {
@@ -1727,12 +1867,36 @@ fn test_partition_ring_shuffle_shard_with_lookback_caching() {
     let now = SystemTime::now();
 
     let mut desc = PartitionRingDesc::default();
-    desc.add_partition(1, PartitionState::PartitionActive, now - Duration::from_secs(3600));
-    desc.add_partition(2, PartitionState::PartitionActive, now - Duration::from_secs(5400));
-    desc.add_partition(3, PartitionState::PartitionActive, now - Duration::from_secs(6 * 3600));
-    desc.add_partition(4, PartitionState::PartitionActive, now - Duration::from_secs(6 * 3600));
-    desc.add_partition(5, PartitionState::PartitionActive, now - Duration::from_secs(6 * 3600));
-    desc.add_partition(6, PartitionState::PartitionActive, now - Duration::from_secs(6 * 3600));
+    desc.add_partition(
+        1,
+        PartitionState::PartitionActive,
+        now - Duration::from_secs(3600),
+    );
+    desc.add_partition(
+        2,
+        PartitionState::PartitionActive,
+        now - Duration::from_secs(5400),
+    );
+    desc.add_partition(
+        3,
+        PartitionState::PartitionActive,
+        now - Duration::from_secs(6 * 3600),
+    );
+    desc.add_partition(
+        4,
+        PartitionState::PartitionActive,
+        now - Duration::from_secs(6 * 3600),
+    );
+    desc.add_partition(
+        5,
+        PartitionState::PartitionActive,
+        now - Duration::from_secs(6 * 3600),
+    );
+    desc.add_partition(
+        6,
+        PartitionState::PartitionActive,
+        now - Duration::from_secs(6 * 3600),
+    );
     let ring = PartitionRing::new(desc).unwrap();
 
     // identical requests
@@ -1766,7 +1930,12 @@ fn test_partition_ring_shuffle_shard_with_lookback_caching() {
             .shuffle_shard_with_lookback(tenant_id, subring_size, Duration::from_secs(60), now)
             .unwrap();
         let second = ring
-            .shuffle_shard_with_lookback(other_tenant_id, subring_size, Duration::from_secs(60), now)
+            .shuffle_shard_with_lookback(
+                other_tenant_id,
+                subring_size,
+                Duration::from_secs(60),
+                now,
+            )
             .unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
         assert_eq!(vec![2, 3, 5], first.partition_ids());
@@ -1782,7 +1951,12 @@ fn test_partition_ring_shuffle_shard_with_lookback_caching() {
             .shuffle_shard_with_lookback(tenant_id, subring_size, Duration::from_secs(80 * 60), now)
             .unwrap();
         let third = ring
-            .shuffle_shard_with_lookback(tenant_id, subring_size, Duration::from_secs(100 * 60), now)
+            .shuffle_shard_with_lookback(
+                tenant_id,
+                subring_size,
+                Duration::from_secs(100 * 60),
+                now,
+            )
             .unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
         assert!(!Arc::ptr_eq(&first, &third));
@@ -1794,7 +1968,12 @@ fn test_partition_ring_shuffle_shard_with_lookback_caching() {
     // same lookback window touching same partition state change
     {
         let first = ring
-            .shuffle_shard_with_lookback(other_tenant_id, subring_size, Duration::from_secs(80 * 60), now)
+            .shuffle_shard_with_lookback(
+                other_tenant_id,
+                subring_size,
+                Duration::from_secs(80 * 60),
+                now,
+            )
             .unwrap();
         let second = ring
             .shuffle_shard_with_lookback(
@@ -1811,7 +1990,12 @@ fn test_partition_ring_shuffle_shard_with_lookback_caching() {
     // crossing most recent partition state change
     {
         let first = ring
-            .shuffle_shard_with_lookback(other_tenant_id, subring_size, Duration::from_secs(80 * 60), now)
+            .shuffle_shard_with_lookback(
+                other_tenant_id,
+                subring_size,
+                Duration::from_secs(80 * 60),
+                now,
+            )
             .unwrap();
         let second = ring
             .shuffle_shard_with_lookback(
@@ -1829,7 +2013,12 @@ fn test_partition_ring_shuffle_shard_with_lookback_caching() {
     // crossing 2 most recent partition state changes
     {
         let first = ring
-            .shuffle_shard_with_lookback(other_tenant_id, subring_size, Duration::from_secs(100 * 60), now)
+            .shuffle_shard_with_lookback(
+                other_tenant_id,
+                subring_size,
+                Duration::from_secs(100 * 60),
+                now,
+            )
             .unwrap();
         let second = ring
             .shuffle_shard_with_lookback(
@@ -1847,7 +2036,12 @@ fn test_partition_ring_shuffle_shard_with_lookback_caching() {
     // alternate times crossing most recent partition state change
     {
         let first_early = ring
-            .shuffle_shard_with_lookback(other_tenant_id, subring_size, Duration::from_secs(62 * 60), now)
+            .shuffle_shard_with_lookback(
+                other_tenant_id,
+                subring_size,
+                Duration::from_secs(62 * 60),
+                now,
+            )
             .unwrap();
         let first_late = ring
             .shuffle_shard_with_lookback(
@@ -1862,7 +2056,12 @@ fn test_partition_ring_shuffle_shard_with_lookback_caching() {
         assert_eq!(vec![1, 4, 6], first_late.partition_ids());
 
         let second_early = ring
-            .shuffle_shard_with_lookback(other_tenant_id, subring_size, Duration::from_secs(62 * 60), now)
+            .shuffle_shard_with_lookback(
+                other_tenant_id,
+                subring_size,
+                Duration::from_secs(62 * 60),
+                now,
+            )
             .unwrap();
         let second_late = ring
             .shuffle_shard_with_lookback(
@@ -1882,7 +2081,12 @@ fn test_partition_ring_shuffle_shard_with_lookback_caching() {
     // lookback window including all partitions
     {
         let first = ring
-            .shuffle_shard_with_lookback(other_tenant_id, subring_size, Duration::from_secs(12 * 3600), now)
+            .shuffle_shard_with_lookback(
+                other_tenant_id,
+                subring_size,
+                Duration::from_secs(12 * 3600),
+                now,
+            )
             .unwrap();
         let second = ring
             .shuffle_shard_with_lookback(
@@ -1917,9 +2121,13 @@ fn test_partition_ring_shuffle_shard_with_lookback_caching_concurrency() {
             let r = Arc::clone(&ring);
             handles.push(std::thread::spawn(move || {
                 let uid = format!("user-{w}");
-                let expected = r.shuffle_shard_with_lookback(&uid, 3, lookback, now).unwrap();
+                let expected = r
+                    .shuffle_shard_with_lookback(&uid, 3, lookback, now)
+                    .unwrap();
                 for req in 0..1000 {
-                    let actual = r.shuffle_shard_with_lookback(&uid, 3, lookback, now).unwrap();
+                    let actual = r
+                        .shuffle_shard_with_lookback(&uid, 3, lookback, now)
+                        .unwrap();
                     assert_eq!(expected.desc(), actual.desc());
                     let _ = r
                         .shuffle_shard_with_lookback(&format!("stress-{req}"), 3, lookback, now)
@@ -1967,10 +2175,7 @@ fn test_partition_ring_get_token_ranges_for_partition() {
         ),
         (
             HashMap::from([(0, vec![0]), (1, vec![u32::MAX])]),
-            HashMap::from([
-                (0, vec![u32::MAX, u32::MAX]),
-                (1, vec![0, u32::MAX - 1]),
-            ]),
+            HashMap::from([(0, vec![u32::MAX, u32::MAX]), (1, vec![0, u32::MAX - 1])]),
         ),
     ];
 
@@ -2077,8 +2282,16 @@ fn test_partition_ring_multi_partition_owner_ids() {
     let now = UNIX_EPOCH + Duration::from_secs(1_696_118_400);
 
     let mut desc = PartitionRingDesc::default();
-    desc.add_partition(1, PartitionState::PartitionActive, now - Duration::from_secs(3600));
-    desc.add_partition(2, PartitionState::PartitionActive, now - Duration::from_secs(5400));
+    desc.add_partition(
+        1,
+        PartitionState::PartitionActive,
+        now - Duration::from_secs(3600),
+    );
+    desc.add_partition(
+        2,
+        PartitionState::PartitionActive,
+        now - Duration::from_secs(5400),
+    );
     desc.add_or_update_owner(
         &mimir_ring::partition_ring::multi_partition_owner_instance_id(instance1, 0),
         OwnerState::OwnerActive,
@@ -2105,13 +2318,19 @@ fn test_partition_ring_multi_partition_owner_ids() {
     );
     let ring = PartitionRing::new(desc).unwrap();
 
-    assert_eq!(vec![instance1.to_string()], ring.multi_partition_owner_ids(0));
+    assert_eq!(
+        vec![instance1.to_string()],
+        ring.multi_partition_owner_ids(0)
+    );
     let mut p1 = ring.multi_partition_owner_ids(1);
     p1.sort();
     let mut exp_p1 = vec![instance1.to_string(), instance2.to_string()];
     exp_p1.sort();
     assert_eq!(exp_p1, p1);
-    assert_eq!(vec![instance2.to_string()], ring.multi_partition_owner_ids(2));
+    assert_eq!(
+        vec![instance2.to_string()],
+        ring.multi_partition_owner_ids(2)
+    );
 }
 
 // Upstream: github.com/grafana/dskit/ring/partition_ring_test.go::TestActivePartitionBatchRing_GetKeysByPartition
@@ -2236,9 +2455,27 @@ fn test_partition_ring_count_tokens() {
 
     let desc = PartitionRingDesc {
         partitions: HashMap::from([
-            (1, PartitionDesc { tokens: vec![1_000_000, 3_000_000, 6_000_000], ..Default::default() }),
-            (2, PartitionDesc { tokens: vec![2_000_000, 4_000_000, 8_000_000], ..Default::default() }),
-            (3, PartitionDesc { tokens: vec![5_000_000, 9_000_000], ..Default::default() }),
+            (
+                1,
+                PartitionDesc {
+                    tokens: vec![1_000_000, 3_000_000, 6_000_000],
+                    ..Default::default()
+                },
+            ),
+            (
+                2,
+                PartitionDesc {
+                    tokens: vec![2_000_000, 4_000_000, 8_000_000],
+                    ..Default::default()
+                },
+            ),
+            (
+                3,
+                PartitionDesc {
+                    tokens: vec![5_000_000, 9_000_000],
+                    ..Default::default()
+                },
+            ),
         ]),
         owners: HashMap::new(),
     };
@@ -2254,10 +2491,34 @@ fn test_partition_ring_count_tokens() {
 
     let desc_empty_toks = PartitionRingDesc {
         partitions: HashMap::from([
-            (1, PartitionDesc { tokens: vec![1_000_000, 3_000_000, 6_000_000], ..Default::default() }),
-            (2, PartitionDesc { tokens: vec![2_000_000, 4_000_000, 8_000_000], ..Default::default() }),
-            (3, PartitionDesc { tokens: vec![5_000_000, 9_000_000], ..Default::default() }),
-            (4, PartitionDesc { tokens: vec![], ..Default::default() }),
+            (
+                1,
+                PartitionDesc {
+                    tokens: vec![1_000_000, 3_000_000, 6_000_000],
+                    ..Default::default()
+                },
+            ),
+            (
+                2,
+                PartitionDesc {
+                    tokens: vec![2_000_000, 4_000_000, 8_000_000],
+                    ..Default::default()
+                },
+            ),
+            (
+                3,
+                PartitionDesc {
+                    tokens: vec![5_000_000, 9_000_000],
+                    ..Default::default()
+                },
+            ),
+            (
+                4,
+                PartitionDesc {
+                    tokens: vec![],
+                    ..Default::default()
+                },
+            ),
         ]),
         owners: HashMap::new(),
     };
@@ -2431,13 +2692,16 @@ fn test_partition_ring_fails_when_tokens_cannot_be_resolved() {
         (PartitionTokenScheme::PartitionTokensSmt512 as i32, None),
         (
             PartitionTokenScheme::PartitionTokensSmt512 as i32,
-            Some(Arc::new(MapPartitionTokenGen::failing("generator unavailable"))),
+            Some(Arc::new(MapPartitionTokenGen::failing(
+                "generator unavailable",
+            ))),
         ),
         (
             99,
-            Some(Arc::new(MapPartitionTokenGen::from_map(HashMap::from([
-                (42, vec![42]),
-            ])))),
+            Some(Arc::new(MapPartitionTokenGen::from_map(HashMap::from([(
+                42,
+                vec![42],
+            )])))),
         ),
     ];
 
@@ -2467,14 +2731,62 @@ fn test_partition_ring_fails_when_tokens_cannot_be_resolved() {
 fn test_partition_ring_desc_same_except_pending() {
     let base = || PartitionRingDesc {
         partitions: HashMap::from([
-            (1, PartitionDesc { id: 1, state: PartitionState::PartitionActive as i32, state_timestamp: 10, tokens: vec![100, 200], ..Default::default() }),
-            (2, PartitionDesc { id: 2, state: PartitionState::PartitionInactive as i32, state_timestamp: 10, tokens: vec![300], ..Default::default() }),
-            (3, PartitionDesc { id: 3, state: PartitionState::PartitionPending as i32, state_timestamp: 10, tokens: vec![400], ..Default::default() }),
+            (
+                1,
+                PartitionDesc {
+                    id: 1,
+                    state: PartitionState::PartitionActive as i32,
+                    state_timestamp: 10,
+                    tokens: vec![100, 200],
+                    ..Default::default()
+                },
+            ),
+            (
+                2,
+                PartitionDesc {
+                    id: 2,
+                    state: PartitionState::PartitionInactive as i32,
+                    state_timestamp: 10,
+                    tokens: vec![300],
+                    ..Default::default()
+                },
+            ),
+            (
+                3,
+                PartitionDesc {
+                    id: 3,
+                    state: PartitionState::PartitionPending as i32,
+                    state_timestamp: 10,
+                    tokens: vec![400],
+                    ..Default::default()
+                },
+            ),
         ]),
         owners: HashMap::from([
-            ("owner-1".into(), OwnerDesc { owned_partition: 1, state: OwnerState::OwnerActive as i32, ..Default::default() }),
-            ("owner-2".into(), OwnerDesc { owned_partition: 2, state: OwnerState::OwnerActive as i32, ..Default::default() }),
-            ("owner-3".into(), OwnerDesc { owned_partition: 3, state: OwnerState::OwnerActive as i32, ..Default::default() }),
+            (
+                "owner-1".into(),
+                OwnerDesc {
+                    owned_partition: 1,
+                    state: OwnerState::OwnerActive as i32,
+                    ..Default::default()
+                },
+            ),
+            (
+                "owner-2".into(),
+                OwnerDesc {
+                    owned_partition: 2,
+                    state: OwnerState::OwnerActive as i32,
+                    ..Default::default()
+                },
+            ),
+            (
+                "owner-3".into(),
+                OwnerDesc {
+                    owned_partition: 3,
+                    state: OwnerState::OwnerActive as i32,
+                    ..Default::default()
+                },
+            ),
         ]),
     };
 
@@ -2568,4 +2880,3 @@ fn test_partition_ring_desc_same_except_pending() {
         assert_eq!(same, same_except_pending(&b, &a));
     }
 }
-

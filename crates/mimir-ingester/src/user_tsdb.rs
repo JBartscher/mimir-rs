@@ -17,9 +17,13 @@ use mimir_config::{BlocksStorageConfig, IngesterConfig, Overrides};
 use mimir_proto::cortexpb;
 use mimir_storage::bucket::{tenant_deletion_mark_exists, BucketClient};
 use mimir_storage::ingest::{OffsetCatalogue, OffsetCatalogueMetrics};
-use mimir_storage::shipper::{read_shipped_blocks, Shipper, ShipperError, ShipperMetrics, SourceType};
+use mimir_storage::shipper::{
+    read_shipped_blocks, Shipper, ShipperError, ShipperMetrics, SourceType,
+};
 use mimir_tsdb::chunkenc::Encoding;
-use mimir_tsdb::db::{BlocksReloadedFn, BlocksToDeleteFn, Tsdb, TsdbError, TsdbExtraOptions, TsdbOptions};
+use mimir_tsdb::db::{
+    BlocksReloadedFn, BlocksToDeleteFn, Tsdb, TsdbError, TsdbExtraOptions, TsdbOptions,
+};
 use mimir_tsdb::head::{HeadError, HeadOptions, SeriesLifecycleCallback};
 use mimir_tsdb::labels::Labels;
 use mimir_tsdb::metadata::MetadataLimits;
@@ -48,9 +52,8 @@ use crate::metrics::REASON_MAX_IN_MEMORY_SERIES;
 use crate::owned_series::{
     secondary_tsdb_hash_for_user, token_ranges_include_key, OwnedSeriesRingStrategy,
     RECOMPUTE_OWNED_SERIES_REASON_GET_TOKEN_RANGES_FAILED,
-    RECOMPUTE_OWNED_SERIES_REASON_LOCAL_LIMIT_CHANGED,
-    RECOMPUTE_OWNED_SERIES_REASON_NEW_USER, RECOMPUTE_OWNED_SERIES_REASON_RING_CHANGED,
-    RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED,
+    RECOMPUTE_OWNED_SERIES_REASON_LOCAL_LIMIT_CHANGED, RECOMPUTE_OWNED_SERIES_REASON_NEW_USER,
+    RECOMPUTE_OWNED_SERIES_REASON_RING_CHANGED, RECOMPUTE_OWNED_SERIES_REASON_SHARD_SIZE_CHANGED,
 };
 
 /// EWMA rate tracker (`pkg/util/math/rate.go`).
@@ -291,8 +294,12 @@ impl SeriesLifecycleCallback for LifecycleCallbackAdapter {
         }
         let metric_name = labels.get("__name__");
         if !metric_name.is_empty() {
-            self.series_in_metric.increase_series_for_metric(metric_name);
-            if self.postings_cache_invalidation_enabled.load(Ordering::Acquire) {
+            self.series_in_metric
+                .increase_series_for_metric(metric_name);
+            if self
+                .postings_cache_invalidation_enabled
+                .load(Ordering::Acquire)
+            {
                 if let Some(ref c) = self.postings_cache_invalidations {
                     c.inc();
                 }
@@ -306,12 +313,12 @@ impl SeriesLifecycleCallback for LifecycleCallbackAdapter {
         }
         self.instance_series_count
             .fetch_sub(deleted.len() as i64, Ordering::Relaxed);
-        self.pending_series_removals
-            .fetch_add(1, Ordering::Relaxed);
+        self.pending_series_removals.fetch_add(1, Ordering::Relaxed);
         for (_, lbls) in deleted {
             let metric_name = lbls.get("__name__");
             if !metric_name.is_empty() {
-                self.series_in_metric.decrease_series_for_metric(metric_name);
+                self.series_in_metric
+                    .decrease_series_for_metric(metric_name);
             }
         }
         self.active_series.post_deletion(deleted);
@@ -472,9 +479,8 @@ impl UserTsdb {
         cost_attribution_tracker: Option<Arc<CostAttributionTracker>>,
     ) -> Result<Arc<Self>, TsdbError> {
         let udir = PathBuf::from(&blocks_cfg.tsdb.dir).join(&user_id);
-        let rate_period = Duration::from_nanos(
-            ingester_cfg.rate_update_period.as_nanos().max(1_000_000) as u64,
-        );
+        let rate_period =
+            Duration::from_nanos(ingester_cfg.rate_update_period.as_nanos().max(1_000_000) as u64);
         let active_idle = Duration::from_nanos(
             ingester_cfg
                 .active_series
@@ -504,7 +510,9 @@ impl UserTsdb {
         let pending_series_removals = Arc::new(AtomicI64::new(0));
         let postings_cache_invalidation_enabled = Arc::new(AtomicBool::new(false));
         let postings_cache_invalidations = if blocks_cfg.tsdb.shared_postings_for_matchers_cache
-            && blocks_cfg.tsdb.head_postings_for_matchers_cache_invalidation
+            && blocks_cfg
+                .tsdb
+                .head_postings_for_matchers_cache_invalidation
         {
             shared_metrics
                 .head_postings_cache
@@ -545,8 +553,7 @@ impl UserTsdb {
         } else {
             Encoding::Xor
         };
-        let enable_histogram_st_encoding =
-            tenant_limits.histogram_chunk_encoding == "histogram_st";
+        let enable_histogram_st_encoding = tenant_limits.histogram_chunk_encoding == "histogram_st";
 
         let initial_metadata_limits = MetadataLimits {
             max_metrics_with_metadata_per_user: limiter.max_metadata_per_user(&user_id),
@@ -574,8 +581,10 @@ impl UserTsdb {
             max_head_chunk_file_size: mimir_tsdb::head_chunks::MAX_HEAD_CHUNK_FILE_SIZE,
             head_chunks_write_queue_size: blocks_cfg.tsdb.head_chunks_write_queue_size.max(0)
                 as usize,
-            head_chunks_write_buffer_size: blocks_cfg.tsdb.head_chunks_write_buffer_size_bytes.max(0)
-                as usize,
+            head_chunks_write_buffer_size: blocks_cfg
+                .tsdb
+                .head_chunks_write_buffer_size_bytes
+                .max(0) as usize,
             timely_compaction: blocks_cfg.tsdb.timely_head_compaction_enabled,
             // Go `headPostingsForMatchersCacheFactory` (MaxItems: math.MaxInt).
             postings_cache: head_postings_for_matchers_cache_config(blocks_cfg, shared_metrics),
@@ -593,9 +602,8 @@ impl UserTsdb {
         // the TSDB is ready (after the post-replay compaction); then only blocks deletable by
         // Prometheus' default rules (compacted / beyond `retention_period`) that were shipped
         // (or, without shipping, created) more than `retention_period` ago.
-        let block_min_retention = Duration::from_nanos(
-            blocks_cfg.tsdb.retention_period.as_nanos().max(0) as u64,
-        );
+        let block_min_retention =
+            Duration::from_nanos(blocks_cfg.tsdb.retention_period.as_nanos().max(0) as u64);
         let shipping_enabled = blocks_cfg.tsdb.ship_interval.0 > 0;
         let has_shipper = shipping_enabled && bucket.is_some();
         let shipped_blocks: Arc<Mutex<HashMap<Ulid, SystemTime>>> =
@@ -648,7 +656,10 @@ impl UserTsdb {
                 .tsdb
                 .bigger_out_of_order_blocks_for_old_samples,
             // Go `blockPostingsForMatchersCacheFactory` (no invalidation, MaxItems: math.MaxInt).
-            block_postings_cache: block_postings_for_matchers_cache_config(blocks_cfg, shared_metrics),
+            block_postings_cache: block_postings_for_matchers_cache_config(
+                blocks_cfg,
+                shared_metrics,
+            ),
             shared_block_postings_cache: blocks_cfg
                 .tsdb
                 .shared_postings_for_matchers_cache
@@ -748,11 +759,13 @@ impl UserTsdb {
                         ooo_ext,
                         shipper_metrics,
                     )
-                    .with_out_of_order_external_label_provider(Arc::new(move || {
-                        ooo_overrides
-                            .for_tenant(&ooo_user)
-                            .out_of_order_blocks_external_label_enabled
-                    })),
+                    .with_out_of_order_external_label_provider(Arc::new(
+                        move || {
+                            ooo_overrides
+                                .for_tenant(&ooo_user)
+                                .out_of_order_blocks_external_label_enabled
+                        },
+                    )),
                 ) as Arc<dyn BlockShipper>
             })
         } else {
@@ -870,11 +883,15 @@ impl UserTsdb {
         let _guard = self.state_mtx.write();
         let cur = self.state();
         if cur != TsdbState::Closing && cur != TsdbState::Closed {
-            self.state.store(TsdbState::Closing as u8, Ordering::Release);
+            self.state
+                .store(TsdbState::Closing as u8, Ordering::Release);
         }
     }
 
-    pub fn acquire_append_lock(&self, min_timestamp: i64) -> Result<AppendLockGuard<'_>, IngesterError> {
+    pub fn acquire_append_lock(
+        &self,
+        min_timestamp: i64,
+    ) -> Result<AppendLockGuard<'_>, IngesterError> {
         let _guard = self.state_mtx.read();
         let cur = self.state();
         match cur {
@@ -946,10 +963,7 @@ impl UserTsdb {
     }
 
     pub fn set_last_update(&self, t: SystemTime) {
-        let ms = t
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
+        let ms = t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
         self.last_update_ms.store(ms, Ordering::Release);
     }
 
@@ -963,10 +977,7 @@ impl UserTsdb {
     }
 
     pub fn set_last_early_compaction(&self, t: SystemTime) {
-        let ms = t
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
+        let ms = t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
         self.last_early_compaction_ms.store(ms, Ordering::Release);
     }
 
@@ -1453,7 +1464,8 @@ impl UserTsdb {
     pub fn close(&self) -> Result<(), TsdbError> {
         self.lifecycle_adapter.limiter_slot.write().take();
         let res = self.db.close();
-        self.oldest_unshipped_block_ts_ms.store(0, Ordering::Release);
+        self.oldest_unshipped_block_ts_ms
+            .store(0, Ordering::Release);
         self.lifecycle_adapter.num_series_fn.write().take();
         self.db.head().clear_lifecycle_callback();
         res
@@ -1508,10 +1520,7 @@ impl SharedTsdbMetrics {
             let cache = Arc::new(PostingsForMatchersCache::new(
                 head_postings_for_matchers_cache_config(blocks_cfg, self),
             ));
-            cache.set_eligibility(
-                blocks_cfg.tsdb.head_postings_for_matchers_cache_force,
-                true,
-            );
+            cache.set_eligibility(blocks_cfg.tsdb.head_postings_for_matchers_cache_force, true);
             cache
         }))
     }
@@ -1597,8 +1606,6 @@ fn system_time_to_nanos(t: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
-
-
 /// Per-tenant metric metadata wrapper tracking metrics & limits (`user_metrics_metadata.go`).
 pub struct TenantMetadataStore {
     user_id: String,
@@ -1652,7 +1659,6 @@ impl TenantMetadataStore {
         unit: &str,
         now_nanos: i64,
     ) -> Result<(), IngesterError> {
-
         let max_per_user = self.limiter.max_metadata_per_user(&self.user_id);
         let max_per_metric = self.limiter.max_metadata_per_metric(&self.user_id);
 
@@ -1815,9 +1821,10 @@ pub(crate) fn head_postings_for_matchers_cache_config(
     blocks_cfg: &BlocksStorageConfig,
     shared_metrics: &SharedTsdbMetrics,
 ) -> PostingsForMatchersCacheConfig {
-    let invalidation = blocks_cfg.tsdb.head_postings_for_matchers_cache_invalidation;
-    let shared_invalidation =
-        blocks_cfg.tsdb.shared_postings_for_matchers_cache && invalidation;
+    let invalidation = blocks_cfg
+        .tsdb
+        .head_postings_for_matchers_cache_invalidation;
+    let shared_invalidation = blocks_cfg.tsdb.shared_postings_for_matchers_cache && invalidation;
     PostingsForMatchersCacheConfig {
         ttl: Duration::from_nanos(
             blocks_cfg
@@ -1967,10 +1974,14 @@ mod tests {
         ));
         let reg = Registry::new();
         let mem = prometheus::Gauge::new("t_mem", "h").unwrap();
-        let created = prometheus::CounterVec::new(prometheus::Opts::new("t_cr", "h"), &["user"]).unwrap();
-        let removed = prometheus::CounterVec::new(prometheus::Opts::new("t_rm", "h"), &["user"]).unwrap();
-        let d_user = prometheus::CounterVec::new(prometheus::Opts::new("t_du", "h"), &["user"]).unwrap();
-        let d_metric = prometheus::CounterVec::new(prometheus::Opts::new("t_dm", "h"), &["user"]).unwrap();
+        let created =
+            prometheus::CounterVec::new(prometheus::Opts::new("t_cr", "h"), &["user"]).unwrap();
+        let removed =
+            prometheus::CounterVec::new(prometheus::Opts::new("t_rm", "h"), &["user"]).unwrap();
+        let d_user =
+            prometheus::CounterVec::new(prometheus::Opts::new("t_du", "h"), &["user"]).unwrap();
+        let d_metric =
+            prometheus::CounterVec::new(prometheus::Opts::new("t_dm", "h"), &["user"]).unwrap();
         let _ = reg.register(Box::new(mem.clone()));
 
         let store = TenantMetadataStore::new(
@@ -1993,7 +2004,10 @@ mod tests {
         overrides.set_defaults(lowered);
 
         let err = store.add_parts_at(1, "up", "h1", "", 200).unwrap_err();
-        assert!(matches!(err, IngesterError::PerMetricMetadataLimitReached { .. }));
+        assert!(matches!(
+            err,
+            IngesterError::PerMetricMetadataLimitReached { .. }
+        ));
     }
 
     #[test]
@@ -2074,7 +2088,9 @@ mod tests {
         assert!(!pc_default.report_invalidations);
 
         let mut inv_only_cfg = mimir_config::BlocksStorageConfig::default();
-        inv_only_cfg.tsdb.head_postings_for_matchers_cache_invalidation = true;
+        inv_only_cfg
+            .tsdb
+            .head_postings_for_matchers_cache_invalidation = true;
         let pc_inv = head_postings_for_matchers_cache_config(&inv_only_cfg, &shared);
         assert!(!pc_inv.enable_invalidation);
         assert_eq!(pc_inv.num_metric_versions, 0);
@@ -2082,8 +2098,12 @@ mod tests {
 
         let mut shared_inv_cfg = mimir_config::BlocksStorageConfig::default();
         shared_inv_cfg.tsdb.shared_postings_for_matchers_cache = true;
-        shared_inv_cfg.tsdb.head_postings_for_matchers_cache_invalidation = true;
-        shared_inv_cfg.tsdb.head_postings_for_matchers_cache_versions = 4096;
+        shared_inv_cfg
+            .tsdb
+            .head_postings_for_matchers_cache_invalidation = true;
+        shared_inv_cfg
+            .tsdb
+            .head_postings_for_matchers_cache_versions = 4096;
         let pc_shared = head_postings_for_matchers_cache_config(&shared_inv_cfg, &shared);
         assert!(pc_shared.enable_invalidation);
         assert_eq!(pc_shared.num_metric_versions, 4096);
@@ -2162,8 +2182,12 @@ mod tests {
         let shared1 = SharedTsdbMetrics::new(Some(&main_reg1));
         let shipper1 = ShipperMetrics::new(Some(&main_reg1));
         let overrides1 = Overrides::new(mimir_config::LimitsConfig::default());
-        let limiter1 = Arc::new(Limiter::new(overrides1.clone(), Arc::new(OneInstanceStrategy)));
-        let rejected1 = CounterVec::new(prometheus::Opts::new("t_rej_max1", "h"), &["reason"]).unwrap();
+        let limiter1 = Arc::new(Limiter::new(
+            overrides1.clone(),
+            Arc::new(OneInstanceStrategy),
+        ));
+        let rejected1 =
+            CounterVec::new(prometheus::Opts::new("t_rej_max1", "h"), &["reason"]).unwrap();
 
         let db1 = UserTsdb::open(
             "t-max-1".to_string(),
@@ -2187,8 +2211,10 @@ mod tests {
         .unwrap();
         {
             let mut app = db1.db.appender();
-            app.append_float(None, &[("__name__", "m_max")], i64::MAX - 100, 1.0).unwrap();
-            app.append_float(None, &[("__name__", "m_max")], i64::MAX, 2.0).unwrap();
+            app.append_float(None, &[("__name__", "m_max")], i64::MAX - 100, 1.0)
+                .unwrap();
+            app.append_float(None, &[("__name__", "m_max")], i64::MAX, 2.0)
+                .unwrap();
             app.commit().unwrap();
         }
         db1.compact_head(i64::MAX).await.unwrap();
@@ -2222,8 +2248,12 @@ mod tests {
         let shared2 = SharedTsdbMetrics::new(Some(&main_reg2));
         let shipper2 = ShipperMetrics::new(Some(&main_reg2));
         let overrides2 = Overrides::new(mimir_config::LimitsConfig::default());
-        let limiter2 = Arc::new(Limiter::new(overrides2.clone(), Arc::new(OneInstanceStrategy)));
-        let rejected2 = CounterVec::new(prometheus::Opts::new("t_rej_max2", "h"), &["reason"]).unwrap();
+        let limiter2 = Arc::new(Limiter::new(
+            overrides2.clone(),
+            Arc::new(OneInstanceStrategy),
+        ));
+        let rejected2 =
+            CounterVec::new(prometheus::Opts::new("t_rej_max2", "h"), &["reason"]).unwrap();
 
         let db2 = UserTsdb::open(
             "t-max-2".to_string(),
@@ -2247,7 +2277,8 @@ mod tests {
         .unwrap();
         {
             let mut app = db2.db.appender();
-            app.append_float(None, &[("__name__", "m_only_max")], i64::MAX, 9.5).unwrap();
+            app.append_float(None, &[("__name__", "m_only_max")], i64::MAX, 9.5)
+                .unwrap();
             app.commit().unwrap();
         }
         db2.compact_head(i64::MAX).await.unwrap();
@@ -2268,13 +2299,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn f2_shared_postings_cache_uses_one_instance_across_tenants_and_blocks_without_collisions() {
+    async fn f2_shared_postings_cache_uses_one_instance_across_tenants_and_blocks_without_collisions(
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let mut blocks_cfg = mimir_config::BlocksStorageConfig::default();
         blocks_cfg.tsdb.dir = dir.path().to_string_lossy().into_owned();
         blocks_cfg.tsdb.ship_interval = mimir_config::GoDuration::ZERO;
         blocks_cfg.tsdb.shared_postings_for_matchers_cache = true;
-        blocks_cfg.tsdb.head_postings_for_matchers_cache_invalidation = true;
+        blocks_cfg
+            .tsdb
+            .head_postings_for_matchers_cache_invalidation = true;
         blocks_cfg.tsdb.head_postings_for_matchers_cache_versions = 1024;
         blocks_cfg.tsdb.head_postings_for_matchers_cache_force = true;
         blocks_cfg.tsdb.block_postings_for_matchers_cache_force = true;
@@ -2289,7 +2323,11 @@ mod tests {
                 Arc::new(crate::limiter::NoopRingLimiterStrategy),
             ));
             let shipper = ShipperMetrics::new(None);
-            let rej = CounterVec::new(prometheus::Opts::new(format!("rej_{uid}"), "h"), &["reason"]).unwrap();
+            let rej = CounterVec::new(
+                prometheus::Opts::new(format!("rej_{uid}"), "h"),
+                &["reason"],
+            )
+            .unwrap();
             UserTsdb::open(
                 uid.to_string(),
                 &mimir_config::IngesterConfig::default(),
@@ -2316,18 +2354,24 @@ mod tests {
         let db_b = open_tenant("tenant_b");
 
         // Both tenant Heads must point to the exact same shared PostingsForMatchersCache instance.
-        assert!(std::ptr::eq(db_a.db.head().postings_cache(), db_b.db.head().postings_cache()));
+        assert!(std::ptr::eq(
+            db_a.db.head().postings_cache(),
+            db_b.db.head().postings_cache()
+        ));
 
         // Append 1 series for "up" in tenant-a and 2 series for "up" in tenant-b.
         {
             let mut app = db_a.db.appender();
-            app.append_float(None, &[("__name__", "up"), ("i", "1")], 1_000, 1.0).unwrap();
+            app.append_float(None, &[("__name__", "up"), ("i", "1")], 1_000, 1.0)
+                .unwrap();
             app.commit().unwrap();
         }
         {
             let mut app = db_b.db.appender();
-            app.append_float(None, &[("__name__", "up"), ("i", "1")], 1_000, 1.0).unwrap();
-            app.append_float(None, &[("__name__", "up"), ("i", "2")], 2_000, 2.0).unwrap();
+            app.append_float(None, &[("__name__", "up"), ("i", "1")], 1_000, 1.0)
+                .unwrap();
+            app.append_float(None, &[("__name__", "up"), ("i", "2")], 2_000, 2.0)
+                .unwrap();
             app.commit().unwrap();
         }
 
@@ -2337,8 +2381,22 @@ mod tests {
             "up",
         )
         .unwrap()];
-        assert_eq!(db_a.db.head().postings_for_matchers_arc(&m_up).unwrap().len(), 1);
-        assert_eq!(db_b.db.head().postings_for_matchers_arc(&m_up).unwrap().len(), 2);
+        assert_eq!(
+            db_a.db
+                .head()
+                .postings_for_matchers_arc(&m_up)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            db_b.db
+                .head()
+                .postings_for_matchers_arc(&m_up)
+                .unwrap()
+                .len(),
+            2
+        );
 
         // Compact both into Blocks and verify both Blocks share the ONE shared block postings cache
         // and still never collide on identical matchers.
@@ -2347,7 +2405,10 @@ mod tests {
         let ba = &db_a.db.blocks()[0];
         let bb = &db_b.db.blocks()[0];
         assert!(std::ptr::eq(ba.postings_cache(), bb.postings_cache()));
-        assert!(!std::ptr::eq(ba.postings_cache(), db_a.db.head().postings_cache()));
+        assert!(!std::ptr::eq(
+            ba.postings_cache(),
+            db_a.db.head().postings_cache()
+        ));
         assert_eq!(ba.postings_for_matchers(&m_up).unwrap().len(), 1);
         assert_eq!(bb.postings_for_matchers(&m_up).unwrap().len(), 2);
     }
@@ -2363,8 +2424,12 @@ mod tests {
             let shared = SharedTsdbMetrics::new(Some(&main_reg));
             let shipper = ShipperMetrics::new(Some(&main_reg));
             let overrides = Overrides::new(mimir_config::LimitsConfig::default());
-            let limiter = Arc::new(Limiter::new(overrides.clone(), Arc::new(OneInstanceStrategy)));
-            let rejected = CounterVec::new(prometheus::Opts::new("t_rej_guard", "h"), &["reason"]).unwrap();
+            let limiter = Arc::new(Limiter::new(
+                overrides.clone(),
+                Arc::new(OneInstanceStrategy),
+            ));
+            let rejected =
+                CounterVec::new(prometheus::Opts::new("t_rej_guard", "h"), &["reason"]).unwrap();
             UserTsdb::open(
                 uid.to_string(),
                 &mimir_config::IngesterConfig::default(),
@@ -2388,7 +2453,10 @@ mod tests {
         };
         let db = mk_db("guard-u");
 
-        assert!(db.change_state(TsdbState::Active, TsdbState::ActiveShipping).0);
+        assert!(
+            db.change_state(TsdbState::Active, TsdbState::ActiveShipping)
+                .0
+        );
         {
             let _g = TsdbStateGuard::new(Arc::clone(&db), TsdbState::ActiveShipping);
             assert_eq!(db.state(), TsdbState::ActiveShipping);
@@ -2474,10 +2542,13 @@ mod tests {
         ing.push_to_storage("t-progress", &req).unwrap();
         let db = ing.get_tsdb("t-progress").unwrap();
 
-        tokio::time::timeout(std::time::Duration::from_secs(10), db.compact_head(i64::MAX))
-            .await
-            .expect("compact_head must terminate")
-            .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            db.compact_head(i64::MAX),
+        )
+        .await
+        .expect("compact_head must terminate")
+        .unwrap();
         assert!(db.db.block_ulids().len() >= 2);
         assert_eq!(db.db.head().num_series(), 0);
         ing.stop().await.unwrap();

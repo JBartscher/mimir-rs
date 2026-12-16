@@ -19,17 +19,17 @@ use chrono::{TimeZone, Utc};
 use mimir_config::{
     all_true_booleans_per_tenant, clear_registered_extensions, handle_user_limits_request,
     is_limit_error, largest_positive_non_zero_duration_per_tenant, merge_limits,
-    min_duration_per_tenant, must_register_extension, new_limit_error,
-    parse_float_chunk_encoding, parse_histogram_st_encoding_enabled,
-    smallest_positive_int_per_tenant, smallest_positive_non_zero_duration_per_tenant,
-    smallest_positive_non_zero_int_per_tenant, validate_blocked_queries, yaml_v3_emit,
-    BlockedQueriesConfig, BlockedQuery, BlockedRequest, BlockedRequestQueryParam,
-    CostAttributionLabel, CostAttributionTrackerConfig, CostAttributionTrackerConfigs, FlagSet,
-    FloatChunkEncoding, GoDuration, LabelValueLengthOverLimitStrategy, LimitedQuery,
-    LimitsConfig, LimitsExtensionDefault, LimitsMap, MetricRelabelConfig, ModelDuration,
-    NameValidationScheme, NotificationRateLimitMap, OAuth2ClientConfig, OTelTranslationStrategy,
-    Overrides, RulerAlertmanagerClientConfig, StringSliceCSV, UserLimitsResponse,
-    FLOAT_CHUNK_ENCODING_VALUES, HISTOGRAM_CHUNK_ENCODING_VALUES, LABEL_VALUE_HASH_LEN,
+    min_duration_per_tenant, must_register_extension, new_limit_error, parse_float_chunk_encoding,
+    parse_histogram_st_encoding_enabled, smallest_positive_int_per_tenant,
+    smallest_positive_non_zero_duration_per_tenant, smallest_positive_non_zero_int_per_tenant,
+    validate_blocked_queries, yaml_v3_emit, BlockedQueriesConfig, BlockedQuery, BlockedRequest,
+    BlockedRequestQueryParam, CostAttributionLabel, CostAttributionTrackerConfig,
+    CostAttributionTrackerConfigs, FlagSet, FloatChunkEncoding, GoDuration,
+    LabelValueLengthOverLimitStrategy, LimitedQuery, LimitsConfig, LimitsExtensionDefault,
+    LimitsMap, MetricRelabelConfig, ModelDuration, NameValidationScheme, NotificationRateLimitMap,
+    OAuth2ClientConfig, OTelTranslationStrategy, Overrides, RulerAlertmanagerClientConfig,
+    StringSliceCSV, UserLimitsResponse, FLOAT_CHUNK_ENCODING_VALUES,
+    HISTOGRAM_CHUNK_ENCODING_VALUES, LABEL_VALUE_HASH_LEN,
 };
 use serde::{Deserialize, Serialize};
 
@@ -185,7 +185,12 @@ fn test_otel_translation_strategy_value_unmarshal_json() {
             "NoUTF8EscapingWithSuffixes",
             false,
         ),
-        ("No translation", r#""NoTranslation""#, "NoTranslation", false),
+        (
+            "No translation",
+            r#""NoTranslation""#,
+            "NoTranslation",
+            false,
+        ),
     ];
 
     for (name, input, want, want_err) in cases {
@@ -291,8 +296,11 @@ fn test_notification_limits_map() {
             |t: &mut Target| &mut t.map,
         );
         let mut target = Target::default();
-        fs.parse(&mut target, &["-map-flag".into(), "{\"email\": 100 }".into()])
-            .unwrap();
+        fs.parse(
+            &mut target,
+            &["-map-flag".into(), "{\"email\": 100 }".into()],
+        )
+        .unwrap();
         let mut expected = LimitsMap::new();
         expected.insert("email".to_string(), 100.0);
         assert_eq!(target.map, expected);
@@ -311,7 +319,10 @@ fn test_notification_limits_map() {
         );
         let mut target = Target::default();
         let err = fs
-            .parse(&mut target, &["-map-flag".into(), "{\"unknown\": 200 }".into()])
+            .parse(
+                &mut target,
+                &["-map-flag".into(), "{\"unknown\": 200 }".into()],
+            )
             .unwrap_err();
         let msg = err.to_string();
         assert_eq!(
@@ -368,7 +379,8 @@ fn test_unknown_integration_when_loading_yaml() {
     let yaml_input = "flag:\n  unknown_integration: 500\n";
     let err = serde_yaml::from_str::<NotifTestStruct>(yaml_input).unwrap_err();
     assert!(
-        err.to_string().contains("unknown integration name: unknown_integration"),
+        err.to_string()
+            .contains("unknown integration name: unknown_integration"),
         "unexpected error: {err}"
     );
 }
@@ -395,7 +407,11 @@ fn test_label_value_length_over_limit_strategy_unmarshal() {
     let cases = [
         ("invalid", None, true),
         ("", Some(LabelValueLengthOverLimitStrategy::Error), false),
-        ("error", Some(LabelValueLengthOverLimitStrategy::Error), false),
+        (
+            "error",
+            Some(LabelValueLengthOverLimitStrategy::Error),
+            false,
+        ),
         (
             "truncate",
             Some(LabelValueLengthOverLimitStrategy::Truncate),
@@ -733,7 +749,8 @@ fn test_limits_loading_from_yaml_and_map() {
         check(&l);
 
         let m: serde_yaml::Value = serde_yaml::from_str(input).unwrap();
-        let lm = LimitsConfig::unmarshal_map_with_defaults(m, &LimitsConfig::default()).expect(name);
+        let lm =
+            LimitsConfig::unmarshal_map_with_defaults(m, &LimitsConfig::default()).expect(name);
         check(&lm);
     }
 }
@@ -807,7 +824,8 @@ fn test_limits_tags_yaml_match_json() {
         path: "/foo".into(),
         ..Default::default()
     });
-    cfg.metric_relabel_configs.push(MetricRelabelConfig::default());
+    cfg.metric_relabel_configs
+        .push(MetricRelabelConfig::default());
     cfg.cost_attribution_labels_structured
         .push(CostAttributionLabel {
             input: "a".into(),
@@ -880,11 +898,13 @@ fn test_limits_always_uses_prom_duration() {
 // Upstream: pkg/util/validation/limits_test.go::TestMetricRelabelConfigLimitsLoadingFrom
 #[test]
 fn test_metric_relabel_config_limits_loading_from() {
-    let yaml_input = "\nmetric_relabel_configs:\n- action: drop\n  source_labels: [le]\n  regex: .+\n";
+    let yaml_input =
+        "\nmetric_relabel_configs:\n- action: drop\n  source_labels: [le]\n  regex: .+\n";
     let l_yaml = LimitsConfig::unmarshal_yaml(yaml_input).unwrap();
 
     let map_val: serde_yaml::Value = serde_yaml::from_str(yaml_input).unwrap();
-    let l_map = LimitsConfig::unmarshal_map_with_defaults(map_val, &LimitsConfig::default()).unwrap();
+    let l_map =
+        LimitsConfig::unmarshal_map_with_defaults(map_val, &LimitsConfig::default()).unwrap();
 
     let expected = vec![MetricRelabelConfig {
         source_labels: vec!["le".to_string()],
@@ -1184,7 +1204,10 @@ fn test_max_partial_query_length_with_default() {
     };
     let ov = Overrides::with_static_map(defaults, tenant_limits);
 
-    assert_eq!(ov.max_partial_query_length(""), ModelDuration::from_hours(6));
+    assert_eq!(
+        ov.max_partial_query_length(""),
+        ModelDuration::from_hours(6)
+    );
     assert_eq!(
         ov.max_partial_query_length("tenant-a"),
         ModelDuration::from_hours(1)
@@ -1220,7 +1243,11 @@ fn test_max_partial_query_length_without_default() {
 #[test]
 fn test_distributor_ingestion_artificial_delay() {
     let cases = [
-        ("should not apply delay by default", "tenant-a", ModelDuration::ZERO),
+        (
+            "should not apply delay by default",
+            "tenant-a",
+            ModelDuration::ZERO,
+        ),
         (
             "should apply delay if a plain delay has been configured for the tenant",
             "tenant-a",
@@ -1282,8 +1309,16 @@ fn test_alertmanager_notification_limits() {
     for (name, input_yaml, expected_rate, expected_burst) in cases {
         let limits = LimitsConfig::unmarshal_yaml(input_yaml).expect(name);
         let ov = Overrides::new(limits);
-        assert_eq!(ov.notification_rate_limit("user", "email"), expected_rate, "{name}");
-        assert_eq!(ov.notification_burst_size("user", "email"), expected_burst, "{name}");
+        assert_eq!(
+            ov.notification_rate_limit("user", "email"),
+            expected_rate,
+            "{name}"
+        );
+        assert_eq!(
+            ov.notification_burst_size("user", "email"),
+            expected_burst,
+            "{name}"
+        );
     }
 }
 
@@ -1292,7 +1327,8 @@ fn test_alertmanager_notification_limits() {
 fn test_alertmanager_notification_limits_overrides() {
     let base_yaml = "\nalertmanager_notification_rate_limit: 5\n\nalertmanager_notification_rate_limit_per_integration:\n email: 100\n";
     let override_generic = "\ntestuser:\n  alertmanager_notification_rate_limit: 333\n";
-    let override_email = "\ntestuser:\n  alertmanager_notification_rate_limit_per_integration:\n    email: 7777\n";
+    let override_email =
+        "\ntestuser:\n  alertmanager_notification_rate_limit_per_integration:\n    email: 7777\n";
     let override_both = "\ntestuser:\n  alertmanager_notification_rate_limit: 333\n\n  alertmanager_notification_rate_limit_per_integration:\n    email: 7777\n";
     let different_user = "\ndifferentuser:\n  alertmanager_notification_rate_limit_per_integration:\n    email: 500\n";
 
@@ -1318,15 +1354,24 @@ fn test_alertmanager_notification_limits_overrides() {
 
     for (name, integration, overrides_yaml, exp_rate, exp_burst) in cases {
         let base_limits = LimitsConfig::unmarshal_yaml(base_yaml).unwrap();
-        let parsed = LimitsConfig::unmarshal_overrides_yaml_with_defaults(overrides_yaml, &base_limits)
-            .unwrap();
+        let parsed =
+            LimitsConfig::unmarshal_overrides_yaml_with_defaults(overrides_yaml, &base_limits)
+                .unwrap();
         let map: HashMap<String, LimitsConfig> = parsed
             .into_iter()
             .filter_map(|(k, v)| v.map(|l| (k, l)))
             .collect();
         let ov = Overrides::with_static_map(base_limits, map);
-        assert_eq!(ov.notification_rate_limit("testuser", integration), exp_rate, "{name}");
-        assert_eq!(ov.notification_burst_size("testuser", integration), exp_burst, "{name}");
+        assert_eq!(
+            ov.notification_rate_limit("testuser", integration),
+            exp_rate,
+            "{name}"
+        );
+        assert_eq!(
+            ov.notification_burst_size("testuser", integration),
+            exp_burst,
+            "{name}"
+        );
     }
 }
 
@@ -1356,7 +1401,11 @@ fn test_ruler_max_rules_per_rule_group_limits() {
     for (name, input_yaml, expected, ns) in cases {
         let limits = LimitsConfig::unmarshal_yaml(input_yaml).unwrap();
         let ov = Overrides::new(limits);
-        assert_eq!(ov.ruler_max_rules_per_rule_group("user", ns), expected, "{name}");
+        assert_eq!(
+            ov.ruler_max_rules_per_rule_group("user", ns),
+            expected,
+            "{name}"
+        );
     }
 }
 
@@ -1365,21 +1414,63 @@ fn test_ruler_max_rules_per_rule_group_limits() {
 fn test_ruler_max_rules_per_rule_group_limits_overrides() {
     let base_yaml = "\nruler_max_rules_per_rule_group: 5\n\nruler_max_rules_per_rule_group_by_namespace:\n  mynamespace: 10\n";
     let override_generic = "\ntestuser:\n  ruler_max_rules_per_rule_group: 333\n";
-    let override_ns = "\ntestuser:\n  ruler_max_rules_per_rule_group_by_namespace:\n    mynamespace: 7777\n";
+    let override_ns =
+        "\ntestuser:\n  ruler_max_rules_per_rule_group_by_namespace:\n    mynamespace: 7777\n";
     let override_both = "\ntestuser:\n  ruler_max_rules_per_rule_group: 333\n\n  ruler_max_rules_per_rule_group_by_namespace:\n    mynamespace: 7777\n";
-    let different_user = "\ndifferentuser:\n  ruler_max_rules_per_rule_group_by_namespace:\n    mynamespace: 500\n";
+    let different_user =
+        "\ndifferentuser:\n  ruler_max_rules_per_rule_group_by_namespace:\n    mynamespace: 500\n";
 
     let cases = [
         ("no overrides, mynamespace", "", "mynamespace", 10),
         ("no overrides, othernamespace", "", "othernamespace", 5),
-        ("generic override, mynamespace", override_generic, "mynamespace", 10),
-        ("generic override, othernamespace", override_generic, "othernamespace", 333),
-        ("namespace limit override, mynamespace", override_ns, "mynamespace", 7777),
-        ("namespace limit override, othernamespace", override_ns, "othernamespace", 5),
-        ("generic and namespace limit override, mynamespace", override_both, "mynamespace", 7777),
-        ("generic and namespace limit override, othernamespace", override_both, "othernamespace", 333),
-        ("different user override, mynamespace", different_user, "mynamespace", 10),
-        ("different user override, othernamespace", different_user, "othernamespace", 5),
+        (
+            "generic override, mynamespace",
+            override_generic,
+            "mynamespace",
+            10,
+        ),
+        (
+            "generic override, othernamespace",
+            override_generic,
+            "othernamespace",
+            333,
+        ),
+        (
+            "namespace limit override, mynamespace",
+            override_ns,
+            "mynamespace",
+            7777,
+        ),
+        (
+            "namespace limit override, othernamespace",
+            override_ns,
+            "othernamespace",
+            5,
+        ),
+        (
+            "generic and namespace limit override, mynamespace",
+            override_both,
+            "mynamespace",
+            7777,
+        ),
+        (
+            "generic and namespace limit override, othernamespace",
+            override_both,
+            "othernamespace",
+            333,
+        ),
+        (
+            "different user override, mynamespace",
+            different_user,
+            "mynamespace",
+            10,
+        ),
+        (
+            "different user override, othernamespace",
+            different_user,
+            "othernamespace",
+            5,
+        ),
     ];
 
     for (name, overrides_yaml, ns, exp) in cases {
@@ -1392,7 +1483,11 @@ fn test_ruler_max_rules_per_rule_group_limits_overrides() {
             .filter_map(|(k, v)| v.map(|l| (k, l)))
             .collect();
         let ov = Overrides::with_static_map(base_limits, map);
-        assert_eq!(ov.ruler_max_rules_per_rule_group("testuser", ns), exp, "{name}");
+        assert_eq!(
+            ov.ruler_max_rules_per_rule_group("testuser", ns),
+            exp,
+            "{name}"
+        );
     }
 }
 
@@ -1422,7 +1517,11 @@ fn test_ruler_max_rule_groups_per_tenant_limits() {
     for (name, input_yaml, expected, ns) in cases {
         let limits = LimitsConfig::unmarshal_yaml(input_yaml).unwrap();
         let ov = Overrides::new(limits);
-        assert_eq!(ov.ruler_max_rule_groups_per_tenant("user", ns), expected, "{name}");
+        assert_eq!(
+            ov.ruler_max_rule_groups_per_tenant("user", ns),
+            expected,
+            "{name}"
+        );
     }
 }
 
@@ -1431,21 +1530,62 @@ fn test_ruler_max_rule_groups_per_tenant_limits() {
 fn test_ruler_max_rule_groups_per_tenant_limits_overrides() {
     let base_yaml = "\nruler_max_rule_groups_per_tenant: 20\n\nruler_max_rule_groups_per_tenant_by_namespace:\n  mynamespace: 20\n";
     let override_generic = "\ntestuser:\n  ruler_max_rule_groups_per_tenant: 444\n";
-    let override_ns = "\ntestuser:\n  ruler_max_rule_groups_per_tenant_by_namespace:\n    mynamespace: 8888\n";
+    let override_ns =
+        "\ntestuser:\n  ruler_max_rule_groups_per_tenant_by_namespace:\n    mynamespace: 8888\n";
     let override_both = "\ntestuser:\n  ruler_max_rule_groups_per_tenant: 444\n\n  ruler_max_rule_groups_per_tenant_by_namespace:\n    mynamespace: 8888\n";
     let different_user = "\ndifferentuser:\n  ruler_max_rule_groups_per_tenant_by_namespace:\n    mynamespace: 600\n";
 
     let cases = [
         ("no overrides, mynamespace", "", "mynamespace", 20),
         ("no overrides, othernamespace", "", "othernamespace", 20),
-        ("generic override, mynamespace", override_generic, "mynamespace", 20),
-        ("generic override, othernamespace", override_generic, "othernamespace", 444),
-        ("namespace limit override, mynamespace", override_ns, "mynamespace", 8888),
-        ("namespace limit override, othernamespace", override_ns, "othernamespace", 20),
-        ("generic and namespace limit override, mynamespace", override_both, "mynamespace", 8888),
-        ("generic and namespace limit override, othernamespace", override_both, "othernamespace", 444),
-        ("different user override, mynamespace", different_user, "mynamespace", 20),
-        ("different user override, othernamespace", different_user, "othernamespace", 20),
+        (
+            "generic override, mynamespace",
+            override_generic,
+            "mynamespace",
+            20,
+        ),
+        (
+            "generic override, othernamespace",
+            override_generic,
+            "othernamespace",
+            444,
+        ),
+        (
+            "namespace limit override, mynamespace",
+            override_ns,
+            "mynamespace",
+            8888,
+        ),
+        (
+            "namespace limit override, othernamespace",
+            override_ns,
+            "othernamespace",
+            20,
+        ),
+        (
+            "generic and namespace limit override, mynamespace",
+            override_both,
+            "mynamespace",
+            8888,
+        ),
+        (
+            "generic and namespace limit override, othernamespace",
+            override_both,
+            "othernamespace",
+            444,
+        ),
+        (
+            "different user override, mynamespace",
+            different_user,
+            "mynamespace",
+            20,
+        ),
+        (
+            "different user override, othernamespace",
+            different_user,
+            "othernamespace",
+            20,
+        ),
     ];
 
     for (name, overrides_yaml, ns, exp) in cases {
@@ -1458,7 +1598,11 @@ fn test_ruler_max_rule_groups_per_tenant_limits_overrides() {
             .filter_map(|(k, v)| v.map(|l| (k, l)))
             .collect();
         let ov = Overrides::with_static_map(base_limits, map);
-        assert_eq!(ov.ruler_max_rule_groups_per_tenant("testuser", ns), exp, "{name}");
+        assert_eq!(
+            ov.ruler_max_rule_groups_per_tenant("testuser", ns),
+            exp,
+            "{name}"
+        );
     }
 }
 
@@ -1577,7 +1721,11 @@ fn test_ruler_min_rule_evaluation_interval_per_tenant_overrides() {
             .filter_map(|(k, v)| v.map(|l| (k, l)))
             .collect();
         let ov = Overrides::with_static_map(base_limits, map);
-        assert_eq!(ov.ruler_min_rule_evaluation_interval("user1"), exp, "{name}");
+        assert_eq!(
+            ov.ruler_min_rule_evaluation_interval("user1"),
+            exp,
+            "{name}"
+        );
     }
 }
 
@@ -1682,7 +1830,11 @@ fn test_ruler_alertmanager_client_config() {
             .filter_map(|(k, v)| v.map(|l| (k, l)))
             .collect();
         let ov = Overrides::with_static_map(base_limits, map);
-        assert_eq!(ov.ruler_alertmanager_client_config("user1"), expected_cfg, "{name}");
+        assert_eq!(
+            ov.ruler_alertmanager_client_config("user1"),
+            expected_cfg,
+            "{name}"
+        );
     }
 }
 
@@ -1737,7 +1889,8 @@ fn test_active_series_custom_trackers_config() {
             } else {
                 LimitsConfig::zeroed()
             };
-            let limits = LimitsConfig::unmarshal_yaml_with_defaults(cfg, &LimitsConfig::default()).unwrap();
+            let limits =
+                LimitsConfig::unmarshal_yaml_with_defaults(cfg, &LimitsConfig::default()).unwrap();
             let ov = Overrides::new(limits);
             assert_eq!(
                 format_trackers_map(&ov.for_tenant("test").active_series_custom_trackers),
@@ -1853,7 +2006,10 @@ fn test_unmarshal_json_should_validate_config() {
     let err = LimitsConfig::unmarshal_json(r#"{"metric_relabel_configs": [null]}"#)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("invalid metric_relabel_configs"), "got {err:?}");
+    assert!(
+        err.contains("invalid metric_relabel_configs"),
+        "got {err:?}"
+    );
 }
 
 // Upstream: pkg/util/validation/limits_test.go::TestLimits_Validate
@@ -2363,7 +2519,9 @@ fn test_limits_validate() {
         let res = tc.cfg.validate();
         if let Some(exp) = tc.expected_err {
             let msg = res.unwrap_err().to_string();
-            let stripped = msg.strip_prefix("error validating config: ").unwrap_or(&msg);
+            let stripped = msg
+                .strip_prefix("error validating config: ")
+                .unwrap_or(&msg);
             assert_eq!(stripped, exp, "{}", tc.name);
         } else {
             res.unwrap_or_else(|e| panic!("{}: {e}", tc.name));
@@ -2627,7 +2785,9 @@ fn test_limits_validate_max_active_series_additional_custom_trackers() {
             assert!(res.is_ok(), "{name}: {res:?}");
         } else {
             let msg = res.unwrap_err().to_string();
-            let stripped = msg.strip_prefix("error validating config: ").unwrap_or(&msg);
+            let stripped = msg
+                .strip_prefix("error validating config: ")
+                .unwrap_or(&msg);
             assert_eq!(stripped, expected_err, "{name}");
         }
     }
@@ -2734,7 +2894,8 @@ fn test_extensions() {
             request_rate: 100.0,
             ..LimitsConfig::default()
         };
-        let limits = LimitsConfig::unmarshal_limits_value_map_yaml("foo:", &custom_defaults).unwrap();
+        let limits =
+            LimitsConfig::unmarshal_limits_value_map_yaml("foo:", &custom_defaults).unwrap();
         let foo_limits = limits.get("foo").unwrap();
         assert_eq!(0.0, foo_limits.request_rate);
         assert_eq!(get_ext_struct(Some(foo_limits)), StructExtension::default());
@@ -2815,11 +2976,23 @@ fn test_extension_marshalling() {
         );
 
         let mut json_root = serde_json::Map::new();
-        json_root.insert("test".to_string(), l.to_json_value_with_extensions().unwrap());
+        json_root.insert(
+            "test".to_string(),
+            l.to_json_value_with_extensions().unwrap(),
+        );
         let json_str = serde_json::to_string(&serde_json::Value::Object(json_root)).unwrap();
-        assert!(json_str.contains(r#""test_extension_struct":{"foo":0}"#), "json: {json_str}");
-        assert!(json_str.contains(r#""test_extension_string":"""#), "json: {json_str}");
-        assert!(json_str.contains(r#""active_series_limit_response_code":0"#), "json: {json_str}");
+        assert!(
+            json_str.contains(r#""test_extension_struct":{"foo":0}"#),
+            "json: {json_str}"
+        );
+        assert!(
+            json_str.contains(r#""test_extension_string":"""#),
+            "json: {json_str}"
+        );
+        assert!(
+            json_str.contains(r#""active_series_limit_response_code":0"#),
+            "json: {json_str}"
+        );
     }
 
     {
@@ -2840,11 +3013,23 @@ fn test_extension_marshalling() {
         );
 
         let mut json_root = serde_json::Map::new();
-        json_root.insert("test".to_string(), l.to_json_value_with_extensions().unwrap());
+        json_root.insert(
+            "test".to_string(),
+            l.to_json_value_with_extensions().unwrap(),
+        );
         let json_str = serde_json::to_string(&serde_json::Value::Object(json_root)).unwrap();
-        assert!(json_str.contains(r#""test_extension_struct":{"foo":421237}"#), "json: {json_str}");
-        assert!(json_str.contains(r#""test_extension_string":"""#), "json: {json_str}");
-        assert!(json_str.contains(r#""active_series_limit_response_code":0"#), "json: {json_str}");
+        assert!(
+            json_str.contains(r#""test_extension_struct":{"foo":421237}"#),
+            "json: {json_str}"
+        );
+        assert!(
+            json_str.contains(r#""test_extension_string":"""#),
+            "json: {json_str}"
+        );
+        assert!(
+            json_str.contains(r#""active_series_limit_response_code":0"#),
+            "json: {json_str}"
+        );
     }
 
     {
@@ -2866,11 +3051,23 @@ fn test_extension_marshalling() {
         );
 
         let mut json_root = serde_json::Map::new();
-        json_root.insert("user".to_string(), u.to_json_value_with_extensions().unwrap());
+        json_root.insert(
+            "user".to_string(),
+            u.to_json_value_with_extensions().unwrap(),
+        );
         let json_str = serde_json::to_string(&serde_json::Value::Object(json_root)).unwrap();
-        assert!(json_str.contains(r#""test_extension_struct":{"foo":42}"#), "json: {json_str}");
-        assert!(json_str.contains(r#""test_extension_string":"default string extension value""#), "json: {json_str}");
-        assert!(json_str.contains(r#""active_series_limit_response_code":429"#), "json: {json_str}");
+        assert!(
+            json_str.contains(r#""test_extension_struct":{"foo":42}"#),
+            "json: {json_str}"
+        );
+        assert!(
+            json_str.contains(r#""test_extension_string":"default string extension value""#),
+            "json: {json_str}"
+        );
+        assert!(
+            json_str.contains(r#""active_series_limit_response_code":429"#),
+            "json: {json_str}"
+        );
     }
 }
 
@@ -2911,7 +3108,8 @@ fn test_is_limit_error() {
 fn test_blocked_requests_unmarshal() {
     let input_yaml = "\nuser1:\n  blocked_requests:\n    - path: /api/v1/query\n      method: POST\n      query_params:\n        foo:\n          value: bar\n    - query_params:\n        first:\n          value: bar.*\n          is_regexp: true\n        other:\n          value: bar\n          is_regexp: false\n";
     let defaults = LimitsConfig::default();
-    let parsed = LimitsConfig::unmarshal_overrides_yaml_with_defaults(input_yaml, &defaults).unwrap();
+    let parsed =
+        LimitsConfig::unmarshal_overrides_yaml_with_defaults(input_yaml, &defaults).unwrap();
     let map: HashMap<String, LimitsConfig> = parsed
         .into_iter()
         .filter_map(|(k, v)| v.map(|l| (k, l)))
@@ -3076,7 +3274,11 @@ fn test_overrides_otel_translation_strategy() {
             map.insert("tenant1".to_string(), cfg);
         }
         let ov = Overrides::with_static_map(LimitsConfig::default(), map);
-        assert_eq!(ov.otel_translation_strategy(tenant_id).0, expected, "{name}");
+        assert_eq!(
+            ov.otel_translation_strategy(tenant_id).0,
+            expected,
+            "{name}"
+        );
     }
 
     assert!(NameValidationScheme::parse("invalid_999").is_err());
@@ -3087,11 +3289,26 @@ fn test_overrides_otel_translation_strategy() {
 fn test_effective_ingestion_partitions_tenant_write_shard_size() {
     let cases = [
         ("both zero (default)", 0, 0, 0),
-        ("write shard size not set, falls back to read shard size", 4, 0, 4),
+        (
+            "write shard size not set, falls back to read shard size",
+            4,
+            0,
+            4,
+        ),
         ("write shard size smaller than read shard size", 4, 2, 2),
         ("write shard size equal to read shard size", 4, 4, 4),
-        ("write shard size larger than read shard size, clamped", 4, 6, 4),
-        ("write shard size set, read shard size zero (no read limit)", 0, 2, 2),
+        (
+            "write shard size larger than read shard size, clamped",
+            4,
+            6,
+            4,
+        ),
+        (
+            "write shard size set, read shard size zero (no read limit)",
+            0,
+            2,
+            2,
+        ),
     ];
 
     for (name, read, write, expected) in cases {
@@ -3180,7 +3397,10 @@ fn test_overrides_with_metadata() {
         99999,
         ov.max_active_or_global_series_per_user("tenant-a:run-id=specific:source=test-run")
     );
-    assert_eq!(10000, ov.max_active_or_global_series_per_user("unknown-tenant"));
+    assert_eq!(
+        10000,
+        ov.max_active_or_global_series_per_user("unknown-tenant")
+    );
 
     assert_eq!(10000, ov.ingestion_burst_size("tenant-a"));
     assert_eq!(50000, ov.ingestion_burst_size("tenant-a:source=test-run"));
@@ -3241,7 +3461,13 @@ fn test_get_overrides_for_user_with_metadata() {
         },
         Case {
             name: "parse error falls back to raw userID lookup",
-            tenant_limits: Some(vec![("", LimitsConfig { ingestion_rate: 999.0, ..z() })]),
+            tenant_limits: Some(vec![(
+                "",
+                LimitsConfig {
+                    ingestion_rate: 999.0,
+                    ..z()
+                },
+            )]),
             user_id: "",
             exp_rate: 999.0,
             exp_series: 0,
@@ -3251,7 +3477,13 @@ fn test_get_overrides_for_user_with_metadata() {
         },
         Case {
             name: "plain tenant ID without metadata",
-            tenant_limits: Some(vec![("tenant-a", LimitsConfig { ingestion_rate: 100.0, ..z() })]),
+            tenant_limits: Some(vec![(
+                "tenant-a",
+                LimitsConfig {
+                    ingestion_rate: 100.0,
+                    ..z()
+                },
+            )]),
             user_id: "tenant-a",
             exp_rate: 100.0,
             exp_series: 0,
@@ -3381,7 +3613,13 @@ fn test_get_overrides_for_user_with_metadata() {
         Case {
             name: "full metadata match overrides individual key matches",
             tenant_limits: Some(vec![
-                ("tenant-a", LimitsConfig { ingestion_rate: 100.0, ..z() }),
+                (
+                    "tenant-a",
+                    LimitsConfig {
+                        ingestion_rate: 100.0,
+                        ..z()
+                    },
+                ),
                 (
                     "tenant-a:source=test-run",
                     LimitsConfig {
@@ -3407,7 +3645,13 @@ fn test_get_overrides_for_user_with_metadata() {
         Case {
             name: "unmatched metadata keys are skipped",
             tenant_limits: Some(vec![
-                ("tenant-a", LimitsConfig { ingestion_rate: 100.0, ..z() }),
+                (
+                    "tenant-a",
+                    LimitsConfig {
+                        ingestion_rate: 100.0,
+                        ..z()
+                    },
+                ),
                 (
                     "tenant-a:source=test-run",
                     LimitsConfig {
@@ -3518,7 +3762,8 @@ fn test_get_overrides_for_user_with_metadata() {
             exp_otel_suffix: None,
         },
         Case {
-            name: "read compartment key with metadata merges the read compartment metadata overrides",
+            name:
+                "read compartment key with metadata merges the read compartment metadata overrides",
             tenant_limits: Some(vec![
                 (
                     "tenant-a/rc/1",
@@ -3560,7 +3805,8 @@ fn test_get_overrides_for_user_with_metadata() {
             exp_otel_suffix: None,
         },
         Case {
-            name: "read compartment key with metadata ignores metadata overrides of the whole tenant",
+            name:
+                "read compartment key with metadata ignores metadata overrides of the whole tenant",
             tenant_limits: Some(vec![(
                 "tenant-a:source=test-run",
                 LimitsConfig {
@@ -3594,7 +3840,13 @@ fn test_get_overrides_for_user_with_metadata() {
         Case {
             name: "OTelMetricSuffixesEnabled inherited from parent overlay when child omits it",
             tenant_limits: Some(vec![
-                ("tenant-a", LimitsConfig { ingestion_rate: 100.0, ..z() }),
+                (
+                    "tenant-a",
+                    LimitsConfig {
+                        ingestion_rate: 100.0,
+                        ..z()
+                    },
+                ),
                 (
                     "tenant-a:source=test-run",
                     LimitsConfig {
@@ -3642,7 +3894,11 @@ fn test_get_overrides_for_user_with_metadata() {
         assert_eq!(got.ingestion_rate, tc.exp_rate, "{}", tc.name);
         assert_eq!(got.max_active_series_per_user, tc.exp_series, "{}", tc.name);
         assert_eq!(got.ingestion_burst_size, tc.exp_burst_size, "{}", tc.name);
-        assert_eq!(got.ingestion_burst_factor, tc.exp_burst_factor, "{}", tc.name);
+        assert_eq!(
+            got.ingestion_burst_factor, tc.exp_burst_factor,
+            "{}",
+            tc.name
+        );
         if tc.exp_otel_suffix.is_some() {
             assert_eq!(
                 got.otel_metric_suffixes_enabled, tc.exp_otel_suffix,
@@ -3909,20 +4165,22 @@ fn test_merge_limits() {
         let got = got.expect(tc.name);
         assert_eq!(got.ingestion_rate, tc.want.ingestion_rate, "{}", tc.name);
         assert_eq!(
-            got.max_active_series_per_user,
-            tc.want.max_active_series_per_user,
+            got.max_active_series_per_user, tc.want.max_active_series_per_user,
             "{}",
             tc.name
         );
-        assert_eq!(got.ingestion_burst_size, tc.want.ingestion_burst_size, "{}", tc.name);
+        assert_eq!(
+            got.ingestion_burst_size, tc.want.ingestion_burst_size,
+            "{}",
+            tc.name
+        );
         assert_eq!(
             got.ingestion_burst_factor, tc.want.ingestion_burst_factor,
             "{}",
             tc.name
         );
         assert_eq!(
-            got.otel_metric_suffixes_enabled,
-            tc.want.otel_metric_suffixes_enabled,
+            got.otel_metric_suffixes_enabled, tc.want.otel_metric_suffixes_enabled,
             "{}",
             tc.name
         );
@@ -3932,8 +4190,7 @@ fn test_merge_limits() {
             tc.name
         );
         assert_eq!(
-            got.otel_translation_strategy,
-            tc.want.otel_translation_strategy,
+            got.otel_translation_strategy, tc.want.otel_translation_strategy,
             "{}",
             tc.name
         );
@@ -3966,15 +4223,29 @@ fn test_limits_loading_float_chunk_encoding() {
 
     let cases = [
         ("omitted inherits global", "{}", Some("xor2")),
-        ("explicit xor", r#"{"float_chunk_encoding":"xor"}"#, Some("xor")),
-        ("explicit xor2", r#"{"float_chunk_encoding":"xor2"}"#, Some("xor2")),
+        (
+            "explicit xor",
+            r#"{"float_chunk_encoding":"xor"}"#,
+            Some("xor"),
+        ),
+        (
+            "explicit xor2",
+            r#"{"float_chunk_encoding":"xor2"}"#,
+            Some("xor2"),
+        ),
         ("empty is rejected", r#"{"float_chunk_encoding":""}"#, None),
     ];
 
     for (name, input, expected) in cases {
         for (fmt_name, res) in [
-            ("YAML", LimitsConfig::unmarshal_yaml_with_defaults(input, &defaults)),
-            ("JSON", LimitsConfig::unmarshal_json_with_defaults(input, &defaults)),
+            (
+                "YAML",
+                LimitsConfig::unmarshal_yaml_with_defaults(input, &defaults),
+            ),
+            (
+                "JSON",
+                LimitsConfig::unmarshal_json_with_defaults(input, &defaults),
+            ),
             (
                 "map",
                 LimitsConfig::unmarshal_map_with_defaults(
@@ -4026,7 +4297,11 @@ fn test_parse_float_chunk_encoding() {
         ("xor", "xor", FloatChunkEncoding::Xor),
         ("xor2", "xor2", FloatChunkEncoding::Xor2),
         ("uppercase is not accepted", "XOR2", FloatChunkEncoding::Xor),
-        ("histogram is not a float chunk encoding", "histogram", FloatChunkEncoding::Xor),
+        (
+            "histogram is not a float chunk encoding",
+            "histogram",
+            FloatChunkEncoding::Xor,
+        ),
     ];
     for (name, value, expected) in cases {
         assert_eq!(parse_float_chunk_encoding(value), expected, "{name}");
@@ -4112,6 +4387,10 @@ fn test_parse_histogram_st_encoding_enabled() {
         ("xor2 is not a histogram chunk encoding", "xor2", false),
     ];
     for (name, value, expected) in cases {
-        assert_eq!(parse_histogram_st_encoding_enabled(value), expected, "{name}");
+        assert_eq!(
+            parse_histogram_st_encoding_enabled(value),
+            expected,
+            "{name}"
+        );
     }
 }

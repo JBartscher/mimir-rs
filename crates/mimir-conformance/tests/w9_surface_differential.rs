@@ -30,7 +30,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use mimir_conformance::oracle::{ensure_go_oracle_built, go_mimir_bin, rust_mimir_release_bin, workspace_root};
+use mimir_conformance::oracle::{
+    ensure_go_oracle_built, go_mimir_bin, rust_mimir_release_bin, workspace_root,
+};
 use mimir_proto::httpgrpcpb::http_client::HttpClient;
 use mimir_proto::httpgrpcpb::HttpRequest;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
@@ -61,14 +63,19 @@ fn ensure_binaries() -> (PathBuf, PathBuf) {
             .status()
             .map_err(|e| format!("spawn cargo build: {e}"))?;
         if !status.success() {
-            return Err(format!("cargo build --release -p mimir-cmd exited with {status}"));
+            return Err(format!(
+                "cargo build --release -p mimir-cmd exited with {status}"
+            ));
         }
         Ok(())
     });
     if let Err(e) = res {
         panic!("building binaries: {e}");
     }
-    (go_mimir_bin(), rust_bin_override().unwrap_or_else(rust_mimir_release_bin))
+    (
+        go_mimir_bin(),
+        rust_bin_override().unwrap_or_else(rust_mimir_release_bin),
+    )
 }
 
 /// Kills and reaps the child on drop; keeps its stderr for diagnostics.
@@ -175,7 +182,10 @@ fn curl(args: &[&str]) -> CurlResp {
         .args(args)
         .output()
         .expect("run curl");
-    let status = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0);
+    let status = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0);
     let mut headers = BTreeMap::new();
     for line in fs::read_to_string(&hdr).unwrap_or_default().lines() {
         if let Some((k, v)) = line.split_once(':') {
@@ -198,9 +208,16 @@ fn wait_ready(name: &str, proc_: &mut Proc, url: &str, extra: &[&str]) {
             return;
         }
         if let Some(code) = proc_.wait_exit(Duration::ZERO) {
-            panic!("{name} exited with {code} before becoming ready:\n{}", proc_.stderr());
+            panic!(
+                "{name} exited with {code} before becoming ready:\n{}",
+                proc_.stderr()
+            );
         }
-        assert!(Instant::now() < deadline, "{name} not ready at {url}:\n{}", proc_.stderr());
+        assert!(
+            Instant::now() < deadline,
+            "{name} not ready at {url}:\n{}",
+            proc_.stderr()
+        );
         std::thread::sleep(Duration::from_millis(200));
     }
 }
@@ -271,12 +288,21 @@ activity_tracker:
     }
 
     fn start(&self, name: &str, bin: &Path, cfg: &Path) -> Proc {
-        Proc::spawn(name, bin, &[format!("-config.file={}", cfg.display())], &self.dir)
+        Proc::spawn(
+            name,
+            bin,
+            &[format!("-config.file={}", cfg.display())],
+            &self.dir,
+        )
     }
 }
 
 /// Starts Go and the candidate with the same configuration and waits until both are ready.
-fn start_pair(server_extra: &str, ready_args: &[&str], scheme: &str) -> (tempfile::TempDir, [(Instance, Proc); 2]) {
+fn start_pair(
+    server_extra: &str,
+    ready_args: &[&str],
+    scheme: &str,
+) -> (tempfile::TempDir, [(Instance, Proc); 2]) {
     let (go_bin, cand_bin) = ensure_binaries();
     let tmp = tempfile::tempdir().unwrap();
     let mut out = Vec::new();
@@ -294,7 +320,9 @@ fn start_pair(server_extra: &str, ready_args: &[&str], scheme: &str) -> (tempfil
 }
 
 async fn grpc_ready(endpoint: String, tls: Option<ClientTlsConfig>) -> Result<i32, String> {
-    let mut ep = Channel::from_shared(endpoint).map_err(|e| e.to_string())?.connect_timeout(Duration::from_secs(10));
+    let mut ep = Channel::from_shared(endpoint)
+        .map_err(|e| e.to_string())?
+        .connect_timeout(Duration::from_secs(10));
     if let Some(tls) = tls {
         ep = ep.tls_config(tls).map_err(|e| e.to_string())?;
     }
@@ -305,8 +333,10 @@ async fn grpc_ready(endpoint: String, tls: Option<ClientTlsConfig>) -> Result<i3
         headers: vec![],
         body: Default::default(),
     });
-    req.metadata_mut()
-        .insert("x-scope-orgid", tonic::metadata::MetadataValue::from_static("w9"));
+    req.metadata_mut().insert(
+        "x-scope-orgid",
+        tonic::metadata::MetadataValue::from_static("w9"),
+    );
     let resp = HttpClient::new(ch)
         .handle(req)
         .await
@@ -315,7 +345,10 @@ async fn grpc_ready(endpoint: String, tls: Option<ClientTlsConfig>) -> Result<i3
 }
 
 fn rt() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -343,7 +376,14 @@ fn w9_help_and_version_parity() {
             .lines()
             .map(|l| match l.split_once(':') {
                 Some((k, _)) if l.starts_with(' ') => format!("{k}:"),
-                _ => l.split(" (").next().unwrap_or("").split(", version").next().unwrap_or("").to_string(),
+                _ => l
+                    .split(" (")
+                    .next()
+                    .unwrap_or("")
+                    .split(", version")
+                    .next()
+                    .unwrap_or("")
+                    .to_string(),
             })
             .collect()
     };
@@ -364,12 +404,23 @@ fn w9_unknown_target_is_rejected_explicitly() {
             let mut p = Proc::spawn(
                 label,
                 bin,
-                &[format!("-config.file={}", cfg.display()), format!("-target={target}")],
+                &[
+                    format!("-config.file={}", cfg.display()),
+                    format!("-target={target}"),
+                ],
                 &inst.dir,
             );
             let code = p.wait_exit(Duration::from_secs(20));
-            assert_eq!(code, Some(1), "{label} -target={target} must fail startup:\n{}", p.stderr());
-            assert_eq!(curl(&[&format!("http://127.0.0.1:{}/ready", inst.http_port)]).status, 0);
+            assert_eq!(
+                code,
+                Some(1),
+                "{label} -target={target} must fail startup:\n{}",
+                p.stderr()
+            );
+            assert_eq!(
+                curl(&[&format!("http://127.0.0.1:{}/ready", inst.http_port)]).status,
+                0
+            );
         }
     }
 }
@@ -381,13 +432,17 @@ fn w9_config_secret_masking_parity() {
         let r = curl(&[&format!("http://127.0.0.1:{port}/config{q}")]);
         assert_eq!(r.status, 200);
         let body = String::from_utf8_lossy(&r.body).into_owned();
-        assert!(!body.contains("secret-value"), "secret leaked in /config{q}");
+        assert!(
+            !body.contains("secret-value"),
+            "secret leaked in /config{q}"
+        );
         // Only the configured (non-empty) secrets: how empty strings render is a YAML emitter
         // difference, not masking.
         body.lines()
             .filter(|l| {
                 let k = l.trim_start().split(':').next().unwrap_or("");
-                ["secret_access_key", "account_key", "sasl_password"].contains(&k) && l.contains("********")
+                ["secret_access_key", "account_key", "sasl_password"].contains(&k)
+                    && l.contains("********")
             })
             .map(|l| l.trim().to_string())
             .collect()
@@ -395,7 +450,10 @@ fn w9_config_secret_masking_parity() {
     for q in ["", "?mode=diff"] {
         let g = secret_lines(go.http_port, q);
         let c = secret_lines(cand.http_port, q);
-        assert!(g.iter().any(|l| l.contains("'********'")), "go /config{q}: {g:?}");
+        assert!(
+            g.iter().any(|l| l.contains("'********'")),
+            "go /config{q}: {g:?}"
+        );
         let gs: BTreeSet<_> = g.into_iter().collect();
         let cs: BTreeSet<_> = c.into_iter().collect();
         assert_eq!(gs, cs, "/config{q} secret lines");
@@ -412,7 +470,10 @@ fn w9_dual_stack_listener_parity() {
         assert_eq!(c, g, "candidate HTTP over {host}");
         let rt = rt();
         let g = rt.block_on(grpc_ready(format!("http://{host}:{}", go.grpc_port), None));
-        let c = rt.block_on(grpc_ready(format!("http://{host}:{}", cand.grpc_port), None));
+        let c = rt.block_on(grpc_ready(
+            format!("http://{host}:{}", cand.grpc_port),
+            None,
+        ));
         assert_eq!(g, Ok(200), "go gRPC over {host}");
         assert_eq!(c, g, "candidate gRPC over {host}");
     }
@@ -430,18 +491,35 @@ impl Pki {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let sh = |cmd: &str| {
-            let st = Command::new("sh").arg("-c").arg(cmd).current_dir(dir.path()).output().unwrap();
-            assert!(st.status.success(), "{cmd}: {}", String::from_utf8_lossy(&st.stderr));
+            let st = Command::new("sh")
+                .arg("-c")
+                .arg(cmd)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                st.status.success(),
+                "{cmd}: {}",
+                String::from_utf8_lossy(&st.stderr)
+            );
         };
         sh("openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -days 2 -subj /CN=w9-ca");
         for (name, eku, san) in [
-            ("server", "serverAuth", "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1\n"),
+            (
+                "server",
+                "serverAuth",
+                "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1\n",
+            ),
             ("client", "clientAuth", ""),
         ] {
             sh(&format!(
                 "openssl req -newkey rsa:2048 -nodes -keyout {name}.key -out {name}.csr -subj /CN=w9-{name}"
             ));
-            fs::write(dir.path().join(format!("{name}.ext")), format!("{san}extendedKeyUsage={eku}\n")).unwrap();
+            fs::write(
+                dir.path().join(format!("{name}.ext")),
+                format!("{san}extendedKeyUsage={eku}\n"),
+            )
+            .unwrap();
             sh(&format!(
                 "openssl x509 -req -in {name}.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out {name}.crt -days 2 -extfile {name}.ext"
             ));
@@ -478,7 +556,11 @@ fn w9_server_tls_and_mtls_parity() {
         a.extend(["--http2", url.as_str()]);
         assert_eq!(curl(&a).status, 200, "{name} mTLS over h2");
         // Without a client certificate: handshake rejected, no HTTP response.
-        assert_eq!(curl(&["--cacert", &ca, &url]).status, 0, "{name} without client cert");
+        assert_eq!(
+            curl(&["--cacert", &ca, &url]).status,
+            0,
+            "{name} without client cert"
+        );
         // Plain HTTP on the TLS port: Go answers 400 "Client sent an HTTP request to an HTTPS
         // server."; anything but a served request is acceptable for the candidate.
         let plain = curl(&[&format!("http://localhost:{}/ready", inst.http_port)]).status;
@@ -494,11 +576,18 @@ fn w9_server_tls_and_mtls_parity() {
             .ca_certificate(Certificate::from_pem(&ca_pem))
             .identity(id.clone())
             .domain_name("localhost");
-        assert_eq!(rt.block_on(grpc_ready(ep.clone(), Some(with_id))), Ok(200), "{name} gRPC mTLS");
+        assert_eq!(
+            rt.block_on(grpc_ready(ep.clone(), Some(with_id))),
+            Ok(200),
+            "{name} gRPC mTLS"
+        );
         let without = ClientTlsConfig::new()
             .ca_certificate(Certificate::from_pem(&ca_pem))
             .domain_name("localhost");
-        assert!(rt.block_on(grpc_ready(ep, Some(without))).is_err(), "{name} gRPC without client cert");
+        assert!(
+            rt.block_on(grpc_ready(ep, Some(without))).is_err(),
+            "{name} gRPC without client cert"
+        );
     }
 }
 
@@ -526,7 +615,9 @@ fn w9_missing_tls_certificate_fails_startup_like_go() {
 fn samples(text: &str, family: &str) -> Vec<(BTreeMap<String, String>, String)> {
     let mut out = Vec::new();
     for line in text.lines() {
-        let Some(rest) = line.strip_prefix(family) else { continue };
+        let Some(rest) = line.strip_prefix(family) else {
+            continue;
+        };
         let (labels, value) = match rest.strip_prefix('{') {
             Some(r) => match r.split_once("} ") {
                 Some((l, v)) => (l, v),
@@ -578,7 +669,13 @@ fn w9_request_metrics_and_exposition_parity() {
         ] {
             curl(&["-X", method, &format!("{base}{path}")]);
         }
-        assert_eq!(rt.block_on(grpc_ready(format!("http://127.0.0.1:{}", inst.grpc_port), None)), Ok(200));
+        assert_eq!(
+            rt.block_on(grpc_ready(
+                format!("http://127.0.0.1:{}", inst.grpc_port),
+                None
+            )),
+            Ok(200)
+        );
     }
 
     let scrape = |port: u16, accept: Option<&str>, gzip: bool| {
@@ -610,7 +707,8 @@ fn w9_request_metrics_and_exposition_parity() {
                     && l.get("method").map(String::as_str) == Some("GET");
                 if polled {
                     // Startup polls may also have seen 503 while modules were starting.
-                    (l.get("status_code").map(String::as_str) == Some("200")).then(|| format!("{l:?}"))
+                    (l.get("status_code").map(String::as_str) == Some("200"))
+                        .then(|| format!("{l:?}"))
                 } else {
                     Some(format!("{l:?} {v}"))
                 }
@@ -619,8 +717,15 @@ fn w9_request_metrics_and_exposition_parity() {
     };
     let gl = label_sets(&g);
     assert!(gl.iter().any(|s| s.contains("\"other\"")), "go: {gl:#?}");
-    assert!(gl.iter().any(|s| s.contains("/httpgrpc.HTTP/Handle")), "go: {gl:#?}");
-    assert_eq!(gl, label_sets(&c), "cortex_request_duration_seconds_count series");
+    assert!(
+        gl.iter().any(|s| s.contains("/httpgrpc.HTTP/Handle")),
+        "go: {gl:#?}"
+    );
+    assert_eq!(
+        gl,
+        label_sets(&c),
+        "cortex_request_duration_seconds_count series"
+    );
 
     let buckets = |text: &str| -> BTreeSet<String> {
         samples(text, "cortex_request_duration_seconds_bucket")
@@ -628,7 +733,11 @@ fn w9_request_metrics_and_exposition_parity() {
             .filter_map(|(l, _)| l.get("le").cloned())
             .collect()
     };
-    assert_eq!(buckets(&g), buckets(&c), "cortex_request_duration_seconds buckets");
+    assert_eq!(
+        buckets(&g),
+        buckets(&c),
+        "cortex_request_duration_seconds buckets"
+    );
 
     for fam in [
         "cortex_request_message_bytes",
@@ -639,7 +748,11 @@ fn w9_request_metrics_and_exposition_parity() {
         "cortex_grpc_concurrent_streams_limit",
         "cortex_request_duration_seconds",
     ] {
-        assert_eq!(families(&g, fam).contains(fam), families(&c, fam).contains(fam), "family {fam}");
+        assert_eq!(
+            families(&g, fam).contains(fam),
+            families(&c, fam).contains(fam),
+            "family {fam}"
+        );
         assert!(families(&g, fam).contains(fam), "go lacks {fam}");
     }
     let tcp_limit = |t: &str| samples(t, "cortex_tcp_connections_limit");
@@ -648,7 +761,11 @@ fn w9_request_metrics_and_exposition_parity() {
     assert_eq!(streams_limit(&g), streams_limit(&c));
 
     // process_* collectors.
-    assert_eq!(families(&g, "process_"), families(&c, "process_"), "process_* families");
+    assert_eq!(
+        families(&g, "process_"),
+        families(&c, "process_"),
+        "process_* families"
+    );
 
     // Content negotiation and compression.
     for accept in [
@@ -669,14 +786,25 @@ fn w9_request_metrics_and_exposition_parity() {
 
     // Admin route compression (Mimir gziphandler) and Go's 404 body.
     for path in ["/config", "/api/v1/status/buildinfo"] {
-        let gr = curl(&["-H", "Accept-Encoding: gzip", &format!("http://127.0.0.1:{}{path}", go.http_port)]);
-        let cr = curl(&["-H", "Accept-Encoding: gzip", &format!("http://127.0.0.1:{}{path}", cand.http_port)]);
+        let gr = curl(&[
+            "-H",
+            "Accept-Encoding: gzip",
+            &format!("http://127.0.0.1:{}{path}", go.http_port),
+        ]);
+        let cr = curl(&[
+            "-H",
+            "Accept-Encoding: gzip",
+            &format!("http://127.0.0.1:{}{path}", cand.http_port),
+        ]);
         for h in ["content-encoding", "vary", "content-type"] {
             assert_eq!(cr.headers.get(h), gr.headers.get(h), "{h} of {path}");
         }
     }
     let gr = curl(&[&format!("http://127.0.0.1:{}/no/such/route", go.http_port)]);
-    let cr = curl(&[&format!("http://127.0.0.1:{}/no/such/route", cand.http_port)]);
+    let cr = curl(&[&format!(
+        "http://127.0.0.1:{}/no/such/route",
+        cand.http_port
+    )]);
     assert_eq!((cr.status, cr.body), (gr.status, gr.body), "404");
 }
 
@@ -691,7 +819,11 @@ fn w9_runtime_config_reload_metrics_parity() {
         let rt_file = inst.dir.join("runtime.yaml");
         let json_file = inst.dir.join("runtime.json");
         fs::write(&rt_file, initial).unwrap();
-        fs::write(&json_file, r#"{"overrides":{"tenant-2":{"max_global_series_per_user":5000000}}}"#).unwrap();
+        fs::write(
+            &json_file,
+            r#"{"overrides":{"tenant-2":{"max_global_series_per_user":5000000}}}"#,
+        )
+        .unwrap();
         let top = format!(
             "runtime_config:\n  period: 1s\n  file: {},{}\n",
             rt_file.display(),
@@ -699,23 +831,42 @@ fn w9_runtime_config_reload_metrics_parity() {
         );
         let cfg = inst.write_config("", &top);
         let mut p = inst.start(name, bin, &cfg);
-        wait_ready(name, &mut p, &format!("http://127.0.0.1:{}/ready", inst.http_port), &[]);
+        wait_ready(
+            name,
+            &mut p,
+            &format!("http://127.0.0.1:{}/ready", inst.http_port),
+            &[],
+        );
         procs.push((inst, p, rt_file));
     }
     let rc_metrics = |port: u16| -> BTreeSet<String> {
-        let text = String::from_utf8_lossy(&curl(&[&format!("http://127.0.0.1:{port}/metrics")]).body).into_owned();
-        let dir_free = |s: String| s.replace(&tmp.path().display().to_string(), "<tmp>").replace("/go/", "/<inst>/").replace("/candidate/", "/<inst>/");
+        let text =
+            String::from_utf8_lossy(&curl(&[&format!("http://127.0.0.1:{port}/metrics")]).body)
+                .into_owned();
+        let dir_free = |s: String| {
+            s.replace(&tmp.path().display().to_string(), "<tmp>")
+                .replace("/go/", "/<inst>/")
+                .replace("/candidate/", "/<inst>/")
+        };
         [
             "cortex_runtime_config_hash",
             "cortex_runtime_config_last_reload_successful",
             "cortex_runtime_config_source_last_reload_successful",
         ]
         .iter()
-        .flat_map(|f| samples(&text, f).into_iter().map(move |(l, v)| dir_free(format!("{f} {l:?} {v}"))))
+        .flat_map(|f| {
+            samples(&text, f)
+                .into_iter()
+                .map(move |(l, v)| dir_free(format!("{f} {l:?} {v}")))
+        })
         .collect()
     };
     let g = rc_metrics(procs[0].0.http_port);
-    assert!(g.iter().any(|s| s.starts_with("cortex_runtime_config_hash")), "{g:#?}");
+    assert!(
+        g.iter()
+            .any(|s| s.starts_with("cortex_runtime_config_hash")),
+        "{g:#?}"
+    );
     assert_eq!(rc_metrics(procs[1].0.http_port), g, "after initial load");
 
     // A broken reload keeps the old config and hash, flags the failure.
@@ -725,17 +876,26 @@ fn w9_runtime_config_reload_metrics_parity() {
     std::thread::sleep(Duration::from_secs(4));
     let g2 = rc_metrics(procs[0].0.http_port);
     assert!(
-        g2.iter().any(|s| s.starts_with("cortex_runtime_config_last_reload_successful") && s.ends_with(" 0")),
+        g2.iter().any(
+            |s| s.starts_with("cortex_runtime_config_last_reload_successful") && s.ends_with(" 0")
+        ),
         "{g2:#?}"
     );
     assert_eq!(rc_metrics(procs[1].0.http_port), g2, "after failed reload");
     for (_, p, _) in &procs {
-        assert!(p.stderr().contains("failed to load config"), "missing reload error log");
+        assert!(
+            p.stderr().contains("failed to load config"),
+            "missing reload error log"
+        );
     }
 
     // A good reload applies and re-hashes.
     for (_, _, rt_file) in &procs {
-        fs::write(rt_file, "overrides:\n  tenant-1:\n    max_global_series_per_user: 7\n").unwrap();
+        fs::write(
+            rt_file,
+            "overrides:\n  tenant-1:\n    max_global_series_per_user: 7\n",
+        )
+        .unwrap();
     }
     std::thread::sleep(Duration::from_secs(4));
     let g3 = rc_metrics(procs[0].0.http_port);
@@ -832,26 +992,30 @@ mod s24 {
     ) -> Outcome {
         let (start, end) = (now_ms - 3_600_000, now_ms + 3_600_000);
         let m = matchers.to_vec();
-        let ms = ingesterpb::LabelMatchers { matchers: m.clone() };
+        let ms = ingesterpb::LabelMatchers {
+            matchers: m.clone(),
+        };
         match rpc {
             "Push" => c
                 .push(req(sample_write_request(now_ms), org_ids))
                 .await
                 .map(|_| ())
                 .map_err(st),
-            "QueryStream" => drain(
-                c.query_stream(req(
-                    ingesterpb::QueryRequest {
-                        start_timestamp_ms: start,
-                        end_timestamp_ms: end,
-                        matchers: m,
-                        streaming_chunks_batch_size: 0,
-                    },
-                    org_ids,
-                ))
-                .await,
-            )
-            .await,
+            "QueryStream" => {
+                drain(
+                    c.query_stream(req(
+                        ingesterpb::QueryRequest {
+                            start_timestamp_ms: start,
+                            end_timestamp_ms: end,
+                            matchers: m,
+                            streaming_chunks_batch_size: 0,
+                        },
+                        org_ids,
+                    ))
+                    .await,
+                )
+                .await
+            }
             "QueryExemplars" => c
                 .query_exemplars(req(
                     ingesterpb::ExemplarQueryRequest {
@@ -926,67 +1090,77 @@ mod s24 {
                 .await
                 .map(|_| ())
                 .map_err(st),
-            "LabelNamesAndValues" => drain(
-                c.label_names_and_values(req(
-                    ingesterpb::LabelNamesAndValuesRequest {
-                        matchers: m,
-                        count_method: 0,
-                    },
-                    org_ids,
-                ))
-                .await,
-            )
-            .await,
-            "LabelValuesCardinality" => drain(
-                c.label_values_cardinality(req(
-                    ingesterpb::LabelValuesCardinalityRequest {
-                        label_names: vec!["job".into()],
-                        matchers: m,
-                        count_method: 0,
-                    },
-                    org_ids,
-                ))
-                .await,
-            )
-            .await,
-            "ActiveSeries" => drain(
-                c.active_series(req(
-                    ingesterpb::ActiveSeriesRequest {
-                        matchers: m,
-                        ..Default::default()
-                    },
-                    org_ids,
-                ))
-                .await,
-            )
-            .await,
-            "SearchLabelNames" => drain(
-                c.search_label_names(req(
-                    ingesterpb::SearchLabelNamesRequest {
-                        start_timestamp_ms: start,
-                        end_timestamp_ms: end,
-                        matchers: m,
-                        ..Default::default()
-                    },
-                    org_ids,
-                ))
-                .await,
-            )
-            .await,
-            "SearchLabelValues" => drain(
-                c.search_label_values(req(
-                    ingesterpb::SearchLabelValuesRequest {
-                        start_timestamp_ms: start,
-                        end_timestamp_ms: end,
-                        name: "job".into(),
-                        matchers: m,
-                        ..Default::default()
-                    },
-                    org_ids,
-                ))
-                .await,
-            )
-            .await,
+            "LabelNamesAndValues" => {
+                drain(
+                    c.label_names_and_values(req(
+                        ingesterpb::LabelNamesAndValuesRequest {
+                            matchers: m,
+                            count_method: 0,
+                        },
+                        org_ids,
+                    ))
+                    .await,
+                )
+                .await
+            }
+            "LabelValuesCardinality" => {
+                drain(
+                    c.label_values_cardinality(req(
+                        ingesterpb::LabelValuesCardinalityRequest {
+                            label_names: vec!["job".into()],
+                            matchers: m,
+                            count_method: 0,
+                        },
+                        org_ids,
+                    ))
+                    .await,
+                )
+                .await
+            }
+            "ActiveSeries" => {
+                drain(
+                    c.active_series(req(
+                        ingesterpb::ActiveSeriesRequest {
+                            matchers: m,
+                            ..Default::default()
+                        },
+                        org_ids,
+                    ))
+                    .await,
+                )
+                .await
+            }
+            "SearchLabelNames" => {
+                drain(
+                    c.search_label_names(req(
+                        ingesterpb::SearchLabelNamesRequest {
+                            start_timestamp_ms: start,
+                            end_timestamp_ms: end,
+                            matchers: m,
+                            ..Default::default()
+                        },
+                        org_ids,
+                    ))
+                    .await,
+                )
+                .await
+            }
+            "SearchLabelValues" => {
+                drain(
+                    c.search_label_values(req(
+                        ingesterpb::SearchLabelValuesRequest {
+                            start_timestamp_ms: start,
+                            end_timestamp_ms: end,
+                            name: "job".into(),
+                            matchers: m,
+                            ..Default::default()
+                        },
+                        org_ids,
+                    ))
+                    .await,
+                )
+                .await
+            }
             other => panic!("unknown rpc {other}"),
         }
     }
@@ -1024,7 +1198,11 @@ fn w9_grpc_tenant_and_matcher_error_status_parity() {
         ("empty header", vec![""], &good),
         ("unsafe tenant ..", vec![".."], &good),
         ("invalid regex, existing tenant", vec!["w9"], &bad_regex),
-        ("invalid negative regex, existing tenant", vec!["w9"], &bad_nregex),
+        (
+            "invalid negative regex, existing tenant",
+            vec!["w9"],
+            &bad_nregex,
+        ),
         ("invalid regex, unknown tenant", vec!["nobody"], &bad_regex),
         ("unknown matcher type", vec!["w9"], &bad_type),
     ];
@@ -1040,7 +1218,9 @@ fn w9_grpc_tenant_and_matcher_error_status_parity() {
                 .unwrap();
             let mut c = IngesterClient::new(ch);
             // Create the `w9` TSDB so matcher errors are hit with and without a tenant DB.
-            s24::call(&mut c, "Push", &["w9"], &[], now_ms).await.unwrap();
+            s24::call(&mut c, "Push", &["w9"], &[], now_ms)
+                .await
+                .unwrap();
             clients.push(c);
         }
         let mut labels = Vec::new();
@@ -1060,10 +1240,17 @@ fn w9_grpc_tenant_and_matcher_error_status_parity() {
     for (label, [g, c]) in results.0.iter().zip(results.1.iter()) {
         eprintln!("{label}: go={g:?}");
         if g != c {
-            mismatches.push(format!("{label}:\n    go:        {g:?}\n    candidate: {c:?}"));
+            mismatches.push(format!(
+                "{label}:\n    go:        {g:?}\n    candidate: {c:?}"
+            ));
         }
     }
-    assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
+    assert!(
+        mismatches.is_empty(),
+        "{} mismatches:\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
 }
 
 /// Item 6: ingester-level metrics every tenant TSDB updates are registered once at startup like
@@ -1097,7 +1284,8 @@ fn w9_ingester_shared_tsdb_metric_families_parity() {
             let meta = |text: &str| -> Vec<String> {
                 text.lines()
                     .filter(|l| {
-                        l.strip_prefix("# HELP ").or_else(|| l.strip_prefix("# TYPE "))
+                        l.strip_prefix("# HELP ")
+                            .or_else(|| l.strip_prefix("# TYPE "))
                             .is_some_and(|r| r.split(' ').next() == Some(fam.as_str()))
                     })
                     .map(str::to_string)
@@ -1108,7 +1296,11 @@ fn w9_ingester_shared_tsdb_metric_families_parity() {
                 text.lines()
                     .filter(|l| !l.starts_with('#'))
                     .filter_map(|l| l.rsplit_once(' ').map(|(s, _)| s.to_string()))
-                    .filter(|s| s == fam || s.starts_with(&format!("{fam}{{")) || s.starts_with(&format!("{fam}_")))
+                    .filter(|s| {
+                        s == fam
+                            || s.starts_with(&format!("{fam}{{"))
+                            || s.starts_with(&format!("{fam}_"))
+                    })
                     .collect()
             };
             assert_eq!(series(&c), series(&g), "{fam} series");
@@ -1137,8 +1329,12 @@ fn w9_config_yaml_rendering_parity() {
         for line in text.lines() {
             let top_level = !line.starts_with(' ');
             if top_level {
-                skipping = ["block_builder:", "block_builder_scheduler:", "usage_tracker:"]
-                    .contains(&line);
+                skipping = [
+                    "block_builder:",
+                    "block_builder_scheduler:",
+                    "usage_tracker:",
+                ]
+                .contains(&line);
             }
             if skipping {
                 continue;
@@ -1157,8 +1353,19 @@ fn w9_config_yaml_rendering_parity() {
                 .zip(c.lines())
                 .position(|(a, b)| a != b)
                 .unwrap_or(g.lines().count().min(c.lines().count()));
-            let ctx = |s: &str| s.lines().skip(first.saturating_sub(3)).take(8).collect::<Vec<_>>().join("\n");
-            panic!("{what} differs at line {}:\n--- go\n{}\n--- candidate\n{}", first + 1, ctx(g), ctx(c));
+            let ctx = |s: &str| {
+                s.lines()
+                    .skip(first.saturating_sub(3))
+                    .take(8)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            panic!(
+                "{what} differs at line {}:\n--- go\n{}\n--- candidate\n{}",
+                first + 1,
+                ctx(g),
+                ctx(c)
+            );
         }
     };
     for q in ["", "?mode=defaults", "?mode=diff"] {
@@ -1174,13 +1381,24 @@ fn w9_config_yaml_rendering_parity() {
     let (go_bin, cand_bin) = ensure_binaries();
     let print = |inst: &Instance, bin: &Path| {
         let out = Command::new(bin)
-            .arg(format!("-config.file={}", inst.dir.join("mimir.yaml").display()))
+            .arg(format!(
+                "-config.file={}",
+                inst.dir.join("mimir.yaml").display()
+            ))
             .arg("-print.config")
             .current_dir(&inst.dir)
             .output()
             .expect("run -print.config");
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         normalize(inst, &String::from_utf8(out.stdout).unwrap())
     };
-    assert_same("-print.config", &print(&go, &go_bin), &print(&cand, &cand_bin));
+    assert_same(
+        "-print.config",
+        &print(&go, &go_bin),
+        &print(&cand, &cand_bin),
+    );
 }

@@ -51,7 +51,9 @@ pub fn analyse_rule_dependencies(rules: &[Box<dyn Rule>]) -> Vec<bool> {
             let name_matches_alerts = name_matcher.matches(ALERT_METRIC_NAME)
                 || name_matcher.matches(ALERT_FOR_STATE_METRIC_NAME);
             let alerts_name_matcher = if name_matches_alerts {
-                vs.label_matchers.iter().find(|m| m.name == ALERT_NAME_LABEL)
+                vs.label_matchers
+                    .iter()
+                    .find(|m| m.name == ALERT_NAME_LABEL)
             } else {
                 None
             };

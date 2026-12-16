@@ -55,7 +55,10 @@ fn view(points: Vec<HPoint>) -> (HPointRingBuffer, HPointRingBufferView) {
 }
 
 #[allow(clippy::type_complexity)]
-fn record() -> (Arc<std::sync::Mutex<Vec<String>>>, Box<EmitAnnotation<'static>>) {
+fn record() -> (
+    Arc<std::sync::Mutex<Vec<String>>>,
+    Box<EmitAnnotation<'static>>,
+) {
     let msgs = Arc::new(std::sync::Mutex::new(Vec::new()));
     let out = Arc::clone(&msgs);
     let emit: mimir_streamingpromql::types::functions::EmitAnnotationFunc = Box::new(
@@ -152,7 +155,13 @@ fn test_validate_histogram_range() {
             ))),
         ),
     ]);
-    assert!(validate_histogram_range(&HSlices::from(&v), 0, v.count() - 1, true, &emit));
+    assert!(validate_histogram_range(
+        &HSlices::from(&v),
+        0,
+        v.count() - 1,
+        true,
+        &emit
+    ));
     assert!(msgs.lock().unwrap().is_empty());
 }
 
@@ -224,9 +233,10 @@ fn test_extended_histogram_rate() {
             ))),
         ),
     ]);
-    let result = extended_histogram_rate(&HSlices::from(&v), 0, 10, 0.01, true, false, false, &emit)
-        .unwrap()
-        .unwrap();
+    let result =
+        extended_histogram_rate(&HSlices::from(&v), 0, 10, 0.01, true, false, false, &emit)
+            .unwrap()
+            .unwrap();
     assert_eq!(result.count, 20.0);
     assert_eq!(result.sum, 200.0);
     assert_eq!(result.counter_reset_hint, CounterResetHint::GaugeType);

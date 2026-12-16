@@ -17,8 +17,12 @@ const INTEGRATIONS: &[&str] = &[
     "telegram",
 ];
 
-const POSSIBLE_SUPPRESSED_REASON: &[&str] =
-    &["silence", "inhibition", "mute_time_interval", "active_time_interval"];
+const POSSIBLE_SUPPRESSED_REASON: &[&str] = &[
+    "silence",
+    "inhibition",
+    "mute_time_interval",
+    "active_time_interval",
+];
 
 fn register<C: prometheus::core::Collector + Clone + 'static>(reg: &Registry, c: &C) {
     reg.register(Box::new(c.clone())).unwrap();
@@ -61,12 +65,18 @@ fn populate_alertmanager(base: f64) -> Arc<Registry> {
 
     for (i, integration) in INTEGRATIONS.iter().enumerate() {
         let v = (base * i as f64) as u64;
-        m.notify.notifications_total.with_label_values(&[integration]).inc_by(v);
+        m.notify
+            .notifications_total
+            .with_label_values(&[integration])
+            .inc_by(v);
         m.notify
             .notifications_failed_total
             .with_label_values(&[integration, "clientError"])
             .inc_by(v);
-        m.notify.notification_requests_total.with_label_values(&[integration]).inc_by(v);
+        m.notify
+            .notification_requests_total
+            .with_label_values(&[integration])
+            .inc_by(v);
         m.notify
             .notification_requests_failed_total
             .with_label_values(&[integration])
@@ -87,8 +97,11 @@ fn populate_alertmanager(base: f64) -> Arc<Registry> {
     gauge("alertmanager_alerts", "suppressed", base * 2.0);
 
     let v1 = CounterVec::new(
-        Opts::new("alertmanager_alerts_received_total", "The total number of received alerts.")
-            .const_label("version", "v1"),
+        Opts::new(
+            "alertmanager_alerts_received_total",
+            "The total number of received alerts.",
+        )
+        .const_label("version", "v1"),
         &["status"],
     )
     .unwrap();
@@ -113,12 +126,18 @@ fn populate_alertmanager(base: f64) -> Arc<Registry> {
     aggr_groups.set(base);
     register(&reg, &aggr_groups);
     m.dispatcher.processing_duration.observe(base);
-    m.dispatcher.aggr_group_limit_reached.inc_by((base * 2.0) as u64);
+    m.dispatcher
+        .aggr_group_limit_reached
+        .inc_by((base * 2.0) as u64);
 
     let count = Gauge::new("alertmanager_alerts_limiter_current_alerts", "help").unwrap();
     count.set(10.0 * base);
     register(&reg, &count);
-    let size = Gauge::new("alertmanager_alerts_limiter_current_alerts_size_bytes", "help").unwrap();
+    let size = Gauge::new(
+        "alertmanager_alerts_limiter_current_alerts_size_bytes",
+        "help",
+    )
+    .unwrap();
     size.set(100.0 * base);
     register(&reg, &size);
     m.insert_limited.inc_by((7.0 * base) as u64);

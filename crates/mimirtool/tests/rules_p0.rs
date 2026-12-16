@@ -45,7 +45,10 @@ impl Server {
                 let mut parts = line.split_whitespace();
                 let method = parts.next().unwrap_or_default().to_string();
                 let path = parts.next().unwrap_or_default().to_string();
-                thread_requests.lock().unwrap().push(Request { method, path });
+                thread_requests
+                    .lock()
+                    .unwrap()
+                    .push(Request { method, path });
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/yaml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
@@ -62,12 +65,7 @@ impl Server {
     }
 }
 
-fn sync_ctx(
-    address: &str,
-    file: &str,
-    namespaces: &str,
-    ignored_namespaces: &str,
-) -> Context {
+fn sync_ctx(address: &str, file: &str, namespaces: &str, ignored_namespaces: &str) -> Context {
     let mut ctx = Context::new(vec!["rules".to_string(), "sync".to_string()]);
     ctx.set_flag("address", address, true);
     ctx.set_flag("id", "tenant", true);
@@ -163,16 +161,15 @@ fn sync_treats_list_404_as_empty() {
     });
     let ctx = sync_ctx(&address, &file.to_string_lossy(), "", "");
     let err = mimirtool::commands::rules::run(&ctx, &env()).unwrap_err();
-    assert!(err.to_string().contains("unable to complete executing changes"));
+    assert!(err
+        .to_string()
+        .contains("unable to complete executing changes"));
     assert!(!requests.lock().unwrap().is_empty());
 }
 
 #[test]
 fn parser_rejects_unknown_fields_like_go() {
-    let err = parse_bytes(
-        b"namespace: ns\ngroups:\n  - name: g\n    gruops: []\n",
-    )
-    .unwrap_err();
+    let err = parse_bytes(b"namespace: ns\ngroups:\n  - name: g\n    gruops: []\n").unwrap_err();
     assert_eq!(
         err,
         "yaml: unmarshal errors:\n  line 4: field gruops not found in type rwrulefmt.RuleGroup"

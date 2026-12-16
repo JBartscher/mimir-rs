@@ -41,9 +41,10 @@ impl TlsServer {
             roots.add(cert.unwrap()).unwrap();
         }
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
-            .build()
-            .unwrap();
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+                .build()
+                .unwrap();
         let certs = CertificateDer::pem_file_iter(testdata("server.crt"))
             .unwrap()
             .map(|cert| cert.unwrap())
@@ -58,7 +59,10 @@ impl TlsServer {
                 .unwrap(),
         );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("https://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let url = format!(
+            "https://127.0.0.1:{}",
+            listener.local_addr().unwrap().port()
+        );
         let seen = Arc::new(Mutex::new(Vec::new()));
         let thread_seen = Arc::clone(&seen);
         std::thread::spawn(move || {

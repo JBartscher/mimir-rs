@@ -531,7 +531,9 @@ fn remote_read_non_limit_mimir_errors_are_http_500() {
         500
     );
     assert_eq!(
-        remote_read_error_status_code("the bucket index is too old (err-mimir-bucket-index-too-old)"),
+        remote_read_error_status_code(
+            "the bucket index is too old (err-mimir-bucket-index-too-old)"
+        ),
         500
     );
     assert_eq!(

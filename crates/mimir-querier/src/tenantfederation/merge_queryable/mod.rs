@@ -50,34 +50,36 @@ where
     let query_ctx = mimir_proto::client::streaming::QueryContextSnapshot::capture();
     let trace_ctx = mimir_common::tracing::current_propagation_context();
     let runtime = tokio::runtime::Handle::try_current().ok();
-    let fan_out = || std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let next = &next;
-            let slots = &slots;
-            let f = &f;
-            let query_ctx = &query_ctx;
-            let trace_ctx = trace_ctx.clone();
-            let runtime = runtime.clone();
-            scope.spawn(move || {
-                let _entered = runtime.as_ref().map(tokio::runtime::Handle::enter);
-                mimir_common::tracing::with_sync_trace_context(
-                    trace_ctx.unwrap_or_default(),
-                    || {
-                        query_ctx.sync_scope(|| loop {
-                            let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            if i >= jobs.len() {
-                                break;
-                            }
-                            let result = f(&jobs[i]);
-                            let classification =
+    let fan_out = || {
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let next = &next;
+                let slots = &slots;
+                let f = &f;
+                let query_ctx = &query_ctx;
+                let trace_ctx = trace_ctx.clone();
+                let runtime = runtime.clone();
+                scope.spawn(move || {
+                    let _entered = runtime.as_ref().map(tokio::runtime::Handle::enter);
+                    mimir_common::tracing::with_sync_trace_context(
+                        trace_ctx.unwrap_or_default(),
+                        || {
+                            query_ctx.sync_scope(|| loop {
+                                let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                if i >= jobs.len() {
+                                    break;
+                                }
+                                let result = f(&jobs[i]);
+                                let classification =
                                 crate::error_translate_queryable::take_last_error_classification();
-                            *slots[i].lock() = Some((result, classification));
-                        })
-                    },
-                )
-            });
-        }
-    });
+                                *slots[i].lock() = Some((result, classification));
+                            })
+                        },
+                    )
+                });
+            }
+        })
+    };
     match runtime.as_ref() {
         Some(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(fan_out)
@@ -160,7 +162,6 @@ pub fn search_synthetic_ids(
 ) -> Box<dyn super::search::SearchResultSet> {
     super::search::search_synthetic_ids(ids, matched_ids, params, hints)
 }
-
 
 /// Concrete `mimir_storage::lazyquery::Queryable` implementing tenant federation across
 /// pipe-separated multi-tenant IDs (e.g. `tenant-a|tenant-b`).
@@ -354,7 +355,10 @@ impl FederatedMergeQuerier {
     }
 }
 
-fn with_tenant(ctx: &mimir_storage::lazyquery::Context, id: &str) -> mimir_storage::lazyquery::Context {
+fn with_tenant(
+    ctx: &mimir_storage::lazyquery::Context,
+    id: &str,
+) -> mimir_storage::lazyquery::Context {
     let mut sub_ctx = ctx.clone();
     sub_ctx.tenant_id = Some(id.to_string());
     sub_ctx
@@ -445,11 +449,16 @@ impl mimir_storage::lazyquery::SearchQuerier for FederatedMergeQuerier {
             return search_synthetic_ids_set(&ids, &matched, params, hints);
         }
         let retained = format!("{}{}", super::RETAIN_EXISTING_PREFIX, self.id_label_name);
-        let name = if name == retained { self.id_label_name.as_str() } else { name };
+        let name = if name == retained {
+            self.id_label_name.as_str()
+        } else {
+            name
+        };
         let (jobs, filtered) =
             super::tenant::tenant_jobs_for_search(&self.id_label_name, &ids, matchers);
         if jobs.len() == 1 {
-            return self.upstream_search_label_values(ctx, &jobs[0], name, params, hints, &filtered);
+            return self
+                .upstream_search_label_values(ctx, &jobs[0], name, params, hints, &filtered);
         }
         let sets = jobs
             .iter()
@@ -614,8 +623,7 @@ impl mimir_storage::lazyquery::Querier for FederatedMergeQuerier {
         })?;
         if !names.is_empty() {
             let mut label_pos = names.partition_point(|n| n < &self.id_label_name);
-            let id_label_exists =
-                label_pos < names.len() && names[label_pos] == self.id_label_name;
+            let id_label_exists = label_pos < names.len() && names[label_pos] == self.id_label_name;
             let label_to_add = if id_label_exists {
                 let retained = format!("{}{}", super::RETAIN_EXISTING_PREFIX, self.id_label_name);
                 label_pos = names.partition_point(|n| n < &retained);
@@ -709,7 +717,10 @@ mod run_bounded_tests {
             id.clone()
         });
         assert_eq!(out, jobs);
-        assert!(peak.load(Ordering::SeqCst) > 1, "jobs must still run concurrently");
+        assert!(
+            peak.load(Ordering::SeqCst) > 1,
+            "jobs must still run concurrently"
+        );
         let spawned = threads.lock().len();
         assert!(
             spawned <= super::MAX_RUN_BOUNDED_WORKERS,
@@ -743,7 +754,9 @@ mod run_bounded_tests {
 
     #[test]
     fn federated_label_names_retains_original_tenant_id_when_present() {
-        use mimir_storage::lazyquery::{Context as LazyContext, LabelHints, Querier, Queryable, SelectHints};
+        use mimir_storage::lazyquery::{
+            Context as LazyContext, LabelHints, Querier, Queryable, SelectHints,
+        };
         use mimir_storage::series::{Annotations, ConcreteSeriesSet, SeriesSet};
         use mimir_tsdb::matcher::LabelMatcher;
 
@@ -755,15 +768,34 @@ mod run_bounded_tests {
             }
         }
         impl Querier for StubQuerier {
-            fn select(&self, _: &LazyContext, _: bool, _: Option<&SelectHints>, _: &[LabelMatcher]) -> Box<dyn SeriesSet> {
+            fn select(
+                &self,
+                _: &LazyContext,
+                _: bool,
+                _: Option<&SelectHints>,
+                _: &[LabelMatcher],
+            ) -> Box<dyn SeriesSet> {
                 Box::new(ConcreteSeriesSet::from_sorted_series(Vec::new()))
             }
-            fn label_values(&self, _: &LazyContext, _: &str, _: Option<&LabelHints>, _: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+            fn label_values(
+                &self,
+                _: &LazyContext,
+                _: &str,
+                _: Option<&LabelHints>,
+                _: &[LabelMatcher],
+            ) -> Result<(Vec<String>, Annotations), String> {
                 Ok((Vec::new(), Annotations::new()))
             }
-            fn label_names(&self, ctx: &LazyContext, _: Option<&LabelHints>, _: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+            fn label_names(
+                &self,
+                ctx: &LazyContext,
+                _: Option<&LabelHints>,
+                _: &[LabelMatcher],
+            ) -> Result<(Vec<String>, Annotations), String> {
                 let names = match ctx.tenant_id.as_deref() {
-                    Some("tenant-a") => vec!["__name__".into(), "__tenant_id__".into(), "env".into()],
+                    Some("tenant-a") => {
+                        vec!["__name__".into(), "__tenant_id__".into(), "env".into()]
+                    }
                     Some("tenant-b") => vec!["__name__".into(), "job".into()],
                     _ => Vec::new(),
                 };
@@ -806,7 +838,9 @@ mod run_bounded_tests {
         use std::time::{Duration, Instant};
 
         use mimir_common::tracing::TraceContext;
-        use mimir_storage::lazyquery::{Context as LazyContext, LabelHints, Querier, Queryable, SelectHints};
+        use mimir_storage::lazyquery::{
+            Context as LazyContext, LabelHints, Querier, Queryable, SelectHints,
+        };
         use mimir_storage::series::{Annotations, ConcreteSeriesSet, SeriesSet};
         use mimir_tsdb::matcher::LabelMatcher;
 
@@ -923,7 +957,10 @@ mod run_bounded_tests {
         let _ss = mimir_common::tracing::with_sync_trace_context(traced.clone(), || {
             q1.select(&fed_ctx, false, None, &[])
         });
-        assert!(rv1.met.load(Ordering::SeqCst), "both tenants must run concurrently on parallel workers");
+        assert!(
+            rv1.met.load(Ordering::SeqCst),
+            "both tenants must run concurrently on parallel workers"
+        );
         let mut records = seen1.lock().clone();
         records.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(records.len(), 2);

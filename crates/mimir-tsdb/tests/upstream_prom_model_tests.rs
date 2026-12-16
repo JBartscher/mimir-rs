@@ -2,14 +2,18 @@
 //! Ported from github.com/prometheus/prometheus/model/labels/*_test.go
 //! and github.com/prometheus/prometheus/model/histogram/*_test.go.
 
-#![allow(clippy::approx_constant, clippy::excessive_precision, clippy::type_complexity)]
+#![allow(
+    clippy::approx_constant,
+    clippy::excessive_precision,
+    clippy::type_complexity
+)]
 
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use mimir_tsdb::chunkenc::histogram_model::{
-    classic_bucket_counts, convert_nhcb_to_classic, custom_bucket_bounds_match, get_bound_exponential,
-    reduce_resolution_generic, Bucket, ClassicSeriesCache, CounterResetHint,
+    classic_bucket_counts, convert_nhcb_to_classic, custom_bucket_bounds_match,
+    get_bound_exponential, reduce_resolution_generic, Bucket, ClassicSeriesCache, CounterResetHint,
     FloatHistogram, Histogram, HistogramErrorKind, HistogramSpan, NhcbRef, ReduceResolutionError,
     CLASSIC_SUFFIX_BUCKET, CLASSIC_SUFFIX_COUNT, CLASSIC_SUFFIX_SUM, CUSTOM_BUCKETS_SCHEMA,
 };
@@ -20,10 +24,9 @@ use mimir_tsdb::labels::prom_regexp::{
     has_prefix_case_insensitive, is_simple_concatenation_pattern, new_equal_multi_string_matcher,
     optimize_concat_regex, optimize_equal_or_prefix_string_matchers, parse_go_syntax,
     prefix_case_insensitive_match_len, prefix_case_insensitive_match_len_bytes,
-    string_matcher_from_regexp,
-    suffix_case_insensitive_match_len, suffix_case_insensitive_match_len_bytes, to_normalised_lower,
-    FastRegexMatcher, FastRegexMatcherCache, StringMatcher,
-    MIN_EQUAL_MULTI_STRING_MATCHER_MAP_THRESHOLD,
+    string_matcher_from_regexp, suffix_case_insensitive_match_len,
+    suffix_case_insensitive_match_len_bytes, to_normalised_lower, FastRegexMatcher,
+    FastRegexMatcherCache, StringMatcher, MIN_EQUAL_MULTI_STRING_MATCHER_MAP_THRESHOLD,
 };
 use mimir_tsdb::labels::{
     append_openmetrics_float, decode_stringlabel_size, encode_stringlabel_size,
@@ -39,7 +42,10 @@ use mimir_tsdb::matcher::{FastRegexMatcher as TsdbFastRegexMatcher, LabelMatcher
 // Upstream: github.com/prometheus/prometheus/model/labels/cost_test.go::TestSingleMatchCost
 #[test]
 fn test_single_match_cost() {
-    let long_regex1 = (0..420).map(|i| i.to_string()).collect::<Vec<_>>().join("|");
+    let long_regex1 = (0..420)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join("|");
     let long_regex2 = (0..7049)
         .map(|i| format!("querier-burst-744b9bc4b8-{i:05x}"))
         .collect::<Vec<_>>()
@@ -164,8 +170,20 @@ fn test_selectivity() {
         (1, 0.0, "name", MatchType::RegexNotMatch, "up|kube_pod_info"),
         (2, 1.0, "name", MatchType::RegexMatch, "up|kube_pod_info"),
         (8, 0.25, "name", MatchType::RegexMatch, "up|kube_pod_info"),
-        (8, 0.75, "name", MatchType::RegexNotMatch, "up|kube_pod_info"),
-        (8, 0.375, "name", MatchType::RegexMatch, "up|kube_pod_info|down"),
+        (
+            8,
+            0.75,
+            "name",
+            MatchType::RegexNotMatch,
+            "up|kube_pod_info",
+        ),
+        (
+            8,
+            0.375,
+            "name",
+            MatchType::RegexMatch,
+            "up|kube_pod_info|down",
+        ),
         (8, 0.125, "name", MatchType::Equal, "up"),
         (8, 0.875, "name", MatchType::NotEqual, "up"),
         (8, 0.125, "name", MatchType::RegexMatch, "up"),
@@ -181,7 +199,13 @@ fn test_selectivity() {
         (8, 0.1, "name", MatchType::RegexMatch, "(foo|bar).*"),
         (8, 0.1, "name", MatchType::RegexMatch, ".*foo.*|.*bar.*"),
         (u64::MAX, 0.0, "name", MatchType::Equal, "up"),
-        (u64::MAX, 0.0, "name", MatchType::RegexMatch, "up|kube_pod_info"),
+        (
+            u64::MAX,
+            0.0,
+            "name",
+            MatchType::RegexMatch,
+            "up|kube_pod_info",
+        ),
     ];
 
     for (num_series, expected, name, mt, val) in cases {
@@ -280,14 +304,22 @@ fn test_case_labels() -> Vec<Labels> {
         Labels::from_strings(&["aaa", "111", "xx", &s254]),
         Labels::from_strings(&["aaa", "111", "xx", &s255]),
         Labels::from_strings(&[
-            "__name__", "kube_pod_container_status_last_terminated_exitcode",
-            "cluster", "prod-af-north-0",
-            " container", "prometheus",
-            "instance", "kube-state-metrics-0:kube-state-metrics:ksm",
-            "job", "kube-state-metrics/kube-state-metrics",
-            " namespace", "observability-prometheus",
-            "pod", "observability-prometheus-0",
-            "uid", "d3ec90b2-4975-4607-b45d-b9ad64bb417e",
+            "__name__",
+            "kube_pod_container_status_last_terminated_exitcode",
+            "cluster",
+            "prod-af-north-0",
+            " container",
+            "prometheus",
+            "instance",
+            "kube-state-metrics-0:kube-state-metrics:ksm",
+            "job",
+            "kube-state-metrics/kube-state-metrics",
+            " namespace",
+            "observability-prometheus",
+            "pod",
+            "observability-prometheus-0",
+            "uid",
+            "d3ec90b2-4975-4607-b45d-b9ad64bb417e",
         ]),
     ]
 }
@@ -375,22 +407,32 @@ fn test_byte_size() {
 #[test]
 fn test_labels_match_labels() {
     let labels = Labels::from_strings(&[
-        "__name__", "ALERTS",
-        "alertname", "HTTPRequestRateLow",
-        "alertstate", "pending",
-        "instance", "0",
-        "job", "app-server",
-        "severity", "critical",
+        "__name__",
+        "ALERTS",
+        "alertname",
+        "HTTPRequestRateLow",
+        "alertstate",
+        "pending",
+        "instance",
+        "0",
+        "job",
+        "app-server",
+        "severity",
+        "critical",
     ]);
     let cases = [
         (
             vec!["__name__", "alertname", "alertstate", "instance"],
             true,
             Labels::from_strings(&[
-                "__name__", "ALERTS",
-                "alertname", "HTTPRequestRateLow",
-                "alertstate", "pending",
-                "instance", "0",
+                "__name__",
+                "ALERTS",
+                "alertname",
+                "HTTPRequestRateLow",
+                "alertstate",
+                "pending",
+                "instance",
+                "0",
             ]),
         ),
         (
@@ -402,9 +444,12 @@ fn test_labels_match_labels() {
             vec!["alertname", "alertstate", "instance"],
             true,
             Labels::from_strings(&[
-                "alertname", "HTTPRequestRateLow",
-                "alertstate", "pending",
-                "instance", "0",
+                "alertname",
+                "HTTPRequestRateLow",
+                "alertstate",
+                "pending",
+                "instance",
+                "0",
             ]),
         ),
         (
@@ -426,9 +471,12 @@ fn test_labels_has_duplicate_label_names() {
     assert_eq!(no_dup.has_duplicate_label_names(), None);
 
     let dup = Labels::from_strings(&[
-        "__name__", "up",
-        "hostname", "localhost",
-        "hostname", "127.0.0.1",
+        "__name__",
+        "up",
+        "hostname",
+        "localhost",
+        "hostname",
+        "127.0.0.1",
     ]);
     assert_eq!(dup.has_duplicate_label_names(), Some("hostname"));
 }
@@ -437,22 +485,61 @@ fn test_labels_has_duplicate_label_names() {
 #[test]
 fn test_labels_without_empty() {
     let cases = [
-        (Labels::from_strings(&["foo", "", "bar", ""]), Labels::empty()),
-        (Labels::from_strings(&["foo", "", "bar", "", "baz", ""]), Labels::empty()),
+        (
+            Labels::from_strings(&["foo", "", "bar", ""]),
+            Labels::empty(),
+        ),
+        (
+            Labels::from_strings(&["foo", "", "bar", "", "baz", ""]),
+            Labels::empty(),
+        ),
         (
             Labels::from_strings(&["__name__", "test", "hostname", "localhost", "job", "check"]),
             Labels::from_strings(&["__name__", "test", "hostname", "localhost", "job", "check"]),
         ),
         (
-            Labels::from_strings(&["__name__", "test", "hostname", "localhost", "bar", "", "job", "check"]),
+            Labels::from_strings(&[
+                "__name__",
+                "test",
+                "hostname",
+                "localhost",
+                "bar",
+                "",
+                "job",
+                "check",
+            ]),
             Labels::from_strings(&["__name__", "test", "hostname", "localhost", "job", "check"]),
         ),
         (
-            Labels::from_strings(&["__name__", "test", "foo", "", "hostname", "localhost", "bar", "", "job", "check"]),
+            Labels::from_strings(&[
+                "__name__",
+                "test",
+                "foo",
+                "",
+                "hostname",
+                "localhost",
+                "bar",
+                "",
+                "job",
+                "check",
+            ]),
             Labels::from_strings(&["__name__", "test", "hostname", "localhost", "job", "check"]),
         ),
         (
-            Labels::from_strings(&["__name__", "test", "foo", "", "baz", "", "hostname", "localhost", "bar", "", "job", "check"]),
+            Labels::from_strings(&[
+                "__name__",
+                "test",
+                "foo",
+                "",
+                "baz",
+                "",
+                "hostname",
+                "localhost",
+                "bar",
+                "",
+                "job",
+                "check",
+            ]),
             Labels::from_strings(&["__name__", "test", "hostname", "localhost", "job", "check"]),
         ),
     ];
@@ -465,8 +552,21 @@ fn test_labels_without_empty() {
 #[test]
 fn test_labels_is_valid() {
     let cases = [
-        (Labels::from_strings(&["__name__", "test", "hostname", "localhost", "job", "check"]), true),
-        (Labels::from_strings(&["__name__", "test:ms", "hostname_123", "localhost", "_job", "check"]), true),
+        (
+            Labels::from_strings(&["__name__", "test", "hostname", "localhost", "job", "check"]),
+            true,
+        ),
+        (
+            Labels::from_strings(&[
+                "__name__",
+                "test:ms",
+                "hostname_123",
+                "localhost",
+                "_job",
+                "check",
+            ]),
+            true,
+        ),
         (Labels::from_strings(&["__name__", "test-ms"]), false),
         (Labels::from_strings(&["__name__", "0zz"]), false),
         (Labels::from_strings(&["abc:xyz", "invalid"]), false),
@@ -477,8 +577,12 @@ fn test_labels_is_valid() {
         assert_eq!(input.is_valid(ValidationScheme::Legacy), expected);
     }
     // Non-UTF-8 label values are rejected at construction in Rust Labels.
-    let bad1 = Bytes::from_static(&[7, b'i', b'n', b'v', b'a', b'l', b'i', b'd', 3, b'a', b'a', 0xe2]);
-    let bad2 = Bytes::from_static(&[7, b'i', b'n', b'v', b'a', b'l', b'i', b'd', 4, 0xf7, 0xbf, 0xbf, 0xbf]);
+    let bad1 = Bytes::from_static(&[
+        7, b'i', b'n', b'v', b'a', b'l', b'i', b'd', 3, b'a', b'a', 0xe2,
+    ]);
+    let bad2 = Bytes::from_static(&[
+        7, b'i', b'n', b'v', b'a', b'l', b'i', b'd', 4, 0xf7, 0xbf, 0xbf, 0xbf,
+    ]);
     assert!(Labels::try_from_raw_stringlabels_bytes(bad1).is_err());
     assert!(Labels::try_from_raw_stringlabels_bytes(bad2).is_err());
 }
@@ -486,22 +590,64 @@ fn test_labels_is_valid() {
 // Upstream: github.com/prometheus/prometheus/model/labels/labels_test.go::TestLabels_ValidationModes
 #[test]
 fn test_labels_validation_modes() {
-    assert!(Labels::from_strings(&["__name__", "test.metric", "hostname", "localhost", "job", "check"]).is_valid(ValidationScheme::Utf8));
-    assert!(Labels::from_strings(&["__name__", "test", "host.name", "localhost", "team/name", "platform"]).is_valid(ValidationScheme::Utf8));
-    let bad_utf8_name = Bytes::from_static(&[9, 0xc5, b' ', b'b', b'a', b'd', b' ', b'u', b't', b'f', b'8', 9, b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b't']);
+    assert!(Labels::from_strings(&[
+        "__name__",
+        "test.metric",
+        "hostname",
+        "localhost",
+        "job",
+        "check"
+    ])
+    .is_valid(ValidationScheme::Utf8));
+    assert!(Labels::from_strings(&[
+        "__name__",
+        "test",
+        "host.name",
+        "localhost",
+        "team/name",
+        "platform"
+    ])
+    .is_valid(ValidationScheme::Utf8));
+    let bad_utf8_name = Bytes::from_static(&[
+        9, 0xc5, b' ', b'b', b'a', b'd', b' ', b'u', b't', b'f', b'8', 9, b'l', b'o', b'c', b'a',
+        b'l', b'h', b'o', b's', b't',
+    ]);
     assert!(Labels::try_from_raw_stringlabels_bytes(bad_utf8_name).is_err());
-    assert!(!Labels::from_strings(&["__name__", "test.utf8.metric", "hostname", "localhost", "job", "check"]).is_valid(ValidationScheme::Legacy));
-    assert!(!Labels::from_strings(&["__name__", "test", "host.name", "localhost", "job", "check"]).is_valid(ValidationScheme::Legacy));
+    assert!(!Labels::from_strings(&[
+        "__name__",
+        "test.utf8.metric",
+        "hostname",
+        "localhost",
+        "job",
+        "check"
+    ])
+    .is_valid(ValidationScheme::Legacy));
+    assert!(
+        !Labels::from_strings(&["__name__", "test", "host.name", "localhost", "job", "check"])
+            .is_valid(ValidationScheme::Legacy)
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/model/labels/labels_test.go::TestLabels_Equal
 #[test]
 fn test_labels_equal() {
     let labels = Labels::from_strings(&["aaa", "111", "bbb", "222"]);
-    assert!(!Labels::equal(&labels, &Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"])));
-    assert!(!Labels::equal(&labels, &Labels::from_strings(&["aaa", "111", "bar", "222"])));
-    assert!(!Labels::equal(&labels, &Labels::from_strings(&["aaa", "111", "bbb", "233"])));
-    assert!(Labels::equal(&labels, &Labels::from_strings(&["aaa", "111", "bbb", "222"])));
+    assert!(!Labels::equal(
+        &labels,
+        &Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"])
+    ));
+    assert!(!Labels::equal(
+        &labels,
+        &Labels::from_strings(&["aaa", "111", "bar", "222"])
+    ));
+    assert!(!Labels::equal(
+        &labels,
+        &Labels::from_strings(&["aaa", "111", "bbb", "233"])
+    ));
+    assert!(Labels::equal(
+        &labels,
+        &Labels::from_strings(&["aaa", "111", "bbb", "222"])
+    ));
 }
 
 // Upstream: github.com/prometheus/prometheus/model/labels/labels_test.go::TestLabels_FromStrings
@@ -532,7 +678,10 @@ fn test_labels_compare() {
         (Labels::from_strings(&["aaa", "111", "bb", "222"]), 1),
         (Labels::from_strings(&["aaa", "111", "bbbb", "222"]), -1),
         (Labels::from_strings(&["aaa", "111"]), 1),
-        (Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333", "ddd", "444"]), -1),
+        (
+            Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333", "ddd", "444"]),
+            -1,
+        ),
         (Labels::from_strings(&["aaa", "111", "bbb", "222"]), 0),
         (Labels::empty(), 1),
     ];
@@ -553,9 +702,18 @@ fn test_labels_has() {
 // Upstream: github.com/prometheus/prometheus/model/labels/labels_test.go::TestLabels_Get
 #[test]
 fn test_labels_get() {
-    assert_eq!(Labels::from_strings(&["aaa", "111", "bbb", "222"]).get("foo"), "");
-    assert_eq!(Labels::from_strings(&["aaaa", "111", "bbb", "222"]).get("aaaa"), "111");
-    assert_eq!(Labels::from_strings(&["aaaa", "111", "bbb", "222"]).get("bbb"), "222");
+    assert_eq!(
+        Labels::from_strings(&["aaa", "111", "bbb", "222"]).get("foo"),
+        ""
+    );
+    assert_eq!(
+        Labels::from_strings(&["aaaa", "111", "bbb", "222"]).get("aaaa"),
+        "111"
+    );
+    assert_eq!(
+        Labels::from_strings(&["aaaa", "111", "bbb", "222"]).get("bbb"),
+        "222"
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/model/labels/labels_test.go::TestLabels_DropMetricName
@@ -592,7 +750,15 @@ fn test_labels_drop_reserved() {
     ));
     assert!(Labels::equal(
         &Labels::from_strings(&["aaa", "111"]),
-        &Labels::from_strings(&[METRIC_NAME, "myname", "__something__", "counter", "aaa", "111"]).drop_reserved(should_drop)
+        &Labels::from_strings(&[
+            METRIC_NAME,
+            "myname",
+            "__something__",
+            "counter",
+            "aaa",
+            "111"
+        ])
+        .drop_reserved(should_drop)
     ));
     let original = Labels::from_strings(&["__aaa__", "111", METRIC_NAME, "myname", "bbb", "222"]);
     let check = original.copy();
@@ -618,7 +784,10 @@ fn test_labels_map() {
     let mut expected = BTreeMap::new();
     expected.insert("aaa".to_string(), "111".to_string());
     expected.insert("bbb".to_string(), "222".to_string());
-    assert_eq!(Labels::from_strings(&["aaa", "111", "bbb", "222"]).map(), expected);
+    assert_eq!(
+        Labels::from_strings(&["aaa", "111", "bbb", "222"]).map(),
+        expected
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/model/labels/labels_test.go::TestLabels_BytesWithLabels
@@ -627,12 +796,14 @@ fn test_labels_bytes_with_labels() {
     let mut exp = Vec::new();
     Labels::from_strings(&["aaa", "111", "bbb", "222"]).bytes(&mut exp);
     let mut got = Vec::new();
-    Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]).bytes_with_labels(&mut got, &["aaa", "bbb"]);
+    Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"])
+        .bytes_with_labels(&mut got, &["aaa", "bbb"]);
     assert_eq!(got, exp);
 
     let mut exp_empty = Vec::new();
     Labels::empty().bytes(&mut exp_empty);
-    Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]).bytes_with_labels(&mut got, &[]);
+    Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"])
+        .bytes_with_labels(&mut got, &[]);
     assert_eq!(got, exp_empty);
 }
 
@@ -643,15 +814,18 @@ fn test_labels_bytes_without_labels() {
     let mut got = Vec::new();
 
     Labels::from_strings(&["aaa", "111"]).bytes(&mut exp);
-    Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]).bytes_without_labels(&mut got, &["bbb", "ccc"]);
+    Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"])
+        .bytes_without_labels(&mut got, &["bbb", "ccc"]);
     assert_eq!(got, exp);
 
     Labels::from_strings(&[METRIC_NAME, "333", "aaa", "111"]).bytes(&mut exp);
-    Labels::from_strings(&[METRIC_NAME, "333", "aaa", "111", "bbb", "222"]).bytes_without_labels(&mut got, &["bbb"]);
+    Labels::from_strings(&[METRIC_NAME, "333", "aaa", "111", "bbb", "222"])
+        .bytes_without_labels(&mut got, &["bbb"]);
     assert_eq!(got, exp);
 
     Labels::from_strings(&["aaa", "111"]).bytes(&mut exp);
-    Labels::from_strings(&[METRIC_NAME, "333", "aaa", "111", "bbb", "222"]).bytes_without_labels(&mut got, &[METRIC_NAME, "bbb"]);
+    Labels::from_strings(&[METRIC_NAME, "333", "aaa", "111", "bbb", "222"])
+        .bytes_without_labels(&mut got, &[METRIC_NAME, "bbb"]);
     assert_eq!(got, exp);
 }
 
@@ -659,24 +833,105 @@ fn test_labels_bytes_without_labels() {
 #[test]
 fn test_builder() {
     let cases = [
-        (Labels::from_strings(&["aaa", "111"]), vec![], vec![], vec![], Labels::from_strings(&["aaa", "111"])),
-        (Labels::empty(), vec![], vec![], vec![("aaa", "444"), ("bbb", "555"), ("ccc", "666")], Labels::from_strings(&["aaa", "444", "bbb", "555", "ccc", "666"])),
-        (Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]), vec![], vec![], vec![("aaa", "444"), ("bbb", "555"), ("ccc", "666")], Labels::from_strings(&["aaa", "444", "bbb", "555", "ccc", "666"])),
-        (Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]), vec!["bbb"], vec![], vec![], Labels::from_strings(&["aaa", "111", "ccc", "333"])),
-        (Labels::empty(), vec!["bbb"], vec![], vec![("aaa", "111"), ("bbb", "222"), ("ccc", "333")], Labels::from_strings(&["aaa", "111", "ccc", "333"])),
-        (Labels::from_strings(&["aaa", "111"]), vec![], vec![], vec![("bbb", "222")], Labels::from_strings(&["aaa", "111", "bbb", "222"])),
-        (Labels::from_strings(&["aaa", "111"]), vec![], vec![], vec![("bbb", "222"), ("bbb", "333")], Labels::from_strings(&["aaa", "111", "bbb", "333"])),
-        (Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]), vec!["bbb"], vec![], vec![("ddd", "444")], Labels::from_strings(&["aaa", "111", "ccc", "333", "ddd", "444"])),
-        (Labels::from_strings(&["aaa", "111", "bbb", "", "ccc", "333"]), vec![], vec![], vec![], Labels::from_strings(&["aaa", "111", "ccc", "333"])),
-        (Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]), vec![], vec![], vec![("bbb", "")], Labels::from_strings(&["aaa", "111", "ccc", "333"])),
-        (Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]), vec![], vec!["bbb"], vec![], Labels::from_strings(&["bbb", "222"])),
-        (Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]), vec![], vec!["aaa", "ccc"], vec![], Labels::from_strings(&["aaa", "111", "ccc", "333"])),
-        (Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]), vec!["bbb"], vec!["aaa", "ddd"], vec![("ddd", "444")], Labels::from_strings(&["aaa", "111", "ddd", "444"])),
+        (
+            Labels::from_strings(&["aaa", "111"]),
+            vec![],
+            vec![],
+            vec![],
+            Labels::from_strings(&["aaa", "111"]),
+        ),
+        (
+            Labels::empty(),
+            vec![],
+            vec![],
+            vec![("aaa", "444"), ("bbb", "555"), ("ccc", "666")],
+            Labels::from_strings(&["aaa", "444", "bbb", "555", "ccc", "666"]),
+        ),
+        (
+            Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]),
+            vec![],
+            vec![],
+            vec![("aaa", "444"), ("bbb", "555"), ("ccc", "666")],
+            Labels::from_strings(&["aaa", "444", "bbb", "555", "ccc", "666"]),
+        ),
+        (
+            Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]),
+            vec!["bbb"],
+            vec![],
+            vec![],
+            Labels::from_strings(&["aaa", "111", "ccc", "333"]),
+        ),
+        (
+            Labels::empty(),
+            vec!["bbb"],
+            vec![],
+            vec![("aaa", "111"), ("bbb", "222"), ("ccc", "333")],
+            Labels::from_strings(&["aaa", "111", "ccc", "333"]),
+        ),
+        (
+            Labels::from_strings(&["aaa", "111"]),
+            vec![],
+            vec![],
+            vec![("bbb", "222")],
+            Labels::from_strings(&["aaa", "111", "bbb", "222"]),
+        ),
+        (
+            Labels::from_strings(&["aaa", "111"]),
+            vec![],
+            vec![],
+            vec![("bbb", "222"), ("bbb", "333")],
+            Labels::from_strings(&["aaa", "111", "bbb", "333"]),
+        ),
+        (
+            Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]),
+            vec!["bbb"],
+            vec![],
+            vec![("ddd", "444")],
+            Labels::from_strings(&["aaa", "111", "ccc", "333", "ddd", "444"]),
+        ),
+        (
+            Labels::from_strings(&["aaa", "111", "bbb", "", "ccc", "333"]),
+            vec![],
+            vec![],
+            vec![],
+            Labels::from_strings(&["aaa", "111", "ccc", "333"]),
+        ),
+        (
+            Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]),
+            vec![],
+            vec![],
+            vec![("bbb", "")],
+            Labels::from_strings(&["aaa", "111", "ccc", "333"]),
+        ),
+        (
+            Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]),
+            vec![],
+            vec!["bbb"],
+            vec![],
+            Labels::from_strings(&["bbb", "222"]),
+        ),
+        (
+            Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]),
+            vec![],
+            vec!["aaa", "ccc"],
+            vec![],
+            Labels::from_strings(&["aaa", "111", "ccc", "333"]),
+        ),
+        (
+            Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]),
+            vec!["bbb"],
+            vec!["aaa", "ddd"],
+            vec![("ddd", "444")],
+            Labels::from_strings(&["aaa", "111", "ddd", "444"]),
+        ),
     ];
 
     let mut reuse = LabelsBuilder::new(Labels::empty());
     for (base, del, keep, set, want) in cases {
-        for builder in [LabelsBuilder::new(base.clone()), { reuse.reset(base.clone()); reuse.clone() }] {
+        for builder in [LabelsBuilder::new(base.clone()), {
+            reuse.reset(base.clone());
+            reuse.clone()
+        }] {
             let mut b = builder;
             for (k, v) in &set {
                 b.set(k, v);
@@ -707,7 +962,10 @@ fn test_builder() {
     let mut b = LabelsBuilder::new(Labels::from_strings(&["aaa", "111"]));
     b.del(&["bbb"]);
     b.set("bbb", "222");
-    assert_eq!(b.labels(), Labels::from_strings(&["aaa", "111", "bbb", "222"]));
+    assert_eq!(
+        b.labels(),
+        Labels::from_strings(&["aaa", "111", "bbb", "222"])
+    );
     assert_eq!(b.get("bbb"), "222");
 }
 
@@ -717,8 +975,14 @@ fn test_scratch_builder() {
     let cases = [
         (vec![], Labels::empty()),
         (vec![("aaa", "111")], Labels::from_strings(&["aaa", "111"])),
-        (vec![("aaa", "111"), ("bbb", "222"), ("ccc", "333")], Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"])),
-        (vec![("bbb", "222"), ("aaa", "111"), ("ccc", "333")], Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"])),
+        (
+            vec![("aaa", "111"), ("bbb", "222"), ("ccc", "333")],
+            Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]),
+        ),
+        (
+            vec![("bbb", "222"), ("aaa", "111"), ("ccc", "333")],
+            Labels::from_strings(&["aaa", "111", "bbb", "222", "ccc", "333"]),
+        ),
         (vec![("ddd", "444")], Labels::from_strings(&["ddd", "444"])),
     ];
     for (add, want) in cases {
@@ -744,8 +1008,26 @@ fn test_labels_hash() {
 // Upstream: github.com/prometheus/prometheus/model/labels/labels_test.go::TestLabels_HashForLabels
 #[test]
 fn test_labels_hash_for_labels() {
-    let lbls1 = Labels::from_strings(&["__name__", "http_requests_total", "a", "1", "b", "2", "c", "3"]);
-    let lbls2 = Labels::from_strings(&["__name__", "different_metric", "a", "1", "b", "999", "c", "3"]);
+    let lbls1 = Labels::from_strings(&[
+        "__name__",
+        "http_requests_total",
+        "a",
+        "1",
+        "b",
+        "2",
+        "c",
+        "3",
+    ]);
+    let lbls2 = Labels::from_strings(&[
+        "__name__",
+        "different_metric",
+        "a",
+        "1",
+        "b",
+        "999",
+        "c",
+        "3",
+    ]);
     let mut b1 = Vec::new();
     let mut b2 = Vec::new();
     let h1 = lbls1.hash_for_labels(&mut b1, &["a", "c"]);
@@ -758,12 +1040,24 @@ fn test_labels_hash_for_labels() {
     assert_eq!(h1, h3);
     assert_eq!(b1, b3);
 
-    let lbls3 = Labels::from_strings(&["__name__", "http_requests_total", "a", "999", "b", "2", "c", "3"]);
+    let lbls3 = Labels::from_strings(&[
+        "__name__",
+        "http_requests_total",
+        "a",
+        "999",
+        "b",
+        "2",
+        "c",
+        "3",
+    ]);
     let mut b4 = Vec::new();
     assert_ne!(h1, lbls3.hash_for_labels(&mut b4, &["a", "c"]));
 
     let mut b_int = Vec::new();
-    assert_eq!(h1, lbls1.hash_for_labels(&mut b_int, &["0", "a", "bb", "c", "z"]));
+    assert_eq!(
+        h1,
+        lbls1.hash_for_labels(&mut b_int, &["0", "a", "bb", "c", "z"])
+    );
 
     let mut b5 = Vec::new();
     let h5 = lbls1.hash_for_labels(&mut b5, &["nonexistent", "z"]);
@@ -784,8 +1078,26 @@ fn test_labels_hash_for_labels() {
 // Upstream: github.com/prometheus/prometheus/model/labels/labels_test.go::TestLabels_HashWithoutLabels
 #[test]
 fn test_labels_hash_without_labels() {
-    let lbls1 = Labels::from_strings(&["__name__", "http_requests_total", "a", "1", "b", "2", "c", "3"]);
-    let lbls2 = Labels::from_strings(&["__name__", "other_metric_name", "a", "1", "b", "999", "c", "3"]);
+    let lbls1 = Labels::from_strings(&[
+        "__name__",
+        "http_requests_total",
+        "a",
+        "1",
+        "b",
+        "2",
+        "c",
+        "3",
+    ]);
+    let lbls2 = Labels::from_strings(&[
+        "__name__",
+        "other_metric_name",
+        "a",
+        "1",
+        "b",
+        "999",
+        "c",
+        "3",
+    ]);
 
     let mut b1 = Vec::new();
     let mut b2 = Vec::new();
@@ -797,7 +1109,10 @@ fn test_labels_hash_without_labels() {
     let mut b_for = Vec::new();
     assert_eq!(h1, lbls1.hash_for_labels(&mut b_for, &["a", "c"]));
     let mut b_mn = Vec::new();
-    assert_eq!(h1, lbls1.hash_without_labels(&mut b_mn, &[METRIC_NAME, "b"]));
+    assert_eq!(
+        h1,
+        lbls1.hash_without_labels(&mut b_mn, &[METRIC_NAME, "b"])
+    );
     let mut b_ne = Vec::new();
     assert_eq!(h1, lbls1.hash_without_labels(&mut b_ne, &["0", "b", "z"]));
 
@@ -805,7 +1120,16 @@ fn test_labels_hash_without_labels() {
     assert_eq!(h1, lbls2.hash_without_labels(&mut b3, &["b"]));
     assert_eq!(b1, b3);
 
-    let lbls3 = Labels::from_strings(&["__name__", "http_requests_total", "a", "999", "b", "2", "c", "3"]);
+    let lbls3 = Labels::from_strings(&[
+        "__name__",
+        "http_requests_total",
+        "a",
+        "999",
+        "b",
+        "2",
+        "c",
+        "3",
+    ]);
     let mut b4 = Vec::new();
     assert_ne!(h1, lbls3.hash_without_labels(&mut b4, &["b"]));
 
@@ -838,13 +1162,17 @@ fn test_marshaling() {
         #[serde(default, skip_serializing_if = "Labels::is_empty")]
         a_labels: Labels,
     }
-    let f = Foo { a_labels: lbls.clone() };
+    let f = Foo {
+        a_labels: lbls.clone(),
+    };
     let fj = serde_json::to_string(&f).unwrap();
     assert_eq!(fj, format!(r#"{{"a_labels":{expected_json}}}"#));
     let got_f: Foo = serde_json::from_str(&fj).unwrap();
     assert_eq!(got_f, f);
 
-    let empty_f = Foo { a_labels: Labels::empty() };
+    let empty_f = Foo {
+        a_labels: Labels::empty(),
+    };
     assert_eq!(serde_json::to_string(&empty_f).unwrap(), "{}");
 }
 
@@ -880,8 +1208,18 @@ fn test_inverse() {
     let cases = [
         (MatchType::Equal, "name1", "value1", MatchType::NotEqual),
         (MatchType::NotEqual, "name2", "value2", MatchType::Equal),
-        (MatchType::RegexMatch, "name3", "value3.*", MatchType::RegexNotMatch),
-        (MatchType::RegexNotMatch, "name4", "value4.*", MatchType::RegexMatch),
+        (
+            MatchType::RegexMatch,
+            "name3",
+            "value3.*",
+            MatchType::RegexNotMatch,
+        ),
+        (
+            MatchType::RegexNotMatch,
+            "name4",
+            "value4.*",
+            MatchType::RegexMatch,
+        ),
     ];
     for (mt, name, val, exp) in cases {
         let pm = PromMatcher::must_new(mt, name, val);
@@ -910,7 +1248,11 @@ fn test_prefix() {
     for (mt, pat, exp_prefix, exp_ci) in cases {
         let pm = PromMatcher::must_new(mt, "test_label_name", pat);
         assert_eq!(pm.prefix(), exp_prefix, "prefix for {pat}");
-        assert_eq!(pm.has_case_insensitive_prefix(), exp_ci, "ci prefix for {pat}");
+        assert_eq!(
+            pm.has_case_insensitive_prefix(),
+            exp_ci,
+            "ci prefix for {pat}"
+        );
     }
 }
 
@@ -921,9 +1263,15 @@ fn test_is_regex_optimized() {
     assert!(!PromMatcher::must_new(MatchType::RegexMatch, "x", ".").is_regex_optimized());
     assert!(PromMatcher::must_new(MatchType::RegexMatch, "x", "abc.+").is_regex_optimized());
 
-    assert!(!LabelMatcher::new(MatchType::Equal, "x", "abc").unwrap().is_regex_optimized());
-    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", ".").unwrap().is_regex_optimized());
-    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", "abc.+").unwrap().is_regex_optimized());
+    assert!(!LabelMatcher::new(MatchType::Equal, "x", "abc")
+        .unwrap()
+        .is_regex_optimized());
+    assert!(!LabelMatcher::new(MatchType::RegexMatch, "x", ".")
+        .unwrap()
+        .is_regex_optimized());
+    assert!(LabelMatcher::new(MatchType::RegexMatch, "x", "abc.+")
+        .unwrap()
+        .is_regex_optimized());
 }
 
 // Upstream: github.com/prometheus/prometheus/model/labels/matcher_test.go::TestMatcher_Helpers
@@ -931,11 +1279,46 @@ fn test_is_regex_optimized() {
 fn test_matcher_helpers() {
     let cases: &[(&str, MatchType, &str, &str, &str, Option<&[&str]>)] = &[
         ("MatchEqual", MatchType::Equal, "service", "api", "", None),
-        ("MatchNotEqual", MatchType::NotEqual, "service", "api", "", None),
-        ("MatchRegexp set", MatchType::RegexMatch, "zone", "us-east-1|us-west-2", "us-east-1|us-west-2", Some(&["us-east-1", "us-west-2"])),
-        ("MatchRegexp wildcard", MatchType::RegexMatch, "env", "prod.*", "prod.*", None),
-        ("MatchNotRegexp set", MatchType::RegexNotMatch, "zone", "us-east-1|us-west-2", "us-east-1|us-west-2", Some(&["us-east-1", "us-west-2"])),
-        ("MatchNotRegexp wildcard", MatchType::RegexNotMatch, "env", "prod.*", "prod.*", None),
+        (
+            "MatchNotEqual",
+            MatchType::NotEqual,
+            "service",
+            "api",
+            "",
+            None,
+        ),
+        (
+            "MatchRegexp set",
+            MatchType::RegexMatch,
+            "zone",
+            "us-east-1|us-west-2",
+            "us-east-1|us-west-2",
+            Some(&["us-east-1", "us-west-2"]),
+        ),
+        (
+            "MatchRegexp wildcard",
+            MatchType::RegexMatch,
+            "env",
+            "prod.*",
+            "prod.*",
+            None,
+        ),
+        (
+            "MatchNotRegexp set",
+            MatchType::RegexNotMatch,
+            "zone",
+            "us-east-1|us-west-2",
+            "us-east-1|us-west-2",
+            Some(&["us-east-1", "us-west-2"]),
+        ),
+        (
+            "MatchNotRegexp wildcard",
+            MatchType::RegexNotMatch,
+            "env",
+            "prod.*",
+            "prod.*",
+            None,
+        ),
     ];
     for &(name, mt, ln, lv, exp_re, exp_set) in cases {
         let pm = PromMatcher::must_new(mt, ln, lv);
@@ -958,8 +1341,18 @@ fn test_matcher_helpers() {
         assert_eq!(lm.regex_string(), exp_re);
     }
 
-    assert!(std::panic::catch_unwind(|| PromMatcher::must_new(MatchType::RegexMatch, "invalid", "[open-bracket")).is_err());
-    assert!(std::panic::catch_unwind(|| PromMatcher::must_new(MatchType::RegexNotMatch, "invalid", "[open-bracket")).is_err());
+    assert!(std::panic::catch_unwind(|| PromMatcher::must_new(
+        MatchType::RegexMatch,
+        "invalid",
+        "[open-bracket"
+    ))
+    .is_err());
+    assert!(std::panic::catch_unwind(|| PromMatcher::must_new(
+        MatchType::RegexNotMatch,
+        "invalid",
+        "[open-bracket"
+    ))
+    .is_err());
 }
 
 // Upstream: github.com/prometheus/prometheus/model/labels/regexp_test.go::TestFastRegexMatcher_MatchString
@@ -967,20 +1360,79 @@ fn test_matcher_helpers() {
 fn test_fast_regex_matcher_match_string() {
     let f20 = "f".repeat(20);
     let test_values = vec![
-        "foo", " foo bar", "bar", "buzz\nbar", "bar foo", "bfoo", "\n", "\nfoo", "foo\n",
-        "hello foo world", "hello foo\n world", "", "FOO", "Foo", "fOo", "foO", "OO", "Oo",
-        "\nfoo\n", &f20, "prometheus", "prometheus_api_v1", "prometheus_api_v1_foo",
-        "10.0.1.20", "10.0.2.10", "10.0.3.30", "10.0.4.40",
-        "report.scheduled.job_runscheduledreports", "Report.Scheduled.JobRunScheduledReports",
-        "Report.Scheduled.Job_RunScheduledReports", "foofoo0", "foofoo", "😀foo0", "ſſs", "ſſS",
-        "AAAAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBBBB", "cccccccccccccccccccccccC",
-        "ſſſſſſſſſſſſſſſſſſſſſſſſS", "SSSSSSSSSSSSSSSSSSSSSSSSſ",
-        "a-b-c-d-e", "aaaaaa-bbbbbb-cccccc-dddddd-eeeeee", "aaaaaa----eeeeee", "----", "-a-a-a-",
-        "|foo|", "|foo-bar|", "x-ab-y", "x-abc-y",
-        "zQPbMkNO", "zQPbMkNo", "jyyfj00j0061", "jyyfj00j006", "jyyfj00j00612",
-        "NNSPdvMi", "NNSPdvMiXXX", "NNSPdvMixxx", "nnSPdvMi", "nnSPdvMiXXX",
-        "\u{212a}", "\u{212a}a", "\u{212a}b", "\u{212a}-a", "\u{212a}-abc", "\u{212a}elvin",
-        "abc\u{212a}", "a\u{212a}", "axſk", "axs\u{212a}", "ſome-pattern", "SOME-pattern", "ſk", "kſ",
+        "foo",
+        " foo bar",
+        "bar",
+        "buzz\nbar",
+        "bar foo",
+        "bfoo",
+        "\n",
+        "\nfoo",
+        "foo\n",
+        "hello foo world",
+        "hello foo\n world",
+        "",
+        "FOO",
+        "Foo",
+        "fOo",
+        "foO",
+        "OO",
+        "Oo",
+        "\nfoo\n",
+        &f20,
+        "prometheus",
+        "prometheus_api_v1",
+        "prometheus_api_v1_foo",
+        "10.0.1.20",
+        "10.0.2.10",
+        "10.0.3.30",
+        "10.0.4.40",
+        "report.scheduled.job_runscheduledreports",
+        "Report.Scheduled.JobRunScheduledReports",
+        "Report.Scheduled.Job_RunScheduledReports",
+        "foofoo0",
+        "foofoo",
+        "😀foo0",
+        "ſſs",
+        "ſſS",
+        "AAAAAAAAAAAAAAAAAAAAAAAA",
+        "BBBBBBBBBBBBBBBBBBBBBBBB",
+        "cccccccccccccccccccccccC",
+        "ſſſſſſſſſſſſſſſſſſſſſſſſS",
+        "SSSSSSSSSSSSSSSSSSSSSSSSſ",
+        "a-b-c-d-e",
+        "aaaaaa-bbbbbb-cccccc-dddddd-eeeeee",
+        "aaaaaa----eeeeee",
+        "----",
+        "-a-a-a-",
+        "|foo|",
+        "|foo-bar|",
+        "x-ab-y",
+        "x-abc-y",
+        "zQPbMkNO",
+        "zQPbMkNo",
+        "jyyfj00j0061",
+        "jyyfj00j006",
+        "jyyfj00j00612",
+        "NNSPdvMi",
+        "NNSPdvMiXXX",
+        "NNSPdvMixxx",
+        "nnSPdvMi",
+        "nnSPdvMiXXX",
+        "\u{212a}",
+        "\u{212a}a",
+        "\u{212a}b",
+        "\u{212a}-a",
+        "\u{212a}-abc",
+        "\u{212a}elvin",
+        "abc\u{212a}",
+        "a\u{212a}",
+        "axſk",
+        "axs\u{212a}",
+        "ſome-pattern",
+        "SOME-pattern",
+        "ſk",
+        "kſ",
     ];
 
     let regexes = [
@@ -1009,8 +1461,16 @@ fn test_fast_regex_matcher_match_string() {
         let ref_re = regex::Regex::new(&format!(r"\A(?s:{})\z", translated.pattern)).unwrap();
         for &val in &test_values {
             let expected = ref_re.is_match(val);
-            assert_eq!(m.is_match(val), expected, "FastRegexMatcher pat={pat:?} val={val:?}");
-            assert_eq!(tm.is_match(val), expected, "TsdbFastRegexMatcher pat={pat:?} val={val:?}");
+            assert_eq!(
+                m.is_match(val),
+                expected,
+                "FastRegexMatcher pat={pat:?} val={val:?}"
+            );
+            assert_eq!(
+                tm.is_match(val),
+                expected,
+                "TsdbFastRegexMatcher pat={pat:?} val={val:?}"
+            );
         }
     }
 }
@@ -1018,7 +1478,9 @@ fn test_fast_regex_matcher_match_string() {
 // Upstream: github.com/prometheus/prometheus/model/labels/regexp_test.go::TestNewFastRegexMatcher_CacheSizeLimit
 #[test]
 fn test_new_fast_regex_matcher_cache_size_limit() {
-    let alternates: Vec<String> = (0..200).map(|i| format!("alt_{i:04}_xxxxxxxxxx.{i}")).collect();
+    let alternates: Vec<String> = (0..200)
+        .map(|i| format!("alt_{i:04}_xxxxxxxxxx.{i}"))
+        .collect();
     let expensive = alternates.join("|");
     let sample = FastRegexMatcher::new_without_cache(&expensive).unwrap();
     let item_size = sample.estimated_size_bytes();
@@ -1031,7 +1493,10 @@ fn test_new_fast_regex_matcher_cache_size_limit() {
         cache.set(key, m.clone(), item_size);
     }
     for i in 0..max_items {
-        assert!(cache.contains(&format!("{expensive}{i}")), "item {i} must still be in cache");
+        assert!(
+            cache.contains(&format!("{expensive}{i}")),
+            "item {i} must still be in cache"
+        );
     }
 
     let extra = format!("{expensive}{max_items}");
@@ -1098,18 +1563,60 @@ fn test_find_set_matches() {
         ("^(?:prod|production)$", Some(&["prod", "production"]), true),
         ("(bar|b|b^uz$z)", None, false),
         ("^$|Running", None, false),
-        ("fo\\.o|bar\\?|\\^baz", Some(&["fo.o", "bar?", "^baz"]), true),
+        (
+            "fo\\.o|bar\\?|\\^baz",
+            Some(&["fo.o", "bar?", "^baz"]),
+            true,
+        ),
         ("[abc]d", Some(&["ad", "bd", "cd"]), true),
-        ("ABC|ABD|AEF|BCX|BCY", Some(&["ABC", "ABD", "AEF", "BCX", "BCY"]), true),
-        ("api_(v1|prom)_push", Some(&["api_v1_push", "api_prom_push"]), true),
-        ("(api|rpc)_(v1|prom)_push", Some(&["api_v1_push", "api_prom_push", "rpc_v1_push", "rpc_prom_push"]), true),
-        ("(api|rpc)_(v1|prom)_(push|query)", Some(&["api_v1_push", "api_v1_query", "api_prom_push", "api_prom_query", "rpc_v1_push", "rpc_v1_query", "rpc_prom_push", "rpc_prom_query"]), true),
-        ("[-1-2][a-c]", Some(&["-a", "-b", "-c", "1a", "1b", "1c", "2a", "2b", "2c"]), true),
+        (
+            "ABC|ABD|AEF|BCX|BCY",
+            Some(&["ABC", "ABD", "AEF", "BCX", "BCY"]),
+            true,
+        ),
+        (
+            "api_(v1|prom)_push",
+            Some(&["api_v1_push", "api_prom_push"]),
+            true,
+        ),
+        (
+            "(api|rpc)_(v1|prom)_push",
+            Some(&[
+                "api_v1_push",
+                "api_prom_push",
+                "rpc_v1_push",
+                "rpc_prom_push",
+            ]),
+            true,
+        ),
+        (
+            "(api|rpc)_(v1|prom)_(push|query)",
+            Some(&[
+                "api_v1_push",
+                "api_v1_query",
+                "api_prom_push",
+                "api_prom_query",
+                "rpc_v1_push",
+                "rpc_v1_query",
+                "rpc_prom_push",
+                "rpc_prom_query",
+            ]),
+            true,
+        ),
+        (
+            "[-1-2][a-c]",
+            Some(&["-a", "-b", "-c", "1a", "1b", "1c", "2a", "2b", "2c"]),
+            true,
+        ),
         ("[1^3]", Some(&["1", "3", "^"]), true),
         ("(.+)/(foo|bar)", None, false),
         ("fo.o|bar?|^baz", None, false),
         ("(?i)foo", Some(&["FOO"]), false),
-        ("(?i)foo|bar|baz", Some(&["FOO", "BAR", "BAZ", "BAr", "BAz"]), false),
+        (
+            "(?i)foo|bar|baz",
+            Some(&["FOO", "BAR", "BAZ", "BAr", "BAz"]),
+            false,
+        ),
         ("(api|rpc)_(v1|prom)_((?i)push|query)", None, false),
         ("api_v1_(?i)push", None, false),
         ("api|(?i)rpc", None, false),
@@ -1137,7 +1644,8 @@ fn test_find_set_matches() {
         if exp_cs {
             let r = FastRegexMatcher::new_without_cache(pat).unwrap();
             let mut got = r.set_matches().unwrap();
-            let mut exp_v: Vec<String> = exp_matches.unwrap().iter().map(|s| s.to_string()).collect();
+            let mut exp_v: Vec<String> =
+                exp_matches.unwrap().iter().map(|s| s.to_string()).collect();
             exp_v.sort();
             got.sort();
             assert_eq!(got, exp_v, "pat={pat}");
@@ -1149,20 +1657,32 @@ fn test_find_set_matches() {
 #[test]
 fn test_fast_regex_matcher_set_matches_should_return_a_copy() {
     let m = FastRegexMatcher::new_without_cache("a|b").unwrap();
-    assert_eq!(m.set_matches(), Some(vec!["a".to_string(), "b".to_string()]));
+    assert_eq!(
+        m.set_matches(),
+        Some(vec!["a".to_string(), "b".to_string()])
+    );
     let mut copy = m.set_matches().unwrap();
     copy[0] = "xxx".to_string();
     copy[1] = "yyy".to_string();
-    assert_eq!(m.set_matches(), Some(vec!["a".to_string(), "b".to_string()]));
+    assert_eq!(
+        m.set_matches(),
+        Some(vec!["a".to_string(), "b".to_string()])
+    );
 
     let tm = TsdbFastRegexMatcher::new("a|b").unwrap();
-    assert_eq!(tm.set_matches(), Some(&["a".to_string(), "b".to_string()][..]));
+    assert_eq!(
+        tm.set_matches(),
+        Some(&["a".to_string(), "b".to_string()][..])
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/model/labels/regexp_test.go::TestNewFastRegexMatcher
 #[test]
 fn test_new_fast_regex_matcher() {
-    let eq_s = |s: &str, cs: bool| StringMatcher::Equal { s: s.to_string(), case_sensitive: cs };
+    let eq_s = |s: &str, cs: bool| StringMatcher::Equal {
+        s: s.to_string(),
+        case_sensitive: cs,
+    };
     let true_m = || StringMatcher::True;
     let empty_m = || StringMatcher::Empty;
     let non_empty_nl = || StringMatcher::AnyNonEmpty { match_nl: true };
@@ -1188,51 +1708,301 @@ fn test_new_fast_regex_matcher() {
         ("^foo()$", Some(eq_s("foo", true))),
         ("^()foo$", Some(eq_s("foo", true))),
         ("^(?i:foo)$", Some(eq_s("FOO", false))),
-        ("^((?i:foo)|(bar))$", Some(StringMatcher::Or(vec![eq_s("FOO", false), eq_s("bar", true)]))),
-        ("(?i:((foo|bar)))", Some(StringMatcher::EqualMultiSlice { values: vec!["FOO".into(), "BAR".into()], lengths_mask: 0b1000, case_sensitive: false })),
-        ("(?i:((foo1|foo2|bar)))", Some(StringMatcher::EqualMultiSlice { values: vec!["BAR".into(), "FOO1".into(), "FOO2".into()], lengths_mask: 0b11000, case_sensitive: false })),
-        ("^((?i:foo|oo)|(bar))$", Some(StringMatcher::Or(vec![eq_s("FOO", false), eq_s("OO", false), eq_s("bar", true)]))),
-        ("(?i:(foo1|foo2|bar))", Some(StringMatcher::EqualMultiSlice { values: vec!["BAR".into(), "FOO1".into(), "FOO2".into()], lengths_mask: 0b11000, case_sensitive: false })),
-        (".*foo.*", Some(StringMatcher::Contains { substrings: vec!["foo".into()], left: Some(Box::new(true_m())), right: Some(Box::new(true_m())) })),
-        ("(.*)foo.*", Some(StringMatcher::Contains { substrings: vec!["foo".into()], left: Some(Box::new(true_m())), right: Some(Box::new(true_m())) })),
-        ("(.*)foo(.*)", Some(StringMatcher::Contains { substrings: vec!["foo".into()], left: Some(Box::new(true_m())), right: Some(Box::new(true_m())) })),
-        ("(.+)foo(.*)", Some(StringMatcher::Contains { substrings: vec!["foo".into()], left: Some(Box::new(non_empty_nl())), right: Some(Box::new(true_m())) })),
-        ("^.+foo.+", Some(StringMatcher::Contains { substrings: vec!["foo".into()], left: Some(Box::new(non_empty_nl())), right: Some(Box::new(non_empty_nl())) })),
-        ("^(.*)(foo)(.*)$", Some(StringMatcher::Contains { substrings: vec!["foo".into()], left: Some(Box::new(true_m())), right: Some(Box::new(true_m())) })),
-        ("^(.*)(foo|foobar)(.*)$", Some(StringMatcher::Contains { substrings: vec!["foo".into(), "foobar".into()], left: Some(Box::new(true_m())), right: Some(Box::new(true_m())) })),
-        ("^(.*)(foo|foobar)(.+)$", Some(StringMatcher::Contains { substrings: vec!["foo".into(), "foobar".into()], left: Some(Box::new(true_m())), right: Some(Box::new(non_empty_nl())) })),
-        ("^(.*)(bar|b|buzz)(.+)$", Some(StringMatcher::Contains { substrings: vec!["bar".into(), "b".into(), "buzz".into()], left: Some(Box::new(true_m())), right: Some(Box::new(non_empty_nl())) })),
+        (
+            "^((?i:foo)|(bar))$",
+            Some(StringMatcher::Or(vec![
+                eq_s("FOO", false),
+                eq_s("bar", true),
+            ])),
+        ),
+        (
+            "(?i:((foo|bar)))",
+            Some(StringMatcher::EqualMultiSlice {
+                values: vec!["FOO".into(), "BAR".into()],
+                lengths_mask: 0b1000,
+                case_sensitive: false,
+            }),
+        ),
+        (
+            "(?i:((foo1|foo2|bar)))",
+            Some(StringMatcher::EqualMultiSlice {
+                values: vec!["BAR".into(), "FOO1".into(), "FOO2".into()],
+                lengths_mask: 0b11000,
+                case_sensitive: false,
+            }),
+        ),
+        (
+            "^((?i:foo|oo)|(bar))$",
+            Some(StringMatcher::Or(vec![
+                eq_s("FOO", false),
+                eq_s("OO", false),
+                eq_s("bar", true),
+            ])),
+        ),
+        (
+            "(?i:(foo1|foo2|bar))",
+            Some(StringMatcher::EqualMultiSlice {
+                values: vec!["BAR".into(), "FOO1".into(), "FOO2".into()],
+                lengths_mask: 0b11000,
+                case_sensitive: false,
+            }),
+        ),
+        (
+            ".*foo.*",
+            Some(StringMatcher::Contains {
+                substrings: vec!["foo".into()],
+                left: Some(Box::new(true_m())),
+                right: Some(Box::new(true_m())),
+            }),
+        ),
+        (
+            "(.*)foo.*",
+            Some(StringMatcher::Contains {
+                substrings: vec!["foo".into()],
+                left: Some(Box::new(true_m())),
+                right: Some(Box::new(true_m())),
+            }),
+        ),
+        (
+            "(.*)foo(.*)",
+            Some(StringMatcher::Contains {
+                substrings: vec!["foo".into()],
+                left: Some(Box::new(true_m())),
+                right: Some(Box::new(true_m())),
+            }),
+        ),
+        (
+            "(.+)foo(.*)",
+            Some(StringMatcher::Contains {
+                substrings: vec!["foo".into()],
+                left: Some(Box::new(non_empty_nl())),
+                right: Some(Box::new(true_m())),
+            }),
+        ),
+        (
+            "^.+foo.+",
+            Some(StringMatcher::Contains {
+                substrings: vec!["foo".into()],
+                left: Some(Box::new(non_empty_nl())),
+                right: Some(Box::new(non_empty_nl())),
+            }),
+        ),
+        (
+            "^(.*)(foo)(.*)$",
+            Some(StringMatcher::Contains {
+                substrings: vec!["foo".into()],
+                left: Some(Box::new(true_m())),
+                right: Some(Box::new(true_m())),
+            }),
+        ),
+        (
+            "^(.*)(foo|foobar)(.*)$",
+            Some(StringMatcher::Contains {
+                substrings: vec!["foo".into(), "foobar".into()],
+                left: Some(Box::new(true_m())),
+                right: Some(Box::new(true_m())),
+            }),
+        ),
+        (
+            "^(.*)(foo|foobar)(.+)$",
+            Some(StringMatcher::Contains {
+                substrings: vec!["foo".into(), "foobar".into()],
+                left: Some(Box::new(true_m())),
+                right: Some(Box::new(non_empty_nl())),
+            }),
+        ),
+        (
+            "^(.*)(bar|b|buzz)(.+)$",
+            Some(StringMatcher::Contains {
+                substrings: vec!["bar".into(), "b".into(), "buzz".into()],
+                left: Some(Box::new(true_m())),
+                right: Some(Box::new(non_empty_nl())),
+            }),
+        ),
         ("10\\.0\\.(1|2)\\.+", None),
-        ("10\\.0\\.(1|2).+", Some(StringMatcher::Contains { substrings: vec!["10.0.1".into(), "10.0.2".into()], left: None, right: Some(Box::new(non_empty_nl())) })),
-        ("^.+foo", Some(StringMatcher::LiteralSuffix { left: Box::new(non_empty_nl()), suffix: "foo".into(), suffix_case_sensitive: true })),
-        ("foo-.*$", Some(StringMatcher::LiteralPrefixSensitive { prefix: "foo-".into(), right: Box::new(true_m()) })),
-        ("(prometheus|api_prom)_api_v1_.+", Some(StringMatcher::Contains { substrings: vec!["prometheus_api_v1_".into(), "api_prom_api_v1_".into()], left: None, right: Some(Box::new(non_empty_nl())) })),
-        ("^((.*)(bar|b|buzz)(.+)|foo)$", Some(StringMatcher::Or(vec![StringMatcher::Contains { substrings: vec!["bar".into(), "b".into(), "buzz".into()], left: Some(Box::new(true_m())), right: Some(Box::new(non_empty_nl())) }, eq_s("foo", true)]))),
-        ("((fo(bar))|.+foo)", Some(StringMatcher::Or(vec![StringMatcher::Or(vec![eq_s("fobar", true)]), StringMatcher::LiteralSuffix { suffix: "foo".into(), suffix_case_sensitive: true, left: Box::new(non_empty_nl()) }]))),
-        ("(.+)/(gateway|cortex-gw|cortex-gw-internal)", Some(StringMatcher::Contains { substrings: vec!["/cortex-gw".into(), "/cortex-gw-internal".into(), "/gateway".into()], left: Some(Box::new(non_empty_nl())), right: None })),
+        (
+            "10\\.0\\.(1|2).+",
+            Some(StringMatcher::Contains {
+                substrings: vec!["10.0.1".into(), "10.0.2".into()],
+                left: None,
+                right: Some(Box::new(non_empty_nl())),
+            }),
+        ),
+        (
+            "^.+foo",
+            Some(StringMatcher::LiteralSuffix {
+                left: Box::new(non_empty_nl()),
+                suffix: "foo".into(),
+                suffix_case_sensitive: true,
+            }),
+        ),
+        (
+            "foo-.*$",
+            Some(StringMatcher::LiteralPrefixSensitive {
+                prefix: "foo-".into(),
+                right: Box::new(true_m()),
+            }),
+        ),
+        (
+            "(prometheus|api_prom)_api_v1_.+",
+            Some(StringMatcher::Contains {
+                substrings: vec!["prometheus_api_v1_".into(), "api_prom_api_v1_".into()],
+                left: None,
+                right: Some(Box::new(non_empty_nl())),
+            }),
+        ),
+        (
+            "^((.*)(bar|b|buzz)(.+)|foo)$",
+            Some(StringMatcher::Or(vec![
+                StringMatcher::Contains {
+                    substrings: vec!["bar".into(), "b".into(), "buzz".into()],
+                    left: Some(Box::new(true_m())),
+                    right: Some(Box::new(non_empty_nl())),
+                },
+                eq_s("foo", true),
+            ])),
+        ),
+        (
+            "((fo(bar))|.+foo)",
+            Some(StringMatcher::Or(vec![
+                StringMatcher::Or(vec![eq_s("fobar", true)]),
+                StringMatcher::LiteralSuffix {
+                    suffix: "foo".into(),
+                    suffix_case_sensitive: true,
+                    left: Box::new(non_empty_nl()),
+                },
+            ])),
+        ),
+        (
+            "(.+)/(gateway|cortex-gw|cortex-gw-internal)",
+            Some(StringMatcher::Contains {
+                substrings: vec![
+                    "/cortex-gw".into(),
+                    "/cortex-gw-internal".into(),
+                    "/gateway".into(),
+                ],
+                left: Some(Box::new(non_empty_nl())),
+                right: None,
+            }),
+        ),
         ("^(.*)((?i)foo|foobar)(.*)$", None),
         ("(api|rpc)_(v1|prom)_((?i)push|query)", None),
         ("[a-z][a-z]", None),
-        ("[1^3]", Some(StringMatcher::EqualMultiSlice { values: vec!["1".into(), "3".into(), "^".into()], lengths_mask: 0b10, case_sensitive: true })),
+        (
+            "[1^3]",
+            Some(StringMatcher::EqualMultiSlice {
+                values: vec!["1".into(), "3".into(), "^".into()],
+                lengths_mask: 0b10,
+                case_sensitive: true,
+            }),
+        ),
         (".*foo.*bar.*", Some(true_m())),
         (r"\d*", None),
         (".", None),
-        ("/|/bar.*", Some(StringMatcher::LiteralPrefixSensitive { prefix: "/".into(), right: Box::new(StringMatcher::Or(vec![empty_m(), StringMatcher::LiteralPrefixSensitive { prefix: "bar".into(), right: Box::new(true_m()) }])) })),
+        (
+            "/|/bar.*",
+            Some(StringMatcher::LiteralPrefixSensitive {
+                prefix: "/".into(),
+                right: Box::new(StringMatcher::Or(vec![
+                    empty_m(),
+                    StringMatcher::LiteralPrefixSensitive {
+                        prefix: "bar".into(),
+                        right: Box::new(true_m()),
+                    },
+                ])),
+            }),
+        ),
         ("(.+)/(foo.*|bar$)", None),
-        ("(xyz-016a-ixb-dp.*|xyz-016a-ixb-op.*)", Some(StringMatcher::LiteralPrefixSensitive { prefix: "xyz-016a-ixb-".into(), right: Box::new(StringMatcher::Or(vec![StringMatcher::LiteralPrefixSensitive { prefix: "dp".into(), right: Box::new(true_m()) }, StringMatcher::LiteralPrefixSensitive { prefix: "op".into(), right: Box::new(true_m()) }])) })),
-        ("(?i:(xyz-016a-ixb-dp.*|xyz-016a-ixb-op.*))", Some(StringMatcher::LiteralPrefixInsensitive { prefix: "XYZ-016A-IXB-".into(), right: Box::new(StringMatcher::Or(vec![StringMatcher::LiteralPrefixInsensitive { prefix: "DP".into(), right: Box::new(true_m()) }, StringMatcher::LiteralPrefixInsensitive { prefix: "OP".into(), right: Box::new(true_m()) }])) })),
-        ("(?i)(xyz-016a-ixb-dp.*|xyz-016a-ixb-op.*)", Some(StringMatcher::LiteralPrefixInsensitive { prefix: "XYZ-016A-IXB-".into(), right: Box::new(StringMatcher::Or(vec![StringMatcher::LiteralPrefixInsensitive { prefix: "DP".into(), right: Box::new(true_m()) }, StringMatcher::LiteralPrefixInsensitive { prefix: "OP".into(), right: Box::new(true_m()) }])) })),
+        (
+            "(xyz-016a-ixb-dp.*|xyz-016a-ixb-op.*)",
+            Some(StringMatcher::LiteralPrefixSensitive {
+                prefix: "xyz-016a-ixb-".into(),
+                right: Box::new(StringMatcher::Or(vec![
+                    StringMatcher::LiteralPrefixSensitive {
+                        prefix: "dp".into(),
+                        right: Box::new(true_m()),
+                    },
+                    StringMatcher::LiteralPrefixSensitive {
+                        prefix: "op".into(),
+                        right: Box::new(true_m()),
+                    },
+                ])),
+            }),
+        ),
+        (
+            "(?i:(xyz-016a-ixb-dp.*|xyz-016a-ixb-op.*))",
+            Some(StringMatcher::LiteralPrefixInsensitive {
+                prefix: "XYZ-016A-IXB-".into(),
+                right: Box::new(StringMatcher::Or(vec![
+                    StringMatcher::LiteralPrefixInsensitive {
+                        prefix: "DP".into(),
+                        right: Box::new(true_m()),
+                    },
+                    StringMatcher::LiteralPrefixInsensitive {
+                        prefix: "OP".into(),
+                        right: Box::new(true_m()),
+                    },
+                ])),
+            }),
+        ),
+        (
+            "(?i)(xyz-016a-ixb-dp.*|xyz-016a-ixb-op.*)",
+            Some(StringMatcher::LiteralPrefixInsensitive {
+                prefix: "XYZ-016A-IXB-".into(),
+                right: Box::new(StringMatcher::Or(vec![
+                    StringMatcher::LiteralPrefixInsensitive {
+                        prefix: "DP".into(),
+                        right: Box::new(true_m()),
+                    },
+                    StringMatcher::LiteralPrefixInsensitive {
+                        prefix: "OP".into(),
+                        right: Box::new(true_m()),
+                    },
+                ])),
+            }),
+        ),
         ("foo.*.*", None),
         ("foo.+.+", None),
         (".*.*foo", None),
         (".+.+foo", None),
         ("aaa.?.?", None),
         ("aaa.?.*", None),
-        ("ext.?|xfs", Some(StringMatcher::Or(vec![StringMatcher::LiteralPrefixSensitive { prefix: "ext".into(), right: Box::new(quest_nl()) }, eq_s("xfs", true)]))),
-        ("(?s)(ext.?|xfs)", Some(StringMatcher::Or(vec![StringMatcher::LiteralPrefixSensitive { prefix: "ext".into(), right: Box::new(quest_nl()) }, eq_s("xfs", true)]))),
-        ("foo.?", Some(StringMatcher::LiteralPrefixSensitive { prefix: "foo".into(), right: Box::new(quest_nl()) })),
+        (
+            "ext.?|xfs",
+            Some(StringMatcher::Or(vec![
+                StringMatcher::LiteralPrefixSensitive {
+                    prefix: "ext".into(),
+                    right: Box::new(quest_nl()),
+                },
+                eq_s("xfs", true),
+            ])),
+        ),
+        (
+            "(?s)(ext.?|xfs)",
+            Some(StringMatcher::Or(vec![
+                StringMatcher::LiteralPrefixSensitive {
+                    prefix: "ext".into(),
+                    right: Box::new(quest_nl()),
+                },
+                eq_s("xfs", true),
+            ])),
+        ),
+        (
+            "foo.?",
+            Some(StringMatcher::LiteralPrefixSensitive {
+                prefix: "foo".into(),
+                right: Box::new(quest_nl()),
+            }),
+        ),
         ("f.?o", None),
-        (".*foo.*|.*bar.*|.*baz.*", Some(StringMatcher::Contains { left: Some(Box::new(true_m())), substrings: vec!["foo".into(), "bar".into(), "baz".into()], right: Some(Box::new(true_m())) })),
+        (
+            ".*foo.*|.*bar.*|.*baz.*",
+            Some(StringMatcher::Contains {
+                left: Some(Box::new(true_m())),
+                substrings: vec!["foo".into(), "bar".into(), "baz".into()],
+                right: Some(Box::new(true_m())),
+            }),
+        ),
         ("(?i)report.scheduled.job_runscheduledreports", None),
         ("report.scheduled.job_runscheduledreports", None),
     ];
@@ -1247,8 +2017,12 @@ fn count_matching_nodes(m: &StringMatcher, pred: &dyn Fn(&StringMatcher) -> bool
     let mut count = if pred(m) { 1 } else { 0 };
     match m {
         StringMatcher::Contains { left, right, .. } => {
-            if let Some(l) = left { count += count_matching_nodes(l, pred); }
-            if let Some(r) = right { count += count_matching_nodes(r, pred); }
+            if let Some(l) = left {
+                count += count_matching_nodes(l, pred);
+            }
+            if let Some(r) = right {
+                count += count_matching_nodes(r, pred);
+            }
         }
         StringMatcher::LiteralPrefixSensitive { right, .. }
         | StringMatcher::LiteralPrefixInsensitive { right, .. } => {
@@ -1281,31 +2055,75 @@ fn test_string_matcher_from_regexp_literal_prefix() {
         (
             "(xyz-016a-ixb-dp.*|xyz-016a-ixb-op.*)",
             3,
-            &["xyz-016a-ixb-dp", "xyz-016a-ixb-dpXXX", "xyz-016a-ixb-op", "xyz-016a-ixb-opXXX", "xyz-016a-ixb-dp\n"],
-            &["XYZ-016a-ixb-dp", "xyz-016a-ixb-d", "XYZ-016a-ixb-op", "xyz-016a-ixb-o", "xyz", "dp"],
+            &[
+                "xyz-016a-ixb-dp",
+                "xyz-016a-ixb-dpXXX",
+                "xyz-016a-ixb-op",
+                "xyz-016a-ixb-opXXX",
+                "xyz-016a-ixb-dp\n",
+            ],
+            &[
+                "XYZ-016a-ixb-dp",
+                "xyz-016a-ixb-d",
+                "XYZ-016a-ixb-op",
+                "xyz-016a-ixb-o",
+                "xyz",
+                "dp",
+            ],
         ),
         (
             "(?i)(xyz-016a-ixb-dp.*|xyz-016a-ixb-op.*)",
             3,
-            &["xyz-016a-ixb-dp", "XYZ-016a-ixb-dpXXX", "xyz-016a-ixb-op", "XYZ-016a-ixb-opXXX", "xyz-016a-ixb-dp\n"],
+            &[
+                "xyz-016a-ixb-dp",
+                "XYZ-016a-ixb-dpXXX",
+                "xyz-016a-ixb-op",
+                "XYZ-016a-ixb-opXXX",
+                "xyz-016a-ixb-dp\n",
+            ],
             &["xyz-016a-ixb-d", "xyz", "dp"],
         ),
         (
             "(xyz-(aaa-(111.*)|bbb-(222.*)))|(xyz-(aaa-(333.*)|bbb-(444.*)))",
             10,
-            &["xyz-aaa-111", "xyz-aaa-111XXX", "xyz-aaa-333", "xyz-aaa-333XXX", "xyz-bbb-222", "xyz-bbb-222XXX", "xyz-bbb-444", "xyz-bbb-444XXX"],
+            &[
+                "xyz-aaa-111",
+                "xyz-aaa-111XXX",
+                "xyz-aaa-333",
+                "xyz-aaa-333XXX",
+                "xyz-bbb-222",
+                "xyz-bbb-222XXX",
+                "xyz-bbb-444",
+                "xyz-bbb-444XXX",
+            ],
             &["XYZ-aaa-111", "xyz-aaa-11", "xyz-aaa-222", "xyz-bbb-111"],
         ),
         (
             "(?i)(xyz-(aaa-(111.*)|bbb-(222.*)))|(xyz-(aaa-(333.*)|bbb-(444.*)))",
             10,
-            &["xyz-aaa-111", "XYZ-aaa-111XXX", "xyz-aaa-333", "xyz-AAA-333XXX", "xyz-bbb-222", "xyz-BBB-222XXX", "XYZ-bbb-444", "xyz-bbb-444XXX"],
+            &[
+                "xyz-aaa-111",
+                "XYZ-aaa-111XXX",
+                "xyz-aaa-333",
+                "xyz-AAA-333XXX",
+                "xyz-bbb-222",
+                "xyz-BBB-222XXX",
+                "XYZ-bbb-444",
+                "xyz-bbb-444XXX",
+            ],
             &["xyz-aaa-11", "xyz-aaa-222", "xyz-bbb-111"],
         ),
         (
             "(xyz-((?i)(aaa.*|bbb.*)))",
             3,
-            &["xyz-aaa", "xyz-AAA", "xyz-aaaXXX", "xyz-AAAXXX", "xyz-bbb", "xyz-BBBXXX"],
+            &[
+                "xyz-aaa",
+                "xyz-AAA",
+                "xyz-aaaXXX",
+                "xyz-AAAXXX",
+                "xyz-bbb",
+                "xyz-BBBXXX",
+            ],
             &["XYZ-aaa", "xyz-aa", "yz-aaa", "aaa"],
         ),
     ];
@@ -1313,7 +2131,11 @@ fn test_string_matcher_from_regexp_literal_prefix() {
         let mut parsed = parse_go_syntax(pat).unwrap();
         let matcher = string_matcher_from_regexp(&mut parsed).unwrap();
         let num = count_matching_nodes(&matcher, &|m| {
-            matches!(m, StringMatcher::LiteralPrefixSensitive { .. } | StringMatcher::LiteralPrefixInsensitive { .. })
+            matches!(
+                m,
+                StringMatcher::LiteralPrefixSensitive { .. }
+                    | StringMatcher::LiteralPrefixInsensitive { .. }
+            )
         });
         assert_eq!(num, exp_count, "pat={pat}");
         for &v in matches {
@@ -1332,32 +2154,78 @@ fn test_string_matcher_from_regexp_literal_suffix() {
         (
             "(.*xyz-016a-ixb-dp|.*xyz-016a-ixb-op)",
             2,
-            &["xyz-016a-ixb-dp", "XXXxyz-016a-ixb-dp", "xyz-016a-ixb-op", "XXXxyz-016a-ixb-op", "\nxyz-016a-ixb-dp"],
-            &["XYZ-016a-ixb-dp", "yz-016a-ixb-dp", "XYZ-016a-ixb-op", "xyz-016a-ixb-o", "xyz", "dp"],
+            &[
+                "xyz-016a-ixb-dp",
+                "XXXxyz-016a-ixb-dp",
+                "xyz-016a-ixb-op",
+                "XXXxyz-016a-ixb-op",
+                "\nxyz-016a-ixb-dp",
+            ],
+            &[
+                "XYZ-016a-ixb-dp",
+                "yz-016a-ixb-dp",
+                "XYZ-016a-ixb-op",
+                "xyz-016a-ixb-o",
+                "xyz",
+                "dp",
+            ],
         ),
         (
             "(?i)(.*xyz-016a-ixb-dp|.*xyz-016a-ixb-op)",
             2,
-            &["xyz-016a-ixb-dp", "XYZ-016a-ixb-dp", "XXXxyz-016a-ixb-dp", "XyZ-016a-ixb-op", "XXXxyz-016a-ixb-op", "\nxyz-016a-ixb-dp"],
+            &[
+                "xyz-016a-ixb-dp",
+                "XYZ-016a-ixb-dp",
+                "XXXxyz-016a-ixb-dp",
+                "XyZ-016a-ixb-op",
+                "XXXxyz-016a-ixb-op",
+                "\nxyz-016a-ixb-dp",
+            ],
             &["yz-016a-ixb-dp", "xyz-016a-ixb-o", "xyz", "dp"],
         ),
         (
             "(.*aaa|.*bbb(.*ccc|.*ddd))",
             3,
-            &["aaa", "XXXaaa", "bbbccc", "XXXbbbccc", "XXXbbbXXXccc", "bbbddd", "XXXbbbddd", "XXXbbbXXXddd", "bbbXXXccc", "aaabbbccc", "aaabbbddd"],
-            &["AAA", "aa", "Xaa", "BBBCCC", "bb", "Xbb", "bbccc", "bbbcc", "bbbdd"],
+            &[
+                "aaa",
+                "XXXaaa",
+                "bbbccc",
+                "XXXbbbccc",
+                "XXXbbbXXXccc",
+                "bbbddd",
+                "XXXbbbddd",
+                "XXXbbbXXXddd",
+                "bbbXXXccc",
+                "aaabbbccc",
+                "aaabbbddd",
+            ],
+            &[
+                "AAA", "aa", "Xaa", "BBBCCC", "bb", "Xbb", "bbccc", "bbbcc", "bbbdd",
+            ],
         ),
         (
             "(.*aaa|.*bbb((?i)(.*ccc|.*ddd)))",
             3,
-            &["aaa", "XXXaaa", "bbbccc", "bbbCCC", "bbbXXXCCC", "bbbddd", "bbbDDD", "bbbXXXddd", "bbbXXXDDD"],
+            &[
+                "aaa",
+                "XXXaaa",
+                "bbbccc",
+                "bbbCCC",
+                "bbbXXXCCC",
+                "bbbddd",
+                "bbbDDD",
+                "bbbXXXddd",
+                "bbbXXXDDD",
+            ],
             &["AAA", "XXXAAA", "BBBccc", "BBBCCC", "aaaBBB"],
         ),
     ];
     for &(pat, exp_count, matches, not_matches) in cases {
         let mut parsed = parse_go_syntax(pat).unwrap();
         let matcher = string_matcher_from_regexp(&mut parsed).unwrap();
-        let num = count_matching_nodes(&matcher, &|m| matches!(m, StringMatcher::LiteralSuffix { .. }));
+        let num = count_matching_nodes(&matcher, &|m| {
+            matches!(m, StringMatcher::LiteralSuffix { .. })
+        });
         assert_eq!(num, exp_count, "pat={pat}");
         for &v in matches {
             assert!(matcher.matches(v), "pat={pat} val={v:?}");
@@ -1372,17 +2240,44 @@ fn test_string_matcher_from_regexp_literal_suffix() {
 #[test]
 fn test_string_matcher_from_regexp_quest() {
     let cases: &[(&str, usize, &[&str], &[&str])] = &[
-        ("test.?", 1, &["test\n", "test", "test!"], &["tes", "test!!"]),
+        (
+            "test.?",
+            1,
+            &["test\n", "test", "test!"],
+            &["tes", "test!!"],
+        ),
         (".?test", 1, &["\ntest", "test", "!test"], &["tes", "test!"]),
-        ("(aaa.?|bbb.?)", 2, &["aaa", "aaaX", "bbb", "bbbX", "aaa\n", "bbb\n"], &["aa", "aaaXX", "bb", "bbbXX"]),
-        (".*aaa.?", 1, &["aaa", "Xaaa", "aaaX", "XXXaaa", "XXXaaaX", "XXXaaa\n"], &["aa", "aaaXX", "XXXaaaXXX"]),
-        ("(?s)test.?", 1, &["test", "test!", "test\n"], &["tes", "test!!", "test\n\n"]),
-        ("(aaa.?|((?s).?bbb.+))", 2, &["aaa", "aaaX", "bbbX", "XbbbX", "bbbXXX", "\nbbbX", "aaa\n"], &["aa", "Xbbb", "\nbbb"]),
+        (
+            "(aaa.?|bbb.?)",
+            2,
+            &["aaa", "aaaX", "bbb", "bbbX", "aaa\n", "bbb\n"],
+            &["aa", "aaaXX", "bb", "bbbXX"],
+        ),
+        (
+            ".*aaa.?",
+            1,
+            &["aaa", "Xaaa", "aaaX", "XXXaaa", "XXXaaaX", "XXXaaa\n"],
+            &["aa", "aaaXX", "XXXaaaXXX"],
+        ),
+        (
+            "(?s)test.?",
+            1,
+            &["test", "test!", "test\n"],
+            &["tes", "test!!", "test\n\n"],
+        ),
+        (
+            "(aaa.?|((?s).?bbb.+))",
+            2,
+            &["aaa", "aaaX", "bbbX", "XbbbX", "bbbXXX", "\nbbbX", "aaa\n"],
+            &["aa", "Xbbb", "\nbbb"],
+        ),
     ];
     for &(pat, exp_count, matches, not_matches) in cases {
         let mut parsed = parse_go_syntax(pat).unwrap();
         let matcher = string_matcher_from_regexp(&mut parsed).unwrap();
-        let num = count_matching_nodes(&matcher, &|m| matches!(m, StringMatcher::ZeroOrOneChar { .. }));
+        let num = count_matching_nodes(&matcher, &|m| {
+            matches!(m, StringMatcher::ZeroOrOneChar { .. })
+        });
         assert_eq!(num, exp_count, "pat={pat}");
         for &v in matches {
             assert!(matcher.matches(v), "pat={pat} val={v:?}");
@@ -1420,11 +2315,21 @@ fn test_analyze_real_queries() {
 // Upstream: github.com/prometheus/prometheus/model/labels/regexp_test.go::TestOptimizeEqualOrPrefixStringMatchers
 #[test]
 fn test_optimize_equal_or_prefix_string_matchers() {
-    let eq = |s: &str, cs: bool| StringMatcher::Equal { s: s.to_string(), case_sensitive: cs };
-    let c_m = StringMatcher::Contains { left: None, substrings: vec!["a".into(), "b".into(), "c".into()], right: None };
+    let eq = |s: &str, cs: bool| StringMatcher::Equal {
+        s: s.to_string(),
+        case_sensitive: cs,
+    };
+    let c_m = StringMatcher::Contains {
+        left: None,
+        substrings: vec!["a".into(), "b".into(), "c".into()],
+        right: None,
+    };
 
     let m1 = StringMatcher::Or(vec![eq("FOO", true), c_m]);
-    assert!(matches!(optimize_equal_or_prefix_string_matchers(m1, 0), StringMatcher::Or(_)));
+    assert!(matches!(
+        optimize_equal_or_prefix_string_matchers(m1, 0),
+        StringMatcher::Or(_)
+    ));
 
     let m2 = StringMatcher::Or(vec![eq("FOO", true), eq("bar", true), eq("baz", true)]);
     assert_eq!(
@@ -1437,7 +2342,10 @@ fn test_optimize_equal_or_prefix_string_matchers() {
     );
 
     let m3 = StringMatcher::Or(vec![eq("FOO", true), eq("bar", false), eq("baz", true)]);
-    assert!(matches!(optimize_equal_or_prefix_string_matchers(m3, 0), StringMatcher::Or(_)));
+    assert!(matches!(
+        optimize_equal_or_prefix_string_matchers(m3, 0),
+        StringMatcher::Or(_)
+    ));
 
     let m4 = StringMatcher::Or(vec![
         eq("FOO", true),
@@ -1458,14 +2366,20 @@ fn test_optimize_equal_or_prefix_string_matchers() {
         StringMatcher::Or(vec![eq("bar", true), eq("xxx", false)]),
         eq("baz", true),
     ]);
-    assert!(matches!(optimize_equal_or_prefix_string_matchers(m5, 0), StringMatcher::Or(_)));
+    assert!(matches!(
+        optimize_equal_or_prefix_string_matchers(m5, 0),
+        StringMatcher::Or(_)
+    ));
 
     let m6 = StringMatcher::Or(vec![
         eq("FOO", true),
         StringMatcher::Or(vec![eq("bar", false), eq("xxx", false)]),
         eq("baz", true),
     ]);
-    assert!(matches!(optimize_equal_or_prefix_string_matchers(m6, 0), StringMatcher::Or(_)));
+    assert!(matches!(
+        optimize_equal_or_prefix_string_matchers(m6, 0),
+        StringMatcher::Or(_)
+    ));
 
     let m7 = StringMatcher::Or(vec![
         eq("FOO", false),
@@ -1490,12 +2404,24 @@ fn test_new_equal_multi_string_matcher() {
     let mut m1 = new_equal_multi_string_matcher(true, 2, 0, 0);
     m1.add("a");
     m1.add("B");
-    assert!(matches!(m1, StringMatcher::EqualMultiSlice { case_sensitive: true, .. }));
+    assert!(matches!(
+        m1,
+        StringMatcher::EqualMultiSlice {
+            case_sensitive: true,
+            ..
+        }
+    ));
 
     let mut m2 = new_equal_multi_string_matcher(false, 2, 0, 0);
     m2.add("a");
     m2.add("B");
-    assert!(matches!(m2, StringMatcher::EqualMultiSlice { case_sensitive: false, .. }));
+    assert!(matches!(
+        m2,
+        StringMatcher::EqualMultiSlice {
+            case_sensitive: false,
+            ..
+        }
+    ));
 
     let p = StringMatcher::LiteralPrefixSensitive {
         prefix: "B".into(),
@@ -1504,18 +2430,42 @@ fn test_new_equal_multi_string_matcher() {
     let mut m3 = new_equal_multi_string_matcher(true, 1, 1, 1);
     m3.add("a");
     m3.add_prefix("B", true, p.clone());
-    assert!(matches!(m3, StringMatcher::EqualMultiMap { case_sensitive: true, .. }));
+    assert!(matches!(
+        m3,
+        StringMatcher::EqualMultiMap {
+            case_sensitive: true,
+            ..
+        }
+    ));
     assert!(m3.matches("a"));
     assert!(m3.matches("BX"));
 
-    let vals = ["a", "B", "c", "D", "e", "F", "g", "H", "i", "L", "m", "N", "o", "P", "q", "r"];
+    let vals = [
+        "a", "B", "c", "D", "e", "F", "g", "H", "i", "L", "m", "N", "o", "P", "q", "r",
+    ];
     let mut m4 = new_equal_multi_string_matcher(true, vals.len(), 0, 0);
-    for v in vals { m4.add(v); }
-    assert!(matches!(m4, StringMatcher::EqualMultiMap { case_sensitive: true, .. }));
+    for v in vals {
+        m4.add(v);
+    }
+    assert!(matches!(
+        m4,
+        StringMatcher::EqualMultiMap {
+            case_sensitive: true,
+            ..
+        }
+    ));
 
     let mut m5 = new_equal_multi_string_matcher(false, vals.len(), 0, 0);
-    for v in vals { m5.add(v); }
-    assert!(matches!(m5, StringMatcher::EqualMultiMap { case_sensitive: false, .. }));
+    for v in vals {
+        m5.add(v);
+    }
+    assert!(matches!(
+        m5,
+        StringMatcher::EqualMultiMap {
+            case_sensitive: false,
+            ..
+        }
+    ));
 }
 
 // Upstream: github.com/prometheus/prometheus/model/labels/regexp_test.go::TestEqualMultiStringMapMatcher_addPrefix
@@ -1523,13 +2473,27 @@ fn test_new_equal_multi_string_matcher() {
 fn test_equal_multi_string_map_matcher_add_prefix() {
     let p1 = std::panic::catch_unwind(|| {
         let mut m = new_equal_multi_string_matcher(true, 0, 1, 1);
-        m.add_prefix("a", false, StringMatcher::LiteralPrefixInsensitive { prefix: "a".into(), right: Box::new(StringMatcher::Empty) });
+        m.add_prefix(
+            "a",
+            false,
+            StringMatcher::LiteralPrefixInsensitive {
+                prefix: "a".into(),
+                right: Box::new(StringMatcher::Empty),
+            },
+        );
     });
     assert!(p1.is_err());
 
     let p2 = std::panic::catch_unwind(|| {
         let mut m = new_equal_multi_string_matcher(false, 0, 1, 1);
-        m.add_prefix("a", true, StringMatcher::LiteralPrefixSensitive { prefix: "a".into(), right: Box::new(StringMatcher::Empty) });
+        m.add_prefix(
+            "a",
+            true,
+            StringMatcher::LiteralPrefixSensitive {
+                prefix: "a".into(),
+                right: Box::new(StringMatcher::Empty),
+            },
+        );
     });
     assert!(p2.is_err());
 }
@@ -1537,45 +2501,112 @@ fn test_equal_multi_string_map_matcher_add_prefix() {
 // Upstream: github.com/prometheus/prometheus/model/labels/regexp_test.go::TestEqualMultiStringMatcher_Matches
 #[test]
 fn test_equal_multi_string_matcher_matches() {
-    let many = ["a", "B", "c", "D", "e", "F", "g", "H", "i", "L", "m", "N", "o", "P", "q", "r"];
+    let many = [
+        "a", "B", "c", "D", "e", "F", "g", "H", "i", "L", "m", "N", "o", "P", "q", "r",
+    ];
 
     let mut m = new_equal_multi_string_matcher(true, 2, 0, 0);
-    m.add("a"); m.add("B");
-    assert!(m.matches("a")); assert!(m.matches("B"));
-    assert!(!m.matches("A")); assert!(!m.matches("b"));
+    m.add("a");
+    m.add("B");
+    assert!(m.matches("a"));
+    assert!(m.matches("B"));
+    assert!(!m.matches("A"));
+    assert!(!m.matches("b"));
 
     let mut m = new_equal_multi_string_matcher(false, 2, 0, 0);
-    m.add("a"); m.add("B");
-    for s in ["a", "A", "b", "B"] { assert!(m.matches(s)); }
-    for s in ["c", "C"] { assert!(!m.matches(s)); }
+    m.add("a");
+    m.add("B");
+    for s in ["a", "A", "b", "B"] {
+        assert!(m.matches(s));
+    }
+    for s in ["c", "C"] {
+        assert!(!m.matches(s));
+    }
 
     let mut m = new_equal_multi_string_matcher(true, 0, 2, 1);
-    m.add_prefix("a", true, StringMatcher::LiteralPrefixSensitive { prefix: "a".into(), right: Box::new(StringMatcher::AnyWithoutNewline) });
-    m.add_prefix("B", true, StringMatcher::LiteralPrefixSensitive { prefix: "B".into(), right: Box::new(StringMatcher::AnyWithoutNewline) });
-    for s in ["a", "aX", "B", "BX"] { assert!(m.matches(s)); }
-    for s in ["A", "b"] { assert!(!m.matches(s)); }
+    m.add_prefix(
+        "a",
+        true,
+        StringMatcher::LiteralPrefixSensitive {
+            prefix: "a".into(),
+            right: Box::new(StringMatcher::AnyWithoutNewline),
+        },
+    );
+    m.add_prefix(
+        "B",
+        true,
+        StringMatcher::LiteralPrefixSensitive {
+            prefix: "B".into(),
+            right: Box::new(StringMatcher::AnyWithoutNewline),
+        },
+    );
+    for s in ["a", "aX", "B", "BX"] {
+        assert!(m.matches(s));
+    }
+    for s in ["A", "b"] {
+        assert!(!m.matches(s));
+    }
 
     let mut m = new_equal_multi_string_matcher(false, 0, 2, 1);
-    m.add_prefix("a", false, StringMatcher::LiteralPrefixInsensitive { prefix: "a".into(), right: Box::new(StringMatcher::AnyWithoutNewline) });
-    m.add_prefix("B", false, StringMatcher::LiteralPrefixInsensitive { prefix: "B".into(), right: Box::new(StringMatcher::AnyWithoutNewline) });
-    for s in ["a", "aX", "A", "AX", "b", "bX", "B", "BX"] { assert!(m.matches(s)); }
-    for s in ["c", "cX", "C", "CX"] { assert!(!m.matches(s)); }
+    m.add_prefix(
+        "a",
+        false,
+        StringMatcher::LiteralPrefixInsensitive {
+            prefix: "a".into(),
+            right: Box::new(StringMatcher::AnyWithoutNewline),
+        },
+    );
+    m.add_prefix(
+        "B",
+        false,
+        StringMatcher::LiteralPrefixInsensitive {
+            prefix: "B".into(),
+            right: Box::new(StringMatcher::AnyWithoutNewline),
+        },
+    );
+    for s in ["a", "aX", "A", "AX", "b", "bX", "B", "BX"] {
+        assert!(m.matches(s));
+    }
+    for s in ["c", "cX", "C", "CX"] {
+        assert!(!m.matches(s));
+    }
 
     let mut m = new_equal_multi_string_matcher(true, many.len(), 0, 0);
-    for v in many { m.add(v); }
-    assert!(m.matches("a")); assert!(m.matches("B"));
-    assert!(!m.matches("A")); assert!(!m.matches("b"));
+    for v in many {
+        m.add(v);
+    }
+    assert!(m.matches("a"));
+    assert!(m.matches("B"));
+    assert!(!m.matches("A"));
+    assert!(!m.matches("b"));
 
     let mut m = new_equal_multi_string_matcher(false, many.len(), 0, 0);
-    for v in many { m.add(v); }
-    for s in ["a", "A", "b", "B"] { assert!(m.matches(s)); }
-    for s in ["x", "X"] { assert!(!m.matches(s)); }
+    for v in many {
+        m.add(v);
+    }
+    for s in ["a", "A", "b", "B"] {
+        assert!(m.matches(s));
+    }
+    for s in ["x", "X"] {
+        assert!(!m.matches(s));
+    }
 
     let mut m = new_equal_multi_string_matcher(true, 1, 1, 1);
     m.add("a");
-    m.add_prefix("B", true, StringMatcher::LiteralPrefixSensitive { prefix: "B".into(), right: Box::new(StringMatcher::AnyWithoutNewline) });
-    for s in ["a", "B", "BX"] { assert!(m.matches(s)); }
-    for s in ["aX", "A", "b", "bX"] { assert!(!m.matches(s)); }
+    m.add_prefix(
+        "B",
+        true,
+        StringMatcher::LiteralPrefixSensitive {
+            prefix: "B".into(),
+            right: Box::new(StringMatcher::AnyWithoutNewline),
+        },
+    );
+    for s in ["a", "B", "BX"] {
+        assert!(m.matches(s));
+    }
+    for s in ["aX", "A", "b", "bX"] {
+        assert!(!m.matches(s));
+    }
 }
 
 // Upstream: github.com/prometheus/prometheus/model/labels/regexp_test.go::TestFindEqualOrPrefixStringMatchers
@@ -1603,21 +2634,45 @@ fn test_find_equal_or_prefix_string_matchers() {
     assert!(!ok);
     assert!(m.is_empty());
 
-    let eq = |s: &str, cs: bool| StringMatcher::Equal { s: s.into(), case_sensitive: cs };
-    let ps = |p: &str| StringMatcher::LiteralPrefixSensitive { prefix: p.into(), right: Box::new(StringMatcher::True) };
-    let pi = |p: &str| StringMatcher::LiteralPrefixInsensitive { prefix: p.into(), right: Box::new(StringMatcher::True) };
+    let eq = |s: &str, cs: bool| StringMatcher::Equal {
+        s: s.into(),
+        case_sensitive: cs,
+    };
+    let ps = |p: &str| StringMatcher::LiteralPrefixSensitive {
+        prefix: p.into(),
+        right: Box::new(StringMatcher::True),
+    };
+    let pi = |p: &str| StringMatcher::LiteralPrefixInsensitive {
+        prefix: p.into(),
+        right: Box::new(StringMatcher::True),
+    };
 
     assert_eq!(
-        collect(&StringMatcher::Or(vec![eq("test-1", true), eq("test-2", true)])),
+        collect(&StringMatcher::Or(vec![
+            eq("test-1", true),
+            eq("test-2", true)
+        ])),
         (vec![("test-1".into(), true), ("test-2".into(), true)], true)
     );
     assert_eq!(
-        collect(&StringMatcher::Or(vec![eq("test-1", false), eq("test-2", false)])),
-        (vec![("test-1".into(), false), ("test-2".into(), false)], true)
+        collect(&StringMatcher::Or(vec![
+            eq("test-1", false),
+            eq("test-2", false)
+        ])),
+        (
+            vec![("test-1".into(), false), ("test-2".into(), false)],
+            true
+        )
     );
     assert_eq!(
-        collect(&StringMatcher::Or(vec![eq("test-1", false), eq("test-2", true)])),
-        (vec![("test-1".into(), false), ("test-2".into(), true)], true)
+        collect(&StringMatcher::Or(vec![
+            eq("test-1", false),
+            eq("test-2", true)
+        ])),
+        (
+            vec![("test-1".into(), false), ("test-2".into(), true)],
+            true
+        )
     );
     assert_eq!(
         collect(&StringMatcher::Or(vec![ps("test-1"), ps("test-2")])),
@@ -1625,11 +2680,17 @@ fn test_find_equal_or_prefix_string_matchers() {
     );
     assert_eq!(
         collect(&StringMatcher::Or(vec![pi("test-1"), pi("test-2")])),
-        (vec![("test-1".into(), false), ("test-2".into(), false)], true)
+        (
+            vec![("test-1".into(), false), ("test-2".into(), false)],
+            true
+        )
     );
     assert_eq!(
         collect(&StringMatcher::Or(vec![pi("test-1"), ps("test-2")])),
-        (vec![("test-1".into(), false), ("test-2".into(), true)], true)
+        (
+            vec![("test-1".into(), false), ("test-2".into(), true)],
+            true
+        )
     );
     assert_eq!(
         collect(&StringMatcher::Or(vec![eq("test-1", true), ps("test-2")])),
@@ -1674,13 +2735,22 @@ fn test_zero_or_one_character_string_matcher() {
 // Upstream: github.com/prometheus/prometheus/model/labels/regexp_test.go::TestLiteralPrefixSensitiveStringMatcher
 #[test]
 fn test_literal_prefix_sensitive_string_matcher() {
-    let m = StringMatcher::LiteralPrefixSensitive { prefix: "mar".into(), right: Box::new(StringMatcher::Empty) };
+    let m = StringMatcher::LiteralPrefixSensitive {
+        prefix: "mar".into(),
+        right: Box::new(StringMatcher::Empty),
+    };
     assert!(m.matches("mar"));
     assert!(!m.matches("marco"));
     assert!(!m.matches("ma"));
     assert!(!m.matches("mAr"));
 
-    let m = StringMatcher::LiteralPrefixSensitive { prefix: "mar".into(), right: Box::new(StringMatcher::Equal { s: "co".into(), case_sensitive: false }) };
+    let m = StringMatcher::LiteralPrefixSensitive {
+        prefix: "mar".into(),
+        right: Box::new(StringMatcher::Equal {
+            s: "co".into(),
+            case_sensitive: false,
+        }),
+    };
     assert!(m.matches("marco"));
     assert!(m.matches("marCO"));
     assert!(!m.matches("MARco"));
@@ -1691,13 +2761,22 @@ fn test_literal_prefix_sensitive_string_matcher() {
 // Upstream: github.com/prometheus/prometheus/model/labels/regexp_test.go::TestLiteralPrefixInsensitiveStringMatcher
 #[test]
 fn test_literal_prefix_insensitive_string_matcher() {
-    let m = StringMatcher::LiteralPrefixInsensitive { prefix: "mar".into(), right: Box::new(StringMatcher::Empty) };
+    let m = StringMatcher::LiteralPrefixInsensitive {
+        prefix: "mar".into(),
+        right: Box::new(StringMatcher::Empty),
+    };
     assert!(m.matches("mar"));
     assert!(!m.matches("marco"));
     assert!(!m.matches("ma"));
     assert!(m.matches("mAr"));
 
-    let m = StringMatcher::LiteralPrefixInsensitive { prefix: "kar".into(), right: Box::new(StringMatcher::Equal { s: "co".into(), case_sensitive: false }) };
+    let m = StringMatcher::LiteralPrefixInsensitive {
+        prefix: "kar".into(),
+        right: Box::new(StringMatcher::Equal {
+            s: "co".into(),
+            case_sensitive: false,
+        }),
+    };
     assert!(m.matches("karco"));
     assert!(m.matches("\u{212a}arco"));
     assert!(m.matches("\u{212a}arCO"));
@@ -1708,33 +2787,62 @@ fn test_literal_prefix_insensitive_string_matcher() {
 // Upstream: github.com/prometheus/prometheus/model/labels/regexp_test.go::TestLiteralSuffixStringMatcher
 #[test]
 fn test_literal_suffix_string_matcher() {
-    let m = StringMatcher::LiteralSuffix { left: Box::new(StringMatcher::Empty), suffix: "co".into(), suffix_case_sensitive: true };
+    let m = StringMatcher::LiteralSuffix {
+        left: Box::new(StringMatcher::Empty),
+        suffix: "co".into(),
+        suffix_case_sensitive: true,
+    };
     assert!(m.matches("co"));
     assert!(!m.matches("marco"));
     assert!(!m.matches("coo"));
     assert!(!m.matches("Co"));
 
-    let m = StringMatcher::LiteralSuffix { left: Box::new(StringMatcher::Empty), suffix: "co".into(), suffix_case_sensitive: false };
+    let m = StringMatcher::LiteralSuffix {
+        left: Box::new(StringMatcher::Empty),
+        suffix: "co".into(),
+        suffix_case_sensitive: false,
+    };
     assert!(m.matches("co"));
     assert!(!m.matches("marco"));
     assert!(!m.matches("coo"));
     assert!(m.matches("Co"));
 
-    let m = StringMatcher::LiteralSuffix { left: Box::new(StringMatcher::Equal { s: "mar".into(), case_sensitive: false }), suffix: "co".into(), suffix_case_sensitive: true };
+    let m = StringMatcher::LiteralSuffix {
+        left: Box::new(StringMatcher::Equal {
+            s: "mar".into(),
+            case_sensitive: false,
+        }),
+        suffix: "co".into(),
+        suffix_case_sensitive: true,
+    };
     assert!(m.matches("marco"));
     assert!(m.matches("MARco"));
     assert!(!m.matches("marCO"));
     assert!(!m.matches("mar"));
     assert!(!m.matches("marcopracucci"));
 
-    let m = StringMatcher::LiteralSuffix { left: Box::new(StringMatcher::Equal { s: "mar".into(), case_sensitive: false }), suffix: "co".into(), suffix_case_sensitive: false };
+    let m = StringMatcher::LiteralSuffix {
+        left: Box::new(StringMatcher::Equal {
+            s: "mar".into(),
+            case_sensitive: false,
+        }),
+        suffix: "co".into(),
+        suffix_case_sensitive: false,
+    };
     assert!(m.matches("marco"));
     assert!(m.matches("MARco"));
     assert!(m.matches("marCO"));
     assert!(!m.matches("mar"));
     assert!(!m.matches("marcopracucci"));
 
-    let m = StringMatcher::LiteralSuffix { left: Box::new(StringMatcher::Equal { s: "mar".into(), case_sensitive: false }), suffix: "ck".into(), suffix_case_sensitive: false };
+    let m = StringMatcher::LiteralSuffix {
+        left: Box::new(StringMatcher::Equal {
+            s: "mar".into(),
+            case_sensitive: false,
+        }),
+        suffix: "ck".into(),
+        suffix_case_sensitive: false,
+    };
     assert!(m.matches("marck"));
     assert!(m.matches("marc\u{212a}"));
     assert!(m.matches("MARc\u{212a}"));
@@ -1782,11 +2890,24 @@ fn test_prefix_case_insensitive_match_len() {
         ("ſtreet", "sx", None),
     ];
     for &(s, p, exp) in cases {
-        assert_eq!(prefix_case_insensitive_match_len(s, p), exp, "s={s:?} prefix={p:?}");
+        assert_eq!(
+            prefix_case_insensitive_match_len(s, p),
+            exp,
+            "s={s:?} prefix={p:?}"
+        );
     }
-    assert_eq!(prefix_case_insensitive_match_len_bytes(b"\xff", b"\xff"), Some(1));
-    assert_eq!(prefix_case_insensitive_match_len_bytes(b"\xffabc", b"\xffab"), Some(3));
-    assert_eq!(prefix_case_insensitive_match_len_bytes("\u{212a}elvin".as_bytes(), b"\xff"), None);
+    assert_eq!(
+        prefix_case_insensitive_match_len_bytes(b"\xff", b"\xff"),
+        Some(1)
+    );
+    assert_eq!(
+        prefix_case_insensitive_match_len_bytes(b"\xffabc", b"\xffab"),
+        Some(3)
+    );
+    assert_eq!(
+        prefix_case_insensitive_match_len_bytes("\u{212a}elvin".as_bytes(), b"\xff"),
+        None
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/model/labels/regexp_test.go::TestSuffixCaseInsensitiveMatchLen
@@ -1809,11 +2930,24 @@ fn test_suffix_case_insensitive_match_len() {
         ("streetſ", "tſt", None),
     ];
     for &(s, suf, exp) in cases {
-        assert_eq!(suffix_case_insensitive_match_len(s, suf), exp, "s={s:?} suffix={suf:?}");
+        assert_eq!(
+            suffix_case_insensitive_match_len(s, suf),
+            exp,
+            "s={s:?} suffix={suf:?}"
+        );
     }
-    assert_eq!(suffix_case_insensitive_match_len_bytes(b"\xff", b"\xff"), Some(1));
-    assert_eq!(suffix_case_insensitive_match_len_bytes(b"abc\xff", b"bc\xff"), Some(3));
-    assert_eq!(suffix_case_insensitive_match_len_bytes("a\u{212a}".as_bytes(), b"\xff"), None);
+    assert_eq!(
+        suffix_case_insensitive_match_len_bytes(b"\xff", b"\xff"),
+        Some(1)
+    );
+    assert_eq!(
+        suffix_case_insensitive_match_len_bytes(b"abc\xff", b"bc\xff"),
+        Some(3)
+    );
+    assert_eq!(
+        suffix_case_insensitive_match_len_bytes("a\u{212a}".as_bytes(), b"\xff"),
+        None
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/model/labels/regexp_test.go::TestContainsInOrder
@@ -1860,7 +2994,11 @@ fn test_is_simple_concatenation_pattern() {
     ];
     for (pat, expected) in cases {
         let parsed = parse_go_syntax(pat).unwrap();
-        assert_eq!(is_simple_concatenation_pattern(&parsed), expected, "pat={pat}");
+        assert_eq!(
+            is_simple_concatenation_pattern(&parsed),
+            expected,
+            "pat={pat}"
+        );
     }
 }
 
@@ -1869,8 +3007,14 @@ fn test_is_simple_concatenation_pattern() {
 fn test_stable_hash() {
     let cases = [
         (0xef46db3751d8e999u64, Labels::empty()),
-        (0x347c8ee7a9e29708u64, Labels::from_strings(&["hello", "world"])),
-        (0xcbab40540f26097du64, Labels::from_strings(&[METRIC_NAME, "metric", "label", "value"])),
+        (
+            0x347c8ee7a9e29708u64,
+            Labels::from_strings(&["hello", "world"]),
+        ),
+        (
+            0xcbab40540f26097du64,
+            Labels::from_strings(&[METRIC_NAME, "metric", "label", "value"]),
+        ),
     ];
     for (expected, lbls) in cases {
         assert_eq!(lbls.stable_hash(), expected);
@@ -1919,12 +3063,30 @@ fn test_convert_nhcb_to_classic_histogram() {
             Labels::from_strings(&["__name__", "test_metric"]),
             false,
             vec![
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]), 10.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]), 40.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "3.0"]), 100.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]), 100.0),
-                (Labels::from_strings(&["__name__", "test_metric_count"]), 100.0),
-                (Labels::from_strings(&["__name__", "test_metric_sum"]), 100.0),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]),
+                    10.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]),
+                    40.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "3.0"]),
+                    100.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]),
+                    100.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_count"]),
+                    100.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_sum"]),
+                    100.0,
+                ),
             ],
         ),
         (
@@ -1941,12 +3103,30 @@ fn test_convert_nhcb_to_classic_histogram() {
             Labels::from_strings(&["__name__", "test_metric"]),
             false,
             vec![
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]), 20.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]), 60.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "3.0"]), 120.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]), 120.0),
-                (Labels::from_strings(&["__name__", "test_metric_count"]), 120.0),
-                (Labels::from_strings(&["__name__", "test_metric_sum"]), 100.0),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]),
+                    20.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]),
+                    60.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "3.0"]),
+                    120.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]),
+                    120.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_count"]),
+                    120.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_sum"]),
+                    100.0,
+                ),
             ],
         ),
         (
@@ -1958,8 +3138,14 @@ fn test_convert_nhcb_to_classic_histogram() {
             Labels::from_strings(&["__name__", "test_metric"]),
             false,
             vec![
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]), 0.0),
-                (Labels::from_strings(&["__name__", "test_metric_count"]), 0.0),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]),
+                    0.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_count"]),
+                    0.0,
+                ),
                 (Labels::from_strings(&["__name__", "test_metric_sum"]), 0.0),
             ],
         ),
@@ -1998,11 +3184,26 @@ fn test_convert_nhcb_to_classic_histogram() {
             Labels::from_strings(&["__name__", "test_metric"]),
             false,
             vec![
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]), 0.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]), 10.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "3.0"]), 20.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]), 20.0),
-                (Labels::from_strings(&["__name__", "test_metric_count"]), 20.0),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]),
+                    0.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]),
+                    10.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "3.0"]),
+                    20.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]),
+                    20.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_count"]),
+                    20.0,
+                ),
                 (Labels::from_strings(&["__name__", "test_metric_sum"]), 50.0),
             ],
         ),
@@ -2020,11 +3221,26 @@ fn test_convert_nhcb_to_classic_histogram() {
             Labels::from_strings(&["__name__", "test_metric"]),
             false,
             vec![
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]), 10.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]), 40.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]), 100.0),
-                (Labels::from_strings(&["__name__", "test_metric_count"]), 100.0),
-                (Labels::from_strings(&["__name__", "test_metric_sum"]), 100.0),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]),
+                    10.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]),
+                    40.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]),
+                    100.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_count"]),
+                    100.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_sum"]),
+                    100.0,
+                ),
             ],
         ),
         (
@@ -2056,9 +3272,18 @@ fn test_convert_nhcb_to_classic_histogram() {
             Labels::from_strings(&["__name__", "test_metric"]),
             false,
             vec![
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]), 10.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]), 10.0),
-                (Labels::from_strings(&["__name__", "test_metric_count"]), 10.0),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]),
+                    10.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]),
+                    10.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_count"]),
+                    10.0,
+                ),
                 (Labels::from_strings(&["__name__", "test_metric_sum"]), 20.0),
             ],
         ),
@@ -2073,13 +3298,64 @@ fn test_convert_nhcb_to_classic_histogram() {
                 schema: CUSTOM_BUCKETS_SCHEMA,
                 ..Default::default()
             }),
-            Labels::from_strings(&["__name__", "test_metric", "job", "test_job", "instance", "localhost:9090"]),
+            Labels::from_strings(&[
+                "__name__",
+                "test_metric",
+                "job",
+                "test_job",
+                "instance",
+                "localhost:9090",
+            ]),
             false,
             vec![
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "job", "test_job", "instance", "localhost:9090", "le", "1.0"]), 10.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "job", "test_job", "instance", "localhost:9090", "le", "+Inf"]), 10.0),
-                (Labels::from_strings(&["__name__", "test_metric_count", "job", "test_job", "instance", "localhost:9090"]), 10.0),
-                (Labels::from_strings(&["__name__", "test_metric_sum", "job", "test_job", "instance", "localhost:9090"]), 20.0),
+                (
+                    Labels::from_strings(&[
+                        "__name__",
+                        "test_metric_bucket",
+                        "job",
+                        "test_job",
+                        "instance",
+                        "localhost:9090",
+                        "le",
+                        "1.0",
+                    ]),
+                    10.0,
+                ),
+                (
+                    Labels::from_strings(&[
+                        "__name__",
+                        "test_metric_bucket",
+                        "job",
+                        "test_job",
+                        "instance",
+                        "localhost:9090",
+                        "le",
+                        "+Inf",
+                    ]),
+                    10.0,
+                ),
+                (
+                    Labels::from_strings(&[
+                        "__name__",
+                        "test_metric_count",
+                        "job",
+                        "test_job",
+                        "instance",
+                        "localhost:9090",
+                    ]),
+                    10.0,
+                ),
+                (
+                    Labels::from_strings(&[
+                        "__name__",
+                        "test_metric_sum",
+                        "job",
+                        "test_job",
+                        "instance",
+                        "localhost:9090",
+                    ]),
+                    20.0,
+                ),
             ],
         ),
         (
@@ -2114,19 +3390,58 @@ fn test_convert_nhcb_to_classic_histogram() {
             Labels::from_strings(&["__name__", "test_metric"]),
             false,
             vec![
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]), 1.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]), 4.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "3.0"]), 4.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "4.0"]), 4.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "5.0"]), 4.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "6.0"]), 4.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "7.0"]), 10.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "8.0"]), 10.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "9.0"]), 20.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "10.0"]), 35.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]), 35.0),
-                (Labels::from_strings(&["__name__", "test_metric_count"]), 35.0),
-                (Labels::from_strings(&["__name__", "test_metric_sum"]), 123.0),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]),
+                    1.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]),
+                    4.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "3.0"]),
+                    4.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "4.0"]),
+                    4.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "5.0"]),
+                    4.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "6.0"]),
+                    4.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "7.0"]),
+                    10.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "8.0"]),
+                    10.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "9.0"]),
+                    20.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "10.0"]),
+                    35.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]),
+                    35.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_count"]),
+                    35.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_sum"]),
+                    123.0,
+                ),
             ],
         ),
         (
@@ -2143,19 +3458,58 @@ fn test_convert_nhcb_to_classic_histogram() {
             Labels::from_strings(&["__name__", "test_metric"]),
             false,
             vec![
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]), 1.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]), 3.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "3.0"]), 3.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "4.0"]), 3.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "5.0"]), 3.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "6.0"]), 3.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "7.0"]), 6.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "8.0"]), 6.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "9.0"]), 10.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "10.0"]), 15.0),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]), 15.0),
-                (Labels::from_strings(&["__name__", "test_metric_count"]), 15.0),
-                (Labels::from_strings(&["__name__", "test_metric_sum"]), 123.0),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]),
+                    1.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]),
+                    3.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "3.0"]),
+                    3.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "4.0"]),
+                    3.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "5.0"]),
+                    3.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "6.0"]),
+                    3.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "7.0"]),
+                    6.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "8.0"]),
+                    6.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "9.0"]),
+                    10.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "10.0"]),
+                    15.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]),
+                    15.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_count"]),
+                    15.0,
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_sum"]),
+                    123.0,
+                ),
             ],
         ),
         (
@@ -2172,11 +3526,26 @@ fn test_convert_nhcb_to_classic_histogram() {
             Labels::from_strings(&["__name__", "test_metric"]),
             false,
             vec![
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]), f64::from_bits(STALE_NAN_BITS)),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]), f64::from_bits(STALE_NAN_BITS)),
-                (Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]), f64::from_bits(STALE_NAN_BITS)),
-                (Labels::from_strings(&["__name__", "test_metric_count"]), f64::from_bits(STALE_NAN_BITS)),
-                (Labels::from_strings(&["__name__", "test_metric_sum"]), f64::from_bits(STALE_NAN_BITS)),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "1.0"]),
+                    f64::from_bits(STALE_NAN_BITS),
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "2.0"]),
+                    f64::from_bits(STALE_NAN_BITS),
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_bucket", "le", "+Inf"]),
+                    f64::from_bits(STALE_NAN_BITS),
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_count"]),
+                    f64::from_bits(STALE_NAN_BITS),
+                ),
+                (
+                    Labels::from_strings(&["__name__", "test_metric_sum"]),
+                    f64::from_bits(STALE_NAN_BITS),
+                ),
             ],
         ),
     ];
@@ -2234,7 +3603,12 @@ fn test_convert_nhcb_to_classic_histogram_cache_matches_no_cache() {
         Labels::from_strings(&["__name__", "test_metric", "job", "job_b"]),
         Labels::from_strings(&["__name__", "other_metric", "job", "job_b"]),
     ];
-    let suffixes = ["", CLASSIC_SUFFIX_BUCKET, CLASSIC_SUFFIX_COUNT, CLASSIC_SUFFIX_SUM];
+    let suffixes = [
+        "",
+        CLASSIC_SUFFIX_BUCKET,
+        CLASSIC_SUFFIX_COUNT,
+        CLASSIC_SUFFIX_SUM,
+    ];
     let mut lb = LabelsBuilder::new(Labels::empty());
 
     for suffix in suffixes {
@@ -2242,15 +3616,29 @@ fn test_convert_nhcb_to_classic_histogram_cache_matches_no_cache() {
         for lset in &lsets {
             let mut without = Vec::new();
             let mut with = Vec::new();
-            convert_nhcb_to_classic(Some(NhcbRef::Histogram(&h)), lset, &mut lb, suffix, None, |l, v| {
-                without.push((l, v));
-                Ok(())
-            })
+            convert_nhcb_to_classic(
+                Some(NhcbRef::Histogram(&h)),
+                lset,
+                &mut lb,
+                suffix,
+                None,
+                |l, v| {
+                    without.push((l, v));
+                    Ok(())
+                },
+            )
             .unwrap();
-            convert_nhcb_to_classic(Some(NhcbRef::Histogram(&h)), lset, &mut lb, suffix, Some(&mut cache), |l, v| {
-                with.push((l, v));
-                Ok(())
-            })
+            convert_nhcb_to_classic(
+                Some(NhcbRef::Histogram(&h)),
+                lset,
+                &mut lb,
+                suffix,
+                Some(&mut cache),
+                |l, v| {
+                    with.push((l, v));
+                    Ok(())
+                },
+            )
             .unwrap();
             assert_eq!(with, without);
         }
@@ -2275,17 +3663,31 @@ fn test_convert_nhcb_to_classic_int_float_agreement() {
     let mut lb = LabelsBuilder::new(Labels::empty());
 
     let mut from_int = Vec::new();
-    convert_nhcb_to_classic(Some(NhcbRef::Histogram(&h)), &lset, &mut lb, "", None, |l, v| {
-        from_int.push((l, v));
-        Ok(())
-    })
+    convert_nhcb_to_classic(
+        Some(NhcbRef::Histogram(&h)),
+        &lset,
+        &mut lb,
+        "",
+        None,
+        |l, v| {
+            from_int.push((l, v));
+            Ok(())
+        },
+    )
     .unwrap();
 
     let mut from_float = Vec::new();
-    convert_nhcb_to_classic(Some(NhcbRef::FloatHistogram(&fh)), &lset, &mut lb, "", None, |l, v| {
-        from_float.push((l, v));
-        Ok(())
-    })
+    convert_nhcb_to_classic(
+        Some(NhcbRef::FloatHistogram(&fh)),
+        &lset,
+        &mut lb,
+        "",
+        None,
+        |l, v| {
+            from_float.push((l, v));
+            Ok(())
+        },
+    )
     .unwrap();
 
     assert_eq!(from_int, from_float);
@@ -2323,7 +3725,11 @@ fn test_get_bound_exponential() {
         (4097, 2, f64::INFINITY),
     ];
     for (idx, schema, want) in cases {
-        assert_eq!(get_bound_exponential(idx, schema), want, "idx={idx} schema={schema}");
+        assert_eq!(
+            get_bound_exponential(idx, schema),
+            want,
+            "idx={idx} schema={schema}"
+        );
     }
 }
 
@@ -2357,7 +3763,8 @@ fn test_bucket_fraction_below() {
 fn test_reduce_resolution_histogram() {
     let spans = vec![sp(0, 4), sp(0, 0), sp(3, 2)];
     let buckets = vec![1i64, 2, -2, 1, -1, 0];
-    let (got_spans, got_buckets) = reduce_resolution_generic(&spans, &buckets, 0, -1, true).unwrap();
+    let (got_spans, got_buckets) =
+        reduce_resolution_generic(&spans, &buckets, 0, -1, true).unwrap();
     assert_eq!(got_spans, vec![sp(0, 3), sp(1, 1)]);
     assert_eq!(got_buckets, vec![1, 3, -2, 0]);
 }
@@ -2367,7 +3774,8 @@ fn test_reduce_resolution_histogram() {
 fn test_reduce_resolution_float_histogram() {
     let spans = vec![sp(0, 4), sp(0, 0), sp(3, 2)];
     let buckets = vec![1.0, 3.0, 1.0, 2.0, 1.0, 1.0];
-    let (got_spans, got_buckets) = reduce_resolution_generic(&spans, &buckets, 0, -1, false).unwrap();
+    let (got_spans, got_buckets) =
+        reduce_resolution_generic(&spans, &buckets, 0, -1, false).unwrap();
     assert_eq!(got_spans, vec![sp(0, 3), sp(1, 1)]);
     assert_eq!(got_buckets, vec![1.0, 4.0, 2.0, 2.0]);
 }
@@ -2455,45 +3863,153 @@ fn test_cumulative_bucket_iterator() {
     };
     let cases = [
         (
-            Histogram { schema: 0, positive_spans: vec![sp(0, 2), sp(1, 2)], positive_buckets: vec![1, 1, -1, 0], ..Default::default() },
-            vec![b(1.0, 1, 0), b(2.0, 3, 1), b(4.0, 3, 2), b(8.0, 4, 3), b(16.0, 5, 4)],
-        ),
-        (
-            Histogram { schema: 0, positive_spans: vec![sp(0, 5), sp(1, 1)], positive_buckets: vec![1, 2, -2, 1, -1, 0], ..Default::default() },
-            vec![b(1.0, 1, 0), b(2.0, 4, 1), b(4.0, 5, 2), b(8.0, 7, 3), b(16.0, 8, 4), b(32.0, 8, 5), b(64.0, 9, 6)],
-        ),
-        (
-            Histogram { schema: 0, positive_spans: vec![sp(0, 7)], positive_buckets: vec![1, 2, -2, 1, -1, 0, 0], ..Default::default() },
-            vec![b(1.0, 1, 0), b(2.0, 4, 1), b(4.0, 5, 2), b(8.0, 7, 3), b(16.0, 8, 4), b(32.0, 9, 5), b(64.0, 10, 6)],
-        ),
-        (
-            Histogram { schema: 3, positive_spans: vec![sp(-5, 2), sp(2, 3), sp(2, 2)], positive_buckets: vec![1, 2, -2, 1, -1, 0, 3], ..Default::default() },
+            Histogram {
+                schema: 0,
+                positive_spans: vec![sp(0, 2), sp(1, 2)],
+                positive_buckets: vec![1, 1, -1, 0],
+                ..Default::default()
+            },
             vec![
-                b(0.6484197773255048, 1, -5), b(0.7071067811865475, 4, -4), b(0.7711054127039704, 4, -3),
-                b(0.8408964152537144, 4, -2), b(0.9170040432046711, 5, -1), b(1.0, 7, 0),
-                b(1.0905077326652577, 8, 1), b(1.189207115002721, 8, 2), b(1.2968395546510096, 8, 3),
-                b(1.414213562373095, 9, 4), b(1.5422108254079407, 13, 5),
+                b(1.0, 1, 0),
+                b(2.0, 3, 1),
+                b(4.0, 3, 2),
+                b(8.0, 4, 3),
+                b(16.0, 5, 4),
             ],
         ),
         (
-            Histogram { schema: -2, positive_spans: vec![sp(-2, 4), sp(2, 2)], positive_buckets: vec![1, 2, -2, 1, -1, 0], ..Default::default() },
-            vec![b(0.00390625, 1, -2), b(0.0625, 4, -1), b(1.0, 5, 0), b(16.0, 7, 1), b(256.0, 7, 2), b(4096.0, 7, 3), b(65536.0, 8, 4), b(1048576.0, 9, 5)],
+            Histogram {
+                schema: 0,
+                positive_spans: vec![sp(0, 5), sp(1, 1)],
+                positive_buckets: vec![1, 2, -2, 1, -1, 0],
+                ..Default::default()
+            },
+            vec![
+                b(1.0, 1, 0),
+                b(2.0, 4, 1),
+                b(4.0, 5, 2),
+                b(8.0, 7, 3),
+                b(16.0, 8, 4),
+                b(32.0, 8, 5),
+                b(64.0, 9, 6),
+            ],
         ),
         (
-            Histogram { schema: -1, positive_spans: vec![sp(-2, 5)], positive_buckets: vec![1, 2, -2, 1, -1], ..Default::default() },
-            vec![b(0.0625, 1, -2), b(0.25, 4, -1), b(1.0, 5, 0), b(4.0, 7, 1), b(16.0, 8, 2)],
+            Histogram {
+                schema: 0,
+                positive_spans: vec![sp(0, 7)],
+                positive_buckets: vec![1, 2, -2, 1, -1, 0, 0],
+                ..Default::default()
+            },
+            vec![
+                b(1.0, 1, 0),
+                b(2.0, 4, 1),
+                b(4.0, 5, 2),
+                b(8.0, 7, 3),
+                b(16.0, 8, 4),
+                b(32.0, 9, 5),
+                b(64.0, 10, 6),
+            ],
         ),
         (
-            Histogram { schema: CUSTOM_BUCKETS_SCHEMA, positive_spans: vec![sp(0, 2), sp(1, 2)], positive_buckets: vec![1, 1, -1, 0], custom_values: vec![5.0, 10.0, 20.0, 50.0], ..Default::default() },
-            vec![b(5.0, 1, 0), b(10.0, 3, 1), b(20.0, 3, 2), b(50.0, 4, 3), b(f64::INFINITY, 5, 4)],
+            Histogram {
+                schema: 3,
+                positive_spans: vec![sp(-5, 2), sp(2, 3), sp(2, 2)],
+                positive_buckets: vec![1, 2, -2, 1, -1, 0, 3],
+                ..Default::default()
+            },
+            vec![
+                b(0.6484197773255048, 1, -5),
+                b(0.7071067811865475, 4, -4),
+                b(0.7711054127039704, 4, -3),
+                b(0.8408964152537144, 4, -2),
+                b(0.9170040432046711, 5, -1),
+                b(1.0, 7, 0),
+                b(1.0905077326652577, 8, 1),
+                b(1.189207115002721, 8, 2),
+                b(1.2968395546510096, 8, 3),
+                b(1.414213562373095, 9, 4),
+                b(1.5422108254079407, 13, 5),
+            ],
         ),
         (
-            Histogram { schema: 0, positive_spans: vec![sp(0, 2), sp(1, 2)], positive_buckets: vec![1, 1, -1, 0, 2], ..Default::default() },
-            vec![b(1.0, 1, 0), b(2.0, 3, 1), b(4.0, 3, 2), b(8.0, 4, 3), b(16.0, 5, 4)],
+            Histogram {
+                schema: -2,
+                positive_spans: vec![sp(-2, 4), sp(2, 2)],
+                positive_buckets: vec![1, 2, -2, 1, -1, 0],
+                ..Default::default()
+            },
+            vec![
+                b(0.00390625, 1, -2),
+                b(0.0625, 4, -1),
+                b(1.0, 5, 0),
+                b(16.0, 7, 1),
+                b(256.0, 7, 2),
+                b(4096.0, 7, 3),
+                b(65536.0, 8, 4),
+                b(1048576.0, 9, 5),
+            ],
         ),
         (
-            Histogram { schema: 0, positive_spans: vec![sp(0, 2), sp(1, 3)], positive_buckets: vec![1, 1, -1, 0], ..Default::default() },
-            vec![b(1.0, 1, 0), b(2.0, 3, 1), b(4.0, 3, 2), b(8.0, 4, 3), b(16.0, 5, 4)],
+            Histogram {
+                schema: -1,
+                positive_spans: vec![sp(-2, 5)],
+                positive_buckets: vec![1, 2, -2, 1, -1],
+                ..Default::default()
+            },
+            vec![
+                b(0.0625, 1, -2),
+                b(0.25, 4, -1),
+                b(1.0, 5, 0),
+                b(4.0, 7, 1),
+                b(16.0, 8, 2),
+            ],
+        ),
+        (
+            Histogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                positive_spans: vec![sp(0, 2), sp(1, 2)],
+                positive_buckets: vec![1, 1, -1, 0],
+                custom_values: vec![5.0, 10.0, 20.0, 50.0],
+                ..Default::default()
+            },
+            vec![
+                b(5.0, 1, 0),
+                b(10.0, 3, 1),
+                b(20.0, 3, 2),
+                b(50.0, 4, 3),
+                b(f64::INFINITY, 5, 4),
+            ],
+        ),
+        (
+            Histogram {
+                schema: 0,
+                positive_spans: vec![sp(0, 2), sp(1, 2)],
+                positive_buckets: vec![1, 1, -1, 0, 2],
+                ..Default::default()
+            },
+            vec![
+                b(1.0, 1, 0),
+                b(2.0, 3, 1),
+                b(4.0, 3, 2),
+                b(8.0, 4, 3),
+                b(16.0, 5, 4),
+            ],
+        ),
+        (
+            Histogram {
+                schema: 0,
+                positive_spans: vec![sp(0, 2), sp(1, 3)],
+                positive_buckets: vec![1, 1, -1, 0],
+                ..Default::default()
+            },
+            vec![
+                b(1.0, 1, 0),
+                b(2.0, 3, 1),
+                b(4.0, 3, 2),
+                b(8.0, 4, 3),
+                b(16.0, 5, 4),
+            ],
         ),
     ];
     for (h, exp) in cases {
@@ -2505,21 +4021,71 @@ fn test_cumulative_bucket_iterator() {
 // Upstream: github.com/prometheus/prometheus/model/histogram/histogram_test.go::TestRegularBucketIterator
 #[test]
 fn test_regular_bucket_iterator() {
-    let pb = |lower, upper, count, index| Bucket { lower, upper, lower_inclusive: false, upper_inclusive: true, count, index };
-    let nb = |lower, upper, count, index| Bucket { lower, upper, lower_inclusive: true, upper_inclusive: false, count, index };
-    let cb = |lower: f64, upper: f64, count: u64, index: i32| Bucket { lower, upper, lower_inclusive: index == 0, upper_inclusive: true, count, index };
+    let pb = |lower, upper, count, index| Bucket {
+        lower,
+        upper,
+        lower_inclusive: false,
+        upper_inclusive: true,
+        count,
+        index,
+    };
+    let nb = |lower, upper, count, index| Bucket {
+        lower,
+        upper,
+        lower_inclusive: true,
+        upper_inclusive: false,
+        count,
+        index,
+    };
+    let cb = |lower: f64, upper: f64, count: u64, index: i32| Bucket {
+        lower,
+        upper,
+        lower_inclusive: index == 0,
+        upper_inclusive: true,
+        count,
+        index,
+    };
 
     let cases = [
-        (Histogram { schema: 0, ..Default::default() }, vec![], vec![]),
         (
-            Histogram { schema: 0, positive_spans: vec![sp(0, 2), sp(1, 2)], positive_buckets: vec![1, 1, -1, 0], ..Default::default() },
-            vec![pb(0.5, 1.0, 1, 0), pb(1.0, 2.0, 2, 1), pb(4.0, 8.0, 1, 3), pb(8.0, 16.0, 1, 4)],
+            Histogram {
+                schema: 0,
+                ..Default::default()
+            },
+            vec![],
             vec![],
         ),
         (
-            Histogram { schema: 0, negative_spans: vec![sp(0, 5), sp(1, 1)], negative_buckets: vec![1, 2, -2, 1, -1, 0], ..Default::default() },
+            Histogram {
+                schema: 0,
+                positive_spans: vec![sp(0, 2), sp(1, 2)],
+                positive_buckets: vec![1, 1, -1, 0],
+                ..Default::default()
+            },
+            vec![
+                pb(0.5, 1.0, 1, 0),
+                pb(1.0, 2.0, 2, 1),
+                pb(4.0, 8.0, 1, 3),
+                pb(8.0, 16.0, 1, 4),
+            ],
             vec![],
-            vec![nb(-1.0, -0.5, 1, 0), nb(-2.0, -1.0, 3, 1), nb(-4.0, -2.0, 1, 2), nb(-8.0, -4.0, 2, 3), nb(-16.0, -8.0, 1, 4), nb(-64.0, -32.0, 1, 6)],
+        ),
+        (
+            Histogram {
+                schema: 0,
+                negative_spans: vec![sp(0, 5), sp(1, 1)],
+                negative_buckets: vec![1, 2, -2, 1, -1, 0],
+                ..Default::default()
+            },
+            vec![],
+            vec![
+                nb(-1.0, -0.5, 1, 0),
+                nb(-2.0, -1.0, 3, 1),
+                nb(-4.0, -2.0, 1, 2),
+                nb(-8.0, -4.0, 2, 3),
+                nb(-16.0, -8.0, 1, 4),
+                nb(-64.0, -32.0, 1, 6),
+            ],
         ),
         (
             Histogram {
@@ -2530,11 +4096,31 @@ fn test_regular_bucket_iterator() {
                 negative_buckets: vec![1, 2, -2, 1, -1, 0],
                 ..Default::default()
             },
-            vec![pb(0.5, 1.0, 1, 0), pb(1.0, 2.0, 3, 1), pb(2.0, 4.0, 1, 2), pb(4.0, 8.0, 2, 3), pb(8.0, 16.0, 1, 4), pb(16.0, 32.0, 1, 5), pb(32.0, 64.0, 1, 6)],
-            vec![nb(-1.0, -0.5, 1, 0), nb(-2.0, -1.0, 3, 1), nb(-4.0, -2.0, 1, 2), nb(-8.0, -4.0, 2, 3), nb(-16.0, -8.0, 1, 4), nb(-64.0, -32.0, 1, 6)],
+            vec![
+                pb(0.5, 1.0, 1, 0),
+                pb(1.0, 2.0, 3, 1),
+                pb(2.0, 4.0, 1, 2),
+                pb(4.0, 8.0, 2, 3),
+                pb(8.0, 16.0, 1, 4),
+                pb(16.0, 32.0, 1, 5),
+                pb(32.0, 64.0, 1, 6),
+            ],
+            vec![
+                nb(-1.0, -0.5, 1, 0),
+                nb(-2.0, -1.0, 3, 1),
+                nb(-4.0, -2.0, 1, 2),
+                nb(-8.0, -4.0, 2, 3),
+                nb(-16.0, -8.0, 1, 4),
+                nb(-64.0, -32.0, 1, 6),
+            ],
         ),
         (
-            Histogram { schema: 3, positive_spans: vec![sp(-5, 2), sp(2, 3), sp(2, 2)], positive_buckets: vec![1, 2, -2, 1, -1, 0, 3], ..Default::default() },
+            Histogram {
+                schema: 3,
+                positive_spans: vec![sp(-5, 2), sp(2, 3), sp(2, 2)],
+                positive_buckets: vec![1, 2, -2, 1, -1, 0, 3],
+                ..Default::default()
+            },
             vec![
                 pb(0.5946035575013605, 0.6484197773255048, 1, -5),
                 pb(0.6484197773255048, 0.7071067811865475, 3, -4),
@@ -2547,39 +4133,119 @@ fn test_regular_bucket_iterator() {
             vec![],
         ),
         (
-            Histogram { schema: -2, positive_spans: vec![sp(-2, 4), sp(2, 2)], positive_buckets: vec![1, 2, -2, 1, -1, 0], ..Default::default() },
-            vec![pb(0.000244140625, 0.00390625, 1, -2), pb(0.00390625, 0.0625, 3, -1), pb(0.0625, 1.0, 1, 0), pb(1.0, 16.0, 2, 1), pb(4096.0, 65536.0, 1, 4), pb(65536.0, 1048576.0, 1, 5)],
+            Histogram {
+                schema: -2,
+                positive_spans: vec![sp(-2, 4), sp(2, 2)],
+                positive_buckets: vec![1, 2, -2, 1, -1, 0],
+                ..Default::default()
+            },
+            vec![
+                pb(0.000244140625, 0.00390625, 1, -2),
+                pb(0.00390625, 0.0625, 3, -1),
+                pb(0.0625, 1.0, 1, 0),
+                pb(1.0, 16.0, 2, 1),
+                pb(4096.0, 65536.0, 1, 4),
+                pb(65536.0, 1048576.0, 1, 5),
+            ],
             vec![],
         ),
         (
-            Histogram { schema: -1, positive_spans: vec![sp(-2, 5)], positive_buckets: vec![1, 2, -2, 1, -1], ..Default::default() },
-            vec![pb(0.015625, 0.0625, 1, -2), pb(0.0625, 0.25, 3, -1), pb(0.25, 1.0, 1, 0), pb(1.0, 4.0, 2, 1), pb(4.0, 16.0, 1, 2)],
+            Histogram {
+                schema: -1,
+                positive_spans: vec![sp(-2, 5)],
+                positive_buckets: vec![1, 2, -2, 1, -1],
+                ..Default::default()
+            },
+            vec![
+                pb(0.015625, 0.0625, 1, -2),
+                pb(0.0625, 0.25, 3, -1),
+                pb(0.25, 1.0, 1, 0),
+                pb(1.0, 4.0, 2, 1),
+                pb(4.0, 16.0, 1, 2),
+            ],
             vec![],
         ),
         (
-            Histogram { schema: CUSTOM_BUCKETS_SCHEMA, positive_spans: vec![sp(0, 2), sp(1, 2)], positive_buckets: vec![1, 1, -1, 0], custom_values: vec![5.0, 10.0, 20.0, 50.0], ..Default::default() },
-            vec![cb(f64::NEG_INFINITY, 5.0, 1, 0), cb(5.0, 10.0, 2, 1), cb(20.0, 50.0, 1, 3), cb(50.0, f64::INFINITY, 1, 4)],
+            Histogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                positive_spans: vec![sp(0, 2), sp(1, 2)],
+                positive_buckets: vec![1, 1, -1, 0],
+                custom_values: vec![5.0, 10.0, 20.0, 50.0],
+                ..Default::default()
+            },
+            vec![
+                cb(f64::NEG_INFINITY, 5.0, 1, 0),
+                cb(5.0, 10.0, 2, 1),
+                cb(20.0, 50.0, 1, 3),
+                cb(50.0, f64::INFINITY, 1, 4),
+            ],
             vec![],
         ),
         (
-            Histogram { schema: CUSTOM_BUCKETS_SCHEMA, positive_spans: vec![sp(0, 2), sp(1, 2)], positive_buckets: vec![1, 1, -1, 0], custom_values: vec![0.0, 10.0, 20.0, 50.0], ..Default::default() },
-            vec![cb(f64::NEG_INFINITY, 0.0, 1, 0), cb(0.0, 10.0, 2, 1), cb(20.0, 50.0, 1, 3), cb(50.0, f64::INFINITY, 1, 4)],
+            Histogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                positive_spans: vec![sp(0, 2), sp(1, 2)],
+                positive_buckets: vec![1, 1, -1, 0],
+                custom_values: vec![0.0, 10.0, 20.0, 50.0],
+                ..Default::default()
+            },
+            vec![
+                cb(f64::NEG_INFINITY, 0.0, 1, 0),
+                cb(0.0, 10.0, 2, 1),
+                cb(20.0, 50.0, 1, 3),
+                cb(50.0, f64::INFINITY, 1, 4),
+            ],
             vec![],
         ),
         (
-            Histogram { schema: CUSTOM_BUCKETS_SCHEMA, positive_spans: vec![sp(0, 5)], positive_buckets: vec![1, 1, 0, -1, 0], custom_values: vec![-5.0, 0.0, 20.0, 50.0], ..Default::default() },
-            vec![cb(f64::NEG_INFINITY, -5.0, 1, 0), cb(-5.0, 0.0, 2, 1), cb(0.0, 20.0, 2, 2), cb(20.0, 50.0, 1, 3), cb(50.0, f64::INFINITY, 1, 4)],
+            Histogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                positive_spans: vec![sp(0, 5)],
+                positive_buckets: vec![1, 1, 0, -1, 0],
+                custom_values: vec![-5.0, 0.0, 20.0, 50.0],
+                ..Default::default()
+            },
+            vec![
+                cb(f64::NEG_INFINITY, -5.0, 1, 0),
+                cb(-5.0, 0.0, 2, 1),
+                cb(0.0, 20.0, 2, 2),
+                cb(20.0, 50.0, 1, 3),
+                cb(50.0, f64::INFINITY, 1, 4),
+            ],
             vec![],
         ),
         (
-            Histogram { schema: 0, negative_spans: vec![sp(0, 5), sp(1, 1)], negative_buckets: vec![1, 2, -2, 1, -1, 0, 3], ..Default::default() },
+            Histogram {
+                schema: 0,
+                negative_spans: vec![sp(0, 5), sp(1, 1)],
+                negative_buckets: vec![1, 2, -2, 1, -1, 0, 3],
+                ..Default::default()
+            },
             vec![],
-            vec![nb(-1.0, -0.5, 1, 0), nb(-2.0, -1.0, 3, 1), nb(-4.0, -2.0, 1, 2), nb(-8.0, -4.0, 2, 3), nb(-16.0, -8.0, 1, 4), nb(-64.0, -32.0, 1, 6)],
+            vec![
+                nb(-1.0, -0.5, 1, 0),
+                nb(-2.0, -1.0, 3, 1),
+                nb(-4.0, -2.0, 1, 2),
+                nb(-8.0, -4.0, 2, 3),
+                nb(-16.0, -8.0, 1, 4),
+                nb(-64.0, -32.0, 1, 6),
+            ],
         ),
         (
-            Histogram { schema: 0, negative_spans: vec![sp(0, 5), sp(1, 1)], negative_buckets: vec![1, 2, -2, 1, -1], ..Default::default() },
+            Histogram {
+                schema: 0,
+                negative_spans: vec![sp(0, 5), sp(1, 1)],
+                negative_buckets: vec![1, 2, -2, 1, -1],
+                ..Default::default()
+            },
             vec![],
-            vec![nb(-1.0, -0.5, 1, 0), nb(-2.0, -1.0, 3, 1), nb(-4.0, -2.0, 1, 2), nb(-8.0, -4.0, 2, 3), nb(-16.0, -8.0, 1, 4)],
+            vec![
+                nb(-1.0, -0.5, 1, 0),
+                nb(-2.0, -1.0, 3, 1),
+                nb(-4.0, -2.0, 1, 2),
+                nb(-8.0, -4.0, 2, 3),
+                nb(-16.0, -8.0, 1, 4),
+            ],
         ),
     ];
 
@@ -2605,21 +4271,39 @@ fn test_histogram_to_float() {
         ..Default::default()
     };
     let mut prior_more = FloatHistogram {
-        schema: 2, count: 3.0, sum: 5.0, zero_threshold: 4.0, zero_count: 1.0,
-        positive_spans: vec![sp(1, 2); 3], positive_buckets: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
-        negative_spans: vec![sp(20, 6), sp(12, 7), sp(33, 10)], negative_buckets: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+        schema: 2,
+        count: 3.0,
+        sum: 5.0,
+        zero_threshold: 4.0,
+        zero_count: 1.0,
+        positive_spans: vec![sp(1, 2); 3],
+        positive_buckets: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+        negative_spans: vec![sp(20, 6), sp(12, 7), sp(33, 10)],
+        negative_buckets: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
         ..Default::default()
     };
     let mut prior_fewer = FloatHistogram {
-        schema: 2, count: 3.0, sum: 5.0, zero_threshold: 4.0, zero_count: 1.0,
-        positive_spans: vec![sp(1, 2); 3], positive_buckets: vec![1.0, 2.0],
-        negative_spans: vec![sp(20, 6), sp(12, 7), sp(33, 10)], negative_buckets: vec![1.0, 2.0],
+        schema: 2,
+        count: 3.0,
+        sum: 5.0,
+        zero_threshold: 4.0,
+        zero_count: 1.0,
+        positive_spans: vec![sp(1, 2); 3],
+        positive_buckets: vec![1.0, 2.0],
+        negative_spans: vec![sp(20, 6), sp(12, 7), sp(33, 10)],
+        negative_buckets: vec![1.0, 2.0],
         ..Default::default()
     };
 
     assert_eq!(h.to_string(), h.to_float_into(None).to_string());
-    assert_eq!(h.to_string(), h.to_float_into(Some(&mut prior_more)).to_string());
-    assert_eq!(h.to_string(), h.to_float_into(Some(&mut prior_fewer)).to_string());
+    assert_eq!(
+        h.to_string(),
+        h.to_float_into(Some(&mut prior_more)).to_string()
+    );
+    assert_eq!(
+        h.to_string(),
+        h.to_float_into(Some(&mut prior_fewer)).to_string()
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/model/histogram/histogram_test.go::TestCustomBucketsHistogramToFloat
@@ -2638,15 +4322,27 @@ fn test_custom_buckets_histogram_to_float() {
     let h_str = h.to_string();
 
     let mut prior_more = FloatHistogram {
-        schema: 2, count: 3.0, sum: 5.0, zero_threshold: 4.0, zero_count: 1.0,
-        positive_spans: vec![sp(1, 2); 3], positive_buckets: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
-        negative_spans: vec![sp(20, 6), sp(12, 7), sp(33, 10)], negative_buckets: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+        schema: 2,
+        count: 3.0,
+        sum: 5.0,
+        zero_threshold: 4.0,
+        zero_count: 1.0,
+        positive_spans: vec![sp(1, 2); 3],
+        positive_buckets: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+        negative_spans: vec![sp(20, 6), sp(12, 7), sp(33, 10)],
+        negative_buckets: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
         ..Default::default()
     };
     let mut prior_fewer = FloatHistogram {
-        schema: 2, count: 3.0, sum: 5.0, zero_threshold: 4.0, zero_count: 1.0,
-        positive_spans: vec![sp(1, 2); 3], positive_buckets: vec![1.0, 2.0],
-        negative_spans: vec![sp(20, 6), sp(12, 7), sp(33, 10)], negative_buckets: vec![1.0, 2.0],
+        schema: 2,
+        count: 3.0,
+        sum: 5.0,
+        zero_threshold: 4.0,
+        zero_count: 1.0,
+        positive_spans: vec![sp(1, 2); 3],
+        positive_buckets: vec![1.0, 2.0],
+        negative_spans: vec![sp(20, 6), sp(12, 7), sp(33, 10)],
+        negative_buckets: vec![1.0, 2.0],
         ..Default::default()
     };
 
@@ -2702,33 +4398,80 @@ fn test_histogram_equals() {
     h2.positive_spans.push(sp(5, 0));
     h2.negative_spans.push(sp(2, 0));
     equals(&h1, &h2);
-    h2.positive_spans = vec![h2.positive_spans[0], sp(1, 0), sp(3, 0), sp(6, 3), h2.positive_spans[2]];
-    h2.negative_spans = vec![h2.negative_spans[0], sp(2, 0), sp(3, 0), sp(5, 3), h2.negative_spans[2]];
+    h2.positive_spans = vec![
+        h2.positive_spans[0],
+        sp(1, 0),
+        sp(3, 0),
+        sp(6, 3),
+        h2.positive_spans[2],
+    ];
+    h2.negative_spans = vec![
+        h2.negative_spans[0],
+        sp(2, 0),
+        sp(3, 0),
+        sp(5, 3),
+        h2.negative_spans[2],
+    ];
     equals(&h1, &h2);
 
     not_equals(&h1, &Histogram::default());
     h2.schema = 1;
     not_equals(&h1, &h2);
-    h2 = h1.copy(); h2.count += 1; not_equals(&h1, &h2);
-    h2 = h1.copy(); h2.sum += 1.0; not_equals(&h1, &h2);
-    h2 = h1.copy(); h2.zero_threshold += 1.0; not_equals(&h1, &h2);
-    h2 = h1.copy(); h2.zero_count += 1; not_equals(&h1, &h2);
-    h2 = h1.copy(); *h2.positive_buckets.last_mut().unwrap() += 1; not_equals(&h1, &h2);
-    h2 = h1.copy(); *h2.negative_buckets.last_mut().unwrap() += 1; not_equals(&h1, &h2);
-    h2 = h1.copy(); h2.positive_spans[1].offset += 1; not_equals(&h1, &h2);
-    h2 = h1.copy(); h2.negative_spans[1].offset += 1; not_equals(&h1, &h2);
-    h2 = h1.copy(); h2.positive_spans[0].offset -= 1; h2.positive_spans[0].length += 1; h2.positive_buckets.insert(0, 0); not_equals(&h1, &h2);
-    h2 = h1.copy(); h2.negative_spans[0].offset -= 1; h2.negative_spans[0].length += 1; h2.negative_buckets.insert(0, 0); not_equals(&h1, &h2);
-    h2 = h1.copy(); h2.positive_spans.push(sp(1, 1)); h2.positive_buckets.push(1); not_equals(&h1, &h2);
-    h2 = h1.copy(); h2.negative_spans.push(sp(1, 1)); h2.negative_buckets.push(1); not_equals(&h1, &h2);
+    h2 = h1.copy();
+    h2.count += 1;
+    not_equals(&h1, &h2);
+    h2 = h1.copy();
+    h2.sum += 1.0;
+    not_equals(&h1, &h2);
+    h2 = h1.copy();
+    h2.zero_threshold += 1.0;
+    not_equals(&h1, &h2);
+    h2 = h1.copy();
+    h2.zero_count += 1;
+    not_equals(&h1, &h2);
+    h2 = h1.copy();
+    *h2.positive_buckets.last_mut().unwrap() += 1;
+    not_equals(&h1, &h2);
+    h2 = h1.copy();
+    *h2.negative_buckets.last_mut().unwrap() += 1;
+    not_equals(&h1, &h2);
+    h2 = h1.copy();
+    h2.positive_spans[1].offset += 1;
+    not_equals(&h1, &h2);
+    h2 = h1.copy();
+    h2.negative_spans[1].offset += 1;
+    not_equals(&h1, &h2);
+    h2 = h1.copy();
+    h2.positive_spans[0].offset -= 1;
+    h2.positive_spans[0].length += 1;
+    h2.positive_buckets.insert(0, 0);
+    not_equals(&h1, &h2);
+    h2 = h1.copy();
+    h2.negative_spans[0].offset -= 1;
+    h2.negative_spans[0].length += 1;
+    h2.negative_buckets.insert(0, 0);
+    not_equals(&h1, &h2);
+    h2 = h1.copy();
+    h2.positive_spans.push(sp(1, 1));
+    h2.positive_buckets.push(1);
+    not_equals(&h1, &h2);
+    h2 = h1.copy();
+    h2.negative_spans.push(sp(1, 1));
+    h2.negative_buckets.push(1);
+    not_equals(&h1, &h2);
 
-    let mut h_stale = h1.copy(); h_stale.sum = f64::from_bits(STALE_NAN_BITS);
-    not_equals(&h1, &h_stale); equals(&h_stale, &h_stale);
-    let mut h_nan = h1.copy(); h_nan.sum = f64::NAN;
-    not_equals(&h1, &h_nan); equals(&h_nan, &h_nan);
+    let mut h_stale = h1.copy();
+    h_stale.sum = f64::from_bits(STALE_NAN_BITS);
+    not_equals(&h1, &h_stale);
+    equals(&h_stale, &h_stale);
+    let mut h_nan = h1.copy();
+    h_nan.sum = f64::NAN;
+    not_equals(&h1, &h_nan);
+    equals(&h_nan, &h_nan);
     not_equals(&h_stale, &h_nan);
 
-    let mut h_custom = h1.copy(); h_custom.custom_values = vec![1.0, 2.0, 3.0];
+    let mut h_custom = h1.copy();
+    h_custom.custom_values = vec![1.0, 2.0, 3.0];
     equals(&h1, &h_custom);
 
     let cbh1 = Histogram {
@@ -2737,7 +4480,10 @@ fn test_histogram_equals() {
         sum: 2.7,
         positive_spans: vec![sp(0, 4), sp(10, 3)],
         positive_buckets: vec![1, 2, -2, 1, -1, 0, 0],
-        custom_values: vec![0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 20.0, 25.0, 50.0, 75.0, 100.0, 200.0, 250.0, 500.0, 1000.0],
+        custom_values: vec![
+            0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 20.0, 25.0, 50.0, 75.0, 100.0, 200.0, 250.0,
+            500.0, 1000.0,
+        ],
         ..Default::default()
     };
     cbh1.validate().unwrap();
@@ -2745,9 +4491,13 @@ fn test_histogram_equals() {
     equals(&cbh1, &cbh2);
     cbh2.custom_values = vec![0.1, 0.2, 0.5];
     not_equals(&cbh1, &cbh2);
-    cbh2 = cbh1.copy(); cbh2.negative_spans = vec![sp(0, 1)]; cbh2.negative_buckets = vec![1];
+    cbh2 = cbh1.copy();
+    cbh2.negative_spans = vec![sp(0, 1)];
+    cbh2.negative_buckets = vec![1];
     not_equals_until_float(&cbh1, &cbh2);
-    cbh2 = cbh1.copy(); cbh2.zero_threshold = 0.1; cbh2.zero_count = 10;
+    cbh2 = cbh1.copy();
+    cbh2.zero_threshold = 0.1;
+    cbh2.zero_count = 10;
     not_equals_until_float(&cbh1, &cbh2);
 }
 
@@ -2833,117 +4583,327 @@ fn test_histogram_compact() {
         ("empty", Histogram::default(), 0, Histogram::default()),
         (
             "nothing should happen",
-            Histogram { positive_spans: vec![sp(-2, 1), sp(2, 3)], positive_buckets: vec![1, 3, -3, 42], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![5, 3, 123400, 1000], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 1), sp(2, 3)],
+                positive_buckets: vec![1, 3, -3, 42],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![5, 3, 123400, 1000],
+                ..Default::default()
+            },
             0,
-            Histogram { positive_spans: vec![sp(-2, 1), sp(2, 3)], positive_buckets: vec![1, 3, -3, 42], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![5, 3, 123400, 1000], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 1), sp(2, 3)],
+                positive_buckets: vec![1, 3, -3, 42],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![5, 3, 123400, 1000],
+                ..Default::default()
+            },
         ),
         (
             "eliminate zero offsets",
-            Histogram { positive_spans: vec![sp(-2, 1), sp(0, 3), sp(0, 1)], positive_buckets: vec![1, 3, -3, 42, 3], negative_spans: vec![sp(0, 2), sp(0, 2), sp(2, 1), sp(0, 1)], negative_buckets: vec![5, 3, 123400, 1000, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 1), sp(0, 3), sp(0, 1)],
+                positive_buckets: vec![1, 3, -3, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(0, 2), sp(2, 1), sp(0, 1)],
+                negative_buckets: vec![5, 3, 123400, 1000, 3, 4],
+                ..Default::default()
+            },
             0,
-            Histogram { positive_spans: vec![sp(-2, 5)], positive_buckets: vec![1, 3, -3, 42, 3], negative_spans: vec![sp(0, 4), sp(2, 2)], negative_buckets: vec![5, 3, 123400, 1000, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 5)],
+                positive_buckets: vec![1, 3, -3, 42, 3],
+                negative_spans: vec![sp(0, 4), sp(2, 2)],
+                negative_buckets: vec![5, 3, 123400, 1000, 3, 4],
+                ..Default::default()
+            },
         ),
         (
             "eliminate zero length",
-            Histogram { positive_spans: vec![sp(-2, 2), sp(2, 0), sp(3, 3)], positive_buckets: vec![1, 3, -3, 42, 3], negative_spans: vec![sp(0, 2), sp(0, 0), sp(2, 0), sp(1, 4)], negative_buckets: vec![5, 3, 123400, 1000, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 2), sp(2, 0), sp(3, 3)],
+                positive_buckets: vec![1, 3, -3, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(0, 0), sp(2, 0), sp(1, 4)],
+                negative_buckets: vec![5, 3, 123400, 1000, 3, 4],
+                ..Default::default()
+            },
             0,
-            Histogram { positive_spans: vec![sp(-2, 2), sp(5, 3)], positive_buckets: vec![1, 3, -3, 42, 3], negative_spans: vec![sp(0, 2), sp(3, 4)], negative_buckets: vec![5, 3, 123400, 1000, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 2), sp(5, 3)],
+                positive_buckets: vec![1, 3, -3, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(3, 4)],
+                negative_buckets: vec![5, 3, 123400, 1000, 3, 4],
+                ..Default::default()
+            },
         ),
         (
             "eliminate multiple zero length spans",
-            Histogram { positive_spans: vec![sp(-2, 2), sp(2, 0), sp(2, 0), sp(2, 0), sp(3, 3)], positive_buckets: vec![1, 3, -3, 42, 3], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 2), sp(2, 0), sp(2, 0), sp(2, 0), sp(3, 3)],
+                positive_buckets: vec![1, 3, -3, 42, 3],
+                ..Default::default()
+            },
             0,
-            Histogram { positive_spans: vec![sp(-2, 2), sp(9, 3)], positive_buckets: vec![1, 3, -3, 42, 3], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 2), sp(9, 3)],
+                positive_buckets: vec![1, 3, -3, 42, 3],
+                ..Default::default()
+            },
         ),
         (
             "cut empty buckets at start or end",
-            Histogram { positive_spans: vec![sp(-4, 4), sp(5, 3)], positive_buckets: vec![0, 0, 1, 3, -3, 42, 3], negative_spans: vec![sp(0, 2), sp(3, 5)], negative_buckets: vec![5, 3, -4, -2, 3, 4, -9], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-4, 4), sp(5, 3)],
+                positive_buckets: vec![0, 0, 1, 3, -3, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(3, 5)],
+                negative_buckets: vec![5, 3, -4, -2, 3, 4, -9],
+                ..Default::default()
+            },
             0,
-            Histogram { positive_spans: vec![sp(-2, 2), sp(5, 3)], positive_buckets: vec![1, 3, -3, 42, 3], negative_spans: vec![sp(0, 2), sp(3, 4)], negative_buckets: vec![5, 3, -4, -2, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 2), sp(5, 3)],
+                positive_buckets: vec![1, 3, -3, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(3, 4)],
+                negative_buckets: vec![5, 3, -4, -2, 3, 4],
+                ..Default::default()
+            },
         ),
         (
             "cut empty buckets at start and end",
-            Histogram { positive_spans: vec![sp(-4, 4), sp(5, 6)], positive_buckets: vec![0, 0, 1, 3, -3, 42, 3, -46, 0, 0], negative_spans: vec![sp(-2, 4), sp(3, 5)], negative_buckets: vec![0, 0, 5, 3, -4, -2, 3, 4, -9], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-4, 4), sp(5, 6)],
+                positive_buckets: vec![0, 0, 1, 3, -3, 42, 3, -46, 0, 0],
+                negative_spans: vec![sp(-2, 4), sp(3, 5)],
+                negative_buckets: vec![0, 0, 5, 3, -4, -2, 3, 4, -9],
+                ..Default::default()
+            },
             0,
-            Histogram { positive_spans: vec![sp(-2, 2), sp(5, 3)], positive_buckets: vec![1, 3, -3, 42, 3], negative_spans: vec![sp(0, 2), sp(3, 4)], negative_buckets: vec![5, 3, -4, -2, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 2), sp(5, 3)],
+                positive_buckets: vec![1, 3, -3, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(3, 4)],
+                negative_buckets: vec![5, 3, -4, -2, 3, 4],
+                ..Default::default()
+            },
         ),
         (
             "cut empty buckets at start or end of spans, even in the middle",
-            Histogram { positive_spans: vec![sp(-4, 6), sp(3, 6)], positive_buckets: vec![0, 0, 1, 3, -4, 0, 1, 42, 3, -46, 0, 0], negative_spans: vec![sp(0, 2), sp(2, 6)], negative_buckets: vec![5, 3, -8, 4, -2, 3, 4, -9], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-4, 6), sp(3, 6)],
+                positive_buckets: vec![0, 0, 1, 3, -4, 0, 1, 42, 3, -46, 0, 0],
+                negative_spans: vec![sp(0, 2), sp(2, 6)],
+                negative_buckets: vec![5, 3, -8, 4, -2, 3, 4, -9],
+                ..Default::default()
+            },
             0,
-            Histogram { positive_spans: vec![sp(-2, 2), sp(5, 3)], positive_buckets: vec![1, 3, -3, 42, 3], negative_spans: vec![sp(0, 2), sp(3, 4)], negative_buckets: vec![5, 3, -4, -2, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 2), sp(5, 3)],
+                positive_buckets: vec![1, 3, -3, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(3, 4)],
+                negative_buckets: vec![5, 3, -4, -2, 3, 4],
+                ..Default::default()
+            },
         ),
         (
             "cut empty buckets at start or end but merge spans due to maxEmptyBuckets",
-            Histogram { positive_spans: vec![sp(-4, 4), sp(5, 3)], positive_buckets: vec![0, 0, 1, 3, -3, 42, 3], negative_spans: vec![sp(0, 2), sp(3, 5)], negative_buckets: vec![5, 3, -4, -2, 3, 4, -9], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-4, 4), sp(5, 3)],
+                positive_buckets: vec![0, 0, 1, 3, -3, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(3, 5)],
+                negative_buckets: vec![5, 3, -4, -2, 3, 4, -9],
+                ..Default::default()
+            },
             10,
-            Histogram { positive_spans: vec![sp(-2, 10)], positive_buckets: vec![1, 3, -4, 0, 0, 0, 0, 1, 42, 3], negative_spans: vec![sp(0, 9)], negative_buckets: vec![5, 3, -8, 0, 0, 4, -2, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 10)],
+                positive_buckets: vec![1, 3, -4, 0, 0, 0, 0, 1, 42, 3],
+                negative_spans: vec![sp(0, 9)],
+                negative_buckets: vec![5, 3, -8, 0, 0, 4, -2, 3, 4],
+                ..Default::default()
+            },
         ),
         (
             "cut empty buckets from the middle of a span",
-            Histogram { positive_spans: vec![sp(-4, 6), sp(3, 3)], positive_buckets: vec![0, 0, 1, -1, 0, 3, -2, 42, 3], negative_spans: vec![sp(0, 2), sp(3, 5)], negative_buckets: vec![5, 3, -4, -2, -2, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-4, 6), sp(3, 3)],
+                positive_buckets: vec![0, 0, 1, -1, 0, 3, -2, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(3, 5)],
+                negative_buckets: vec![5, 3, -4, -2, -2, 3, 4],
+                ..Default::default()
+            },
             0,
-            Histogram { positive_spans: vec![sp(-2, 1), sp(2, 1), sp(3, 3)], positive_buckets: vec![1, 2, -2, 42, 3], negative_spans: vec![sp(0, 2), sp(3, 2), sp(1, 2)], negative_buckets: vec![5, 3, -4, -2, 1, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 1), sp(2, 1), sp(3, 3)],
+                positive_buckets: vec![1, 2, -2, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(3, 2), sp(1, 2)],
+                negative_buckets: vec![5, 3, -4, -2, 1, 4],
+                ..Default::default()
+            },
         ),
         (
             "cut out a span containing only empty buckets",
-            Histogram { positive_spans: vec![sp(-4, 3), sp(2, 2), sp(3, 4)], positive_buckets: vec![0, 0, 1, -1, 0, 3, -2, 42, 3], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-4, 3), sp(2, 2), sp(3, 4)],
+                positive_buckets: vec![0, 0, 1, -1, 0, 3, -2, 42, 3],
+                ..Default::default()
+            },
             0,
-            Histogram { positive_spans: vec![sp(-2, 1), sp(7, 4)], positive_buckets: vec![1, 2, -2, 42, 3], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 1), sp(7, 4)],
+                positive_buckets: vec![1, 2, -2, 42, 3],
+                ..Default::default()
+            },
         ),
         (
             "cut empty buckets from the middle of a span, avoiding some due to maxEmptyBuckets",
-            Histogram { positive_spans: vec![sp(-4, 6), sp(3, 3)], positive_buckets: vec![0, 0, 1, -1, 0, 3, -2, 42, 3], negative_spans: vec![sp(0, 2), sp(3, 5)], negative_buckets: vec![5, 3, -4, -2, -2, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-4, 6), sp(3, 3)],
+                positive_buckets: vec![0, 0, 1, -1, 0, 3, -2, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(3, 5)],
+                negative_buckets: vec![5, 3, -4, -2, -2, 3, 4],
+                ..Default::default()
+            },
             1,
-            Histogram { positive_spans: vec![sp(-2, 1), sp(2, 1), sp(3, 3)], positive_buckets: vec![1, 2, -2, 42, 3], negative_spans: vec![sp(0, 2), sp(3, 5)], negative_buckets: vec![5, 3, -4, -2, -2, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 1), sp(2, 1), sp(3, 3)],
+                positive_buckets: vec![1, 2, -2, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(3, 5)],
+                negative_buckets: vec![5, 3, -4, -2, -2, 3, 4],
+                ..Default::default()
+            },
         ),
         (
             "avoiding all cutting of empty buckets",
-            Histogram { positive_spans: vec![sp(-4, 6), sp(3, 3)], positive_buckets: vec![0, 0, 1, -1, 0, 3, -2, 42, 3], negative_spans: vec![sp(0, 2), sp(3, 5)], negative_buckets: vec![5, 3, -4, -2, -2, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-4, 6), sp(3, 3)],
+                positive_buckets: vec![0, 0, 1, -1, 0, 3, -2, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(3, 5)],
+                negative_buckets: vec![5, 3, -4, -2, -2, 3, 4],
+                ..Default::default()
+            },
             2,
-            Histogram { positive_spans: vec![sp(-2, 4), sp(3, 3)], positive_buckets: vec![1, -1, 0, 3, -2, 42, 3], negative_spans: vec![sp(0, 2), sp(3, 5)], negative_buckets: vec![5, 3, -4, -2, -2, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 4), sp(3, 3)],
+                positive_buckets: vec![1, -1, 0, 3, -2, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(3, 5)],
+                negative_buckets: vec![5, 3, -4, -2, -2, 3, 4],
+                ..Default::default()
+            },
         ),
         (
             "everything merged into one span",
-            Histogram { positive_spans: vec![sp(-4, 6), sp(3, 3)], positive_buckets: vec![0, 0, 1, -1, 0, 3, -2, 42, 3], negative_spans: vec![sp(0, 2), sp(3, 5)], negative_buckets: vec![5, 3, -4, -2, -2, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-4, 6), sp(3, 3)],
+                positive_buckets: vec![0, 0, 1, -1, 0, 3, -2, 42, 3],
+                negative_spans: vec![sp(0, 2), sp(3, 5)],
+                negative_buckets: vec![5, 3, -4, -2, -2, 3, 4],
+                ..Default::default()
+            },
             3,
-            Histogram { positive_spans: vec![sp(-2, 10)], positive_buckets: vec![1, -1, 0, 3, -3, 0, 0, 1, 42, 3], negative_spans: vec![sp(0, 10)], negative_buckets: vec![5, 3, -8, 0, 0, 4, -2, -2, 3, 4], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-2, 10)],
+                positive_buckets: vec![1, -1, 0, 3, -3, 0, 0, 1, 42, 3],
+                negative_spans: vec![sp(0, 10)],
+                negative_buckets: vec![5, 3, -8, 0, 0, 4, -2, -2, 3, 4],
+                ..Default::default()
+            },
         ),
         (
             "more than one span merged",
-            Histogram { count: 30, positive_spans: vec![sp(0, 2), sp(2, 2), sp(2, 2)], positive_buckets: vec![1, 1, 1, 1, 1, 1], negative_spans: vec![sp(0, 1), sp(1, 1), sp(1, 1)], negative_buckets: vec![2, 1, 1], ..Default::default() },
+            Histogram {
+                count: 30,
+                positive_spans: vec![sp(0, 2), sp(2, 2), sp(2, 2)],
+                positive_buckets: vec![1, 1, 1, 1, 1, 1],
+                negative_spans: vec![sp(0, 1), sp(1, 1), sp(1, 1)],
+                negative_buckets: vec![2, 1, 1],
+                ..Default::default()
+            },
             3,
-            Histogram { count: 30, positive_spans: vec![sp(0, 10)], positive_buckets: vec![1, 1, -2, 0, 3, 1, -4, 0, 5, 1], negative_spans: vec![sp(0, 5)], negative_buckets: vec![2, -2, 3, -3, 4], ..Default::default() },
+            Histogram {
+                count: 30,
+                positive_spans: vec![sp(0, 10)],
+                positive_buckets: vec![1, 1, -2, 0, 3, 1, -4, 0, 5, 1],
+                negative_spans: vec![sp(0, 5)],
+                negative_buckets: vec![2, -2, 3, -3, 4],
+                ..Default::default()
+            },
         ),
         (
             "only empty buckets",
-            Histogram { positive_spans: vec![sp(-4, 6), sp(3, 3)], positive_buckets: vec![0; 9], negative_spans: vec![sp(0, 7)], negative_buckets: vec![0; 7], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-4, 6), sp(3, 3)],
+                positive_buckets: vec![0; 9],
+                negative_spans: vec![sp(0, 7)],
+                negative_buckets: vec![0; 7],
+                ..Default::default()
+            },
             3,
             Histogram::default(),
         ),
         (
             "multiple spans of only empty buckets",
-            Histogram { positive_spans: vec![sp(-10, 2), sp(2, 1), sp(3, 3)], positive_buckets: vec![0, 0, 0, 0, 2, 3], negative_spans: vec![sp(-10, 2), sp(2, 1), sp(3, 3)], negative_buckets: vec![2, 3, -5, 0, 0, 0], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-10, 2), sp(2, 1), sp(3, 3)],
+                positive_buckets: vec![0, 0, 0, 0, 2, 3],
+                negative_spans: vec![sp(-10, 2), sp(2, 1), sp(3, 3)],
+                negative_buckets: vec![2, 3, -5, 0, 0, 0],
+                ..Default::default()
+            },
             0,
-            Histogram { positive_spans: vec![sp(-1, 2)], positive_buckets: vec![2, 3], negative_spans: vec![sp(-10, 2)], negative_buckets: vec![2, 3], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(-1, 2)],
+                positive_buckets: vec![2, 3],
+                negative_spans: vec![sp(-10, 2)],
+                negative_buckets: vec![2, 3],
+                ..Default::default()
+            },
         ),
         (
             "all zero-length spans",
-            Histogram { positive_spans: vec![sp(0, 0), sp(2, 0)], positive_buckets: vec![1, 3], negative_spans: vec![sp(1, 0)], negative_buckets: vec![2], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(0, 0), sp(2, 0)],
+                positive_buckets: vec![1, 3],
+                negative_spans: vec![sp(1, 0)],
+                negative_buckets: vec![2],
+                ..Default::default()
+            },
             0,
             Histogram::default(),
         ),
         (
             "more buckets than spans account for",
-            Histogram { positive_spans: vec![sp(0, 1), sp(2, 1)], positive_buckets: vec![1, 2, 3, 4], negative_spans: vec![sp(0, 1)], negative_buckets: vec![5, 6], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(0, 1), sp(2, 1)],
+                positive_buckets: vec![1, 2, 3, 4],
+                negative_spans: vec![sp(0, 1)],
+                negative_buckets: vec![5, 6],
+                ..Default::default()
+            },
             0,
-            Histogram { positive_spans: vec![sp(0, 1), sp(2, 1)], positive_buckets: vec![1, 2, 3, 4], negative_spans: vec![sp(0, 1)], negative_buckets: vec![5, 6], ..Default::default() },
+            Histogram {
+                positive_spans: vec![sp(0, 1), sp(2, 1)],
+                positive_buckets: vec![1, 2, 3, 4],
+                negative_spans: vec![sp(0, 1)],
+                negative_buckets: vec![5, 6],
+                ..Default::default()
+            },
         ),
         (
             "custom buckets compact",
-            Histogram { schema: CUSTOM_BUCKETS_SCHEMA, positive_spans: vec![sp(-4, 6), sp(3, 6)], positive_buckets: vec![0, 0, 1, 3, -4, 0, 1, 42, 3, -46, 0, 0], custom_values: vec![5.0, 10.0, 15.0, 20.0], ..Default::default() },
+            Histogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                positive_spans: vec![sp(-4, 6), sp(3, 6)],
+                positive_buckets: vec![0, 0, 1, 3, -4, 0, 1, 42, 3, -46, 0, 0],
+                custom_values: vec![5.0, 10.0, 15.0, 20.0],
+                ..Default::default()
+            },
             0,
-            Histogram { schema: CUSTOM_BUCKETS_SCHEMA, positive_spans: vec![sp(-2, 2), sp(5, 3)], positive_buckets: vec![1, 3, -3, 42, 3], custom_values: vec![5.0, 10.0, 15.0, 20.0], ..Default::default() },
+            Histogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                positive_spans: vec![sp(-2, 2), sp(5, 3)],
+                positive_buckets: vec![1, 3, -3, 42, 3],
+                custom_values: vec![5.0, 10.0, 15.0, 20.0],
+                ..Default::default()
+            },
         ),
     ];
     for (name, mut h, max_empty, exp) in cases {
@@ -3041,7 +5001,12 @@ fn test_histogram_reduce_resolution() {
         }
     );
 
-    let mut not_enough = Histogram { schema: 0, positive_spans: vec![sp(-2, 4), sp(0, 0), sp(3, 2)], positive_buckets: vec![1, 2, -2, 1, -1], ..Default::default() };
+    let mut not_enough = Histogram {
+        schema: 0,
+        positive_spans: vec![sp(-2, 4), sp(0, 0), sp(3, 2)],
+        positive_buckets: vec![1, 2, -2, 1, -1],
+        ..Default::default()
+    };
     let err = not_enough.reduce_resolution(-1).unwrap_err();
     assert!(matches!(err, ReduceResolutionError::Validation(_)));
     assert_eq!(
@@ -3049,13 +5014,23 @@ fn test_histogram_reduce_resolution() {
         "have 5 buckets but spans need more: histogram spans specify different number of buckets than provided"
     );
 
-    let mut too_many = Histogram { schema: 0, positive_spans: vec![sp(-2, 4), sp(0, 0), sp(3, 2)], positive_buckets: vec![1, 2, -2, 1, -1, 0, 3], ..Default::default() };
+    let mut too_many = Histogram {
+        schema: 0,
+        positive_spans: vec![sp(-2, 4), sp(0, 0), sp(3, 2)],
+        positive_buckets: vec![1, 2, -2, 1, -1, 0, 3],
+        ..Default::default()
+    };
     assert_eq!(
         too_many.reduce_resolution(-1).unwrap_err().to_string(),
         "spans need 6 buckets, have 7 buckets: histogram spans specify different number of buckets than provided"
     );
 
-    let mut neg_off = Histogram { schema: 0, positive_spans: vec![sp(-2, 4), sp(-1, 0), sp(3, 2)], positive_buckets: vec![1, 2, -2, 1, -1, 0], ..Default::default() };
+    let mut neg_off = Histogram {
+        schema: 0,
+        positive_spans: vec![sp(-2, 4), sp(-1, 0), sp(3, 2)],
+        positive_buckets: vec![1, 2, -2, 1, -1, 0],
+        ..Default::default()
+    };
     assert_eq!(
         neg_off.reduce_resolution(-1).unwrap_err().to_string(),
         "span number 2 with offset -1: histogram has a span whose offset is negative"
@@ -3066,36 +5041,138 @@ fn test_histogram_reduce_resolution() {
 #[test]
 fn test_float_histogram_mul() {
     let cases = [
-        ("zero value", FloatHistogram::default(), 3.1415, FloatHistogram::default()),
+        (
+            "zero value",
+            FloatHistogram::default(),
+            3.1415,
+            FloatHistogram::default(),
+        ),
         (
             "zero multiplier",
-            FloatHistogram { zero_threshold: 0.01, zero_count: 5.5, count: 3493.3, sum: 2349209.324, positive_spans: vec![sp(-2, 1), sp(2, 3)], positive_buckets: vec![1.0, 3.3, 4.2, 0.1], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0], ..Default::default() },
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 5.5,
+                count: 3493.3,
+                sum: 2349209.324,
+                positive_spans: vec![sp(-2, 1), sp(2, 3)],
+                positive_buckets: vec![1.0, 3.3, 4.2, 0.1],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0],
+                ..Default::default()
+            },
             0.0,
-            FloatHistogram { zero_threshold: 0.01, zero_count: 0.0, count: 0.0, sum: 0.0, positive_spans: vec![sp(-2, 1), sp(2, 3)], positive_buckets: vec![0.0; 4], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![0.0; 4], ..Default::default() },
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 0.0,
+                count: 0.0,
+                sum: 0.0,
+                positive_spans: vec![sp(-2, 1), sp(2, 3)],
+                positive_buckets: vec![0.0; 4],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![0.0; 4],
+                ..Default::default()
+            },
         ),
         (
             "no-op",
-            FloatHistogram { zero_threshold: 0.01, zero_count: 5.5, count: 3493.3, sum: 2349209.324, positive_spans: vec![sp(-2, 1), sp(2, 3)], positive_buckets: vec![1.0, 3.3, 4.2, 0.1], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0], ..Default::default() },
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 5.5,
+                count: 3493.3,
+                sum: 2349209.324,
+                positive_spans: vec![sp(-2, 1), sp(2, 3)],
+                positive_buckets: vec![1.0, 3.3, 4.2, 0.1],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0],
+                ..Default::default()
+            },
             1.0,
-            FloatHistogram { zero_threshold: 0.01, zero_count: 5.5, count: 3493.3, sum: 2349209.324, positive_spans: vec![sp(-2, 1), sp(2, 3)], positive_buckets: vec![1.0, 3.3, 4.2, 0.1], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0], ..Default::default() },
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 5.5,
+                count: 3493.3,
+                sum: 2349209.324,
+                positive_spans: vec![sp(-2, 1), sp(2, 3)],
+                positive_buckets: vec![1.0, 3.3, 4.2, 0.1],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0],
+                ..Default::default()
+            },
         ),
         (
             "double",
-            FloatHistogram { zero_threshold: 0.01, zero_count: 5.5, count: 3493.3, sum: 2349209.324, positive_spans: vec![sp(-2, 1), sp(2, 3)], positive_buckets: vec![1.0, 3.3, 4.2, 0.1], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0], ..Default::default() },
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 5.5,
+                count: 3493.3,
+                sum: 2349209.324,
+                positive_spans: vec![sp(-2, 1), sp(2, 3)],
+                positive_buckets: vec![1.0, 3.3, 4.2, 0.1],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0],
+                ..Default::default()
+            },
             2.0,
-            FloatHistogram { zero_threshold: 0.01, zero_count: 11.0, count: 3493.3 * 2.0, sum: 2349209.324 * 2.0, positive_spans: vec![sp(-2, 1), sp(2, 3)], positive_buckets: vec![2.0, 6.6, 8.4, 0.2], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![6.2, 6.0, 1.234e5 * 2.0, 2000.0], ..Default::default() },
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 11.0,
+                count: 3493.3 * 2.0,
+                sum: 2349209.324 * 2.0,
+                positive_spans: vec![sp(-2, 1), sp(2, 3)],
+                positive_buckets: vec![2.0, 6.6, 8.4, 0.2],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![6.2, 6.0, 1.234e5 * 2.0, 2000.0],
+                ..Default::default()
+            },
         ),
         (
             "negation",
-            FloatHistogram { zero_threshold: 0.01, zero_count: 11.0, count: 30.0, sum: 23.0, positive_spans: vec![sp(-2, 2), sp(1, 3)], positive_buckets: vec![1.0, 0.0, 3.0, 4.0, 7.0], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![3.0, 1.0, 5.0, 6.0], ..Default::default() },
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 11.0,
+                count: 30.0,
+                sum: 23.0,
+                positive_spans: vec![sp(-2, 2), sp(1, 3)],
+                positive_buckets: vec![1.0, 0.0, 3.0, 4.0, 7.0],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![3.0, 1.0, 5.0, 6.0],
+                ..Default::default()
+            },
             -1.0,
-            FloatHistogram { counter_reset_hint: CounterResetHint::GaugeType, zero_threshold: 0.01, zero_count: -11.0, count: -30.0, sum: -23.0, positive_spans: vec![sp(-2, 2), sp(1, 3)], positive_buckets: vec![-1.0, -0.0, -3.0, -4.0, -7.0], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![-3.0, -1.0, -5.0, -6.0], ..Default::default() },
+            FloatHistogram {
+                counter_reset_hint: CounterResetHint::GaugeType,
+                zero_threshold: 0.01,
+                zero_count: -11.0,
+                count: -30.0,
+                sum: -23.0,
+                positive_spans: vec![sp(-2, 2), sp(1, 3)],
+                positive_buckets: vec![-1.0, -0.0, -3.0, -4.0, -7.0],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![-3.0, -1.0, -5.0, -6.0],
+                ..Default::default()
+            },
         ),
         (
             "triple custom",
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, count: 30.0, sum: 23.0, positive_spans: vec![sp(0, 2), sp(1, 3)], positive_buckets: vec![1.0, 0.0, 3.0, 4.0, 7.0], custom_values: vec![1.0, 2.0, 3.0, 4.0], ..Default::default() },
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: 30.0,
+                sum: 23.0,
+                positive_spans: vec![sp(0, 2), sp(1, 3)],
+                positive_buckets: vec![1.0, 0.0, 3.0, 4.0, 7.0],
+                custom_values: vec![1.0, 2.0, 3.0, 4.0],
+                ..Default::default()
+            },
             3.0,
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, count: 90.0, sum: 69.0, positive_spans: vec![sp(0, 2), sp(1, 3)], positive_buckets: vec![3.0, 0.0, 9.0, 12.0, 21.0], custom_values: vec![1.0, 2.0, 3.0, 4.0], ..Default::default() },
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: 90.0,
+                sum: 69.0,
+                positive_spans: vec![sp(0, 2), sp(1, 3)],
+                positive_buckets: vec![3.0, 0.0, 9.0, 12.0, 21.0],
+                custom_values: vec![1.0, 2.0, 3.0, 4.0],
+                ..Default::default()
+            },
         ),
     ];
     for (name, mut fh, scale, exp) in cases {
@@ -3298,7 +5375,11 @@ fn test_float_histogram_detect_reset() {
 
     // Schema increases -> reset, schema decreases -> no reset if merged buckets match
     let s1 = FloatHistogram {
-        zero_threshold: 0.01, zero_count: 5.5, count: 3493.3, sum: 2349209.324, schema: 1,
+        zero_threshold: 0.01,
+        zero_count: 5.5,
+        count: 3493.3,
+        sum: 2349209.324,
+        schema: 1,
         positive_spans: vec![sp(-5, 4), sp(2, 6)],
         positive_buckets: vec![0.4, 0.6, 1.0, 0.23, 2.0, 1.3, 1.2, 3.0, 0.05, 0.05],
         negative_spans: vec![sp(5, 4), sp(6, 4)],
@@ -3330,14 +5411,20 @@ fn test_float_histogram_detect_reset() {
     assert!(!cb_curr_ok.detect_reset(&cb_prev));
 
     let cb_reset_mid_prev = FloatHistogram {
-        schema: CUSTOM_BUCKETS_SCHEMA, count: 100.0, sum: 500.0,
-        positive_spans: vec![sp(1, 4)], positive_buckets: vec![10.0, 15.0, 20.0, 25.0],
+        schema: CUSTOM_BUCKETS_SCHEMA,
+        count: 100.0,
+        sum: 500.0,
+        positive_spans: vec![sp(1, 4)],
+        positive_buckets: vec![10.0, 15.0, 20.0, 25.0],
         custom_values: vec![0.0, 1.0, 3.0, 5.0],
         ..Default::default()
     };
     let cb_reset_mid_curr = FloatHistogram {
-        schema: CUSTOM_BUCKETS_SCHEMA, count: 100.0, sum: 500.0,
-        positive_spans: vec![sp(1, 5)], positive_buckets: vec![10.0, 16.0, 10.0, 5.0, 25.0],
+        schema: CUSTOM_BUCKETS_SCHEMA,
+        count: 100.0,
+        sum: 500.0,
+        positive_spans: vec![sp(1, 5)],
+        positive_buckets: vec![10.0, 16.0, 10.0, 5.0, 25.0],
         custom_values: vec![0.0, 1.0, 2.0, 3.0, 5.0],
         ..Default::default()
     };
@@ -3345,14 +5432,19 @@ fn test_float_histogram_detect_reset() {
 
     // Populated bucket following empty one disappears
     let neg_empty_prev = FloatHistogram {
-        zero_threshold: 0.001, count: 10.0,
-        positive_spans: vec![sp(0, 1)], positive_buckets: vec![5.0],
-        negative_spans: vec![sp(1, 2)], negative_buckets: vec![0.0, 5.0],
+        zero_threshold: 0.001,
+        count: 10.0,
+        positive_spans: vec![sp(0, 1)],
+        positive_buckets: vec![5.0],
+        negative_spans: vec![sp(1, 2)],
+        negative_buckets: vec![0.0, 5.0],
         ..Default::default()
     };
     let neg_empty_curr = FloatHistogram {
-        zero_threshold: 0.001, count: 20.0,
-        positive_spans: vec![sp(0, 1)], positive_buckets: vec![20.0],
+        zero_threshold: 0.001,
+        count: 20.0,
+        positive_spans: vec![sp(0, 1)],
+        positive_buckets: vec![20.0],
         ..Default::default()
     };
     assert!(neg_empty_curr.detect_reset(&neg_empty_prev));
@@ -3362,36 +5454,91 @@ fn test_float_histogram_detect_reset() {
 #[test]
 fn test_float_histogram_compact() {
     let cases = [
-        ("empty", FloatHistogram::default(), 0, FloatHistogram::default()),
+        (
+            "empty",
+            FloatHistogram::default(),
+            0,
+            FloatHistogram::default(),
+        ),
         (
             "eliminate zero offsets",
-            FloatHistogram { positive_spans: vec![sp(-2, 1), sp(0, 3), sp(0, 1)], positive_buckets: vec![1.0, 3.3, 4.2, 0.1, 3.3], negative_spans: vec![sp(0, 2), sp(0, 2), sp(2, 1), sp(0, 1)], negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0, 3.0, 4.0], ..Default::default() },
+            FloatHistogram {
+                positive_spans: vec![sp(-2, 1), sp(0, 3), sp(0, 1)],
+                positive_buckets: vec![1.0, 3.3, 4.2, 0.1, 3.3],
+                negative_spans: vec![sp(0, 2), sp(0, 2), sp(2, 1), sp(0, 1)],
+                negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0, 3.0, 4.0],
+                ..Default::default()
+            },
             0,
-            FloatHistogram { positive_spans: vec![sp(-2, 5)], positive_buckets: vec![1.0, 3.3, 4.2, 0.1, 3.3], negative_spans: vec![sp(0, 4), sp(2, 2)], negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0, 3.0, 4.0], ..Default::default() },
+            FloatHistogram {
+                positive_spans: vec![sp(-2, 5)],
+                positive_buckets: vec![1.0, 3.3, 4.2, 0.1, 3.3],
+                negative_spans: vec![sp(0, 4), sp(2, 2)],
+                negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0, 3.0, 4.0],
+                ..Default::default()
+            },
         ),
         (
             "cut empty buckets in middle",
-            FloatHistogram { positive_spans: vec![sp(5, 4)], positive_buckets: vec![1.0, 3.0, 0.0, 2.0], ..Default::default() },
+            FloatHistogram {
+                positive_spans: vec![sp(5, 4)],
+                positive_buckets: vec![1.0, 3.0, 0.0, 2.0],
+                ..Default::default()
+            },
             0,
-            FloatHistogram { positive_spans: vec![sp(5, 2), sp(1, 1)], positive_buckets: vec![1.0, 3.0, 2.0], ..Default::default() },
+            FloatHistogram {
+                positive_spans: vec![sp(5, 2), sp(1, 1)],
+                positive_buckets: vec![1.0, 3.0, 2.0],
+                ..Default::default()
+            },
         ),
         (
             "merge spans with maxEmptyBuckets",
-            FloatHistogram { positive_spans: vec![sp(-2, 2), sp(2, 2), sp(2, 2)], positive_buckets: vec![1.0, 3.3, 4.2, 0.1, 3.3, 2.0], negative_spans: vec![sp(0, 1), sp(1, 1), sp(1, 1)], negative_buckets: vec![3.1, 1000.0, 4.0], ..Default::default() },
+            FloatHistogram {
+                positive_spans: vec![sp(-2, 2), sp(2, 2), sp(2, 2)],
+                positive_buckets: vec![1.0, 3.3, 4.2, 0.1, 3.3, 2.0],
+                negative_spans: vec![sp(0, 1), sp(1, 1), sp(1, 1)],
+                negative_buckets: vec![3.1, 1000.0, 4.0],
+                ..Default::default()
+            },
             3,
-            FloatHistogram { positive_spans: vec![sp(-2, 10)], positive_buckets: vec![1.0, 3.3, 0.0, 0.0, 4.2, 0.1, 0.0, 0.0, 3.3, 2.0], negative_spans: vec![sp(0, 5)], negative_buckets: vec![3.1, 0.0, 1000.0, 0.0, 4.0], ..Default::default() },
+            FloatHistogram {
+                positive_spans: vec![sp(-2, 10)],
+                positive_buckets: vec![1.0, 3.3, 0.0, 0.0, 4.2, 0.1, 0.0, 0.0, 3.3, 2.0],
+                negative_spans: vec![sp(0, 5)],
+                negative_buckets: vec![3.1, 0.0, 1000.0, 0.0, 4.0],
+                ..Default::default()
+            },
         ),
         (
             "only empty buckets",
-            FloatHistogram { positive_spans: vec![sp(-4, 6), sp(3, 3)], positive_buckets: vec![0.0; 9], negative_spans: vec![sp(0, 7)], negative_buckets: vec![0.0; 7], ..Default::default() },
+            FloatHistogram {
+                positive_spans: vec![sp(-4, 6), sp(3, 3)],
+                positive_buckets: vec![0.0; 9],
+                negative_spans: vec![sp(0, 7)],
+                negative_buckets: vec![0.0; 7],
+                ..Default::default()
+            },
             3,
             FloatHistogram::default(),
         ),
         (
             "custom buckets compact",
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, positive_spans: vec![sp(0, 4), sp(5, 6)], positive_buckets: vec![0.0, 0.0, 1.0, 3.3, 4.2, 0.1, 3.3, 0.0, 0.0, 0.0], custom_values: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], ..Default::default() },
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                positive_spans: vec![sp(0, 4), sp(5, 6)],
+                positive_buckets: vec![0.0, 0.0, 1.0, 3.3, 4.2, 0.1, 3.3, 0.0, 0.0, 0.0],
+                custom_values: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                ..Default::default()
+            },
             0,
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, positive_spans: vec![sp(2, 2), sp(5, 3)], positive_buckets: vec![1.0, 3.3, 4.2, 0.1, 3.3], custom_values: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], ..Default::default() },
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                positive_spans: vec![sp(2, 2), sp(5, 3)],
+                positive_buckets: vec![1.0, 3.3, 4.2, 0.1, 3.3],
+                custom_values: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+                ..Default::default()
+            },
         ),
     ];
     for (name, mut fh, max_empty, exp) in cases {
@@ -3491,53 +5638,230 @@ fn check_fh_kahan_add(
 // Upstream: github.com/prometheus/prometheus/model/histogram/float_histogram_test.go::TestFloatHistogramAdd
 #[test]
 fn test_float_histogram_add() {
-    let cases: Vec<(&str, FloatHistogram, FloatHistogram, Option<FloatHistogram>, Option<HistogramErrorKind>, bool, bool)> = vec![
+    let cases: Vec<(
+        &str,
+        FloatHistogram,
+        FloatHistogram,
+        Option<FloatHistogram>,
+        Option<HistogramErrorKind>,
+        bool,
+        bool,
+    )> = vec![
         (
             "same layout",
-            FloatHistogram { zero_threshold: 0.01, zero_count: 11.0, count: 30.0, sum: 2.345, positive_spans: vec![sp(-2, 2), sp(1, 3)], positive_buckets: vec![1.0, 0.0, 3.0, 4.0, 7.0], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![3.0, 1.0, 5.0, 6.0], ..Default::default() },
-            FloatHistogram { zero_threshold: 0.01, zero_count: 8.0, count: 21.0, sum: 1.234, positive_spans: vec![sp(-2, 2), sp(1, 3)], positive_buckets: vec![0.0, 0.0, 2.0, 3.0, 6.0], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![1.0, 1.0, 4.0, 4.0], ..Default::default() },
-            Some(FloatHistogram { zero_threshold: 0.01, zero_count: 19.0, count: 51.0, sum: 3.579, positive_spans: vec![sp(-2, 2), sp(1, 3)], positive_buckets: vec![1.0, 0.0, 5.0, 7.0, 13.0], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![4.0, 2.0, 9.0, 10.0], ..Default::default() }),
-            None, false, false,
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 11.0,
+                count: 30.0,
+                sum: 2.345,
+                positive_spans: vec![sp(-2, 2), sp(1, 3)],
+                positive_buckets: vec![1.0, 0.0, 3.0, 4.0, 7.0],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![3.0, 1.0, 5.0, 6.0],
+                ..Default::default()
+            },
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 8.0,
+                count: 21.0,
+                sum: 1.234,
+                positive_spans: vec![sp(-2, 2), sp(1, 3)],
+                positive_buckets: vec![0.0, 0.0, 2.0, 3.0, 6.0],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![1.0, 1.0, 4.0, 4.0],
+                ..Default::default()
+            },
+            Some(FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 19.0,
+                count: 51.0,
+                sum: 3.579,
+                positive_spans: vec![sp(-2, 2), sp(1, 3)],
+                positive_buckets: vec![1.0, 0.0, 5.0, 7.0, 13.0],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![4.0, 2.0, 9.0, 10.0],
+                ..Default::default()
+            }),
+            None,
+            false,
+            false,
         ),
         (
             "overlapping spans",
-            FloatHistogram { zero_threshold: 0.01, zero_count: 11.0, count: 30.0, sum: 2.345, positive_spans: vec![sp(-2, 2), sp(2, 3)], positive_buckets: vec![1.0, 0.0, 3.0, 4.0, 7.0], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![3.0, 1.0, 5.0, 6.0], ..Default::default() },
-            FloatHistogram { zero_threshold: 0.01, zero_count: 8.0, count: 21.0, sum: 1.234, positive_spans: vec![sp(-1, 4), sp(0, 3)], positive_buckets: vec![5.0, 4.0, 2.0, 3.0, 6.0, 2.0, 5.0], negative_spans: vec![sp(4, 2), sp(1, 2)], negative_buckets: vec![1.0, 1.0, 4.0, 4.0], ..Default::default() },
-            Some(FloatHistogram { zero_threshold: 0.01, zero_count: 19.0, count: 51.0, sum: 3.579, positive_spans: vec![sp(-2, 4), sp(0, 4)], positive_buckets: vec![1.0, 5.0, 4.0, 2.0, 6.0, 10.0, 9.0, 5.0], negative_spans: vec![sp(3, 3), sp(1, 3)], negative_buckets: vec![3.0, 2.0, 1.0, 4.0, 9.0, 6.0], ..Default::default() }),
-            None, false, false,
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 11.0,
+                count: 30.0,
+                sum: 2.345,
+                positive_spans: vec![sp(-2, 2), sp(2, 3)],
+                positive_buckets: vec![1.0, 0.0, 3.0, 4.0, 7.0],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![3.0, 1.0, 5.0, 6.0],
+                ..Default::default()
+            },
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 8.0,
+                count: 21.0,
+                sum: 1.234,
+                positive_spans: vec![sp(-1, 4), sp(0, 3)],
+                positive_buckets: vec![5.0, 4.0, 2.0, 3.0, 6.0, 2.0, 5.0],
+                negative_spans: vec![sp(4, 2), sp(1, 2)],
+                negative_buckets: vec![1.0, 1.0, 4.0, 4.0],
+                ..Default::default()
+            },
+            Some(FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 19.0,
+                count: 51.0,
+                sum: 3.579,
+                positive_spans: vec![sp(-2, 4), sp(0, 4)],
+                positive_buckets: vec![1.0, 5.0, 4.0, 2.0, 6.0, 10.0, 9.0, 5.0],
+                negative_spans: vec![sp(3, 3), sp(1, 3)],
+                negative_buckets: vec![3.0, 2.0, 1.0, 4.0, 9.0, 6.0],
+                ..Default::default()
+            }),
+            None,
+            false,
+            false,
         ),
         (
             "schema change + zero bucket",
-            FloatHistogram { zero_threshold: 0.01, zero_count: 8.0, count: 21.0, sum: 1.234, schema: 0, positive_spans: vec![sp(-2, 5), sp(0, 3)], positive_buckets: vec![2.0, 5.0, 4.0, 2.0, 3.0, 6.0, 2.0, 5.0], negative_spans: vec![sp(4, 2), sp(1, 2)], negative_buckets: vec![1.0, 1.0, 4.0, 4.0], ..Default::default() },
-            FloatHistogram { zero_threshold: 0.25, zero_count: 12.0, count: 30.0, sum: 2.345, schema: 1, positive_spans: vec![sp(-3, 2), sp(5, 5)], positive_buckets: vec![1.0, 0.0, 3.0, 2.0, 2.0, 3.0, 4.0], negative_spans: vec![sp(6, 3), sp(6, 4)], negative_buckets: vec![3.0, 0.5, 0.5, 2.0, 3.0, 2.0, 4.0], ..Default::default() },
-            Some(FloatHistogram { zero_threshold: 0.25, zero_count: 22.0, count: 51.0, sum: 3.579, positive_spans: vec![sp(-1, 7)], positive_buckets: vec![6.0, 4.0, 2.0, 6.0, 10.0, 9.0, 5.0], negative_spans: vec![sp(3, 3), sp(1, 3)], negative_buckets: vec![3.0, 2.0, 1.0, 4.0, 9.0, 6.0], ..Default::default() }),
-            None, false, false,
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 8.0,
+                count: 21.0,
+                sum: 1.234,
+                schema: 0,
+                positive_spans: vec![sp(-2, 5), sp(0, 3)],
+                positive_buckets: vec![2.0, 5.0, 4.0, 2.0, 3.0, 6.0, 2.0, 5.0],
+                negative_spans: vec![sp(4, 2), sp(1, 2)],
+                negative_buckets: vec![1.0, 1.0, 4.0, 4.0],
+                ..Default::default()
+            },
+            FloatHistogram {
+                zero_threshold: 0.25,
+                zero_count: 12.0,
+                count: 30.0,
+                sum: 2.345,
+                schema: 1,
+                positive_spans: vec![sp(-3, 2), sp(5, 5)],
+                positive_buckets: vec![1.0, 0.0, 3.0, 2.0, 2.0, 3.0, 4.0],
+                negative_spans: vec![sp(6, 3), sp(6, 4)],
+                negative_buckets: vec![3.0, 0.5, 0.5, 2.0, 3.0, 2.0, 4.0],
+                ..Default::default()
+            },
+            Some(FloatHistogram {
+                zero_threshold: 0.25,
+                zero_count: 22.0,
+                count: 51.0,
+                sum: 3.579,
+                positive_spans: vec![sp(-1, 7)],
+                positive_buckets: vec![6.0, 4.0, 2.0, 6.0, 10.0, 9.0, 5.0],
+                negative_spans: vec![sp(3, 3), sp(1, 3)],
+                negative_buckets: vec![3.0, 2.0, 1.0, 4.0, 9.0, 6.0],
+                ..Default::default()
+            }),
+            None,
+            false,
+            false,
         ),
         (
             "custom buckets partial intersection",
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, count: 10.0, sum: 100.0, positive_spans: vec![sp(0, 3)], positive_buckets: vec![2.0, 3.0, 5.0], custom_values: vec![1.0, 2.5], ..Default::default() },
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, count: 8.0, sum: 80.0, positive_spans: vec![sp(0, 4)], positive_buckets: vec![1.0, 2.0, 3.0, 2.0], custom_values: vec![1.0, 2.0, 3.0], ..Default::default() },
-            Some(FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, count: 18.0, sum: 180.0, positive_spans: vec![sp(0, 2)], positive_buckets: vec![3.0, 15.0], custom_values: vec![1.0], ..Default::default() }),
-            None, false, true,
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: 10.0,
+                sum: 100.0,
+                positive_spans: vec![sp(0, 3)],
+                positive_buckets: vec![2.0, 3.0, 5.0],
+                custom_values: vec![1.0, 2.5],
+                ..Default::default()
+            },
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: 8.0,
+                sum: 80.0,
+                positive_spans: vec![sp(0, 4)],
+                positive_buckets: vec![1.0, 2.0, 3.0, 2.0],
+                custom_values: vec![1.0, 2.0, 3.0],
+                ..Default::default()
+            },
+            Some(FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: 18.0,
+                sum: 180.0,
+                positive_spans: vec![sp(0, 2)],
+                positive_buckets: vec![3.0, 15.0],
+                custom_values: vec![1.0],
+                ..Default::default()
+            }),
+            None,
+            false,
+            true,
         ),
         (
             "custom buckets no common bounds",
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, count: 3.0, sum: 50.0, positive_spans: vec![sp(0, 2)], positive_buckets: vec![1.0, 2.0], custom_values: vec![1.5], ..Default::default() },
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, count: 30.0, sum: 40.0, positive_spans: vec![sp(0, 2)], positive_buckets: vec![10.0, 20.0], custom_values: vec![2.5], ..Default::default() },
-            Some(FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, count: 33.0, sum: 90.0, positive_spans: vec![sp(0, 1)], positive_buckets: vec![33.0], ..Default::default() }),
-            None, false, true,
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: 3.0,
+                sum: 50.0,
+                positive_spans: vec![sp(0, 2)],
+                positive_buckets: vec![1.0, 2.0],
+                custom_values: vec![1.5],
+                ..Default::default()
+            },
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: 30.0,
+                sum: 40.0,
+                positive_spans: vec![sp(0, 2)],
+                positive_buckets: vec![10.0, 20.0],
+                custom_values: vec![2.5],
+                ..Default::default()
+            },
+            Some(FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: 33.0,
+                sum: 90.0,
+                positive_spans: vec![sp(0, 1)],
+                positive_buckets: vec![33.0],
+                ..Default::default()
+            }),
+            None,
+            false,
+            true,
         ),
         (
             "incompatible schemas",
-            FloatHistogram { schema: 0, ..Default::default() },
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, ..Default::default() },
-            None, Some(HistogramErrorKind::IncompatibleSchema), false, false,
+            FloatHistogram {
+                schema: 0,
+                ..Default::default()
+            },
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                ..Default::default()
+            },
+            None,
+            Some(HistogramErrorKind::IncompatibleSchema),
+            false,
+            false,
         ),
         (
             "collision",
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, counter_reset_hint: CounterResetHint::CounterReset, ..Default::default() },
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, counter_reset_hint: CounterResetHint::NotCounterReset, ..Default::default() },
-            None, None, true, false,
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                counter_reset_hint: CounterResetHint::CounterReset,
+                ..Default::default()
+            },
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                counter_reset_hint: CounterResetHint::NotCounterReset,
+                ..Default::default()
+            },
+            None,
+            None,
+            true,
+            false,
         ),
     ];
 
@@ -3553,25 +5877,39 @@ fn test_float_histogram_add() {
 #[test]
 fn test_kahan_add_with_comp_histogram() {
     let in1 = FloatHistogram {
-        schema: 2, zero_threshold: 0.01, zero_count: 11.0, count: 30.0, sum: 2.345,
+        schema: 2,
+        zero_threshold: 0.01,
+        zero_count: 11.0,
+        count: 30.0,
+        sum: 2.345,
         positive_spans: vec![sp(-2, 2), sp(1, 1), sp(1, 3)],
         positive_buckets: vec![1.0, 3.0, 1e100, 0.0, 7.0, -6.0],
         ..Default::default()
     };
     let comp = FloatHistogram {
-        schema: 2, zero_threshold: 0.01, zero_count: 1.0,
+        schema: 2,
+        zero_threshold: 0.01,
+        zero_count: 1.0,
         positive_spans: vec![sp(-2, 2), sp(1, 1), sp(1, 3)],
         positive_buckets: vec![7.0, 2.0, 0.03, 0.0, 0.05, 0.06],
         ..Default::default()
     };
     let in2 = FloatHistogram {
-        schema: 1, zero_threshold: 1.0, zero_count: 17.0, count: 21.0, sum: 1.234,
+        schema: 1,
+        zero_threshold: 1.0,
+        zero_count: 17.0,
+        count: 21.0,
+        sum: 1.234,
         positive_spans: vec![sp(1, 2), sp(1, 2)],
         positive_buckets: vec![-1e100, 3.0, 2.0, 5.0],
         ..Default::default()
     };
     let expected = FloatHistogram {
-        schema: 1, zero_threshold: 1.0, zero_count: 42.0, count: 51.0, sum: 3.579,
+        schema: 1,
+        zero_threshold: 1.0,
+        zero_count: 42.0,
+        count: 51.0,
+        sum: 3.579,
         positive_spans: vec![sp(1, 5)],
         positive_buckets: vec![0.03, 10.05, -5.94, 2.0, 5.0],
         ..Default::default()
@@ -3580,34 +5918,64 @@ fn test_kahan_add_with_comp_histogram() {
 
     // Also test reducing 'other' histogram with 1e100 cancellation
     let in1_b = FloatHistogram {
-        schema: 0, zero_threshold: 1.0, zero_count: 17.0, count: 21.0, sum: 1.234,
+        schema: 0,
+        zero_threshold: 1.0,
+        zero_count: 17.0,
+        count: 21.0,
+        sum: 1.234,
         positive_spans: vec![sp(1, 2), sp(1, 2)],
         positive_buckets: vec![2.0, 3.0, 2.0, 5.0],
         ..Default::default()
     };
     let comp_b = FloatHistogram {
-        schema: 0, zero_threshold: 1.0, zero_count: 1.0,
+        schema: 0,
+        zero_threshold: 1.0,
+        zero_count: 1.0,
         positive_spans: vec![sp(1, 2), sp(1, 2)],
         positive_buckets: vec![17.0, 2.0, 0.03, 0.0],
         ..Default::default()
     };
     let in2_b = FloatHistogram {
-        schema: 2, zero_threshold: 0.01, zero_count: 11.0, count: 30.0, sum: 2.345,
+        schema: 2,
+        zero_threshold: 0.01,
+        zero_count: 11.0,
+        count: 30.0,
+        sum: 2.345,
         positive_spans: vec![sp(-2, 3), sp(1, 1), sp(1, 3)],
         positive_buckets: vec![1e100, 4.1, -1e100, 2.1, 0.0, 7.0, -6.0],
         ..Default::default()
     };
     let exp_b = FloatHistogram {
-        schema: 0, zero_threshold: 1.0, zero_count: 33.1, count: 51.0, sum: 3.579,
+        schema: 0,
+        zero_threshold: 1.0,
+        zero_count: 33.1,
+        count: 51.0,
+        sum: 3.579,
         positive_spans: vec![sp(1, 2), sp(1, 2)],
         positive_buckets: vec![21.1, 6.0, 2.03, 5.0],
         ..Default::default()
     };
-    check_fh_kahan_add(&in1_b, Some(&comp_b), &in2_b, Some(&exp_b), None, false, false);
+    check_fh_kahan_add(
+        &in1_b,
+        Some(&comp_b),
+        &in2_b,
+        Some(&exp_b),
+        None,
+        false,
+        false,
+    );
 
     // warn on counter reset hint collision
-    let in1_c = FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, counter_reset_hint: CounterResetHint::CounterReset, ..Default::default() };
-    let in2_c = FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, counter_reset_hint: CounterResetHint::NotCounterReset, ..Default::default() };
+    let in1_c = FloatHistogram {
+        schema: CUSTOM_BUCKETS_SCHEMA,
+        counter_reset_hint: CounterResetHint::CounterReset,
+        ..Default::default()
+    };
+    let in2_c = FloatHistogram {
+        schema: CUSTOM_BUCKETS_SCHEMA,
+        counter_reset_hint: CounterResetHint::NotCounterReset,
+        ..Default::default()
+    };
     check_fh_kahan_add(&in1_c, None, &in2_c, None, None, true, false);
 }
 
@@ -3617,29 +5985,110 @@ fn test_float_histogram_sub() {
     let cases = [
         (
             "same layout",
-            FloatHistogram { zero_threshold: 0.01, zero_count: 11.0, count: 30.0, sum: 23.0, positive_spans: vec![sp(-2, 2), sp(1, 3)], positive_buckets: vec![1.0, 0.0, 3.0, 4.0, 7.0], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![3.0, 1.0, 5.0, 6.0], ..Default::default() },
-            FloatHistogram { zero_threshold: 0.01, zero_count: 8.0, count: 21.0, sum: 12.0, positive_spans: vec![sp(-2, 2), sp(1, 3)], positive_buckets: vec![0.0, 0.0, 2.0, 3.0, 6.0], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![1.0, 1.0, 4.0, 4.0], ..Default::default() },
-            Some(FloatHistogram { zero_threshold: 0.01, zero_count: 3.0, count: 9.0, sum: 11.0, positive_spans: vec![sp(-2, 2), sp(1, 3)], positive_buckets: vec![1.0, 0.0, 1.0, 1.0, 1.0], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![2.0, 0.0, 1.0, 2.0], ..Default::default() }),
-            None, false, false,
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 11.0,
+                count: 30.0,
+                sum: 23.0,
+                positive_spans: vec![sp(-2, 2), sp(1, 3)],
+                positive_buckets: vec![1.0, 0.0, 3.0, 4.0, 7.0],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![3.0, 1.0, 5.0, 6.0],
+                ..Default::default()
+            },
+            FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 8.0,
+                count: 21.0,
+                sum: 12.0,
+                positive_spans: vec![sp(-2, 2), sp(1, 3)],
+                positive_buckets: vec![0.0, 0.0, 2.0, 3.0, 6.0],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![1.0, 1.0, 4.0, 4.0],
+                ..Default::default()
+            },
+            Some(FloatHistogram {
+                zero_threshold: 0.01,
+                zero_count: 3.0,
+                count: 9.0,
+                sum: 11.0,
+                positive_spans: vec![sp(-2, 2), sp(1, 3)],
+                positive_buckets: vec![1.0, 0.0, 1.0, 1.0, 1.0],
+                negative_spans: vec![sp(3, 2), sp(3, 2)],
+                negative_buckets: vec![2.0, 0.0, 1.0, 2.0],
+                ..Default::default()
+            }),
+            None,
+            false,
+            false,
         ),
         (
             "different custom buckets",
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, count: 220.0, sum: 9.9, positive_spans: vec![sp(0, 2), sp(1, 1), sp(0, 2)], positive_buckets: vec![10.0, 20.0, 40.0, 50.0, 100.0], custom_values: vec![1.0, 2.0, 3.0, 4.0, 5.0], counter_reset_hint: CounterResetHint::GaugeType, ..Default::default() },
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, count: 6.0, sum: 4.4, positive_spans: vec![sp(0, 1), sp(1, 1)], positive_buckets: vec![1.0, 5.0], custom_values: vec![2.0, 4.0], counter_reset_hint: CounterResetHint::GaugeType, ..Default::default() },
-            Some(FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, count: 214.0, sum: 5.5, positive_spans: vec![sp(0, 3)], positive_buckets: vec![29.0, 40.0, 145.0], custom_values: vec![2.0, 4.0], counter_reset_hint: CounterResetHint::GaugeType, ..Default::default() }),
-            None, false, true,
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: 220.0,
+                sum: 9.9,
+                positive_spans: vec![sp(0, 2), sp(1, 1), sp(0, 2)],
+                positive_buckets: vec![10.0, 20.0, 40.0, 50.0, 100.0],
+                custom_values: vec![1.0, 2.0, 3.0, 4.0, 5.0],
+                counter_reset_hint: CounterResetHint::GaugeType,
+                ..Default::default()
+            },
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: 6.0,
+                sum: 4.4,
+                positive_spans: vec![sp(0, 1), sp(1, 1)],
+                positive_buckets: vec![1.0, 5.0],
+                custom_values: vec![2.0, 4.0],
+                counter_reset_hint: CounterResetHint::GaugeType,
+                ..Default::default()
+            },
+            Some(FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                count: 214.0,
+                sum: 5.5,
+                positive_spans: vec![sp(0, 3)],
+                positive_buckets: vec![29.0, 40.0, 145.0],
+                custom_values: vec![2.0, 4.0],
+                counter_reset_hint: CounterResetHint::GaugeType,
+                ..Default::default()
+            }),
+            None,
+            false,
+            true,
         ),
         (
             "incompatible schemas",
-            FloatHistogram { schema: 0, ..Default::default() },
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, ..Default::default() },
-            None, Some(HistogramErrorKind::IncompatibleSchema), false, false,
+            FloatHistogram {
+                schema: 0,
+                ..Default::default()
+            },
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                ..Default::default()
+            },
+            None,
+            Some(HistogramErrorKind::IncompatibleSchema),
+            false,
+            false,
         ),
         (
             "warn on counter reset hint collision",
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, counter_reset_hint: CounterResetHint::CounterReset, ..Default::default() },
-            FloatHistogram { schema: CUSTOM_BUCKETS_SCHEMA, counter_reset_hint: CounterResetHint::NotCounterReset, ..Default::default() },
-            None, None, true, false,
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                counter_reset_hint: CounterResetHint::CounterReset,
+                ..Default::default()
+            },
+            FloatHistogram {
+                schema: CUSTOM_BUCKETS_SCHEMA,
+                counter_reset_hint: CounterResetHint::NotCounterReset,
+                ..Default::default()
+            },
+            None,
+            None,
+            true,
+            false,
         ),
     ];
     for (name, a, b, exp, err, coll, rec) in cases {
@@ -3673,7 +6122,11 @@ fn test_float_histogram_sub() {
 #[test]
 fn test_float_histogram_copy_to_schema() {
     let orig = FloatHistogram {
-        zero_threshold: 0.01, zero_count: 11.0, count: 30.0, sum: 2.345, schema: 1,
+        zero_threshold: 0.01,
+        zero_count: 11.0,
+        count: 30.0,
+        sum: 2.345,
+        schema: 1,
         positive_spans: vec![sp(-4, 3), sp(5, 5)],
         positive_buckets: vec![1.0, 0.0, 0.0, 3.0, 2.0, 2.0, 3.0, 4.0],
         negative_spans: vec![sp(6, 3), sp(6, 4)],
@@ -3681,7 +6134,11 @@ fn test_float_histogram_copy_to_schema() {
         ..Default::default()
     };
     let expected = FloatHistogram {
-        zero_threshold: 0.01, zero_count: 11.0, count: 30.0, sum: 2.345, schema: 0,
+        zero_threshold: 0.01,
+        zero_count: 11.0,
+        count: 30.0,
+        sum: 2.345,
+        schema: 0,
         positive_spans: vec![sp(-2, 2), sp(2, 3)],
         positive_buckets: vec![1.0, 0.0, 3.0, 4.0, 7.0],
         negative_spans: vec![sp(3, 2), sp(3, 2)],
@@ -3708,14 +6165,47 @@ fn test_float_histogram_copy_to_schema() {
 #[test]
 fn test_float_histogram_invalid_bucket_layout_in_resolution_reduction() {
     let valid = FloatHistogram {
-        schema: 0, count: 5.0, sum: 10.0,
-        positive_spans: vec![sp(0, 2)], positive_buckets: vec![2.0, 3.0],
+        schema: 0,
+        count: 5.0,
+        sum: 10.0,
+        positive_spans: vec![sp(0, 2)],
+        positive_buckets: vec![2.0, 3.0],
         ..Default::default()
     };
     let invalid_cases = [
-        (FloatHistogram { schema: 1, count: 5.0, sum: 10.0, positive_spans: vec![sp(0, 1), sp(-2, 1)], positive_buckets: vec![2.0, 3.0], ..Default::default() }, HistogramErrorKind::SpanNegativeOffset),
-        (FloatHistogram { schema: 1, count: 5.0, sum: 10.0, negative_spans: vec![sp(0, 1), sp(-2, 1)], negative_buckets: vec![2.0, 3.0], ..Default::default() }, HistogramErrorKind::SpanNegativeOffset),
-        (FloatHistogram { schema: 1, count: 5.0, sum: 10.0, positive_spans: vec![sp(0, 3)], positive_buckets: vec![2.0, 3.0], ..Default::default() }, HistogramErrorKind::SpansBucketsMismatch),
+        (
+            FloatHistogram {
+                schema: 1,
+                count: 5.0,
+                sum: 10.0,
+                positive_spans: vec![sp(0, 1), sp(-2, 1)],
+                positive_buckets: vec![2.0, 3.0],
+                ..Default::default()
+            },
+            HistogramErrorKind::SpanNegativeOffset,
+        ),
+        (
+            FloatHistogram {
+                schema: 1,
+                count: 5.0,
+                sum: 10.0,
+                negative_spans: vec![sp(0, 1), sp(-2, 1)],
+                negative_buckets: vec![2.0, 3.0],
+                ..Default::default()
+            },
+            HistogramErrorKind::SpanNegativeOffset,
+        ),
+        (
+            FloatHistogram {
+                schema: 1,
+                count: 5.0,
+                sum: 10.0,
+                positive_spans: vec![sp(0, 3)],
+                positive_buckets: vec![2.0, 3.0],
+                ..Default::default()
+            },
+            HistogramErrorKind::SpansBucketsMismatch,
+        ),
     ];
     for (inv, kind) in invalid_cases {
         let mut i1 = inv.copy();
@@ -3738,11 +6228,17 @@ fn test_float_histogram_invalid_bucket_layout_in_resolution_reduction() {
 #[test]
 fn test_reverse_float_bucket_iterator() {
     let h = FloatHistogram {
-        count: 405.0, zero_count: 102.0, zero_threshold: 0.001, sum: 1008.4, schema: 1,
+        count: 405.0,
+        zero_count: 102.0,
+        zero_threshold: 0.001,
+        sum: 1008.4,
+        schema: 1,
         positive_spans: vec![sp(0, 4), sp(1, 0), sp(3, 3), sp(3, 0), sp(2, 0), sp(5, 3)],
         positive_buckets: vec![100.0, 344.0, 123.0, 55.0, 3.0, 63.0, 2.0, 54.0, 235.0, 33.0],
         negative_spans: vec![sp(0, 3), sp(1, 0), sp(3, 0), sp(3, 4), sp(2, 0), sp(5, 3)],
-        negative_buckets: vec![10.0, 34.0, 1230.0, 54.0, 67.0, 63.0, 2.0, 554.0, 235.0, 33.0],
+        negative_buckets: vec![
+            10.0, 34.0, 1230.0, 54.0, 67.0, 63.0, 2.0, 554.0, 235.0, 33.0,
+        ],
         ..Default::default()
     };
     let mut exp_pos: Vec<_> = h.positive_bucket_iter().collect();
@@ -3762,7 +6258,11 @@ fn test_reverse_float_bucket_iterator() {
 #[test]
 fn test_all_float_bucket_iterator() {
     let h = FloatHistogram {
-        count: 447.0, zero_count: 42.0, zero_threshold: 0.6, sum: 1008.4, schema: 0,
+        count: 447.0,
+        zero_count: 42.0,
+        zero_threshold: 0.6,
+        sum: 1008.4,
+        schema: 0,
         positive_spans: vec![sp(0, 4), sp(1, 0), sp(3, 3)],
         positive_buckets: vec![100.0, 344.0, 123.0, 55.0, 3.0, 63.0, 2.0],
         negative_spans: vec![sp(0, 3), sp(1, 0), sp(3, 4)],
@@ -3771,12 +6271,16 @@ fn test_all_float_bucket_iterator() {
     };
     let mut exp = Vec::new();
     for mut b in h.negative_reverse_bucket_iter() {
-        if b.upper > -h.zero_threshold { b.upper = -h.zero_threshold; }
+        if b.upper > -h.zero_threshold {
+            b.upper = -h.zero_threshold;
+        }
         exp.push(b);
     }
     exp.push(h.zero_bucket());
     for mut b in h.positive_bucket_iter() {
-        if b.lower < h.zero_threshold { b.lower = h.zero_threshold; }
+        if b.lower < h.zero_threshold {
+            b.lower = h.zero_threshold;
+        }
         exp.push(b);
     }
     let act: Vec<_> = h.all_bucket_iter().collect();
@@ -3787,7 +6291,11 @@ fn test_all_float_bucket_iterator() {
 #[test]
 fn test_all_reverse_float_bucket_iterator() {
     let h = FloatHistogram {
-        count: 447.0, zero_count: 42.0, zero_threshold: 0.6, sum: 1008.4, schema: 0,
+        count: 447.0,
+        zero_count: 42.0,
+        zero_threshold: 0.6,
+        sum: 1008.4,
+        schema: 0,
         positive_spans: vec![sp(0, 4), sp(1, 0), sp(3, 3)],
         positive_buckets: vec![100.0, 344.0, 123.0, 55.0, 3.0, 63.0, 2.0],
         negative_spans: vec![sp(0, 3), sp(1, 0), sp(3, 4)],
@@ -3796,12 +6304,16 @@ fn test_all_reverse_float_bucket_iterator() {
     };
     let mut exp = Vec::new();
     for mut b in h.positive_reverse_bucket_iter() {
-        if b.lower < h.zero_threshold { b.lower = h.zero_threshold; }
+        if b.lower < h.zero_threshold {
+            b.lower = h.zero_threshold;
+        }
         exp.push(b);
     }
     exp.push(h.zero_bucket());
     for mut b in h.negative_bucket_iter() {
-        if b.upper > -h.zero_threshold { b.upper = -h.zero_threshold; }
+        if b.upper > -h.zero_threshold {
+            b.upper = -h.zero_threshold;
+        }
         exp.push(b);
     }
     let act: Vec<_> = h.all_reverse_bucket_iter().collect();
@@ -3811,24 +6323,33 @@ fn test_all_reverse_float_bucket_iterator() {
     let mut h_missing = h.clone();
     h_missing.positive_buckets.pop();
     h_missing.negative_buckets.pop();
-    assert!(!h_missing.all_reverse_bucket_iter().collect::<Vec<_>>().is_empty());
+    assert!(!h_missing
+        .all_reverse_bucket_iter()
+        .collect::<Vec<_>>()
+        .is_empty());
 }
 
 // Upstream: github.com/prometheus/prometheus/model/histogram/float_histogram_test.go::TestFloatBucketIteratorTargetSchema
 #[test]
 fn test_float_bucket_iterator_target_schema() {
     let b = |lower: f64, upper: f64, count: f64, index: i32, neg: bool| Bucket {
-        lower, upper,
+        lower,
+        upper,
         lower_inclusive: neg,
         upper_inclusive: !neg,
-        count, index,
+        count,
+        index,
     };
     let h = FloatHistogram {
-        count: 405.0, sum: 1008.4, schema: 1,
+        count: 405.0,
+        sum: 1008.4,
+        schema: 1,
         positive_spans: vec![sp(0, 4), sp(1, 3), sp(2, 3)],
         positive_buckets: vec![100.0, 344.0, 123.0, 55.0, 3.0, 63.0, 2.0, 54.0, 235.0, 33.0],
         negative_spans: vec![sp(0, 3), sp(7, 4), sp(1, 3)],
-        negative_buckets: vec![10.0, 34.0, 1230.0, 54.0, 67.0, 63.0, 2.0, 554.0, 235.0, 33.0],
+        negative_buckets: vec![
+            10.0, 34.0, 1230.0, 54.0, 67.0, 63.0, 2.0, 554.0, 235.0, 33.0,
+        ],
         ..Default::default()
     };
     assert_eq!(
@@ -3856,13 +6377,17 @@ fn test_float_bucket_iterator_target_schema() {
 #[test]
 fn test_float_custom_buckets_iterators() {
     let cb = |lower: f64, upper: f64, count: f64, index: i32| Bucket {
-        lower, upper,
+        lower,
+        upper,
         lower_inclusive: index == 0,
         upper_inclusive: true,
-        count, index,
+        count,
+        index,
     };
     let h = FloatHistogram {
-        count: 622.0, sum: 10008.4, schema: CUSTOM_BUCKETS_SCHEMA,
+        count: 622.0,
+        sum: 10008.4,
+        schema: CUSTOM_BUCKETS_SCHEMA,
         positive_spans: vec![sp(0, 2), sp(1, 1), sp(1, 1)],
         positive_buckets: vec![100.0, 344.0, 123.0, 55.0],
         custom_values: vec![10.0, 25.0, 50.0, 100.0, 500.0],
@@ -3880,7 +6405,10 @@ fn test_float_custom_buckets_iterators() {
     assert_eq!(h.all_bucket_iter().collect::<Vec<_>>(), exp);
     assert_eq!(h.all_reverse_bucket_iter().collect::<Vec<_>>(), exp_rev);
     assert_eq!(h.positive_bucket_iter().collect::<Vec<_>>(), exp);
-    assert_eq!(h.positive_reverse_bucket_iter().collect::<Vec<_>>(), exp_rev);
+    assert_eq!(
+        h.positive_reverse_bucket_iter().collect::<Vec<_>>(),
+        exp_rev
+    );
     assert!(h.negative_bucket_iter().next().is_none());
     assert!(h.negative_reverse_bucket_iter().next().is_none());
 }
@@ -3889,8 +6417,13 @@ fn test_float_custom_buckets_iterators() {
 #[test]
 fn test_float_histogram_equals() {
     let h1 = FloatHistogram {
-        schema: 3, count: 2.2, sum: 9.7, zero_threshold: 0.1, zero_count: 1.1,
-        positive_buckets: vec![3.0], negative_buckets: vec![4.0],
+        schema: 3,
+        count: 2.2,
+        sum: 9.7,
+        zero_threshold: 0.1,
+        zero_count: 1.1,
+        positive_buckets: vec![3.0],
+        negative_buckets: vec![4.0],
         ..Default::default()
     };
     assert!(h1.prom_equals(&h1.copy()));
@@ -3915,8 +6448,11 @@ fn test_float_histogram_equals() {
     assert!(h1.prom_equals(&h_custom));
 
     let cbh1 = FloatHistogram {
-        schema: CUSTOM_BUCKETS_SCHEMA, count: 2.2, sum: 9.7,
-        positive_spans: vec![sp(0, 1)], positive_buckets: vec![3.0],
+        schema: CUSTOM_BUCKETS_SCHEMA,
+        count: 2.2,
+        sum: 9.7,
+        positive_spans: vec![sp(0, 1)],
+        positive_buckets: vec![3.0],
         custom_values: vec![1.0, 2.0, 3.0],
         ..Default::default()
     };
@@ -3930,13 +6466,21 @@ fn test_float_histogram_equals() {
 #[test]
 fn test_float_histogram_size() {
     let empty = FloatHistogram {
-        schema: 1, zero_threshold: 0.01, zero_count: 5.5, count: 3493.3, sum: 2349209.324,
+        schema: 1,
+        zero_threshold: 0.01,
+        zero_count: 5.5,
+        count: 3493.3,
+        sum: 2349209.324,
         ..Default::default()
     };
     assert_eq!(empty.size(), 168);
 
     let full = FloatHistogram {
-        schema: 1, zero_threshold: 0.01, zero_count: 5.5, count: 3493.3, sum: 2349209.324,
+        schema: 1,
+        zero_threshold: 0.01,
+        zero_count: 5.5,
+        count: 3493.3,
+        sum: 2349209.324,
         positive_spans: vec![sp(-2, 1), sp(2, 3)],
         positive_buckets: vec![1.0, 3.3, 4.2, 0.1],
         negative_spans: vec![sp(3, 2), sp(3, 2)],
@@ -3946,7 +6490,9 @@ fn test_float_histogram_size() {
     assert_eq!(full.size(), 168 + 16 + 16 + 32 + 32);
 
     let custom = FloatHistogram {
-        schema: CUSTOM_BUCKETS_SCHEMA, count: 3493.3, sum: 2349209.324,
+        schema: CUSTOM_BUCKETS_SCHEMA,
+        count: 3493.3,
+        sum: 2349209.324,
         positive_spans: vec![sp(0, 1), sp(2, 3)],
         positive_buckets: vec![1.0, 3.3, 4.2, 0.1],
         custom_values: vec![1.0, 2.0, 3.0],
@@ -3959,7 +6505,11 @@ fn test_float_histogram_size() {
 #[test]
 fn test_float_histogram_string() {
     let exp_fh = FloatHistogram {
-        schema: 1, zero_threshold: 0.01, zero_count: 5.5, count: 3493.3, sum: 2349209.324,
+        schema: 1,
+        zero_threshold: 0.01,
+        zero_count: 5.5,
+        count: 3493.3,
+        sum: 2349209.324,
         positive_spans: vec![sp(-2, 1), sp(2, 3)],
         positive_buckets: vec![1.0, 3.3, 4.2, 0.1],
         negative_spans: vec![sp(3, 2), sp(3, 2)],
@@ -3973,7 +6523,9 @@ fn test_float_histogram_string() {
     );
 
     let cb_fh = FloatHistogram {
-        schema: CUSTOM_BUCKETS_SCHEMA, count: 3493.3, sum: 2349209.324,
+        schema: CUSTOM_BUCKETS_SCHEMA,
+        count: 3493.3,
+        sum: 2349209.324,
         positive_spans: vec![sp(0, 1), sp(2, 4)],
         positive_buckets: vec![1.0, 3.3, 4.2, 0.1, 5.0],
         custom_values: vec![1.0, 2.0, 5.0, 10.0, 15.0, 20.0],
@@ -3990,10 +6542,54 @@ fn test_float_histogram_string() {
 #[test]
 fn test_float_histogram_validate_negative_histogram() {
     let cases = [
-        FloatHistogram { schema: 1, zero_threshold: 0.01, zero_count: 5.5, count: 3493.3, sum: 2349209.324, positive_spans: vec![sp(-2, 1), sp(2, 3)], positive_buckets: vec![1.0, 3.3, -4.2, 0.1], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0], ..Default::default() },
-        FloatHistogram { schema: 1, zero_threshold: 0.01, zero_count: 5.5, count: 3493.3, sum: 2349209.324, positive_spans: vec![sp(-2, 1), sp(2, 3)], positive_buckets: vec![1.0, 3.3, 4.2, 0.1], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![3.1, -3.0, 1.234e5, 1000.0], ..Default::default() },
-        FloatHistogram { schema: 1, zero_threshold: 0.01, zero_count: 5.5, count: -3493.3, sum: 2349209.324, positive_spans: vec![sp(-2, 1), sp(2, 3)], positive_buckets: vec![1.0, 3.3, 4.2, 0.1], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0], ..Default::default() },
-        FloatHistogram { schema: 1, zero_threshold: 0.01, zero_count: -5.5, count: 3493.3, sum: 2349209.324, positive_spans: vec![sp(-2, 1), sp(2, 3)], positive_buckets: vec![1.0, 3.3, 4.2, 0.1], negative_spans: vec![sp(3, 2), sp(3, 2)], negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0], ..Default::default() },
+        FloatHistogram {
+            schema: 1,
+            zero_threshold: 0.01,
+            zero_count: 5.5,
+            count: 3493.3,
+            sum: 2349209.324,
+            positive_spans: vec![sp(-2, 1), sp(2, 3)],
+            positive_buckets: vec![1.0, 3.3, -4.2, 0.1],
+            negative_spans: vec![sp(3, 2), sp(3, 2)],
+            negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0],
+            ..Default::default()
+        },
+        FloatHistogram {
+            schema: 1,
+            zero_threshold: 0.01,
+            zero_count: 5.5,
+            count: 3493.3,
+            sum: 2349209.324,
+            positive_spans: vec![sp(-2, 1), sp(2, 3)],
+            positive_buckets: vec![1.0, 3.3, 4.2, 0.1],
+            negative_spans: vec![sp(3, 2), sp(3, 2)],
+            negative_buckets: vec![3.1, -3.0, 1.234e5, 1000.0],
+            ..Default::default()
+        },
+        FloatHistogram {
+            schema: 1,
+            zero_threshold: 0.01,
+            zero_count: 5.5,
+            count: -3493.3,
+            sum: 2349209.324,
+            positive_spans: vec![sp(-2, 1), sp(2, 3)],
+            positive_buckets: vec![1.0, 3.3, 4.2, 0.1],
+            negative_spans: vec![sp(3, 2), sp(3, 2)],
+            negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0],
+            ..Default::default()
+        },
+        FloatHistogram {
+            schema: 1,
+            zero_threshold: 0.01,
+            zero_count: -5.5,
+            count: 3493.3,
+            sum: 2349209.324,
+            positive_spans: vec![sp(-2, 1), sp(2, 3)],
+            positive_buckets: vec![1.0, 3.3, 4.2, 0.1],
+            negative_spans: vec![sp(3, 2), sp(3, 2)],
+            negative_buckets: vec![3.1, 3.0, 1.234e5, 1000.0],
+            ..Default::default()
+        },
     ];
     for fh in cases {
         assert!(fh.validate().is_err());
@@ -4024,23 +6620,43 @@ fn test_float_histogram_reduce_resolution() {
         }
     );
 
-    let mut not_enough = FloatHistogram { schema: 0, positive_spans: vec![sp(-2, 4), sp(0, 0), sp(3, 2)], positive_buckets: vec![1.0, 3.0, 1.0, 2.0, 1.0], ..Default::default() };
+    let mut not_enough = FloatHistogram {
+        schema: 0,
+        positive_spans: vec![sp(-2, 4), sp(0, 0), sp(3, 2)],
+        positive_buckets: vec![1.0, 3.0, 1.0, 2.0, 1.0],
+        ..Default::default()
+    };
     let err = not_enough.reduce_resolution(-1).unwrap_err();
     assert!(matches!(err, ReduceResolutionError::Validation(_)));
     assert_eq!(err.to_string(), "have 5 buckets but spans need more: histogram spans specify different number of buckets than provided");
 
-    let mut too_many = FloatHistogram { schema: 0, positive_spans: vec![sp(-2, 4), sp(0, 0), sp(3, 2)], positive_buckets: vec![1.0, 3.0, 1.0, 2.0, 1.0, 1.0, 5.0], ..Default::default() };
+    let mut too_many = FloatHistogram {
+        schema: 0,
+        positive_spans: vec![sp(-2, 4), sp(0, 0), sp(3, 2)],
+        positive_buckets: vec![1.0, 3.0, 1.0, 2.0, 1.0, 1.0, 5.0],
+        ..Default::default()
+    };
     assert_eq!(too_many.reduce_resolution(-1).unwrap_err().to_string(), "spans need 6 buckets, have 7 buckets: histogram spans specify different number of buckets than provided");
 
-    let mut neg_off = FloatHistogram { schema: 0, positive_spans: vec![sp(-2, 4), sp(-1, 0), sp(3, 2)], positive_buckets: vec![1.0, 3.0, 1.0, 2.0, 1.0, 1.0], ..Default::default() };
-    assert_eq!(neg_off.reduce_resolution(-1).unwrap_err().to_string(), "span number 2 with offset -1: histogram has a span whose offset is negative");
+    let mut neg_off = FloatHistogram {
+        schema: 0,
+        positive_spans: vec![sp(-2, 4), sp(-1, 0), sp(3, 2)],
+        positive_buckets: vec![1.0, 3.0, 1.0, 2.0, 1.0, 1.0],
+        ..Default::default()
+    };
+    assert_eq!(
+        neg_off.reduce_resolution(-1).unwrap_err().to_string(),
+        "span number 2 with offset -1: histogram has a span whose offset is negative"
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/model/histogram/float_histogram_test.go::TestFloatHistogramTrimBucketsInPlace
 #[test]
 fn test_float_histogram_trim_buckets_in_place() {
     let new_hist = || FloatHistogram {
-        schema: 0, count: 30.0, sum: 100.0,
+        schema: 0,
+        count: 30.0,
+        sum: 100.0,
         positive_spans: vec![sp(0, 4)],
         positive_buckets: vec![5.0, 5.0, 10.0, 10.0],
         ..Default::default()
@@ -4058,5 +6674,3 @@ fn test_float_histogram_trim_buckets_in_place() {
     assert_eq!(orig, new_hist());
     assert_ne!(orig, trimmed);
 }
-
-

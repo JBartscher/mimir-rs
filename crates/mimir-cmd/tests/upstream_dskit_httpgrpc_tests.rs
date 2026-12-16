@@ -30,7 +30,9 @@ use tonic::metadata::MetadataMap;
 use tonic::transport::Server as TonicServer;
 use tonic::{Request, Status};
 
-async fn start_httpgrpc_test_server(bridge: HttpGrpcBridge) -> (String, tokio::task::JoinHandle<()>) {
+async fn start_httpgrpc_test_server(
+    bridge: HttpGrpcBridge,
+) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let svc = HttpGrpcStatusFixService::new(HttpServer::new(bridge));
@@ -231,7 +233,10 @@ async fn test_error() {
         assert_eq!(resp.code, 500);
         assert_eq!(resp.body.as_ref(), b"foo\n");
         assert!(
-            !resp.headers.iter().any(|h| h.key.eq_ignore_ascii_case("X-DoNotLogError")),
+            !resp
+                .headers
+                .iter()
+                .any(|h| h.key.eq_ignore_ascii_case("X-DoNotLogError")),
             "X-DoNotLogError must be stripped"
         );
         handle.abort();
@@ -303,10 +308,7 @@ async fn test_server_handle_return_4xx_errors() {
         (StatusCode::NO_CONTENT, false, false),
     ];
     for (code, return_4xx, expected_error) in cases {
-        let router = Router::new().route(
-            "/test",
-            get(move || async move { (code, err_msg) }),
-        );
+        let router = Router::new().route("/test", get(move || async move { (code, err_msg) }));
         let bridge = HttpGrpcBridge::new(router).with_return_4xx_errors(return_4xx);
         let res = bridge
             .handle(Request::new(HttpRequest {
@@ -336,9 +338,15 @@ fn test_parse_url() {
         ("direct://foo", Ok("foo")),
         ("kubernetes://foo:123", Ok("kubernetes:///foo:123")),
         ("querier.cortex:995", Ok("kubernetes:///querier.cortex:995")),
-        ("foo.bar.svc.local:995", Ok("kubernetes:///foo.bar.svc.local:995")),
+        (
+            "foo.bar.svc.local:995",
+            Ok("kubernetes:///foo.bar.svc.local:995"),
+        ),
         ("kubernetes:///foo:123", Ok("kubernetes:///foo:123")),
-        ("dns:///foo.bar.svc.local:995", Ok("dns:///foo.bar.svc.local:995")),
+        (
+            "dns:///foo.bar.svc.local:995",
+            Ok("dns:///foo.bar.svc.local:995"),
+        ),
         ("monster://foo:995", Err("unrecognised scheme: monster")),
     ];
     for (input, expected) in cases {
@@ -436,7 +444,11 @@ async fn test_grpc_errors_have_correct_message() {
                 if let Some(m) = header_msg {
                     headers.insert("X-ErrorMessage", HeaderValue::from_str(m).unwrap());
                 }
-                (StatusCode::INTERNAL_SERVER_ERROR, headers, Bytes::from_static(body_bytes))
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    headers,
+                    Bytes::from_static(body_bytes),
+                )
             }),
         );
         let bridge = HttpGrpcBridge::new(router);
@@ -491,7 +503,12 @@ async fn test_is_handled_by_httpgrpc_server() {
     let direct_router = Router::new().route("/test", get(handler));
     let direct_resp = direct_router
         .clone()
-        .oneshot(AxumRequest::builder().uri("/test").body(axum::body::Body::empty()).unwrap())
+        .oneshot(
+            AxumRequest::builder()
+                .uri("/test")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(direct_resp.headers().get(TEST_HEADER).unwrap(), "false");

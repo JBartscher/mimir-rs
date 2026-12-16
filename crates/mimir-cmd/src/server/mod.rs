@@ -16,8 +16,8 @@
 
 pub mod body;
 pub mod dskit_mw;
-pub mod gzip;
 pub mod grpc_server;
+pub mod gzip;
 pub mod http_middleware;
 pub mod http_server;
 pub mod listener;
@@ -128,14 +128,20 @@ impl Server {
         .context("registering server metrics")?;
         metrics::set_process_server_metrics(metrics.clone());
 
-        let http_listener =
-            listener::listen(&cfg.http_listen_network, &cfg.http_listen_address, cfg.http_listen_port)?;
+        let http_listener = listener::listen(
+            &cfg.http_listen_network,
+            &cfg.http_listen_address,
+            cfg.http_listen_port,
+        )?;
         metrics
             .tcp_connections_limit
             .with_label_values(&["http"])
             .set(cfg.http_listen_conn_limit as f64);
-        let grpc_listener =
-            listener::listen(&cfg.grpc_listen_network, &cfg.grpc_listen_address, cfg.grpc_listen_port)?;
+        let grpc_listener = listener::listen(
+            &cfg.grpc_listen_network,
+            &cfg.grpc_listen_address,
+            cfg.grpc_listen_port,
+        )?;
         metrics
             .tcp_connections_limit
             .with_label_values(&["grpc"])
@@ -172,7 +178,11 @@ impl Server {
         let grpc_addr = grpc_listener.local_addr()?.to_string();
         logger.log(
             LogLevel::Info,
-            &[("msg", "server listening on addresses"), ("http", &http_addr), ("grpc", &grpc_addr)],
+            &[
+                ("msg", "server listening on addresses"),
+                ("http", &http_addr),
+                ("grpc", &grpc_addr),
+            ],
         );
 
         let allowed_clusters = allowed_cluster_labels(cfg);
@@ -199,8 +209,14 @@ impl Server {
         }
 
         // BuildHTTPMiddleware.
-        let source_ips = SourceIps::new(&cfg.log_source_ips_header, &cfg.log_source_ips_regex, cfg.log_source_ips_full)
-            .map_err(|e| anyhow!("error building http middleware: error setting up source IP extraction: {e}"))?;
+        let source_ips = SourceIps::new(
+            &cfg.log_source_ips_header,
+            &cfg.log_source_ips_regex,
+            cfg.log_source_ips_full,
+        )
+        .map_err(|e| {
+            anyhow!("error building http middleware: error setting up source IP extraction: {e}")
+        })?;
         let http_cv = if cfg.cluster_validation.http.protocol.enabled {
             Some(
                 HttpClusterValidation::new(
@@ -260,10 +276,13 @@ impl Server {
                 .then(|| Arc::clone(&logger)),
         };
         let grpc_cfg = GrpcServerConfig {
-            max_concurrent_streams: u32::try_from(cfg.grpc_server_max_concurrent_streams).unwrap_or(u32::MAX),
+            max_concurrent_streams: u32::try_from(cfg.grpc_server_max_concurrent_streams)
+                .unwrap_or(u32::MAX),
             // grpc-go enforces a 1s minimum keepalive time; "infinity" disables pings.
-            keepalive_time: finite(cfg.grpc_server_keepalive_time).map(|d| d.max(Duration::from_secs(1))),
-            keepalive_timeout: finite(cfg.grpc_server_keepalive_timeout).unwrap_or(Duration::from_secs(20)),
+            keepalive_time: finite(cfg.grpc_server_keepalive_time)
+                .map(|d| d.max(Duration::from_secs(1))),
+            keepalive_timeout: finite(cfg.grpc_server_keepalive_timeout)
+                .unwrap_or(Duration::from_secs(20)),
             max_connection_idle: finite(cfg.grpc_server_max_connection_idle),
             max_connection_age: finite(cfg.grpc_server_max_connection_age),
             max_connection_age_grace: finite(cfg.grpc_server_max_connection_age_grace),
@@ -274,8 +293,10 @@ impl Server {
             multitenancy_enabled: false,
             no_auth_tenant: "anonymous".to_string(),
             tap_ingester: None,
-            max_recv_msg_size: usize::try_from(cfg.grpc_server_max_recv_msg_size.max(0)).unwrap_or(usize::MAX),
-            max_send_msg_size: usize::try_from(cfg.grpc_server_max_send_msg_size.max(0)).unwrap_or(usize::MAX),
+            max_recv_msg_size: usize::try_from(cfg.grpc_server_max_recv_msg_size.max(0))
+                .unwrap_or(usize::MAX),
+            max_send_msg_size: usize::try_from(cfg.grpc_server_max_send_msg_size.max(0))
+                .unwrap_or(usize::MAX),
         };
 
         let header_timeout = opt_duration(cfg.http_server_read_header_timeout);
@@ -357,7 +378,11 @@ impl Server {
 
     /// Go `Server.Run`: serves `router` (wrapped in the dskit HTTP middleware) and the gRPC
     /// `routes` on a dedicated runtime, keeping network I/O apart from TSDB work.
-    pub fn start(self, router: Router, grpc_routes: tonic::service::Routes) -> Result<RunningServers> {
+    pub fn start(
+        self,
+        router: Router,
+        grpc_routes: tonic::service::Routes,
+    ) -> Result<RunningServers> {
         let Self {
             http_listener,
             grpc_listener,
@@ -394,8 +419,10 @@ impl Server {
             // `from_std` registers the sockets with the runtime's reactor.
             let _enter = rt.enter();
             (
-                tokio::net::TcpListener::from_std(http_listener).context("registering HTTP listener")?,
-                tokio::net::TcpListener::from_std(grpc_listener).context("registering gRPC listener")?,
+                tokio::net::TcpListener::from_std(http_listener)
+                    .context("registering HTTP listener")?,
+                tokio::net::TcpListener::from_std(grpc_listener)
+                    .context("registering gRPC listener")?,
             )
         };
 
@@ -545,7 +572,11 @@ mod tests {
         };
 
         let srv = Server::new(&cfg, &Registry::new(), Arc::new(NoopLogger));
-        assert!(srv.is_ok(), "plaintext server should not fail on Go TLS options: {:?}", srv.err());
+        assert!(
+            srv.is_ok(),
+            "plaintext server should not fail on Go TLS options: {:?}",
+            srv.err()
+        );
     }
 
     #[tokio::test]
@@ -565,7 +596,10 @@ mod tests {
             .unwrap();
         let resp_h1 = app.clone().oneshot(req_h1).await.unwrap();
         assert_eq!(
-            resp_h1.headers().get(http::header::CONNECTION).and_then(|v| v.to_str().ok()),
+            resp_h1
+                .headers()
+                .get(http::header::CONNECTION)
+                .and_then(|v| v.to_str().ok()),
             Some("close")
         );
 

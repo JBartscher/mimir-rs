@@ -430,11 +430,7 @@ pub fn encode_user_msg_header(out: &mut Vec<u8>, hdr: &UserMsgHeader) {
     write_uint(out, hdr.user_msg_len as u64);
 }
 
-pub fn encode_push_pull(
-    nodes: &[PushNodeState],
-    user_state: &[u8],
-    join: bool,
-) -> Vec<u8> {
+pub fn encode_push_pull(nodes: &[PushNodeState], user_state: &[u8], join: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + nodes.len() * 64 + user_state.len());
     out.push(MessageType::PushPull as u8);
     encode_push_pull_header(
@@ -500,7 +496,9 @@ pub fn resolve_compression_type(algo: &str) -> Result<CompressionType, String> {
     match algo {
         "" | "lzw" => Ok(CompressionType::Lzw),
         "snappy" => Ok(CompressionType::Snappy),
-        other => Err(format!("memberlist: unknown CompressionAlgorithm {other:?}")),
+        other => Err(format!(
+            "memberlist: unknown CompressionAlgorithm {other:?}"
+        )),
     }
 }
 
@@ -682,7 +680,9 @@ impl<'a> MpReader<'a> {
                 }
                 Ok(Some(out))
             }
-            other => Err(format!("msgpack: expected bytes/str/nil, got 0x{other:02x}")),
+            other => Err(format!(
+                "msgpack: expected bytes/str/nil, got 0x{other:02x}"
+            )),
         }
     }
 
@@ -1024,7 +1024,8 @@ pub fn decode_push_pull(buf: &[u8]) -> Result<(bool, Vec<PushNodeState>, &[u8]),
             "UserStateLen" => {
                 let raw = r.read_u64()?;
                 hdr.user_state_len = isize::try_from(raw)
-                    .map_err(|_| "user state length overflow".to_string())? as usize;
+                    .map_err(|_| "user state length overflow".to_string())?
+                    as usize;
             }
             "Join" => hdr.join = r.read_bool()?,
             _ => r.skip_value()?,
@@ -1184,8 +1185,8 @@ pub fn remove_label_header(buf: &[u8]) -> Result<(&[u8], &str), String> {
     if buf.len() < 2 + size {
         return Err("cannot decode label; packet has been truncated".to_string());
     }
-    let label = std::str::from_utf8(&buf[2..2 + size])
-        .map_err(|e| format!("invalid utf8 label: {e}"))?;
+    let label =
+        std::str::from_utf8(&buf[2..2 + size]).map_err(|e| format!("invalid utf8 label: {e}"))?;
     Ok((&buf[2 + size..], label))
 }
 

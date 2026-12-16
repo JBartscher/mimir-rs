@@ -455,8 +455,10 @@ fn test_distributor_querier_uses_per_query_stats_from_propagation() {
     let querier = queryable.querier(0, 10_000).unwrap();
     let per_query_stats = Arc::new(SafeStats::default());
     let mut qctx = ctx();
-    qctx.propagation =
-        mimir_querier::query_context::with_query_stats(&qctx.propagation, Arc::clone(&per_query_stats));
+    qctx.propagation = mimir_querier::query_context::with_query_stats(
+        &qctx.propagation,
+        Arc::clone(&per_query_stats),
+    );
     let mut set = querier.select(
         &qctx,
         true,

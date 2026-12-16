@@ -385,7 +385,9 @@ impl QuerySharder {
         *self.sharded_queries.lock() += stats.get_sharded_queries() as u64;
         if let Some(metrics) = &self.metrics {
             metrics.sharding_successes.inc();
-            metrics.sharded_queries.inc_by(stats.get_sharded_queries() as f64);
+            metrics
+                .sharded_queries
+                .inc_by(stats.get_sharded_queries() as f64);
             metrics
                 .sharded_queries_per_query
                 .observe(stats.get_sharded_queries() as f64);
@@ -519,10 +521,8 @@ impl MetricsQueryHandler for QueryShardingMiddleware {
             .min();
         match max_parallelism {
             Some(max) => {
-                let ctx = context_with_shard_fanout_limiter(
-                    ctx,
-                    Arc::new(ShardFanoutLimiter::new(max)),
-                );
+                let ctx =
+                    context_with_shard_fanout_limiter(ctx, Arc::new(ShardFanoutLimiter::new(max)));
                 execute_sharded_query_with_expr(&ctx, req, &sharded, self.next.clone())
             }
             None => execute_sharded_query_with_expr(ctx, req, &sharded, self.next.clone()),

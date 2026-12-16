@@ -15,11 +15,11 @@ use prometheus::core::{Collector, Desc};
 use prometheus::{CounterVec, Opts, Registry};
 
 use crate::inflight::MaxInflightCollector;
-use crate::querymiddleware::roundtrip::Cancellation;
 use crate::querymiddleware::querydetails::{
     context_with_empty_details, details_read, query_details_from_extension, QueryDetails,
     SharedQueryDetails,
 };
+use crate::querymiddleware::roundtrip::Cancellation;
 
 pub const STATUS_CLIENT_CLOSED_REQUEST: u16 = 499;
 pub const SERVICE_TIMING_HEADER_NAME: &str = "Server-Timing";
@@ -547,11 +547,15 @@ impl Handler {
             };
         }
         if state.inflight_requests > 0 {
-            let pending: Vec<Cancellation> = state.inflight_cancellations.values().cloned().collect();
+            let pending: Vec<Cancellation> =
+                state.inflight_cancellations.values().cloned().collect();
             self.logger.log(
                 LogLevel::Warn,
                 &[
-                    ("msg", "timed out waiting on in-flight requests, cancelling them"),
+                    (
+                        "msg",
+                        "timed out waiting on in-flight requests, cancelling them",
+                    ),
                     ("requests", &state.inflight_requests.to_string()),
                     ("cancellable", &pending.len().to_string()),
                 ],
@@ -922,12 +926,8 @@ fn middleware_api_error(err: &(dyn std::error::Error + 'static)) -> Option<ApiEr
                 crate::querymiddleware::APIErrorType::TooManyRequests => {
                     ApiErrorType::TooManyRequests
                 }
-                crate::querymiddleware::APIErrorType::TooLargeEntry => {
-                    ApiErrorType::TooLargeEntry
-                }
-                crate::querymiddleware::APIErrorType::NotAcceptable => {
-                    ApiErrorType::NotAcceptable
-                }
+                crate::querymiddleware::APIErrorType::TooLargeEntry => ApiErrorType::TooLargeEntry,
+                crate::querymiddleware::APIErrorType::NotAcceptable => ApiErrorType::NotAcceptable,
                 crate::querymiddleware::APIErrorType::CostLimit => ApiErrorType::CostLimit,
             };
             return Some(ApiError::new(error_type, api.message.clone()));
@@ -1724,10 +1724,7 @@ impl Handler {
         }
         if let Some(details) = stats_ref {
             if let (Some(min_t), Some(max_t)) = (details.min_t, details.max_t) {
-                log_fields.push((
-                    "length".to_string(),
-                    format_signed_time_diff(max_t, min_t),
-                ));
+                log_fields.push(("length".to_string(), format_signed_time_diff(max_t, min_t)));
             }
             if let Some(min_t) = details.min_t {
                 log_fields.push((
@@ -2348,7 +2345,10 @@ mod stop_timeout_tests {
     }
 
     fn request_with(cancellation: &Cancellation) -> Request<Vec<u8>> {
-        let mut request = Request::builder().uri("/api/v1/query").body(vec![]).unwrap();
+        let mut request = Request::builder()
+            .uri("/api/v1/query")
+            .body(vec![])
+            .unwrap();
         request.extensions_mut().insert(cancellation.clone());
         request
     }
@@ -2363,7 +2363,10 @@ mod stop_timeout_tests {
                 while !cancellation.is_cancelled() && Instant::now() < deadline {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                Ok(HandlerResponse::new(StatusCode::SERVICE_UNAVAILABLE, vec![]))
+                Ok(HandlerResponse::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    vec![],
+                ))
             }),
             Arc::new(NullLogger),
             None,
@@ -2379,7 +2382,11 @@ mod stop_timeout_tests {
         }
         let start = Instant::now();
         handler.stop_with_timeout(Duration::from_millis(100));
-        assert!(start.elapsed() < Duration::from_millis(500), "took {:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "took {:?}",
+            start.elapsed()
+        );
         assert!(cancellation.is_cancelled());
         worker.join().unwrap();
     }
@@ -2442,7 +2449,9 @@ mod time_since_logging_tests {
                 query_stats_enabled: true,
                 ..HandlerConfig::default()
             },
-            Arc::new(|_req: Request<Vec<u8>>| Ok(HandlerResponse::new(StatusCode::OK, b"{}".to_vec()))),
+            Arc::new(|_req: Request<Vec<u8>>| {
+                Ok(HandlerResponse::new(StatusCode::OK, b"{}".to_vec()))
+            }),
             Arc::clone(&logger) as Arc<dyn Logger>,
             None,
         );
@@ -2483,7 +2492,8 @@ mod time_since_logging_tests {
 
         for (min_t, max_t, exp_since_min, exp_since_max, exp_len) in cases {
             records.lock().unwrap().clear();
-            let details = crate::querymiddleware::querydetails::QueryDetailsContext::new_empty().details;
+            let details =
+                crate::querymiddleware::querydetails::QueryDetailsContext::new_empty().details;
             {
                 let mut guard = details.write().unwrap();
                 guard.min_t = Some(min_t);
@@ -2513,10 +2523,7 @@ mod time_since_logging_tests {
                 stats_log.get("time_since_max_time").map(String::as_str),
                 Some(exp_since_max)
             );
-            assert_eq!(
-                stats_log.get("length").map(String::as_str),
-                Some(exp_len)
-            );
+            assert_eq!(stats_log.get("length").map(String::as_str), Some(exp_len));
         }
     }
 
@@ -2569,7 +2576,9 @@ mod time_since_logging_tests {
         let resp = handler.serve_http(req);
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
-            resp.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            resp.headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
             Some("text/plain; charset=utf-8")
         );
         assert_eq!(
@@ -2585,7 +2594,8 @@ mod time_since_logging_tests {
     }
 
     #[test]
-    fn internal_query_timeout_frame_from_querier_renders_http_500_prometheus_json_through_frontend() {
+    fn internal_query_timeout_frame_from_querier_renders_http_500_prometheus_json_through_frontend()
+    {
         use crate::querymiddleware::codec::Codec;
         use crate::querymiddleware::engine::EngineQueryRequestRoundTripperHandler;
         use crate::querymiddleware::roundtrip::MetricsQueryHandler;
@@ -2616,9 +2626,8 @@ mod time_since_logging_tests {
 
         struct TimeoutFrameFrontend {
             frontend: Arc<Frontend>,
-            recv_handles: parking_lot::Mutex<
-                Vec<tokio::task::JoinHandle<Result<(), FrontendError>>>,
-            >,
+            recv_handles:
+                parking_lot::Mutex<Vec<tokio::task::JoinHandle<Result<(), FrontendError>>>>,
         }
 
         #[async_trait::async_trait]
@@ -2741,7 +2750,9 @@ mod time_since_logging_tests {
         let resp = handler.serve_http(req);
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(
-            resp.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            resp.headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
             Some("application/json")
         );
         assert_eq!(
@@ -2750,7 +2761,11 @@ mod time_since_logging_tests {
         );
 
         let handles: Vec<_> = pb_frontend.recv_handles.lock().drain(..).collect();
-        assert_eq!(handles.len(), 1, "expected MQE to execute one remote protobuf request");
+        assert_eq!(
+            handles.len(),
+            1,
+            "expected MQE to execute one remote protobuf request"
+        );
         rt.block_on(async {
             for h in handles {
                 tokio::time::timeout(Duration::from_secs(5), h)

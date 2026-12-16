@@ -236,7 +236,9 @@ impl GrpcRulerClientPool {
             return Ok(c.clone());
         }
         let channel = self.endpoint(addr)?.connect_lazy();
-        self.channels.lock().insert(addr.to_string(), channel.clone());
+        self.channels
+            .lock()
+            .insert(addr.to_string(), channel.clone());
         Ok(channel)
     }
 
@@ -251,11 +253,11 @@ impl GrpcRulerClientPool {
     > {
         let channel = self.channel(addr)?;
         let settings = self.grpc_config.to_grpc_client_settings();
-        Ok(
-            mimir_proto::rulerpb::ruler_client::RulerClient::new(settings.compression_channel(channel))
-                .max_decoding_message_size(settings.max_recv_msg_size)
-                .max_encoding_message_size(settings.max_send_msg_size),
+        Ok(mimir_proto::rulerpb::ruler_client::RulerClient::new(
+            settings.compression_channel(channel),
         )
+        .max_decoding_message_size(settings.max_recv_msg_size)
+        .max_encoding_message_size(settings.max_send_msg_size))
     }
 
     fn insert_cluster_label<T>(&self, req: &mut tonic::Request<T>) -> Result<(), String> {
@@ -269,7 +271,12 @@ impl GrpcRulerClientPool {
         Ok(())
     }
 
-    fn observe<T>(&self, method: &str, start: std::time::Instant, result: &Result<T, tonic::Status>) {
+    fn observe<T>(
+        &self,
+        method: &str,
+        start: std::time::Instant,
+        result: &Result<T, tonic::Status>,
+    ) {
         if let Some(histogram) = &self.request_duration {
             histogram
                 .with_label_values(&[method, client_instrumentation_label(result.as_ref().err())])
@@ -310,8 +317,10 @@ impl RulerClientPool for GrpcRulerClientPool {
     async fn sync_rules(&self, addr: &str, user_ids: Vec<String>) -> Result<(), String> {
         let mut client = self.client(addr)?;
         let mut req = tonic::Request::new(mimir_proto::rulerpb::SyncRulesRequest { user_ids });
-        req.metadata_mut()
-            .insert("x-scope-orgid", tonic::metadata::MetadataValue::from_static(""));
+        req.metadata_mut().insert(
+            "x-scope-orgid",
+            tonic::metadata::MetadataValue::from_static(""),
+        );
         self.insert_cluster_label(&mut req)?;
         let start = std::time::Instant::now();
         let result = client.sync_rules(req).await;
@@ -426,7 +435,11 @@ impl Ruler {
         self.clients.read().clone()
     }
 
-    fn user_ring(&self, membership: &RulerRingMembership, user: &str) -> Option<Arc<mimir_ring::ring::Ring>> {
+    fn user_ring(
+        &self,
+        membership: &RulerRingMembership,
+        user: &str,
+    ) -> Option<Arc<mimir_ring::ring::Ring>> {
         let shard_size = self.limits.ruler_tenant_shard_size(user);
         if shard_size > 0 {
             let sub = membership.ring.shuffle_shard(user, shard_size as usize);
@@ -453,7 +466,11 @@ impl Ruler {
         for g in groups {
             match ring.get(crate::manager::token_for_group(&g), op) {
                 Ok(set) => {
-                    if set.instances.first().is_some_and(|i| i.addr == instance_addr) {
+                    if set
+                        .instances
+                        .first()
+                        .is_some_and(|i| i.addr == instance_addr)
+                    {
                         owned.push(g);
                     }
                 }
@@ -663,13 +680,28 @@ impl Ruler {
         let outbound = Arc::clone(&self);
         let outbound_task = tokio::spawn(async move { outbound.run_outbound_sync_queue().await });
         self.tasks.lock().push(outbound_task);
-        let mut periodic = tokio::time::interval(mimir_common::time::duration_with_jitter(self.cfg.poll_interval, 0.1));
+        let mut periodic = tokio::time::interval(mimir_common::time::duration_with_jitter(
+            self.cfg.poll_interval,
+            0.1,
+        ));
         periodic.tick().await;
-        let mut ring_ticker = tokio::time::interval(mimir_common::time::duration_with_jitter(Duration::from_secs(5), 0.2));
+        let mut ring_ticker = tokio::time::interval(mimir_common::time::duration_with_jitter(
+            Duration::from_secs(5),
+            0.2,
+        ));
         ring_ticker.tick().await;
-        let mut inbound = tokio::time::interval(self.cfg.inbound_sync_queue_poll_interval.max(Duration::from_millis(10)));
+        let mut inbound = tokio::time::interval(
+            self.cfg
+                .inbound_sync_queue_poll_interval
+                .max(Duration::from_millis(10)),
+        );
         inbound.tick().await;
-        let mut ring_last = self.ring_membership().and_then(|m| m.ring.ring.get_all_healthy(crate::ring::RULE_EVAL_RING_OP).ok());
+        let mut ring_last = self.ring_membership().and_then(|m| {
+            m.ring
+                .ring
+                .get_all_healthy(crate::ring::RULE_EVAL_RING_OP)
+                .ok()
+        });
         let mut debounce_deadline: Option<tokio::time::Instant> = None;
         let mut first_pending_at: Option<tokio::time::Instant> = None;
         loop {
@@ -726,7 +758,11 @@ impl Ruler {
     }
 
     async fn run_outbound_sync_queue(&self) {
-        let mut tick = tokio::time::interval(self.cfg.outbound_sync_queue_poll_interval.max(Duration::from_millis(10)));
+        let mut tick = tokio::time::interval(
+            self.cfg
+                .outbound_sync_queue_poll_interval
+                .max(Duration::from_millis(10)),
+        );
         loop {
             tick.tick().await;
             let mut users = self.outbound_sync_queue.drain();
@@ -798,14 +834,17 @@ impl Ruler {
                 .list_all_users(opts)
                 .await
                 .map_err(|e| e.to_string())?;
-            let configs = self.list_rule_groups_for_users(&users, opts, reason).await?;
+            let configs = self
+                .list_rule_groups_for_users(&users, opts, reason)
+                .await?;
             self.metrics
                 .prom
                 .list_rules_seconds
                 .observe(list_start.elapsed().as_secs_f64());
             configs
         } else {
-            self.list_rule_groups_for_users(user_ids, opts, reason).await?
+            self.list_rule_groups_for_users(user_ids, opts, reason)
+                .await?
         };
         let load_start = Instant::now();
         let missing = self
@@ -1056,7 +1095,10 @@ impl Ruler {
                 continue;
             }
             if !req.next_token.is_empty() && !found_token {
-                if !token_greater_than_or_equal(&next_token(&desc.namespace, &desc.name), &req.next_token) {
+                if !token_greater_than_or_equal(
+                    &next_token(&desc.namespace, &desc.name),
+                    &req.next_token,
+                ) {
                     continue;
                 }
                 found_token = true;
@@ -1068,7 +1110,11 @@ impl Ruler {
             for rule in group.rules {
                 let rule_desc = rule.rule.clone().unwrap_or_default();
                 let is_alert = !rule_desc.alert.is_empty();
-                let name = if is_alert { &rule_desc.alert } else { &rule_desc.record };
+                let name = if is_alert {
+                    &rule_desc.alert
+                } else {
+                    &rule_desc.record
+                };
                 if filtered(&rule_set, name) {
                     continue;
                 }
@@ -1080,7 +1126,11 @@ impl Ruler {
                     state: if is_alert { rule.state } else { String::new() },
                     health: rule.health,
                     last_error: rule.last_error,
-                    alerts: if is_alert && !req.exclude_alerts { rule.alerts } else { Vec::new() },
+                    alerts: if is_alert && !req.exclude_alerts {
+                        rule.alerts
+                    } else {
+                        Vec::new()
+                    },
                     evaluation_timestamp: crate::model::go_timestamp_from_ms(
                         rule.evaluation_timestamp_ms,
                     ),
@@ -1165,10 +1215,9 @@ impl Ruler {
                     let req = req.clone();
                     let (id, addr) = (inst.id.clone(), inst.addr.clone());
                     async move {
-                        clients
-                            .rules(&addr, user, req)
-                            .await
-                            .map_err(|e| format!("unable to retrieve rules from ruler {id} {addr}: {e}"))
+                        clients.rules(&addr, user, req).await.map_err(|e| {
+                            format!("unable to retrieve rules from ruler {id} {addr}: {e}")
+                        })
                     }
                 });
                 for result in futures::future::join_all(calls).await {
@@ -1184,19 +1233,34 @@ impl Ruler {
             }
         }
         merged.sort_by(|a, b| {
-            let a = a.group.as_ref().map(|g| (g.namespace.as_str(), g.name.as_str()));
-            let b = b.group.as_ref().map(|g| (g.namespace.as_str(), g.name.as_str()));
+            let a = a
+                .group
+                .as_ref()
+                .map(|g| (g.namespace.as_str(), g.name.as_str()));
+            let b = b
+                .group
+                .as_ref()
+                .map(|g| (g.namespace.as_str(), g.name.as_str()));
             a.cmp(&b)
         });
         let mut seen = HashSet::new();
         warnings.retain(|w| seen.insert(w.clone()));
         let mut token = String::new();
         if req.max_groups > 0 && merged.len() > req.max_groups as usize {
-            let g = merged[req.max_groups as usize].group.clone().unwrap_or_default();
+            let g = merged[req.max_groups as usize]
+                .group
+                .clone()
+                .unwrap_or_default();
             token = next_token(&g.namespace, &g.name);
             merged.truncate(req.max_groups as usize);
         }
-        Ok((mimir_proto::rulerpb::RulesResponse { groups: merged, warnings }, token))
+        Ok((
+            mimir_proto::rulerpb::RulesResponse {
+                groups: merged,
+                warnings,
+            },
+            token,
+        ))
     }
 
     pub fn sync_rules_rpc(

@@ -83,9 +83,9 @@ impl EngineQueryRequestRoundTripperHandler {
                 .or_default()
                 .push(super::errors::go_duration_string(delay));
         }
-        if let Some(policies) =
-            ctx.value::<crate::labelaccess::LabelPolicySet>(crate::labelaccess::LABEL_POLICY_CONTEXT_KEY)
-        {
+        if let Some(policies) = ctx.value::<crate::labelaccess::LabelPolicySet>(
+            crate::labelaccess::LABEL_POLICY_CONTEXT_KEY,
+        ) {
             if !policies.is_empty() {
                 let matchers = crate::labelaccess::inject_label_matchers_slice(&policies)
                     .map_err(MiddlewareError::internal)?;
@@ -125,8 +125,9 @@ impl EngineQueryRequestRoundTripperHandler {
         if ctx.tenant_ids.is_empty() {
             return Err(MiddlewareError::bad_data("no org id"));
         }
-        let mut request = context_with_user(&RequestContext::background(), &ctx.tenant_ids.join("|"))
-            .with_headers_to_propagate(headers);
+        let mut request =
+            context_with_user(&RequestContext::background(), &ctx.tenant_ids.join("|"))
+                .with_headers_to_propagate(headers);
         if let Some(stats) = ctx.value::<SafeStats>(crate::v2::frontend::stats_key()) {
             request = request.with_stats((*stats).clone());
         }
@@ -253,7 +254,10 @@ impl EngineQueryRequestRoundTripperHandler {
                 && request.is_cancelled()
                 && matches!(request.cause(), FrontendError::DeadlineExceeded)
             {
-                ("context deadline exceeded: query timed out", QueryErrorKind::Timeout)
+                (
+                    "context deadline exceeded: query timed out",
+                    QueryErrorKind::Timeout,
+                )
             } else {
                 (err.as_str(), res.error_kind)
             };

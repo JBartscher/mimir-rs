@@ -163,9 +163,7 @@ fn generate_test_histogram_proto(ts: i64, idx: i64) -> cortexpb::Histogram {
     let deltas = vec![idx + 1, 1, -1, 0];
     cortexpb::Histogram {
         count: Some(cortexpb::histogram::Count::CountInt(12 + (idx * 9) as u64)),
-        zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(
-            2 + idx as u64,
-        )),
+        zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(2 + idx as u64)),
         zero_threshold: 0.001,
         sum: 18.4 * (idx + 1) as f64,
         schema: 1,
@@ -331,7 +329,9 @@ fn decode_wire_chunk(wire_enc: i32, data: &[u8]) -> EncodedChunk {
 }
 
 /// Decodes `QueryStreamResponse` sequence into `BTreeMap<Labels, Vec<(i64, f64)>>`.
-fn streams_to_matrix(responses: &[ingesterpb::QueryStreamResponse]) -> BTreeMap<Labels, Vec<(i64, f64)>> {
+fn streams_to_matrix(
+    responses: &[ingesterpb::QueryStreamResponse],
+) -> BTreeMap<Labels, Vec<(i64, f64)>> {
     let mut series_labels = Vec::new();
     let mut out: BTreeMap<Labels, Vec<(i64, f64)>> = BTreeMap::new();
 
@@ -476,11 +476,7 @@ fn verify_shipper_last_successful_upload_time_metric(reg: &Registry, expected_se
     );
 }
 
-async fn http_call(
-    ing: &Arc<Ingester>,
-    method: Method,
-    uri: &str,
-) -> (StatusCode, String) {
+async fn http_call(ing: &Arc<Ingester>, method: Method, uri: &str) -> (StatusCode, String) {
     let app = ingester_router(Arc::clone(ing));
     let req = HttpRequest::builder()
         .method(method)
@@ -503,20 +499,33 @@ async fn test_ingester_label_names() {
     let tmp = tempfile::tempdir().unwrap();
     let (cfg, blocks_cfg) = default_ingester_test_config(tmp.path());
     let reg = Registry::new();
-    let ing = prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, Some(&reg)).await;
+    let ing =
+        prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, Some(&reg)).await;
 
     let series = [
         (
-            Labels::from_pairs([(METRIC_NAME_LABEL, "test_1"), ("status", "200"), ("route", "get_user")]),
+            Labels::from_pairs([
+                (METRIC_NAME_LABEL, "test_1"),
+                ("status", "200"),
+                ("route", "get_user"),
+            ]),
             1.0,
             100000,
         ),
         (
-            Labels::from_pairs([(METRIC_NAME_LABEL, "test_1"), ("status", "500"), ("route", "get_user")]),
+            Labels::from_pairs([
+                (METRIC_NAME_LABEL, "test_1"),
+                ("status", "500"),
+                ("route", "get_user"),
+            ]),
             1.0,
             110000,
         ),
-        (Labels::from_pairs([(METRIC_NAME_LABEL, "test_2")]), 2.0, 200000),
+        (
+            Labels::from_pairs([(METRIC_NAME_LABEL, "test_2")]),
+            2.0,
+            200000,
+        ),
         (
             Labels::from_pairs([(METRIC_NAME_LABEL, "test_3"), ("status", "500")]),
             2.0,
@@ -663,20 +672,33 @@ async fn test_ingester_label_values() {
     let tmp = tempfile::tempdir().unwrap();
     let (cfg, blocks_cfg) = default_ingester_test_config(tmp.path());
     let reg = Registry::new();
-    let ing = prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, Some(&reg)).await;
+    let ing =
+        prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, Some(&reg)).await;
 
     let series = [
         (
-            Labels::from_pairs([(METRIC_NAME_LABEL, "test_1"), ("status", "200"), ("route", "get_user")]),
+            Labels::from_pairs([
+                (METRIC_NAME_LABEL, "test_1"),
+                ("status", "200"),
+                ("route", "get_user"),
+            ]),
             1.0,
             100000,
         ),
         (
-            Labels::from_pairs([(METRIC_NAME_LABEL, "test_1"), ("status", "500"), ("route", "get_user")]),
+            Labels::from_pairs([
+                (METRIC_NAME_LABEL, "test_1"),
+                ("status", "500"),
+                ("route", "get_user"),
+            ]),
             1.0,
             110000,
         ),
-        (Labels::from_pairs([(METRIC_NAME_LABEL, "test_2")]), 2.0, 200000),
+        (
+            Labels::from_pairs([(METRIC_NAME_LABEL, "test_2")]),
+            2.0,
+            200000,
+        ),
     ];
 
     for (lbls, val, ts) in &series {
@@ -747,17 +769,29 @@ async fn test_ingester_query() {
 
     let series = [
         (
-            Labels::from_pairs([(METRIC_NAME_LABEL, "test_1"), ("status", "200"), ("route", "get_user")]),
+            Labels::from_pairs([
+                (METRIC_NAME_LABEL, "test_1"),
+                ("status", "200"),
+                ("route", "get_user"),
+            ]),
             100000i64,
             1.0f64,
         ),
         (
-            Labels::from_pairs([(METRIC_NAME_LABEL, "test_1"), ("status", "500"), ("route", "get_user")]),
+            Labels::from_pairs([
+                (METRIC_NAME_LABEL, "test_1"),
+                ("status", "500"),
+                ("route", "get_user"),
+            ]),
             110000i64,
             1.0f64,
         ),
         (
-            Labels::from_pairs([(METRIC_NAME_LABEL, "test_2"), ("status", "500"), ("route", "get_user")]),
+            Labels::from_pairs([
+                (METRIC_NAME_LABEL, "test_2"),
+                ("status", "500"),
+                ("route", "get_user"),
+            ]),
             200000i64,
             2.0f64,
         ),
@@ -769,20 +803,34 @@ async fn test_ingester_query() {
             .unwrap();
     }
 
-    type QueryCase = (&'static str, i64, i64, Vec<ingesterpb::LabelMatcher>, Vec<(Labels, Vec<(i64, f64)>)>);
+    type QueryCase = (
+        &'static str,
+        i64,
+        i64,
+        Vec<ingesterpb::LabelMatcher>,
+        Vec<(Labels, Vec<(i64, f64)>)>,
+    );
     let cases: Vec<QueryCase> = vec![
         (
             "should return an empty response if no metric matches",
             i64::MIN,
             i64::MAX,
-            vec![mk_matcher(ingesterpb::MatchType::Equal, METRIC_NAME_LABEL, "unknown")],
+            vec![mk_matcher(
+                ingesterpb::MatchType::Equal,
+                METRIC_NAME_LABEL,
+                "unknown",
+            )],
             vec![],
         ),
         (
             "should filter series by == matcher",
             i64::MIN,
             i64::MAX,
-            vec![mk_matcher(ingesterpb::MatchType::Equal, METRIC_NAME_LABEL, "test_1")],
+            vec![mk_matcher(
+                ingesterpb::MatchType::Equal,
+                METRIC_NAME_LABEL,
+                "test_1",
+            )],
             vec![
                 (series[0].0.clone(), vec![(100000, 1.0)]),
                 (series[1].0.clone(), vec![(110000, 1.0)]),
@@ -792,14 +840,22 @@ async fn test_ingester_query() {
             "should filter series by != matcher",
             i64::MIN,
             i64::MAX,
-            vec![mk_matcher(ingesterpb::MatchType::NotEqual, METRIC_NAME_LABEL, "test_1")],
+            vec![mk_matcher(
+                ingesterpb::MatchType::NotEqual,
+                METRIC_NAME_LABEL,
+                "test_1",
+            )],
             vec![(series[2].0.clone(), vec![(200000, 2.0)])],
         ),
         (
             "should filter series by =~ matcher",
             i64::MIN,
             i64::MAX,
-            vec![mk_matcher(ingesterpb::MatchType::RegexMatch, METRIC_NAME_LABEL, ".*_1")],
+            vec![mk_matcher(
+                ingesterpb::MatchType::RegexMatch,
+                METRIC_NAME_LABEL,
+                ".*_1",
+            )],
             vec![
                 (series[0].0.clone(), vec![(100000, 1.0)]),
                 (series[1].0.clone(), vec![(110000, 1.0)]),
@@ -809,7 +865,11 @@ async fn test_ingester_query() {
             "should filter series by !~ matcher",
             i64::MIN,
             i64::MAX,
-            vec![mk_matcher(ingesterpb::MatchType::RegexNoMatch, METRIC_NAME_LABEL, ".*_1")],
+            vec![mk_matcher(
+                ingesterpb::MatchType::RegexNoMatch,
+                METRIC_NAME_LABEL,
+                ".*_1",
+            )],
             vec![(series[2].0.clone(), vec![(200000, 2.0)])],
         ),
         (
@@ -826,7 +886,11 @@ async fn test_ingester_query() {
             "should filter series by matcher and time range",
             100000,
             100000,
-            vec![mk_matcher(ingesterpb::MatchType::Equal, METRIC_NAME_LABEL, "test_1")],
+            vec![mk_matcher(
+                ingesterpb::MatchType::Equal,
+                METRIC_NAME_LABEL,
+                "test_1",
+            )],
             vec![(series[0].0.clone(), vec![(100000, 1.0)])],
         ),
     ];
@@ -854,14 +918,31 @@ async fn test_ingester_label_names_and_values() {
     let tmp = tempfile::tempdir().unwrap();
     let (cfg, blocks_cfg) = default_ingester_test_config(tmp.path());
     let reg = Registry::new();
-    let ing = prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, Some(&reg)).await;
+    let ing =
+        prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, Some(&reg)).await;
 
     let series = [
-        (Labels::from_pairs([(METRIC_NAME_LABEL, "metric_0"), ("status", "500")]), 100000, 1.0),
-        (Labels::from_pairs([(METRIC_NAME_LABEL, "metric_0"), ("status", "200")]), 110000, 1.0),
-        (Labels::from_pairs([(METRIC_NAME_LABEL, "metric_1"), ("env", "prod")]), 200000, 2.0),
         (
-            Labels::from_pairs([(METRIC_NAME_LABEL, "metric_1"), ("env", "prod"), ("status", "300")]),
+            Labels::from_pairs([(METRIC_NAME_LABEL, "metric_0"), ("status", "500")]),
+            100000,
+            1.0,
+        ),
+        (
+            Labels::from_pairs([(METRIC_NAME_LABEL, "metric_0"), ("status", "200")]),
+            110000,
+            1.0,
+        ),
+        (
+            Labels::from_pairs([(METRIC_NAME_LABEL, "metric_1"), ("env", "prod")]),
+            200000,
+            2.0,
+        ),
+        (
+            Labels::from_pairs([
+                (METRIC_NAME_LABEL, "metric_1"),
+                ("env", "prod"),
+                ("status", "300"),
+            ]),
             200000,
             3.0,
         ),
@@ -874,7 +955,11 @@ async fn test_ingester_label_names_and_values() {
 
     let md = md_with_org("test");
 
-    type LnvCase = (&'static str, Vec<ingesterpb::LabelMatcher>, BTreeMap<&'static str, Vec<&'static str>>);
+    type LnvCase = (
+        &'static str,
+        Vec<ingesterpb::LabelMatcher>,
+        BTreeMap<&'static str, Vec<&'static str>>,
+    );
     let cases: Vec<LnvCase> = vec![
         (
             "expected all label with values",
@@ -887,7 +972,11 @@ async fn test_ingester_label_names_and_values() {
         ),
         (
             "expected label values only from `metric_0`",
-            vec![mk_matcher(ingesterpb::MatchType::Equal, "__name__", "metric_0")],
+            vec![mk_matcher(
+                ingesterpb::MatchType::Equal,
+                "__name__",
+                "metric_0",
+            )],
             BTreeMap::from([
                 (METRIC_NAME_LABEL, vec!["metric_0"]),
                 ("status", vec!["200", "500"]),
@@ -927,14 +1016,31 @@ async fn test_ingester_label_values_cardinality() {
     let tmp = tempfile::tempdir().unwrap();
     let (cfg, blocks_cfg) = default_ingester_test_config(tmp.path());
     let reg = Registry::new();
-    let ing = prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, Some(&reg)).await;
+    let ing =
+        prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, Some(&reg)).await;
 
     let series = [
-        (Labels::from_pairs([(METRIC_NAME_LABEL, "metric_0"), ("status", "500")]), 100000, 1.5),
-        (Labels::from_pairs([(METRIC_NAME_LABEL, "metric_0"), ("status", "200")]), 110030, 1.5),
-        (Labels::from_pairs([(METRIC_NAME_LABEL, "metric_1"), ("env", "prod")]), 100060, 1.5),
         (
-            Labels::from_pairs([(METRIC_NAME_LABEL, "metric_1"), ("env", "prod"), ("status", "300")]),
+            Labels::from_pairs([(METRIC_NAME_LABEL, "metric_0"), ("status", "500")]),
+            100000,
+            1.5,
+        ),
+        (
+            Labels::from_pairs([(METRIC_NAME_LABEL, "metric_0"), ("status", "200")]),
+            110030,
+            1.5,
+        ),
+        (
+            Labels::from_pairs([(METRIC_NAME_LABEL, "metric_1"), ("env", "prod")]),
+            100060,
+            1.5,
+        ),
+        (
+            Labels::from_pairs([
+                (METRIC_NAME_LABEL, "metric_1"),
+                ("env", "prod"),
+                ("status", "300"),
+            ]),
             100090,
             1.5,
         ),
@@ -1108,7 +1214,8 @@ async fn test_ingester_query_stream_query_sharding() {
 
 // Upstream: pkg/ingester/ingester_test.go::TestIngester_QueryStream_QueryShardingShouldGuaranteeSeriesShardingConsistencyOverTime
 #[tokio::test]
-async fn test_ingester_query_stream_query_sharding_should_guarantee_series_sharding_consistency_over_time() {
+async fn test_ingester_query_stream_query_sharding_should_guarantee_series_sharding_consistency_over_time(
+) {
     const NUM_SERIES: usize = 100;
     const NUM_SHARDS: u64 = 2;
 
@@ -1116,9 +1223,9 @@ async fn test_ingester_query_stream_query_sharding_should_guarantee_series_shard
         (
             "1_of_2",
             vec![
-                0, 1, 10, 12, 16, 18, 2, 22, 23, 24, 26, 28, 29, 3, 30, 33, 34, 35, 36, 39, 40,
-                41, 42, 43, 44, 47, 53, 54, 57, 58, 60, 61, 63, 66, 67, 68, 69, 7, 71, 75, 77, 80,
-                81, 83, 84, 86, 87, 89, 9, 90, 91, 92, 94, 96, 98, 99,
+                0, 1, 10, 12, 16, 18, 2, 22, 23, 24, 26, 28, 29, 3, 30, 33, 34, 35, 36, 39, 40, 41,
+                42, 43, 44, 47, 53, 54, 57, 58, 60, 61, 63, 66, 67, 68, 69, 7, 71, 75, 77, 80, 81,
+                83, 84, 86, 87, 89, 9, 90, 91, 92, 94, 96, 98, 99,
             ],
         ),
         (
@@ -1185,7 +1292,8 @@ async fn test_ingester_query_stream_should_not_create_tsdb_if_does_not_exists() 
     for batch_size in [64u64, 0u64] {
         let tmp = tempfile::tempdir().unwrap();
         let (cfg, blocks_cfg) = default_ingester_test_config(tmp.path());
-        let ing = prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, None).await;
+        let ing =
+            prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, None).await;
 
         let md = md_with_org("test");
         let resps = ing
@@ -1334,12 +1442,25 @@ async fn test_ingester_metrics_for_label_matchers() {
     let tmp = tempfile::tempdir().unwrap();
     let (cfg, blocks_cfg) = default_ingester_test_config(tmp.path());
     let reg = Registry::new();
-    let ing = prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, Some(&reg)).await;
+    let ing =
+        prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, Some(&reg)).await;
 
     let fixtures = [
-        (Labels::from_pairs([(METRIC_NAME_LABEL, "test_1"), ("status", "200")]), 1.0, 100000i64),
-        (Labels::from_pairs([(METRIC_NAME_LABEL, "test_1"), ("status", "500")]), 1.0, 110000),
-        (Labels::from_pairs([(METRIC_NAME_LABEL, "test_2")]), 2.0, 200000),
+        (
+            Labels::from_pairs([(METRIC_NAME_LABEL, "test_1"), ("status", "200")]),
+            1.0,
+            100000i64,
+        ),
+        (
+            Labels::from_pairs([(METRIC_NAME_LABEL, "test_1"), ("status", "500")]),
+            1.0,
+            110000,
+        ),
+        (
+            Labels::from_pairs([(METRIC_NAME_LABEL, "test_2")]),
+            2.0,
+            200000,
+        ),
         // Colliding FastFingerprint in Prometheus Go
         (
             Labels::from_pairs([
@@ -1635,7 +1756,10 @@ async fn test_ingester_query_stream() {
     async fn run_grpc_query(
         c: &mut IngesterClient<tonic::transport::Channel>,
         req: ingesterpb::QueryRequest,
-    ) -> (Vec<ingesterpb::QueryStreamSeries>, Vec<ingesterpb::QueryStreamSeriesChunks>) {
+    ) -> (
+        Vec<ingesterpb::QueryStreamSeries>,
+        Vec<ingesterpb::QueryStreamSeriesChunks>,
+    ) {
         let mut grpc_req = Request::new(req);
         grpc_req
             .metadata_mut()
@@ -1836,9 +1960,18 @@ async fn test_ingester_query_stream_streaming_with_many_samples() {
     assert_eq!(first.streaming_series[0].chunk_count, 834);
     assert_eq!(first.streaming_series[1].chunk_count, 8334);
     assert_eq!(first.streaming_series[2].chunk_count, 4167);
-    assert_eq!(labels_from_pairs(&first.streaming_series[0].labels), Labels::from_pairs([(METRIC_NAME_LABEL, "foo"), ("l", "1")]));
-    assert_eq!(labels_from_pairs(&first.streaming_series[1].labels), Labels::from_pairs([(METRIC_NAME_LABEL, "foo"), ("l", "2")]));
-    assert_eq!(labels_from_pairs(&first.streaming_series[2].labels), Labels::from_pairs([(METRIC_NAME_LABEL, "foo"), ("l", "3")]));
+    assert_eq!(
+        labels_from_pairs(&first.streaming_series[0].labels),
+        Labels::from_pairs([(METRIC_NAME_LABEL, "foo"), ("l", "1")])
+    );
+    assert_eq!(
+        labels_from_pairs(&first.streaming_series[1].labels),
+        Labels::from_pairs([(METRIC_NAME_LABEL, "foo"), ("l", "2")])
+    );
+    assert_eq!(
+        labels_from_pairs(&first.streaming_series[2].labels),
+        Labels::from_pairs([(METRIC_NAME_LABEL, "foo"), ("l", "3")])
+    );
 
     let mut recv_msgs = 0usize;
     let mut series_count = 0usize;
@@ -1988,9 +2121,12 @@ async fn test_ingester_query_stream_counter_resets() {
         ("type", "histogram"),
     ]);
     for (ts, idx) in [(0i64, 4i64), (2, 6), (4, 8), (1, 2), (3, 3)] {
-        ing.push_grpc(USER_ID, &mock_histogram_write_request(&hist_lbls, ts, idx, false))
-            .await
-            .unwrap();
+        ing.push_grpc(
+            USER_ID,
+            &mock_histogram_write_request(&hist_lbls, ts, idx, false),
+        )
+        .await
+        .unwrap();
     }
 
     let (mut client, shutdown_tx, srv_handle) = start_grpc_server(Arc::clone(&ing)).await;
@@ -2502,7 +2638,8 @@ async fn test_ingester_series_count_is_correct_after_closing_tsdb_for_deleted_te
 
 // Upstream: pkg/ingester/ingester_test.go::TestIngester_closeAndDeleteUserTSDBIfIdle_shouldNotCloseTSDBIfShippingIsInProgress
 #[tokio::test]
-async fn test_ingester_close_and_delete_user_tsdb_if_idle_should_not_close_if_shipping_in_progress() {
+async fn test_ingester_close_and_delete_user_tsdb_if_idle_should_not_close_if_shipping_in_progress()
+{
     let tmp = tempfile::tempdir().unwrap();
     let (cfg, mut blocks_cfg) = default_ingester_test_config(tmp.path());
     blocks_cfg.tsdb.ship_concurrency = 2;
@@ -2709,12 +2846,7 @@ async fn test_ingester_flushing() {
         let (code, _) = http_call(&ing, Method::POST, "/ingester/prepare-shutdown").await;
         assert_eq!(code, StatusCode::NO_CONTENT);
         assert_eq!(
-            gather_metric_value(
-                &reg,
-                "cortex_ingester_prepare_shutdown_requested",
-                &[]
-            )
-            .unwrap(),
+            gather_metric_value(&reg, "cortex_ingester_prepare_shutdown_requested", &[]).unwrap(),
             1.0
         );
 
@@ -2725,12 +2857,7 @@ async fn test_ingester_flushing() {
         let (code, _) = http_call(&ing, Method::DELETE, "/ingester/prepare-shutdown").await;
         assert_eq!(code, StatusCode::NO_CONTENT);
         assert_eq!(
-            gather_metric_value(
-                &reg,
-                "cortex_ingester_prepare_shutdown_requested",
-                &[]
-            )
-            .unwrap(),
+            gather_metric_value(&reg, "cortex_ingester_prepare_shutdown_requested", &[]).unwrap(),
             0.0
         );
 
@@ -2895,7 +3022,8 @@ async fn test_ingester_flushing() {
         blocks_cfg.tsdb.ship_interval = GoDuration::from_mins(1);
         blocks_cfg.tsdb.flush_blocks_on_shutdown = false;
 
-        let ing = prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, None).await;
+        let ing =
+            prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, None, None).await;
         ing.stop().await.unwrap();
 
         let (code, body) = http_call(&ing, Method::POST, "/ingester/flush?wait=true").await;
@@ -2921,16 +3049,28 @@ async fn test_ingester_user_stats() {
 
     let series = [
         (
-            Labels::from_pairs([(METRIC_NAME_LABEL, "test_1"), ("status", "200"), ("route", "get_user")]),
+            Labels::from_pairs([
+                (METRIC_NAME_LABEL, "test_1"),
+                ("status", "200"),
+                ("route", "get_user"),
+            ]),
             1.0,
             100000i64,
         ),
         (
-            Labels::from_pairs([(METRIC_NAME_LABEL, "test_1"), ("status", "500"), ("route", "get_user")]),
+            Labels::from_pairs([
+                (METRIC_NAME_LABEL, "test_1"),
+                ("status", "500"),
+                ("route", "get_user"),
+            ]),
             1.0,
             110000,
         ),
-        (Labels::from_pairs([(METRIC_NAME_LABEL, "test_2")]), 2.0, 200000),
+        (
+            Labels::from_pairs([(METRIC_NAME_LABEL, "test_2")]),
+            2.0,
+            200000,
+        ),
     ];
 
     for (lbls, val, ts) in &series {
@@ -3065,14 +3205,9 @@ async fn test_ingester_compact_idle_block() {
     blocks_cfg.tsdb.head_compaction_idle_timeout = GoDuration::from_secs(1);
 
     let reg = Registry::new();
-    let ing = prepare_ingester_with_blocks_storage(
-        tmp.path(),
-        cfg,
-        blocks_cfg.clone(),
-        None,
-        Some(&reg),
-    )
-    .await;
+    let ing =
+        prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg.clone(), None, Some(&reg))
+            .await;
 
     push_single_sample_with_metadata(&ing).await;
 
@@ -3417,7 +3552,10 @@ async fn test_ingester_close_all_tsdb_waits_for_in_flight_appends() {
     assert_eq!(db.state(), TsdbState::Closing);
 
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(!close_handle.is_finished(), "closeAllTSDB should wait for in-flight appends");
+    assert!(
+        !close_handle.is_finished(),
+        "closeAllTSDB should wait for in-flight appends"
+    );
 
     drop(guard);
     close_handle.await.unwrap();
@@ -3680,7 +3818,11 @@ async fn test_ingester_push_error_during_forced_compaction() {
     let (ok, _) = db.change_state_to_forced_compaction(TsdbState::Active, i64::MAX);
     assert!(ok);
 
-    let req = mock_write_request(&Labels::from_pairs([(METRIC_NAME_LABEL, "test")]), 0.0, now_ms());
+    let req = mock_write_request(
+        &Labels::from_pairs([(METRIC_NAME_LABEL, "test")]),
+        0.0,
+        now_ms(),
+    );
     let err = ing.push_grpc(USER_ID, &req).await.unwrap_err();
     let status = err.map_push_error_to_status();
     assert_eq!(status.code(), Code::Internal);
@@ -3745,7 +3887,12 @@ async fn test_ingester_no_flush_with_in_flight_request() {
 // escape) and an empty `tenant=` that allows only the empty tenant (W2-05).
 #[tokio::test]
 async fn test_flush_handler_parse_form_semantics() {
-    async fn call(ing: &Arc<Ingester>, method: Method, uri: &str, form_body: Option<&str>) -> StatusCode {
+    async fn call(
+        ing: &Arc<Ingester>,
+        method: Method,
+        uri: &str,
+        form_body: Option<&str>,
+    ) -> StatusCode {
         let mut b = HttpRequest::builder().method(method).uri(uri);
         if form_body.is_some() {
             b = b.header("Content-Type", "application/x-www-form-urlencoded");
@@ -3753,7 +3900,11 @@ async fn test_flush_handler_parse_form_semantics() {
         let req = b
             .body(Body::from(form_body.unwrap_or_default().to_string()))
             .unwrap();
-        ingester_router(Arc::clone(ing)).oneshot(req).await.unwrap().status()
+        ingester_router(Arc::clone(ing))
+            .oneshot(req)
+            .await
+            .unwrap()
+            .status()
     }
 
     let tmp = tempfile::tempdir().unwrap();
@@ -3767,23 +3918,44 @@ async fn test_flush_handler_parse_form_semantics() {
     push_single_sample_with_metadata(&ing).await;
 
     // Invalid escape: ParseForm error -> 400, nothing flushed.
-    assert_eq!(call(&ing, Method::GET, "/ingester/flush?tenant=%ZZ&wait=true", None).await, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        call(
+            &ing,
+            Method::GET,
+            "/ingester/flush?tenant=%ZZ&wait=true",
+            None
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
     let bad_body = Some("tenant=%G1&wait=true");
-    assert_eq!(call(&ing, Method::POST, "/ingester/flush", bad_body).await, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        call(&ing, Method::POST, "/ingester/flush", bad_body).await,
+        StatusCode::BAD_REQUEST
+    );
     verify_compacted_head(&ing, false);
 
     // Empty tenant= allows only "" (flushes no real tenant).
-    assert_eq!(call(&ing, Method::GET, "/ingester/flush?tenant=&wait=true", None).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        call(&ing, Method::GET, "/ingester/flush?tenant=&wait=true", None).await,
+        StatusCode::NO_CONTENT
+    );
     verify_compacted_head(&ing, false);
 
     // Form body naming another tenant: synchronous, our tenant untouched.
     let other = Some("tenant=other&wait=true");
-    assert_eq!(call(&ing, Method::POST, "/ingester/flush", other).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        call(&ing, Method::POST, "/ingester/flush", other).await,
+        StatusCode::NO_CONTENT
+    );
     verify_compacted_head(&ing, false);
 
     // Form body naming our tenant (percent-encoded) with wait=true: flushed before returning.
     let ours = Some("tenant=%31&wait=true");
-    assert_eq!(call(&ing, Method::POST, "/ingester/flush?wait=false", ours).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        call(&ing, Method::POST, "/ingester/flush?wait=false", ours).await,
+        StatusCode::NO_CONTENT
+    );
     verify_compacted_head(&ing, true);
     assert_eq!(
         gather_metric_value(&reg, "cortex_ingester_shipper_uploads_total", &[]).unwrap(),

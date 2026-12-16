@@ -14,8 +14,8 @@ use mimir_ingester::label_churn::{
     LabelChurnScore, SeriesRefHistory, SeriesRefRecord,
 };
 use mimir_ingester::limiter::{
-    IngesterRingLimiterRingCount, IngesterRingLimiterStrategy, Limiter, PartitionRingProvider,
-    PartitionRingLimiterStrategy,
+    IngesterRingLimiterRingCount, IngesterRingLimiterStrategy, Limiter,
+    PartitionRingLimiterStrategy, PartitionRingProvider,
 };
 use mimir_ingester::metric_counter::hash_metric_name;
 use mimir_ingester::metrics::IngesterMetrics;
@@ -87,12 +87,72 @@ fn run_limiter_max_test<F, G>(
 {
     type Case<'a> = (&'a str, i64, usize, bool, usize, usize, usize, i64, usize);
     let cases: &[Case<'_>] = &[
-        ("zone disabled, global 0", 0, 1, false, 1, 0, 0, 0, expected_zero),
-        ("zone disabled, rf=1, shard 0", 1000, 1, false, 10, 0, 0, 0, 100),
-        ("zone disabled, rf=1, shard 5", 1000, 1, false, 10, 0, 0, 5, 200),
-        ("zone disabled, rf=3, shard 0", 1000, 3, false, 10, 0, 0, 0, 300),
-        ("zone disabled, rf=3, shard 5", 1000, 3, false, 10, 0, 0, 5, 600),
-        ("zone disabled, rf=3, shard 20 > ingesters", 1000, 3, false, 10, 0, 0, 20, 300),
+        (
+            "zone disabled, global 0",
+            0,
+            1,
+            false,
+            1,
+            0,
+            0,
+            0,
+            expected_zero,
+        ),
+        (
+            "zone disabled, rf=1, shard 0",
+            1000,
+            1,
+            false,
+            10,
+            0,
+            0,
+            0,
+            100,
+        ),
+        (
+            "zone disabled, rf=1, shard 5",
+            1000,
+            1,
+            false,
+            10,
+            0,
+            0,
+            5,
+            200,
+        ),
+        (
+            "zone disabled, rf=3, shard 0",
+            1000,
+            3,
+            false,
+            10,
+            0,
+            0,
+            0,
+            300,
+        ),
+        (
+            "zone disabled, rf=3, shard 5",
+            1000,
+            3,
+            false,
+            10,
+            0,
+            0,
+            5,
+            600,
+        ),
+        (
+            "zone disabled, rf=3, shard 20 > ingesters",
+            1000,
+            3,
+            false,
+            10,
+            0,
+            0,
+            20,
+            300,
+        ),
         (
             "zone disabled, rf=1, shard 0, 0 ingesters",
             1000,
@@ -102,24 +162,188 @@ fn run_limiter_max_test<F, G>(
             0,
             0,
             0,
-            if use_global_if_unable { 1000 } else { expected_zero },
+            if use_global_if_unable {
+                1000
+            } else {
+                expected_zero
+            },
         ),
-        ("zone enabled, global 0", 0, 1, true, 1, 3, 1, 0, expected_zero),
-        ("zone enabled, rf=3, 3 per zone, shard 0", 900, 3, true, 9, 3, 3, 0, 300),
-        ("zone enabled, rf=3, scaled down this zone, shard 0", 900, 3, true, 8, 3, 2, 0, 450),
-        ("zone enabled, rf=3, scaled down other zone, shard 0", 900, 3, true, 8, 3, 3, 0, 300),
-        ("zone enabled, rf=3, scaled up this zone, shard 0", 900, 3, true, 10, 3, 4, 0, 225),
-        ("zone enabled, rf=3, scaled up other zone, shard 0", 900, 3, true, 10, 3, 3, 0, 300),
-        ("zone enabled, rf=3, all running, shard 5", 900, 3, true, 9, 3, 3, 5, 450),
-        ("zone enabled, rf=3, scaled down this zone, shard 5", 900, 3, true, 7, 3, 1, 5, 900),
-        ("zone enabled, rf=3, scaled down other zone, shard 5", 900, 3, true, 7, 3, 3, 5, 450),
-        ("zone enabled, rf=3, scaled up this zone, shard 5", 900, 3, true, 11, 3, 5, 5, 450),
-        ("zone enabled, rf=3, scaled up other zone, shard 5", 900, 3, true, 11, 3, 3, 5, 450),
-        ("zone enabled, rf=3, shard 20 > ingesters", 900, 3, true, 9, 3, 3, 20, 300),
-        ("zone enabled, rf=3, scaled down this zone, shard 20", 900, 3, true, 8, 3, 2, 20, 450),
-        ("zone enabled, rf=3, scaled down other zone, shard 20", 900, 3, true, 8, 3, 3, 20, 300),
-        ("zone enabled, rf=3, scaled up this zone, shard 20", 900, 3, true, 11, 3, 5, 20, 180),
-        ("zone enabled, rf=3, scaled up other zone, shard 20", 900, 3, true, 11, 3, 3, 20, 300),
+        (
+            "zone enabled, global 0",
+            0,
+            1,
+            true,
+            1,
+            3,
+            1,
+            0,
+            expected_zero,
+        ),
+        (
+            "zone enabled, rf=3, 3 per zone, shard 0",
+            900,
+            3,
+            true,
+            9,
+            3,
+            3,
+            0,
+            300,
+        ),
+        (
+            "zone enabled, rf=3, scaled down this zone, shard 0",
+            900,
+            3,
+            true,
+            8,
+            3,
+            2,
+            0,
+            450,
+        ),
+        (
+            "zone enabled, rf=3, scaled down other zone, shard 0",
+            900,
+            3,
+            true,
+            8,
+            3,
+            3,
+            0,
+            300,
+        ),
+        (
+            "zone enabled, rf=3, scaled up this zone, shard 0",
+            900,
+            3,
+            true,
+            10,
+            3,
+            4,
+            0,
+            225,
+        ),
+        (
+            "zone enabled, rf=3, scaled up other zone, shard 0",
+            900,
+            3,
+            true,
+            10,
+            3,
+            3,
+            0,
+            300,
+        ),
+        (
+            "zone enabled, rf=3, all running, shard 5",
+            900,
+            3,
+            true,
+            9,
+            3,
+            3,
+            5,
+            450,
+        ),
+        (
+            "zone enabled, rf=3, scaled down this zone, shard 5",
+            900,
+            3,
+            true,
+            7,
+            3,
+            1,
+            5,
+            900,
+        ),
+        (
+            "zone enabled, rf=3, scaled down other zone, shard 5",
+            900,
+            3,
+            true,
+            7,
+            3,
+            3,
+            5,
+            450,
+        ),
+        (
+            "zone enabled, rf=3, scaled up this zone, shard 5",
+            900,
+            3,
+            true,
+            11,
+            3,
+            5,
+            5,
+            450,
+        ),
+        (
+            "zone enabled, rf=3, scaled up other zone, shard 5",
+            900,
+            3,
+            true,
+            11,
+            3,
+            3,
+            5,
+            450,
+        ),
+        (
+            "zone enabled, rf=3, shard 20 > ingesters",
+            900,
+            3,
+            true,
+            9,
+            3,
+            3,
+            20,
+            300,
+        ),
+        (
+            "zone enabled, rf=3, scaled down this zone, shard 20",
+            900,
+            3,
+            true,
+            8,
+            3,
+            2,
+            20,
+            450,
+        ),
+        (
+            "zone enabled, rf=3, scaled down other zone, shard 20",
+            900,
+            3,
+            true,
+            8,
+            3,
+            3,
+            20,
+            300,
+        ),
+        (
+            "zone enabled, rf=3, scaled up this zone, shard 20",
+            900,
+            3,
+            true,
+            11,
+            3,
+            5,
+            20,
+            180,
+        ),
+        (
+            "zone enabled, rf=3, scaled up other zone, shard 20",
+            900,
+            3,
+            true,
+            11,
+            3,
+            3,
+            20,
+            300,
+        ),
         (
             "zone enabled, rf=3, 0 in zone, shard 20",
             900,
@@ -129,7 +353,11 @@ fn run_limiter_max_test<F, G>(
             3,
             0,
             20,
-            if use_global_if_unable { 900 } else { expected_zero },
+            if use_global_if_unable {
+                900
+            } else {
+                expected_zero
+            },
         ),
     ];
 
@@ -178,7 +406,11 @@ fn run_limiter_max_test_with_partitions_ring<F, G>(
             1000,
             &[I, I, I, I, I],
             2,
-            if use_global_if_unable { 1000 } else { expected_zero },
+            if use_global_if_unable {
+                1000
+            } else {
+                expected_zero
+            },
         ),
     ];
 
@@ -490,14 +722,26 @@ fn metric_counter_golden_values() -> Vec<(String, u64)> {
         ("up".into(), 0x8c43a07b566d980),
         ("scrape_duration_seconds".into(), 0xb4687d91a4f00bc4),
         ("http_requests_total".into(), 0xc7040274bc164605),
-        ("grpc_server_handled_total{method=\"GET\"}".into(), 0xcb58c44c07c09aa9),
+        (
+            "grpc_server_handled_total{method=\"GET\"}".into(),
+            0xcb58c44c07c09aa9,
+        ),
         ("process_cpu_seconds_total".into(), 0xb429e60330518a04),
         ("cortex_ingester_memory_series".into(), 0x85b31538eaacf650),
-        ("cortex_ingester_memory_series_created_total".into(), 0xf7ff4f82a5aaa376),
-        ("prometheus_remote_storage_samples_pending".into(), 0xa2f62220fa4e000a),
+        (
+            "cortex_ingester_memory_series_created_total".into(),
+            0xf7ff4f82a5aaa376,
+        ),
+        (
+            "prometheus_remote_storage_samples_pending".into(),
+            0xa2f62220fa4e000a,
+        ),
         ("node_cpu_seconds_total".into(), 0xd9b6ef551aee7467),
         ("apiserver_request_total".into(), 0x9c141e50727df7f3),
-        ("container_cpu_usage_seconds_total".into(), 0x9d3538cd55ce3b26),
+        (
+            "container_cpu_usage_seconds_total".into(),
+            0x9d3538cd55ce3b26,
+        ),
         ("go_goroutines".into(), 0xceafedd1f6ae9b93),
         ("".into(), 0xcbf29ce484222325),
         ("   ".into(), 0xc3b0d217ceb2bed7),
@@ -688,10 +932,19 @@ async fn test_ingester_label_churn() {
 
     // Invalid requests
     for (path, exp_status) in [
-        ("/ingester/label_churn/test?lookback=abc", StatusCode::BAD_REQUEST),
-        ("/ingester/label_churn/test?limit=-1", StatusCode::BAD_REQUEST),
+        (
+            "/ingester/label_churn/test?lookback=abc",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/ingester/label_churn/test?limit=-1",
+            StatusCode::BAD_REQUEST,
+        ),
         ("/ingester/label_churn/other-tenant", StatusCode::NOT_FOUND),
-        ("/ingester/label_churn/test?lookback=1s", StatusCode::SERVICE_UNAVAILABLE),
+        (
+            "/ingester/label_churn/test?lookback=1s",
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
     ] {
         let r = app
             .clone()
@@ -706,7 +959,8 @@ async fn test_ingester_label_churn() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
-    db.last_series_removal_ms.store(removal_ms, Ordering::Release);
+    db.last_series_removal_ms
+        .store(removal_ms, Ordering::Release);
     assert!(matches!(
         run_churn(since, 0),
         Err(LabelChurnError::CompactedTooRecently)
@@ -805,7 +1059,10 @@ async fn test_ingester_label_churn_after_compaction() {
             },
         )
     };
-    assert!(matches!(run_churn(), Err(LabelChurnError::CompactedTooRecently)));
+    assert!(matches!(
+        run_churn(),
+        Err(LabelChurnError::CompactedTooRecently)
+    ));
 
     let l2 = Labels::from_pairs([("__name__", "up"), ("pod", "b")]);
     ts_ms += 1;
@@ -828,7 +1085,10 @@ async fn test_ingester_label_churn_after_compaction() {
     assert_eq!(resp.scores[0].score, 1);
 
     db.pending_series_removals.fetch_add(1, Ordering::Release);
-    assert!(matches!(run_churn(), Err(LabelChurnError::CompactedTooRecently)));
+    assert!(matches!(
+        run_churn(),
+        Err(LabelChurnError::CompactedTooRecently)
+    ));
 
     let _ = ing.stop().await;
 }
@@ -931,7 +1191,17 @@ async fn test_ingester_label_churn_after_restart() {
     assert_eq!(resp.scores[0].score, 1);
 
     let _ = ing.stop().await;
-    let _ = (LabelChurnResponse { since: String::new(), scores: vec![] }, LabelChurnScore { label_name: String::new(), score: 0, metric_names: vec![] });
+    let _ = (
+        LabelChurnResponse {
+            since: String::new(),
+            scores: vec![],
+        },
+        LabelChurnScore {
+            label_name: String::new(),
+            score: 0,
+            metric_names: vec![],
+        },
+    );
 }
 
 // Upstream: pkg/ingester/label_churn_test.go::TestUserTSDB_UpdateLastSeriesRemoval
@@ -996,7 +1266,11 @@ fn test_user_tsdb_update_last_series_removal() {
 // ============================================================================
 
 fn label_value_of_length(prefix: &str, length: usize) -> String {
-    format!("{}{}", prefix, "x".repeat(length.saturating_sub(prefix.len())))
+    format!(
+        "{}{}",
+        prefix,
+        "x".repeat(length.saturating_sub(prefix.len()))
+    )
 }
 
 // Upstream: pkg/ingester/label_value_bytes_test.go::TestIngester_LabelValueBytesMetrics
@@ -1009,8 +1283,14 @@ async fn test_ingester_label_value_bytes_metrics() {
     let mut limits = default_limits_test_config();
     limits.label_value_bytes_metric_threshold = 2000;
 
-    let (ing, _, _) =
-        prepare_ingester_with_blocks_storage(dir.path(), cfg, blocks_cfg, ingest_cfg, limits, Some(&reg));
+    let (ing, _, _) = prepare_ingester_with_blocks_storage(
+        dir.path(),
+        cfg,
+        blocks_cfg,
+        ingest_cfg,
+        limits,
+        Some(&reg),
+    );
     start_and_wait_healthy(&ing).await;
 
     let user_id = "test";
@@ -1083,8 +1363,14 @@ async fn test_ingester_label_value_bytes_metrics_threshold_disabled() {
     let limits = default_limits_test_config();
     assert_eq!(limits.label_value_bytes_metric_threshold, 0);
 
-    let (ing, _, _) =
-        prepare_ingester_with_blocks_storage(dir.path(), cfg, blocks_cfg, ingest_cfg, limits, Some(&reg));
+    let (ing, _, _) = prepare_ingester_with_blocks_storage(
+        dir.path(),
+        cfg,
+        blocks_cfg,
+        ingest_cfg,
+        limits,
+        Some(&reg),
+    );
     start_and_wait_healthy(&ing).await;
 
     let big = label_value_of_length("a", 5000);
@@ -1123,8 +1409,14 @@ async fn test_ingester_label_value_bytes_metrics_cleared_when_tsdb_is_closed() {
     let mut limits = default_limits_test_config();
     limits.label_value_bytes_metric_threshold = 1000;
 
-    let (ing, _, _) =
-        prepare_ingester_with_blocks_storage(dir.path(), cfg, blocks_cfg, ingest_cfg, limits, Some(&reg));
+    let (ing, _, _) = prepare_ingester_with_blocks_storage(
+        dir.path(),
+        cfg,
+        blocks_cfg,
+        ingest_cfg,
+        limits,
+        Some(&reg),
+    );
     start_and_wait_healthy(&ing).await;
 
     for p in ["a", "b"] {
@@ -1160,10 +1452,7 @@ async fn test_ingester_label_value_bytes_metrics_cleared_when_tsdb_is_closed() {
 // pkg/ingester/user_metrics_metadata_test.go (2 tests)
 // ============================================================================
 
-fn mk_metadata_store(
-    max_per_user: i64,
-    max_per_metric: i64,
-) -> (TenantMetadataStore, Registry) {
+fn mk_metadata_store(max_per_user: i64, max_per_metric: i64) -> (TenantMetadataStore, Registry) {
     let ring = Arc::new(RingCountMock {
         instances_count: 1,
         instances_in_zone_count: 0,
@@ -1287,7 +1576,12 @@ fn test_user_metrics_metadata_request() {
         });
         v
     };
-    let all = sorted(vec![m1_foo.clone(), m1_bar.clone(), m2_baz.clone(), m2_qux.clone()]);
+    let all = sorted(vec![
+        m1_foo.clone(),
+        m1_bar.clone(),
+        m2_baz.clone(),
+        m2_qux.clone(),
+    ]);
 
     assert_eq!(sorted(store.query(&[], "", -1, -1)), all);
     assert!(store.query(&[], "", 0, -1).is_empty());
@@ -1336,12 +1630,7 @@ fn test_user_metrics_metadata_request() {
         .query(&["does_not_exist".into()], "", -1, -1)
         .is_empty());
 
-    let q_search = sorted(store.query(
-        &["test_metric_1".into(), "test_metric_2".into()],
-        "",
-        2,
-        1,
-    ));
+    let q_search = sorted(store.query(&["test_metric_1".into(), "test_metric_2".into()], "", 2, 1));
     assert_eq!(q_search.len(), 2);
 
     let _unused: HashMap<String, String> = HashMap::new();

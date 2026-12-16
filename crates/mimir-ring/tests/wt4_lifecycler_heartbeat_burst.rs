@@ -4,13 +4,11 @@
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use tokio::sync::Notify;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Notify;
 
-use mimir_common::services::{
-    start_and_await_running, stop_and_await_terminated, ServiceContext,
-};
+use mimir_common::services::{start_and_await_running, stop_and_await_terminated, ServiceContext};
 use mimir_ring::kv::inmemory::InMemoryKv;
 use mimir_ring::kv::{BoxFuture, CasFn, KvClient, KvError};
 use mimir_ring::lifecycler::{Lifecycler, LifecyclerConfig, NoopFlushTransferer};
@@ -130,7 +128,11 @@ async fn lifecycler_heartbeat_does_not_burst_after_kv_outage() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(1, kv.entered.load(Ordering::SeqCst), "the loop is stuck in one heartbeat");
+    assert_eq!(
+        1,
+        kv.entered.load(Ordering::SeqCst),
+        "the loop is stuck in one heartbeat"
+    );
     let before = kv.cas_calls.load(Ordering::SeqCst);
 
     // Recovery: the stuck heartbeat completes and at most the one overdue tick fires right away;

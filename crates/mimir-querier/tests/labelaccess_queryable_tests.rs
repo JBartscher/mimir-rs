@@ -324,9 +324,9 @@ fn test_label_access_querier_label_names() {
 
 #[test]
 fn test_label_access_storage_series_set_defers_skip_until_iteration() {
+    use mimir_storage::series::{Annotations, Series, SeriesIterator, SeriesSet, ValueType};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    use mimir_storage::series::{Annotations, Series, SeriesIterator, SeriesSet, ValueType};
 
     struct StrictStreamState {
         next_expected_idx: AtomicUsize,
@@ -489,11 +489,11 @@ fn test_label_access_storage_series_set_defers_skip_until_iteration() {
 
 #[test]
 fn test_label_access_storage_series_set_propagates_skipped_series_iterator_error() {
-    use std::sync::Arc;
     use mimir_storage::series::{
         new_concrete_series, new_concrete_series_set_from_sorted_series, new_err_iterator,
         SamplePair, Series, SeriesIterator, SeriesSet, ValueType,
     };
+    use std::sync::Arc;
 
     struct FailingSeries {
         labels: Labels,

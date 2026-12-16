@@ -28,9 +28,9 @@ use mimir_proto::cortexpb;
 use mimir_proto::prost::Message as _;
 use mimir_proto::symbols::{v2_common_symbols, RECORD_VERSION_HEADER_KEY, V2_RECORD_SYMBOL_OFFSET};
 use mimir_proto::zerocopy::{
-    decode_classic_stream, decode_rw2_stream, decode_write_request,
-    encode_write_request_rw2_bytes, encode_write_request_rw2_split_raw_bytes, DecodeOptions,
-    Rw2ResolvedScratch, WriteRequestScratch,
+    decode_classic_stream, decode_rw2_stream, decode_write_request, encode_write_request_rw2_bytes,
+    encode_write_request_rw2_split_raw_bytes, DecodeOptions, Rw2ResolvedScratch,
+    WriteRequestScratch,
 };
 use mimir_storage::ingest::version::{
     deserialize_record_content, parse_record_version, record_version_header, RecordSerializer,
@@ -41,7 +41,9 @@ use mimir_storage::ingest::writer::{
 };
 use mimir_storage::ingest::writer_client::{ProduceResult, ProducerError, WriterRecord};
 use mimir_tsdb::chunks_block::ChunkMeta;
-use mimir_tsdb::index::{IndexReader, IndexWriter, INDEX_FILENAME, INDEX_FORMAT_V1, INDEX_FORMAT_V2};
+use mimir_tsdb::index::{
+    IndexReader, IndexWriter, INDEX_FILENAME, INDEX_FORMAT_V1, INDEX_FORMAT_V2,
+};
 use mimir_tsdb::labels::Labels;
 use mimir_tsdb::postings::PostingsSource as _;
 use serde::{Deserialize, Serialize};
@@ -714,10 +716,7 @@ fn load_default_limits_from_yaml(
     if limits_yaml.trim().is_empty() {
         return LimitsConfig::default();
     }
-    let indented: String = limits_yaml
-        .lines()
-        .map(|l| format!("  {l}\n"))
-        .collect();
+    let indented: String = limits_yaml.lines().map(|l| format!("  {l}\n")).collect();
     let full_yaml = format!("target: ingester\nlimits:\n{indented}");
     let p = dir.join(format!("defaults_{idx}.yaml"));
     fs::write(&p, full_yaml).expect("write defaults yaml");
@@ -846,8 +845,7 @@ fn w26_oracle_runtime_config_overrides_parity() {
         )
         .unwrap_or_else(|e| panic!("go-oracle load-runtime-config failed ({}): {e}", tc.name));
 
-        let default_limits =
-            load_default_limits_from_yaml(dir.path(), idx, tc.default_limits_yaml);
+        let default_limits = load_default_limits_from_yaml(dir.path(), idx, tc.default_limits_yaml);
         let qsa = parse_go_duration(tc.query_store_after).expect("valid query_store_after");
         let rc_cfg = RuntimeConfigConfig {
             file: StringSliceCSV(file_paths),
@@ -1074,7 +1072,12 @@ fn w26_oracle_rw2_adversarial_wire_differential() {
         let ts = build_ts_rw2_wire(&[1, 1], &[(1000, 2.0)], &[], None, &[]);
         push_bytes_field(&mut wire, 5, &ts);
         push_bytes_field(&mut wire, 4, b"");
-        check_wire_against_go("f5_before_f4_common_only_kv2", "kafka-v2", &wire, &mut mismatches);
+        check_wire_against_go(
+            "f5_before_f4_common_only_kv2",
+            "kafka-v2",
+            &wire,
+            &mut mismatches,
+        );
     }
 
     // 4. Field 5 before field 4 (RW2, ref-0 only [0, 0]).
@@ -1097,7 +1100,12 @@ fn w26_oracle_rw2_adversarial_wire_differential() {
         push_bytes_field(&mut wire, 4, b"m2");
         let ts2 = build_ts_rw2_wire(&[1, 3], &[(2000, 2.0)], &[], None, &[]);
         push_bytes_field(&mut wire, 5, &ts2);
-        check_wire_against_go("interleaved_f4_f5_f4_f5_valid", "rw2", &wire, &mut mismatches);
+        check_wire_against_go(
+            "interleaved_f4_f5_f4_f5_valid",
+            "rw2",
+            &wire,
+            &mut mismatches,
+        );
 
         // Interleaved where first ts references symbol defined in later f4:
         let mut wire_bad = Vec::new();
@@ -1167,7 +1175,12 @@ fn w26_oracle_rw2_adversarial_wire_differential() {
         push_tag(&mut ts_unpacked, 1, 0);
         push_varint(&mut ts_unpacked, 2);
         push_bytes_field(&mut wire_unpacked, 5, &ts_unpacked);
-        check_wire_against_go("unpacked_labels_refs", "rw2", &wire_unpacked, &mut mismatches);
+        check_wire_against_go(
+            "unpacked_labels_refs",
+            "rw2",
+            &wire_unpacked,
+            &mut mismatches,
+        );
 
         // Unpacked single odd varint: [0x08, 0x01]
         let mut wire_unpacked_odd = Vec::new();
@@ -1209,7 +1222,12 @@ fn w26_oracle_rw2_adversarial_wire_differential() {
         push_bytes_field(&mut ts1, 3, &ex);
         let mut classic_wire = Vec::new();
         push_bytes_field(&mut classic_wire, 1, &ts1);
-        check_wire_against_go("non_utf8_classic", "classic", &classic_wire, &mut mismatches);
+        check_wire_against_go(
+            "non_utf8_classic",
+            "classic",
+            &classic_wire,
+            &mut mismatches,
+        );
 
         // RW2 & KafkaV2 non-UTF-8 symbols + exemplar + metadata help/unit
         let mut rw2_wire = Vec::new();
@@ -1340,7 +1358,10 @@ fn w26_oracle_tsdb_index_v1_v2_differential() {
             .expect("label_values on V1 index");
         assert_eq!(
             &rust_vals,
-            go_v1.sorted_label_values.get(name).expect("go sorted values"),
+            go_v1
+                .sorted_label_values
+                .get(name)
+                .expect("go sorted values"),
             "V1 sorted label_values mismatch for {name}"
         );
         let go_set: BTreeSet<&str> = go_v1
@@ -1371,7 +1392,10 @@ fn w26_oracle_tsdb_index_v1_v2_differential() {
         .expect("multi-value postings on V1");
     assert_eq!(
         &rust_multi_p,
-        go_v1.postings.get("job=alpha|zeta").expect("go multi postings"),
+        go_v1
+            .postings
+            .get("job=alpha|zeta")
+            .expect("go multi postings"),
         "V1 multi-value postings mismatch"
     );
 
@@ -1389,7 +1413,11 @@ fn w26_oracle_tsdb_index_v1_v2_differential() {
                 value: v.to_string(),
             })
             .collect();
-        assert_eq!(rust_pairs, go_s.labels, "V1 series {} labels mismatch", go_s.ref_id);
+        assert_eq!(
+            rust_pairs, go_s.labels,
+            "V1 series {} labels mismatch",
+            go_s.ref_id
+        );
         assert_eq!(
             rust_chks.len(),
             go_s.chunks.len(),
@@ -1444,7 +1472,10 @@ fn w26_oracle_tsdb_index_v1_v2_differential() {
         },
     )
     .expect("go verify-index-file on v2");
-    assert!(go_v2.ok && go_v2.query_error.is_none(), "go v2 error: {go_v2:?}");
+    assert!(
+        go_v2.ok && go_v2.query_error.is_none(),
+        "go v2 error: {go_v2:?}"
+    );
     assert_eq!(go_v2.version, INDEX_FORMAT_V2);
     assert_eq!(go_v2.series_count, 2);
 
@@ -1718,7 +1749,11 @@ fn w26_oracle_ingest_record_serializer_v0_v1_v2_split_and_raw_bytes() {
                 },
             )
             .expect("go serialize raw bytes");
-            assert!(go_resp.ok, "go raw bytes serialize failed: {}", go_resp.error);
+            assert!(
+                go_resp.ok,
+                "go raw bytes serialize failed: {}",
+                go_resp.error
+            );
 
             let ser = RecordSerializer::from_i64(version as i64).unwrap();
             let (rust_recs, rust_input_size) = ser
@@ -1911,5 +1946,7 @@ fn w26_oracle_ingest_record_serializer_v0_v1_v2_split_and_raw_bytes() {
     .unwrap_err();
     assert!(matches!(err, WriterError::WriteRequestDataItemTooLarge));
     assert_eq!(err.to_string(), err_write_request_data_item_too_large_msg());
-    assert!(err.to_string().contains(&MAX_PRODUCER_RECORD_DATA_BYTES_LIMIT.to_string()));
+    assert!(err
+        .to_string()
+        .contains(&MAX_PRODUCER_RECORD_DATA_BYTES_LIMIT.to_string()));
 }

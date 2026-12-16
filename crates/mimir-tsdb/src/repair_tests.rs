@@ -22,7 +22,12 @@ fn counter(reg: &prometheus::Registry, name: &str) -> f64 {
     reg.gather()
         .into_iter()
         .find(|mf| mf.get_name() == name)
-        .map(|mf| mf.get_metric().iter().map(|m| m.get_counter().get_value()).sum())
+        .map(|mf| {
+            mf.get_metric()
+                .iter()
+                .map(|m| m.get_counter().get_value())
+                .sum()
+        })
         .unwrap_or_else(|| panic!("metric {name} not registered"))
 }
 
@@ -75,12 +80,18 @@ fn head_read_writer_repair_deletes_corrupt_and_later_files() {
     write_series_wal(dir.path(), CompressionType::None);
     {
         // One chunk per file (max file size smaller than two chunks).
-        let mut w = HeadChunksWriter::with_max_file_size(dir.path().join("chunks_head"), 60)
-            .unwrap();
+        let mut w =
+            HeadChunksWriter::with_max_file_size(dir.path().join("chunks_head"), 60).unwrap();
         for i in 0..6i64 {
             let c = xor_chunk(&[i * CHUNK_RANGE, i * CHUNK_RANGE + CHUNK_RANGE - 1]);
-            w.write_chunk(1, i * CHUNK_RANGE, i * CHUNK_RANGE + CHUNK_RANGE - 1, &c, false)
-                .unwrap();
+            w.write_chunk(
+                1,
+                i * CHUNK_RANGE,
+                i * CHUNK_RANGE + CHUNK_RANGE - 1,
+                &c,
+                false,
+            )
+            .unwrap();
         }
         w.close().unwrap();
     }
@@ -98,7 +109,10 @@ fn head_read_writer_repair_deletes_corrupt_and_later_files() {
 
     let reg = Arc::new(prometheus::Registry::new());
     let db = Tsdb::open(dir.path(), opts_with_registry(&reg)).expect("open must repair");
-    assert_eq!(counter(&reg, "prometheus_tsdb_mmap_chunk_corruptions_total"), 1.0);
+    assert_eq!(
+        counter(&reg, "prometheus_tsdb_mmap_chunk_corruptions_total"),
+        1.0
+    );
     // The 3 intact chunks are still attached to the series replayed from the WAL.
     assert_eq!(db.head().num_series(), 1);
     assert_eq!(db.head().max_time(), 3 * CHUNK_RANGE - 1);
@@ -122,13 +136,17 @@ fn torn_chunks_head_tail_is_repaired_on_open() {
 
     let reg = Arc::new(prometheus::Registry::new());
     let db = Tsdb::open(dir.path(), opts_with_registry(&reg)).expect("open must repair");
-    assert_eq!(counter(&reg, "prometheus_tsdb_mmap_chunk_corruptions_total"), 1.0);
+    assert_eq!(
+        counter(&reg, "prometheus_tsdb_mmap_chunk_corruptions_total"),
+        1.0
+    );
     assert_eq!(counter(&reg, "prometheus_tsdb_wal_corruptions_total"), 0.0);
     assert!(chunk_files(dir.path()).is_empty());
 
     // The head is writable and new chunks are written after the repair.
     let mut app = db.appender();
-    app.append_float(None, &[("__name__", "m")], 1000, 1.0).unwrap();
+    app.append_float(None, &[("__name__", "m")], 1000, 1.0)
+        .unwrap();
     app.commit().unwrap();
     db.close().unwrap();
 }
@@ -141,19 +159,25 @@ fn out_of_sequence_mmapped_chunk_discards_all_chunk_files() {
     let dir = tempfile::tempdir().unwrap();
     write_series_wal(dir.path(), CompressionType::None);
     {
-        let mut w = HeadChunksWriter::with_max_file_size(dir.path().join("chunks_head"), 60)
+        let mut w =
+            HeadChunksWriter::with_max_file_size(dir.path().join("chunks_head"), 60).unwrap();
+        w.write_chunk(1, 0, 999, &xor_chunk(&[0, 999]), false)
             .unwrap();
-        w.write_chunk(1, 0, 999, &xor_chunk(&[0, 999]), false).unwrap();
-        w.write_chunk(1, 2000, 2999, &xor_chunk(&[2000, 2999]), false).unwrap();
+        w.write_chunk(1, 2000, 2999, &xor_chunk(&[2000, 2999]), false)
+            .unwrap();
         // Overlaps the previous chunk of the same series.
-        w.write_chunk(1, 2500, 3500, &xor_chunk(&[2500, 3500]), false).unwrap();
+        w.write_chunk(1, 2500, 3500, &xor_chunk(&[2500, 3500]), false)
+            .unwrap();
         w.close().unwrap();
     }
     assert_eq!(chunk_files(dir.path()).len(), 3);
 
     let reg = Arc::new(prometheus::Registry::new());
     let db = Tsdb::open(dir.path(), opts_with_registry(&reg)).expect("open must repair");
-    assert_eq!(counter(&reg, "prometheus_tsdb_mmap_chunk_corruptions_total"), 1.0);
+    assert_eq!(
+        counter(&reg, "prometheus_tsdb_mmap_chunk_corruptions_total"),
+        1.0
+    );
     assert!(chunk_files(dir.path()).is_empty());
     // Go Head.Init runs gc(h.MinTime()) after replay; since WAL only had a series record
     // with no samples and all mmapped chunks were discarded, the chunkless series is GCed.
@@ -170,8 +194,10 @@ fn chunks_with_unsupported_encoding_are_discarded() {
     let p = dir.path().join("chunks_head").join("000001");
     {
         let mut w = HeadChunksWriter::open(dir.path().join("chunks_head")).unwrap();
-        w.write_chunk(1, 0, 999, &xor_chunk(&[0, 999]), false).unwrap();
-        w.write_chunk(1, 1000, 1999, &xor_chunk(&[1000, 1999]), false).unwrap();
+        w.write_chunk(1, 0, 999, &xor_chunk(&[0, 999]), false)
+            .unwrap();
+        w.write_chunk(1, 1000, 1999, &xor_chunk(&[1000, 1999]), false)
+            .unwrap();
         w.close().unwrap();
     }
     // Rewrite the encoding byte of the second chunk to an unknown value (0x7f) and fix
@@ -191,7 +217,10 @@ fn chunks_with_unsupported_encoding_are_discarded() {
 
     let reg = Arc::new(prometheus::Registry::new());
     let db = Tsdb::open(dir.path(), opts_with_registry(&reg)).expect("open");
-    assert_eq!(counter(&reg, "prometheus_tsdb_mmap_chunk_corruptions_total"), 0.0);
+    assert_eq!(
+        counter(&reg, "prometheus_tsdb_mmap_chunk_corruptions_total"),
+        0.0
+    );
     assert_eq!(db.head().max_time(), 999);
     db.close().unwrap();
     assert_eq!(chunk_files(dir.path()), vec!["000001".to_string()]);
@@ -212,7 +241,10 @@ fn invalid_chunk_file_magic_is_fatal() {
     let err = Tsdb::open(dir.path(), TsdbOptions::default())
         .err()
         .expect("open must fail");
-    assert!(err.to_string().contains("invalid magic number deadbeef"), "{err}");
+    assert!(
+        err.to_string().contains("invalid magic number deadbeef"),
+        "{err}"
+    );
     assert_eq!(chunk_files(dir.path()), vec!["000001".to_string()]);
 }
 
@@ -268,7 +300,11 @@ fn wal_repair_decoding_error() {
     const TOTAL_RECS: usize = 9;
     const EXP_RECS: usize = 5;
     for (name, rec) in &cases {
-        for compress in [CompressionType::None, CompressionType::Snappy, CompressionType::Zstd] {
+        for compress in [
+            CompressionType::None,
+            CompressionType::Snappy,
+            CompressionType::Zstd,
+        ] {
             for concurrency in [1usize, 4] {
                 let dir = tempfile::tempdir().unwrap();
                 {
@@ -402,7 +438,11 @@ fn wal_corruption_skips_wbl_replay_in_same_boot_case(concurrency: usize) {
     assert_eq!(counter(&reg, "prometheus_tsdb_wal_corruptions_total"), 1.0);
     assert_eq!(db.head().num_series(), 1);
     assert_eq!(db.head().max_time(), 10_000);
-    assert_eq!(db.head().min_ooo_time(), i64::MAX, "WBL must not be replayed");
+    assert_eq!(
+        db.head().min_ooo_time(),
+        i64::MAX,
+        "WBL must not be replayed"
+    );
     db.close().unwrap();
     drop(db);
     // The WBL itself is untouched.

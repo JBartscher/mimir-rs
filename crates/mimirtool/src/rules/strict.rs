@@ -53,7 +53,9 @@ pub fn validate_known_fields(content: &[u8]) -> Result<(), String> {
     }
     let mut out = String::from("yaml: unmarshal errors:");
     for (line, field, type_name) in errors {
-        out.push_str(&format!("\n  line {line}: field {field} not found in type {type_name}"));
+        out.push_str(&format!(
+            "\n  line {line}: field {field} not found in type {type_name}"
+        ));
     }
     Err(out)
 }

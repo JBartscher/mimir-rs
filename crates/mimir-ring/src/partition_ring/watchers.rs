@@ -57,9 +57,8 @@ impl PartitionRingWatchers {
             .iter()
             .map(|w| Arc::clone(w).into_service() as Arc<dyn Service>)
             .collect();
-        let manager = ServiceManager::new(subservices).map_err(|e| {
-            format!("creating partition ring watchers service manager: {e}")
-        })?;
+        let manager = ServiceManager::new(subservices)
+            .map_err(|e| format!("creating partition ring watchers service manager: {e}"))?;
 
         // `services.FailureWatcher` on the subservices manager.
         struct FailureForwarder(mpsc::UnboundedSender<String>);

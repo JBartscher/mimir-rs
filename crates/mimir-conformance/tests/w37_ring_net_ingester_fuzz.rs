@@ -31,9 +31,10 @@ use mimir_cmd::http::{build_http_router, AppHttpState};
 use mimir_cmd::modules::ModuleStates;
 use mimir_common::block_on_for_tests;
 use mimir_common::tenant::{
-    extract_org_id_from_grpc_metadata, extract_org_id_from_http_headers, parse_single_tenant_id_bytes,
-    parse_tenant_ids_bytes, parse_with_metadata_bytes, valid_metadata_bytes, valid_tenant_id_bytes,
-    Metadata as TenantMetadata, LOWER_ORG_ID_HEADER_NAME,
+    extract_org_id_from_grpc_metadata, extract_org_id_from_http_headers,
+    parse_single_tenant_id_bytes, parse_tenant_ids_bytes, parse_with_metadata_bytes,
+    valid_metadata_bytes, valid_tenant_id_bytes, Metadata as TenantMetadata,
+    LOWER_ORG_ID_HEADER_NAME,
 };
 use mimir_common::tracing::{
     extract_from_headers, parse_traceparent, parse_uber_trace_id, PropagatorSet,
@@ -78,8 +79,8 @@ use mimir_ring::kv::memberlist::stream::{
 };
 use mimir_ring::kv::memberlist::wire::{
     add_label_header, compress_payload, decode_ack_resp, decode_alive, decode_compound_message,
-    decode_compressed_payload, decode_dead, decode_err_resp, decode_indirect_ping, decode_nack_resp,
-    decode_ping, decode_push_pull, decode_suspect, decode_user_msg_stream,
+    decode_compressed_payload, decode_dead, decode_err_resp, decode_indirect_ping,
+    decode_nack_resp, decode_ping, decode_push_pull, decode_suspect, decode_user_msg_stream,
     decompress_buffer_with_limit, decompress_payload, encode_ack_resp, encode_alive, encode_dead,
     encode_err_resp, encode_indirect_ping, encode_nack_resp, encode_ping, encode_push_pull,
     encode_suspect, encode_user_msg_stream, make_compound_message, remove_label_header,
@@ -92,7 +93,9 @@ use mimir_ring::partition_ring::{
     partition_ring_desc_codec, ActivePartitionBatchRing, PartitionRing, PartitionRingDescExt,
     PartitionRingOptions,
 };
-use mimir_ring::ring::http::{go_parse_media_type, go_parse_query, go_query_unescape, parse_go_form};
+use mimir_ring::ring::http::{
+    go_parse_media_type, go_parse_query, go_query_unescape, parse_go_form,
+};
 use mimir_ring::ring::ring_desc_codec;
 use mimir_ring::token_gen::PartitionTokenTable;
 use mimir_tsdb::chunkenc::{EncodedChunk, Encoding};
@@ -112,7 +115,11 @@ struct Rng(u64);
 
 impl Rng {
     fn new(seed: u64) -> Self {
-        Self(if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed })
+        Self(if seed == 0 {
+            0x9e37_79b9_7f4a_7c15
+        } else {
+            seed
+        })
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -201,7 +208,8 @@ impl Rng {
     }
 
     fn gen_ascii_str(&mut self, min_len: usize, max_len: usize) -> String {
-        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:/${}%+&=?;| ";
+        const ALPHABET: &[u8] =
+            b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:/${}%+&=?;| ";
         let len = self.gen_range(min_len, max_len + 1);
         let mut s = String::with_capacity(len);
         for _ in 0..len {
@@ -392,8 +400,8 @@ fn fuzz_01_partition_ring_lookup_differential() {
 
         let rust_ring_res = (|| -> Result<(i32, Vec<String>, Arc<PartitionRing>), String> {
             let token_gen = if max_derived >= 0 {
-                let table = PartitionTokenTable::new(max_derived, None)
-                    .map_err(|e| e.to_string())?;
+                let table =
+                    PartitionTokenTable::new(max_derived, None).map_err(|e| e.to_string())?;
                 Some(Arc::new(table) as Arc<dyn mimir_ring::token_gen::PartitionTokenGenerator>)
             } else {
                 None
@@ -406,7 +414,9 @@ fn fuzz_01_partition_ring_lookup_differential() {
                 },
             )
             .map_err(|e| e.to_string())?;
-            let pid = pr.active_partition_for_key(token).map_err(|e| e.to_string())?;
+            let pid = pr
+                .active_partition_for_key(token)
+                .map_err(|e| e.to_string())?;
             let owners = pr.partition_owner_ids_copy(pid);
             Ok((pid, owners, pr))
         })();
@@ -439,7 +449,9 @@ fn fuzz_01_partition_ring_lookup_differential() {
                 let batch_ring = ActivePartitionBatchRing::new(Arc::clone(&pr));
                 let sample_keys = [0u32, token, token.wrapping_add(1), u32::MAX];
                 if !pr.partitions().iter().any(|p| p.id < 0) {
-                    let grouped = batch_ring.get_keys_by_partition(None, &sample_keys).unwrap();
+                    let grouped = batch_ring
+                        .get_keys_by_partition(None, &sample_keys)
+                        .unwrap();
                     let mut total_grouped = 0usize;
                     for g in grouped {
                         for idx in g.indexes {
@@ -479,7 +491,10 @@ fn fuzz_01_partition_ring_lookup_differential() {
     }
 
     assert_eq!(total_states, 120);
-    assert!(both_ok > 0 && both_err > 0, "expected both Ok ({both_ok}) and Err ({both_err}) cases");
+    assert!(
+        both_ok > 0 && both_err > 0,
+        "expected both Ok ({both_ok}) and Err ({both_err}) cases"
+    );
 }
 
 // =================================================================================================
@@ -942,11 +957,9 @@ fn fuzz_03_dns_godns_wire_packets() {
             let mut rng = Rng::new(0x0370_3d15_c0de_0003);
             let mut buf = [0u8; 2048];
             while !stop_srv.load(Ordering::Relaxed) {
-                let recv = tokio::time::timeout(
-                    Duration::from_millis(50),
-                    sock_srv.recv_from(&mut buf),
-                )
-                .await;
+                let recv =
+                    tokio::time::timeout(Duration::from_millis(50), sock_srv.recv_from(&mut buf))
+                        .await;
                 if let Ok(Ok((n, peer))) = recv {
                     let iter = served_srv.fetch_add(1, Ordering::Relaxed);
                     let reply = craft_mutated_dns_packet(&mut rng, &buf[..n], iter);
@@ -955,11 +968,8 @@ fn fuzz_03_dns_godns_wire_packets() {
             }
         });
 
-        let ns = NameServerConfigGroup::from_ips_clear(
-            &[IpAddr::V4(Ipv4Addr::LOCALHOST)],
-            port,
-            true,
-        );
+        let ns =
+            NameServerConfigGroup::from_ips_clear(&[IpAddr::V4(Ipv4Addr::LOCALHOST)], port, true);
         let mut builder = TokioResolver::builder_with_config(
             ResolverConfig::from_parts(None, vec![], ns),
             TokioConnectionProvider::default(),
@@ -1094,8 +1104,22 @@ fn fuzz_04_cli_env_durations_bytes_cidr_http_tenant_trace_httpgrpc() {
             let _ = expand_environment_variables_with(&env_mut, |k| env_map.get(k).cloned());
 
             let dur_seeds = [
-                "0", "-0", "+0", "5s", "1h30m45.125s", "-100ms", "1y2w3d", "999999h",
-                "1.5µs", "1.5μs", "2562047h", "-2562047h", "invalid", "10", ".", "-.",
+                "0",
+                "-0",
+                "+0",
+                "5s",
+                "1h30m45.125s",
+                "-100ms",
+                "1y2w3d",
+                "999999h",
+                "1.5µs",
+                "1.5μs",
+                "2562047h",
+                "-2562047h",
+                "invalid",
+                "10",
+                ".",
+                "-.",
             ];
             let d_seed = dur_seeds[iter % dur_seeds.len()];
             let d_mut = if iter % 3 == 0 {
@@ -1109,21 +1133,41 @@ fn fuzz_04_cli_env_durations_bytes_cidr_http_tenant_trace_httpgrpc() {
             let _ = format_go_duration(rng.next_u64() as i64);
 
             let byte_seeds = [
-                "0", "0B", "64KiB", "1.5MiB", "10MB", "1024GiB", "-1B",
-                "9223372036854775807B", "9223372036854775808B", "100EiB", "NaN", "bad",
+                "0",
+                "0B",
+                "64KiB",
+                "1.5MiB",
+                "10MB",
+                "1024GiB",
+                "-1B",
+                "9223372036854775807B",
+                "9223372036854775808B",
+                "100EiB",
+                "NaN",
+                "bad",
             ];
             let b_seed = byte_seeds[iter % byte_seeds.len()];
-            let b_mut = String::from_utf8_lossy(&rng.mutate_bytes(b_seed.as_bytes(), 48)).into_owned();
+            let b_mut =
+                String::from_utf8_lossy(&rng.mutate_bytes(b_seed.as_bytes(), 48)).into_owned();
             let _ = HumanBytes::parse_str(&b_mut);
             let _ = HumanBytes::parse(&b_mut);
             let _ = HumanBytes(rng.next_u64()).to_string();
 
             let cidr_seeds = [
-                "10.0.0.0/8", "192.168.1.5/24", "0.0.0.0/0", "::/0",
-                "fe80::1/64", "10.0.0.1/33", "::1/129", "10.0.0.1/-1", "bad", "1.2.3.4/",
+                "10.0.0.0/8",
+                "192.168.1.5/24",
+                "0.0.0.0/0",
+                "::/0",
+                "fe80::1/64",
+                "10.0.0.1/33",
+                "::1/129",
+                "10.0.0.1/-1",
+                "bad",
+                "1.2.3.4/",
             ];
             let c_seed = cidr_seeds[iter % cidr_seeds.len()];
-            let c_mut = String::from_utf8_lossy(&rng.mutate_bytes(c_seed.as_bytes(), 48)).into_owned();
+            let c_mut =
+                String::from_utf8_lossy(&rng.mutate_bytes(c_seed.as_bytes(), 48)).into_owned();
             let _ = CIDRSliceCSV::parse_cidr(&c_mut);
             let mut csv = CIDRSliceCSV::default();
             let _ = csv.set(&format!("{c_mut},10.0.0.0/8"));
@@ -1137,7 +1181,8 @@ fn fuzz_04_cli_env_durations_bytes_cidr_http_tenant_trace_httpgrpc() {
                 "a=b&c=d",
             ];
             let q_seed = q_seeds[iter % q_seeds.len()];
-            let q_mut = String::from_utf8_lossy(&rng.mutate_bytes(q_seed.as_bytes(), 128)).into_owned();
+            let q_mut =
+                String::from_utf8_lossy(&rng.mutate_bytes(q_seed.as_bytes(), 128)).into_owned();
             let mut qmap = HashMap::new();
             let _ = go_parse_query(&mut qmap, &q_mut);
             let _ = go_query_unescape(&q_mut);
@@ -1180,10 +1225,14 @@ fn fuzz_04_cli_env_durations_bytes_cidr_http_tenant_trace_httpgrpc() {
                 "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
             ];
             let t_seed = trace_seeds[iter % trace_seeds.len()];
-            let t_mut = String::from_utf8_lossy(&rng.mutate_bytes(t_seed.as_bytes(), 96)).into_owned();
+            let t_mut =
+                String::from_utf8_lossy(&rng.mutate_bytes(t_seed.as_bytes(), 96)).into_owned();
             let _ = parse_uber_trace_id(&t_mut);
             let _ = parse_traceparent(&t_mut);
-            let hdrs = [("uber-trace-id", t_mut.as_str()), ("traceparent", t_mut.as_str())];
+            let hdrs = [
+                ("uber-trace-id", t_mut.as_str()),
+                ("traceparent", t_mut.as_str()),
+            ];
             let _ = extract_from_headers(hdrs.iter().copied(), &PropagatorSet::default());
 
             let hg_req_seed = HttpRequest {
@@ -1386,7 +1435,10 @@ fn fuzz_05_ingester_concurrency_chaos() {
                         }
                         ts_list.push(cortexpb::TimeSeries {
                             labels: vec![
-                                cortexpb::LabelPair::from_static("__name__", "chaos_requests_total"),
+                                cortexpb::LabelPair::from_static(
+                                    "__name__",
+                                    "chaos_requests_total",
+                                ),
                                 cortexpb::LabelPair::from_strs("instance", inst.clone()),
                                 cortexpb::LabelPair::from_strs("job", job.clone()),
                             ],
@@ -1417,7 +1469,9 @@ fn fuzz_05_ingester_concurrency_chaos() {
                                     sum: 2.5,
                                     schema: 0,
                                     zero_threshold: 0.001,
-                                    zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(1)),
+                                    zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(
+                                        1,
+                                    )),
                                     positive_spans: vec![cortexpb::BucketSpan {
                                         offset: 0,
                                         length: 2,
@@ -1430,7 +1484,10 @@ fn fuzz_05_ingester_concurrency_chaos() {
                             }),
                             1 => ts_list.push(cortexpb::TimeSeries {
                                 labels: vec![
-                                    cortexpb::LabelPair::from_static("__name__", "chaos_hist_float"),
+                                    cortexpb::LabelPair::from_static(
+                                        "__name__",
+                                        "chaos_hist_float",
+                                    ),
                                     cortexpb::LabelPair::from_strs("job", job.clone()),
                                 ],
                                 histograms: vec![cortexpb::Histogram {
@@ -1438,7 +1495,9 @@ fn fuzz_05_ingester_concurrency_chaos() {
                                     sum: 1.5,
                                     schema: 1,
                                     zero_threshold: 0.001,
-                                    zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountFloat(0.5)),
+                                    zero_count: Some(
+                                        cortexpb::histogram::ZeroCount::ZeroCountFloat(0.5),
+                                    ),
                                     positive_spans: vec![cortexpb::BucketSpan {
                                         offset: 0,
                                         length: 2,
@@ -1459,7 +1518,9 @@ fn fuzz_05_ingester_concurrency_chaos() {
                                     sum: 1.2,
                                     schema: -53,
                                     zero_threshold: 0.0,
-                                    zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(0)),
+                                    zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(
+                                        0,
+                                    )),
                                     positive_spans: vec![cortexpb::BucketSpan {
                                         offset: 0,
                                         length: 2,
@@ -1547,11 +1608,12 @@ fn fuzz_05_ingester_concurrency_chaos() {
                             qok.fetch_add(1, Ordering::Relaxed);
                         }
                         if step % 3 == 0 {
-                            let mut ex_req = tonic::Request::new(ingesterpb::ExemplarQueryRequest {
-                                start_timestamp_ms: base_ts - 10_000,
-                                end_timestamp_ms: base_ts + 200_000,
-                                matchers: vec![],
-                            });
+                            let mut ex_req =
+                                tonic::Request::new(ingesterpb::ExemplarQueryRequest {
+                                    start_timestamp_ms: base_ts - 10_000,
+                                    end_timestamp_ms: base_ts + 200_000,
+                                    matchers: vec![],
+                                });
                             ex_req.metadata_mut().insert(
                                 LOWER_ORG_ID_HEADER_NAME,
                                 MetadataValue::try_from(tenant).unwrap(),
@@ -1594,11 +1656,12 @@ fn fuzz_05_ingester_concurrency_chaos() {
                         );
                         let _ = client.label_values(lv_req).await;
 
-                        let mut lvc_req = tonic::Request::new(ingesterpb::LabelValuesCardinalityRequest {
-                            label_names: vec!["job".into()],
-                            matchers: vec![],
-                            count_method: ingesterpb::CountMethod::Active as i32,
-                        });
+                        let mut lvc_req =
+                            tonic::Request::new(ingesterpb::LabelValuesCardinalityRequest {
+                                label_names: vec!["job".into()],
+                                matchers: vec![],
+                                count_method: ingesterpb::CountMethod::Active as i32,
+                            });
                         lvc_req.metadata_mut().insert(
                             LOWER_ORG_ID_HEADER_NAME,
                             MetadataValue::try_from(tenant).unwrap(),
@@ -1631,19 +1694,20 @@ fn fuzz_05_ingester_concurrency_chaos() {
                             while let Some(Ok(_)) = s.next().await {}
                         }
 
-                        let mut sln_req = tonic::Request::new(ingesterpb::SearchLabelNamesRequest {
-                            start_timestamp_ms: base_ts - 10_000,
-                            end_timestamp_ms: base_ts + 200_000,
-                            matchers: vec![],
-                            filter: Some(ingesterpb::SearchFilter {
-                                terms: vec!["jo".into()],
-                                case_insensitive: true,
-                                fuzz_alg: ingesterpb::search_filter::FuzzAlg::Substring as i32,
-                                fuzz_threshold: 0,
-                            }),
-                            ordering: ingesterpb::SearchOrdering::OrderByValueAsc as i32,
-                            limit: 10,
-                        });
+                        let mut sln_req =
+                            tonic::Request::new(ingesterpb::SearchLabelNamesRequest {
+                                start_timestamp_ms: base_ts - 10_000,
+                                end_timestamp_ms: base_ts + 200_000,
+                                matchers: vec![],
+                                filter: Some(ingesterpb::SearchFilter {
+                                    terms: vec!["jo".into()],
+                                    case_insensitive: true,
+                                    fuzz_alg: ingesterpb::search_filter::FuzzAlg::Substring as i32,
+                                    fuzz_threshold: 0,
+                                }),
+                                ordering: ingesterpb::SearchOrdering::OrderByValueAsc as i32,
+                                limit: 10,
+                            });
                         sln_req.metadata_mut().insert(
                             LOWER_ORG_ID_HEADER_NAME,
                             MetadataValue::try_from(tenant).unwrap(),
@@ -1653,20 +1717,21 @@ fn fuzz_05_ingester_concurrency_chaos() {
                             while let Some(Ok(_)) = s.next().await {}
                         }
 
-                        let mut slv_req = tonic::Request::new(ingesterpb::SearchLabelValuesRequest {
-                            start_timestamp_ms: base_ts - 10_000,
-                            end_timestamp_ms: base_ts + 200_000,
-                            name: "__name__".into(),
-                            matchers: vec![],
-                            filter: Some(ingesterpb::SearchFilter {
-                                terms: vec!["chaos".into()],
-                                case_insensitive: true,
-                                fuzz_alg: ingesterpb::search_filter::FuzzAlg::Substring as i32,
-                                fuzz_threshold: 0,
-                            }),
-                            ordering: ingesterpb::SearchOrdering::OrderByValueAsc as i32,
-                            limit: 10,
-                        });
+                        let mut slv_req =
+                            tonic::Request::new(ingesterpb::SearchLabelValuesRequest {
+                                start_timestamp_ms: base_ts - 10_000,
+                                end_timestamp_ms: base_ts + 200_000,
+                                name: "__name__".into(),
+                                matchers: vec![],
+                                filter: Some(ingesterpb::SearchFilter {
+                                    terms: vec!["chaos".into()],
+                                    case_insensitive: true,
+                                    fuzz_alg: ingesterpb::search_filter::FuzzAlg::Substring as i32,
+                                    fuzz_threshold: 0,
+                                }),
+                                ordering: ingesterpb::SearchOrdering::OrderByValueAsc as i32,
+                                limit: 10,
+                            });
                         slv_req.metadata_mut().insert(
                             LOWER_ORG_ID_HEADER_NAME,
                             MetadataValue::try_from(tenant).unwrap(),
@@ -1705,7 +1770,8 @@ fn fuzz_05_ingester_concurrency_chaos() {
             }
 
             for (idx, t) in tasks.into_iter().enumerate() {
-                t.await.unwrap_or_else(|e| panic!("chaos task {idx} failed/panicked: {e}"));
+                t.await
+                    .unwrap_or_else(|e| panic!("chaos task {idx} failed/panicked: {e}"));
             }
         };
 
@@ -1730,19 +1796,30 @@ fn fuzz_05_ingester_concurrency_chaos() {
         let mut saw_queries_total = false;
         for mf in &families {
             if mf.get_name() == "cortex_ingester_ingested_samples_total" {
-                let sum: f64 = mf.get_metric().iter().map(|m| m.get_counter().get_value()).sum();
+                let sum: f64 = mf
+                    .get_metric()
+                    .iter()
+                    .map(|m| m.get_counter().get_value())
+                    .sum();
                 assert!(sum > 0.0, "expected ingested samples > 0, got {sum}");
                 saw_ingested_samples = true;
             }
             if mf.get_name() == "cortex_ingester_queries_total" {
-                let sum: f64 = mf.get_metric().iter().map(|m| m.get_counter().get_value()).sum();
+                let sum: f64 = mf
+                    .get_metric()
+                    .iter()
+                    .map(|m| m.get_counter().get_value())
+                    .sum();
                 assert!(sum > 0.0, "expected queries_total > 0, got {sum}");
                 saw_queries_total = true;
             }
         }
         assert!(saw_ingested_samples && saw_queries_total);
         let cost_families = cost_reg.gather();
-        assert!(!cost_families.is_empty(), "expected cost attribution metrics");
+        assert!(
+            !cost_families.is_empty(),
+            "expected cost attribution metrics"
+        );
     });
 }
 
@@ -1791,20 +1868,30 @@ async fn wait_ready_proc(http: &reqwest::Client, port: u16, proc: &mut TwinProc)
                 panic!("{} exited prematurely with {st}", proc.name);
             }
         }
-        if let Ok(r) = http.get(format!("http://127.0.0.1:{port}/ready")).send().await {
+        if let Ok(r) = http
+            .get(format!("http://127.0.0.1:{port}/ready"))
+            .send()
+            .await
+        {
             if r.status().as_u16() == 200 {
                 return;
             }
         }
-        assert!(Instant::now() < deadline, "{} not ready within 20s", proc.name);
+        assert!(
+            Instant::now() < deadline,
+            "{} not ready within 20s",
+            proc.name
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
 fn with_tenant<T>(tenant: &str, msg: T) -> tonic::Request<T> {
     let mut req = tonic::Request::new(msg);
-    req.metadata_mut()
-        .insert(LOWER_ORG_ID_HEADER_NAME, MetadataValue::try_from(tenant).unwrap());
+    req.metadata_mut().insert(
+        LOWER_ORG_ID_HEADER_NAME,
+        MetadataValue::try_from(tenant).unwrap(),
+    );
     req
 }
 
@@ -2319,7 +2406,13 @@ fn fuzz_06_twin_process_ingester_differential_fuzz() {
 
     let go_yaml = go_dir.join("mimir.yaml");
     let rust_yaml = rust_dir.join("mimir.yaml");
-    write_twin_fuzz_yaml(&go_yaml, go_http, go_grpc, &go_dir.join("tsdb"), &go_dir.join("bucket"));
+    write_twin_fuzz_yaml(
+        &go_yaml,
+        go_http,
+        go_grpc,
+        &go_dir.join("tsdb"),
+        &go_dir.join("bucket"),
+    );
     write_twin_fuzz_yaml(
         &rust_yaml,
         rust_http,
@@ -2329,7 +2422,12 @@ fn fuzz_06_twin_process_ingester_differential_fuzz() {
     );
 
     let mut go_proc = TwinProc::spawn("go-mimir", &go_mimir_bin(), &go_yaml, &go_dir);
-    let mut rust_proc = TwinProc::spawn("rust-mimir", &rust_mimir_release_bin(), &rust_yaml, &rust_dir);
+    let mut rust_proc = TwinProc::spawn(
+        "rust-mimir",
+        &rust_mimir_release_bin(),
+        &rust_yaml,
+        &rust_dir,
+    );
 
     block_on_for_tests(async {
         let http = reqwest::Client::builder()
@@ -2409,7 +2507,10 @@ fn fuzz_06_twin_process_ingester_differential_fuzz() {
                 samples,
                 exemplars: if batch_idx % 3 == 0 {
                     vec![cortexpb::Exemplar {
-                        labels: vec![cortexpb::LabelPair::from_strs("tid", format!("t{batch_idx}"))],
+                        labels: vec![cortexpb::LabelPair::from_strs(
+                            "tid",
+                            format!("t{batch_idx}"),
+                        )],
                         value: 2.5,
                         timestamp_ms: ts,
                     }]
@@ -2540,35 +2641,69 @@ fn fuzz_06_twin_process_ingester_differential_fuzz() {
             let go_snap =
                 snapshot_all_13_rpcs(&mut go_client, tenant, base_ts - 60_000, base_ts + 240_000)
                     .await;
-            let rust_snap =
-                snapshot_all_13_rpcs(&mut rust_client, tenant, base_ts - 60_000, base_ts + 240_000)
-                    .await;
-            assert_eq!(rust_snap.query_stream, go_snap.query_stream, "{tenant}: QueryStream mismatch");
-            assert_eq!(rust_snap.exemplars, go_snap.exemplars, "{tenant}: QueryExemplars mismatch");
-            assert_eq!(rust_snap.label_values, go_snap.label_values, "{tenant}: LabelValues mismatch");
-            assert_eq!(rust_snap.label_names, go_snap.label_names, "{tenant}: LabelNames mismatch");
-            assert_eq!(rust_snap.user_stats_mem, go_snap.user_stats_mem, "{tenant}: UserStats mismatch");
-            assert_eq!(rust_snap.all_user_stats, go_snap.all_user_stats, "{tenant}: AllUserStats mismatch");
+            let rust_snap = snapshot_all_13_rpcs(
+                &mut rust_client,
+                tenant,
+                base_ts - 60_000,
+                base_ts + 240_000,
+            )
+            .await;
             assert_eq!(
-                rust_snap.metrics_for_label_matchers,
-                go_snap.metrics_for_label_matchers,
+                rust_snap.query_stream, go_snap.query_stream,
+                "{tenant}: QueryStream mismatch"
+            );
+            assert_eq!(
+                rust_snap.exemplars, go_snap.exemplars,
+                "{tenant}: QueryExemplars mismatch"
+            );
+            assert_eq!(
+                rust_snap.label_values, go_snap.label_values,
+                "{tenant}: LabelValues mismatch"
+            );
+            assert_eq!(
+                rust_snap.label_names, go_snap.label_names,
+                "{tenant}: LabelNames mismatch"
+            );
+            assert_eq!(
+                rust_snap.user_stats_mem, go_snap.user_stats_mem,
+                "{tenant}: UserStats mismatch"
+            );
+            assert_eq!(
+                rust_snap.all_user_stats, go_snap.all_user_stats,
+                "{tenant}: AllUserStats mismatch"
+            );
+            assert_eq!(
+                rust_snap.metrics_for_label_matchers, go_snap.metrics_for_label_matchers,
                 "{tenant}: MetricsForLabelMatchers mismatch"
             );
-            assert_eq!(rust_snap.metrics_metadata, go_snap.metrics_metadata, "{tenant}: MetricsMetadata mismatch");
             assert_eq!(
-                rust_snap.label_names_and_values,
-                go_snap.label_names_and_values,
+                rust_snap.metrics_metadata, go_snap.metrics_metadata,
+                "{tenant}: MetricsMetadata mismatch"
+            );
+            assert_eq!(
+                rust_snap.label_names_and_values, go_snap.label_names_and_values,
                 "{tenant}: LabelNamesAndValues mismatch"
             );
             assert_eq!(
-                rust_snap.label_values_cardinality,
-                go_snap.label_values_cardinality,
+                rust_snap.label_values_cardinality, go_snap.label_values_cardinality,
                 "{tenant}: LabelValuesCardinality mismatch"
             );
-            assert_eq!(rust_snap.active_series, go_snap.active_series, "{tenant}: ActiveSeries mismatch");
-            assert_eq!(rust_snap.active_nh_series, go_snap.active_nh_series, "{tenant}: ActiveSeries NH mismatch");
-            assert_eq!(rust_snap.search_label_names, go_snap.search_label_names, "{tenant}: SearchLabelNames mismatch");
-            assert_eq!(rust_snap.search_label_values, go_snap.search_label_values, "{tenant}: SearchLabelValues mismatch");
+            assert_eq!(
+                rust_snap.active_series, go_snap.active_series,
+                "{tenant}: ActiveSeries mismatch"
+            );
+            assert_eq!(
+                rust_snap.active_nh_series, go_snap.active_nh_series,
+                "{tenant}: ActiveSeries NH mismatch"
+            );
+            assert_eq!(
+                rust_snap.search_label_names, go_snap.search_label_names,
+                "{tenant}: SearchLabelNames mismatch"
+            );
+            assert_eq!(
+                rust_snap.search_label_values, go_snap.search_label_values,
+                "{tenant}: SearchLabelValues mismatch"
+            );
         }
 
         let err_tenant = "fuzz-err";
@@ -2587,8 +2722,14 @@ fn fuzz_06_twin_process_ingester_differential_fuzz() {
             }],
             ..Default::default()
         };
-        go_client.push(with_tenant(err_tenant, seed_err_wr.clone())).await.unwrap();
-        rust_client.push(with_tenant(err_tenant, seed_err_wr)).await.unwrap();
+        go_client
+            .push(with_tenant(err_tenant, seed_err_wr.clone()))
+            .await
+            .unwrap();
+        rust_client
+            .push(with_tenant(err_tenant, seed_err_wr))
+            .await
+            .unwrap();
 
         for iter in 0..16usize {
             let count = rng.gen_range(1, 5);
@@ -2691,9 +2832,14 @@ fn fuzz_06_twin_process_ingester_differential_fuzz() {
             );
             let go_det = grpcutilpb::extract_cortex_error_details(&go_err)
                 .unwrap_or_else(|| panic!("err iter={iter}: Go missing ErrorDetails: {go_err:?}"));
-            let rust_det = grpcutilpb::extract_cortex_error_details(&rust_err)
-                .unwrap_or_else(|| panic!("err iter={iter}: Rust missing ErrorDetails: {rust_err:?}"));
-            assert_eq!(rust_det.cause, go_det.cause, "err iter={iter}: cause mismatch");
+            let rust_det =
+                grpcutilpb::extract_cortex_error_details(&rust_err).unwrap_or_else(|| {
+                    panic!("err iter={iter}: Rust missing ErrorDetails: {rust_err:?}")
+                });
+            assert_eq!(
+                rust_det.cause, go_det.cause,
+                "err iter={iter}: cause mismatch"
+            );
             assert_eq!(rust_det.soft, go_det.soft, "err iter={iter}: soft mismatch");
             assert_eq!(
                 rust_det.rejected_samples, go_det.rejected_samples,

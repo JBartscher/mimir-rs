@@ -33,8 +33,8 @@ use mimir_proto::ingesterpb::{
     LabelNamesAndValuesRequest, LabelNamesAndValuesResponse, LabelNamesRequest, LabelNamesResponse,
     LabelValuesCardinalityRequest, LabelValuesCardinalityResponse, LabelValuesRequest,
     LabelValuesResponse, MetricsForLabelMatchersRequest, MetricsForLabelMatchersResponse,
-    MetricsMetadataRequest, MetricsMetadataResponse, QueryRequest,
-    UserStatsRequest, UserStatsResponse, UsersStatsResponse,
+    MetricsMetadataRequest, MetricsMetadataResponse, QueryRequest, UserStatsRequest,
+    UserStatsResponse, UsersStatsResponse,
 };
 use mimir_proto::prost::Message as _;
 use mimir_proto::query_stream_dec::{RawQueryStreamFrame, RawQueryStreamSeries};
@@ -222,7 +222,11 @@ pub fn grpc_code_name(code: tonic::Code) -> &'static str {
 fn format_grpc_status(s: &tonic::Status, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     if let Some(http_code) = crate::errors::status_http_code(s) {
         if !(0..=16).contains(&http_code) {
-            return write!(f, "rpc error: code = Code({http_code}) desc = {}", s.message());
+            return write!(
+                f,
+                "rpc error: code = Code({http_code}) desc = {}",
+                s.message()
+            );
         }
     }
     write!(
@@ -1053,10 +1057,7 @@ pub trait IngesterClientPool: Send + Sync {
     /// Attaches `cortex_ingester_client_*` metrics to a transport-backed pool.
     /// Returns `true` when the pool instruments unary and streaming RPCs itself (so `Distributor`
     /// does not wrap it and double-count observations).
-    fn attach_client_metrics(
-        &self,
-        _metrics: crate::distributor::IngesterClientMetrics,
-    ) -> bool {
+    fn attach_client_metrics(&self, _metrics: crate::distributor::IngesterClientMetrics) -> bool {
         false
     }
 }
@@ -1069,7 +1070,11 @@ struct StreamDurationObserver {
 }
 
 impl StreamDurationObserver {
-    fn new(hist: prometheus::HistogramVec, operation: &'static str, started: std::time::Instant) -> Self {
+    fn new(
+        hist: prometheus::HistogramVec,
+        operation: &'static str,
+        started: std::time::Instant,
+    ) -> Self {
         Self {
             hist,
             operation,
@@ -1166,9 +1171,16 @@ struct InstrumentedIngesterQueryClient {
 }
 
 impl InstrumentedIngesterQueryClient {
-    fn observe_unary<T>(&self, op: &'static str, started: std::time::Instant, res: &Result<T, QueryError>) {
+    fn observe_unary<T>(
+        &self,
+        op: &'static str,
+        started: std::time::Instant,
+        res: &Result<T, QueryError>,
+    ) {
         let status = crate::distributor::ingester_client_status_label(
-            res.as_ref().err().map(|e| e as &(dyn std::error::Error + 'static)),
+            res.as_ref()
+                .err()
+                .map(|e| e as &(dyn std::error::Error + 'static)),
         );
         self.request_duration
             .with_label_values(&[op, status.as_str()])
@@ -1189,7 +1201,11 @@ impl IngesterQueryClient for InstrumentedIngesterQueryClient {
             match self.inner.query_stream(ctx, user_id, req).await {
                 Ok(stream) => Ok(Box::new(InstrumentedQueryStream {
                     inner: stream,
-                    observer: StreamDurationObserver::new(hist, "/cortex.Ingester/QueryStream", started),
+                    observer: StreamDurationObserver::new(
+                        hist,
+                        "/cortex.Ingester/QueryStream",
+                        started,
+                    ),
                 }) as Box<dyn QueryStreamClient>),
                 Err(err) => {
                     let status = crate::distributor::ingester_client_status_label(Some(&err));
@@ -1251,7 +1267,10 @@ impl IngesterQueryClient for InstrumentedIngesterQueryClient {
     ) -> BoxFuture<'a, Result<MetricsForLabelMatchersResponse, QueryError>> {
         let started = std::time::Instant::now();
         Box::pin(async move {
-            let res = self.inner.metrics_for_label_matchers(ctx, user_id, req).await;
+            let res = self
+                .inner
+                .metrics_for_label_matchers(ctx, user_id, req)
+                .await;
             self.observe_unary("/cortex.Ingester/MetricsForLabelMatchers", started, &res);
             res
         })
@@ -1276,19 +1295,27 @@ impl IngesterQueryClient for InstrumentedIngesterQueryClient {
         ctx: &'a RingContext,
         user_id: &'a str,
         req: &'a LabelNamesAndValuesRequest,
-    ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<LabelNamesAndValuesResponse>>, QueryError>> {
+    ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<LabelNamesAndValuesResponse>>, QueryError>>
+    {
         let started = std::time::Instant::now();
         let hist = self.request_duration.clone();
         Box::pin(async move {
             match self.inner.label_names_and_values(ctx, user_id, req).await {
                 Ok(stream) => Ok(Box::new(InstrumentedResponseStream {
                     inner: stream,
-                    observer: StreamDurationObserver::new(hist, "/cortex.Ingester/LabelNamesAndValues", started),
+                    observer: StreamDurationObserver::new(
+                        hist,
+                        "/cortex.Ingester/LabelNamesAndValues",
+                        started,
+                    ),
                 }) as Box<dyn ResponseStream<_>>),
                 Err(err) => {
                     let status = crate::distributor::ingester_client_status_label(Some(&err));
-                    hist.with_label_values(&["/cortex.Ingester/LabelNamesAndValues", status.as_str()])
-                        .observe(started.elapsed().as_secs_f64());
+                    hist.with_label_values(&[
+                        "/cortex.Ingester/LabelNamesAndValues",
+                        status.as_str(),
+                    ])
+                    .observe(started.elapsed().as_secs_f64());
                     Err(err)
                 }
             }
@@ -1300,19 +1327,27 @@ impl IngesterQueryClient for InstrumentedIngesterQueryClient {
         ctx: &'a RingContext,
         user_id: &'a str,
         req: &'a LabelValuesCardinalityRequest,
-    ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<LabelValuesCardinalityResponse>>, QueryError>> {
+    ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<LabelValuesCardinalityResponse>>, QueryError>>
+    {
         let started = std::time::Instant::now();
         let hist = self.request_duration.clone();
         Box::pin(async move {
             match self.inner.label_values_cardinality(ctx, user_id, req).await {
                 Ok(stream) => Ok(Box::new(InstrumentedResponseStream {
                     inner: stream,
-                    observer: StreamDurationObserver::new(hist, "/cortex.Ingester/LabelValuesCardinality", started),
+                    observer: StreamDurationObserver::new(
+                        hist,
+                        "/cortex.Ingester/LabelValuesCardinality",
+                        started,
+                    ),
                 }) as Box<dyn ResponseStream<_>>),
                 Err(err) => {
                     let status = crate::distributor::ingester_client_status_label(Some(&err));
-                    hist.with_label_values(&["/cortex.Ingester/LabelValuesCardinality", status.as_str()])
-                        .observe(started.elapsed().as_secs_f64());
+                    hist.with_label_values(&[
+                        "/cortex.Ingester/LabelValuesCardinality",
+                        status.as_str(),
+                    ])
+                    .observe(started.elapsed().as_secs_f64());
                     Err(err)
                 }
             }
@@ -1331,7 +1366,11 @@ impl IngesterQueryClient for InstrumentedIngesterQueryClient {
             match self.inner.active_series(ctx, user_id, req).await {
                 Ok(stream) => Ok(Box::new(InstrumentedResponseStream {
                     inner: stream,
-                    observer: StreamDurationObserver::new(hist, "/cortex.Ingester/ActiveSeries", started),
+                    observer: StreamDurationObserver::new(
+                        hist,
+                        "/cortex.Ingester/ActiveSeries",
+                        started,
+                    ),
                 }) as Box<dyn ResponseStream<_>>),
                 Err(err) => {
                     let status = crate::distributor::ingester_client_status_label(Some(&err));
@@ -1348,14 +1387,19 @@ impl IngesterQueryClient for InstrumentedIngesterQueryClient {
         ctx: &'a RingContext,
         user_id: &'a str,
         req: &'a ingesterpb::SearchLabelNamesRequest,
-    ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<ingesterpb::SearchResultBatch>>, QueryError>> {
+    ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<ingesterpb::SearchResultBatch>>, QueryError>>
+    {
         let started = std::time::Instant::now();
         let hist = self.request_duration.clone();
         Box::pin(async move {
             match self.inner.search_label_names(ctx, user_id, req).await {
                 Ok(stream) => Ok(Box::new(InstrumentedResponseStream {
                     inner: stream,
-                    observer: StreamDurationObserver::new(hist, "/cortex.Ingester/SearchLabelNames", started),
+                    observer: StreamDurationObserver::new(
+                        hist,
+                        "/cortex.Ingester/SearchLabelNames",
+                        started,
+                    ),
                 }) as Box<dyn ResponseStream<_>>),
                 Err(err) => {
                     let status = crate::distributor::ingester_client_status_label(Some(&err));
@@ -1372,19 +1416,27 @@ impl IngesterQueryClient for InstrumentedIngesterQueryClient {
         ctx: &'a RingContext,
         user_id: &'a str,
         req: &'a ingesterpb::SearchLabelValuesRequest,
-    ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<ingesterpb::SearchResultBatch>>, QueryError>> {
+    ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<ingesterpb::SearchResultBatch>>, QueryError>>
+    {
         let started = std::time::Instant::now();
         let hist = self.request_duration.clone();
         Box::pin(async move {
             match self.inner.search_label_values(ctx, user_id, req).await {
                 Ok(stream) => Ok(Box::new(InstrumentedResponseStream {
                     inner: stream,
-                    observer: StreamDurationObserver::new(hist, "/cortex.Ingester/SearchLabelValues", started),
+                    observer: StreamDurationObserver::new(
+                        hist,
+                        "/cortex.Ingester/SearchLabelValues",
+                        started,
+                    ),
                 }) as Box<dyn ResponseStream<_>>),
                 Err(err) => {
                     let status = crate::distributor::ingester_client_status_label(Some(&err));
-                    hist.with_label_values(&["/cortex.Ingester/SearchLabelValues", status.as_str()])
-                        .observe(started.elapsed().as_secs_f64());
+                    hist.with_label_values(&[
+                        "/cortex.Ingester/SearchLabelValues",
+                        status.as_str(),
+                    ])
+                    .observe(started.elapsed().as_secs_f64());
                     Err(err)
                 }
             }
@@ -1789,38 +1841,40 @@ impl DistributorQuery {
         let pool = Arc::clone(&self.client_pool);
         let req = Arc::new(req);
         let user_id: Arc<str> = Arc::from(ctx.user_id.as_str());
-        let wrapped =
-            move |rctx: RingContext,
-                  ing: InstanceDesc,
-                  cancel: CancelCauseFunc|
-                  -> BoxFuture<'static, Result<SharedIngesterQueryResult, BoxDynError>> {
-                let pool = Arc::clone(&pool);
-                let query_limiter = Arc::clone(&query_limiter);
-                let memory_tracker = Arc::clone(&memory_tracker);
-                let dedup = Arc::clone(&deduplicator);
-                let req = Arc::clone(&req);
-                let user_id = Arc::clone(&user_id);
-                async move {
-                    let client = pool
-                        .get_client_for_instance(&ing)
-                        .await
-                        .map_err(|e| Arc::new(e) as BoxDynError)?;
-                    query_one_ingester_stream(QueryOneIngesterStreamArgs {
-                        ctx: rctx,
-                        user_id,
-                        ing,
-                        cancel,
-                        req,
-                        client,
-                        query_limiter,
-                        memory_tracker,
-                        deduplicator: dedup,
-                    })
+        let wrapped = move |rctx: RingContext,
+                            ing: InstanceDesc,
+                            cancel: CancelCauseFunc|
+              -> BoxFuture<
+            'static,
+            Result<SharedIngesterQueryResult, BoxDynError>,
+        > {
+            let pool = Arc::clone(&pool);
+            let query_limiter = Arc::clone(&query_limiter);
+            let memory_tracker = Arc::clone(&memory_tracker);
+            let dedup = Arc::clone(&deduplicator);
+            let req = Arc::clone(&req);
+            let user_id = Arc::clone(&user_id);
+            async move {
+                let client = pool
+                    .get_client_for_instance(&ing)
                     .await
-                    .map_err(|e| Arc::new(e) as BoxDynError)
-                }
-                .boxed()
-            };
+                    .map_err(|e| Arc::new(e) as BoxDynError)?;
+                query_one_ingester_stream(QueryOneIngesterStreamArgs {
+                    ctx: rctx,
+                    user_id,
+                    ing,
+                    cancel,
+                    req,
+                    client,
+                    query_limiter,
+                    memory_tracker,
+                    deduplicator: dedup,
+                })
+                .await
+                .map_err(|e| Arc::new(e) as BoxDynError)
+            }
+            .boxed()
+        };
 
         let results = do_multi_until_quorum_without_successful_context_cancellation(
             &ctx.ring,
@@ -2734,8 +2788,7 @@ fn add_raw_query_stream_series(
         .decode_all_series_pairs(&mut flat_pairs, &mut ranges)
         .is_ok()
     {
-        let batches: Vec<&[(&str, &str)]> =
-            ranges.iter().map(|r| &flat_pairs[r.clone()]).collect();
+        let batches: Vec<&[(&str, &str)]> = ranges.iter().map(|r| &flat_pairs[r.clone()]).collect();
         deduplicate_raw_query_stream_series(
             &batches,
             raw_series,
@@ -2754,8 +2807,10 @@ fn add_raw_query_stream_series(
     for s in raw_series {
         let start = lossy_pairs.len();
         for range in &resp.parsed().label_ranges[s.label_ranges_start..s.label_ranges_end] {
-            let pair = cortexpb::LabelPair::decode(resp.frame().slice(range.clone()))
-                .map_err(|e| QueryError::message(format!("failed to decode QueryStream label pair: {e}")))?;
+            let pair =
+                cortexpb::LabelPair::decode(resp.frame().slice(range.clone())).map_err(|e| {
+                    QueryError::message(format!("failed to decode QueryStream label pair: {e}"))
+                })?;
             lossy_pairs.push((
                 String::from_utf8_lossy(&pair.name).into_owned(),
                 String::from_utf8_lossy(&pair.value).into_owned(),
@@ -2919,7 +2974,9 @@ pub fn merge_series_chunk_streams(
     merge_series_chunk_stream_leaves(
         &leaves,
         estimated_ingesters_per_series,
-        |existing: &StreamingSeries, cand: &PromLabels| compare_prom_labels(&existing.labels, cand) == 0,
+        |existing: &StreamingSeries, cand: &PromLabels| {
+            compare_prom_labels(&existing.labels, cand) == 0
+        },
         |cand, sources| StreamingSeries {
             labels: cand.clone(),
             sources,
@@ -3121,7 +3178,12 @@ impl<'a, L: AsRef<PromLabels>> SeriesChunkStreamsTree<'a, L> {
     fn initialize(&mut self) {
         let len = self.n_ingesters * 2;
         let mut winners = vec![0usize; len];
-        for (i, slot) in winners.iter_mut().enumerate().take(len).skip(self.n_ingesters) {
+        for (i, slot) in winners
+            .iter_mut()
+            .enumerate()
+            .take(len)
+            .skip(self.n_ingesters)
+        {
             *slot = i;
         }
         let mut i = len.saturating_sub(2);
@@ -3456,7 +3518,11 @@ mod stream_lifecycle_tests {
             async move { Ok(stream) }.boxed()
         }
 
-        unsupported!(query_exemplars, ingesterpb::ExemplarQueryRequest, ExemplarQueryResponse);
+        unsupported!(
+            query_exemplars,
+            ingesterpb::ExemplarQueryRequest,
+            ExemplarQueryResponse
+        );
         unsupported!(label_values, LabelValuesRequest, LabelValuesResponse);
         unsupported!(label_names, LabelNamesRequest, LabelNamesResponse);
         unsupported!(
@@ -3464,7 +3530,11 @@ mod stream_lifecycle_tests {
             MetricsForLabelMatchersRequest,
             MetricsForLabelMatchersResponse
         );
-        unsupported!(metrics_metadata, MetricsMetadataRequest, MetricsMetadataResponse);
+        unsupported!(
+            metrics_metadata,
+            MetricsMetadataRequest,
+            MetricsMetadataResponse
+        );
         unsupported!(
             label_names_and_values,
             LabelNamesAndValuesRequest,
@@ -3529,9 +3599,9 @@ mod stream_lifecycle_tests {
             client,
             query_limiter: Arc::new(QueryLimiter::new(0, 0, 0, 0)),
             memory_tracker: Arc::new(MemoryConsumptionTracker::unlimited()),
-            deduplicator: Arc::new(SeriesLabelsDeduplicator::new(SeriesDeduplicatorMetrics::new(
-                None,
-            ))),
+            deduplicator: Arc::new(SeriesLabelsDeduplicator::new(
+                SeriesDeduplicatorMetrics::new(None),
+            )),
         }
     }
 
@@ -3553,7 +3623,10 @@ mod stream_lifecycle_tests {
 
         cancel.cancel(None);
 
-        assert!(wait_for(&dropped, Duration::from_millis(200)).await, "stream not dropped");
+        assert!(
+            wait_for(&dropped, Duration::from_millis(200)).await,
+            "stream not dropped"
+        );
         let res = task.await.unwrap();
         assert!(matches!(res, Err(ref e) if e.is_canceled()));
     }
@@ -3596,7 +3669,10 @@ mod stream_lifecycle_tests {
         .expect("quorum must be reached");
 
         assert_eq!(results.len(), 2);
-        assert!(wait_for(&dropped, Duration::from_millis(200)).await, "stalled stream not dropped");
+        assert!(
+            wait_for(&dropped, Duration::from_millis(200)).await,
+            "stalled stream not dropped"
+        );
         assert!(start.elapsed() < Duration::from_millis(400));
     }
 
@@ -3619,15 +3695,21 @@ mod stream_lifecycle_tests {
         // Exact one-series budget must accept both identical unsorted replicas without double-charging.
         let mut merger = ActiveSeriesMerger::new(single_series_bytes, true);
         merger.add(&resp).expect("first unsorted replica must fit");
-        merger.add(&resp).expect("duplicate unsorted replica must deduplicate");
+        merger
+            .add(&resp)
+            .expect("duplicate unsorted replica must deduplicate");
         let (series, fetched) = merger.result();
         assert_eq!(fetched, 1);
         assert_eq!(series, vec![expected]);
 
         // Native-histogram bucket aggregation must also count 1 series, not 2.
         let mut hist_merger = ActiveSeriesMerger::new(single_series_bytes, false);
-        hist_merger.add(&resp).expect("first unsorted replica must fit");
-        hist_merger.add(&resp).expect("duplicate unsorted replica must deduplicate");
+        hist_merger
+            .add(&resp)
+            .expect("first unsorted replica must fit");
+        hist_merger
+            .add(&resp)
+            .expect("duplicate unsorted replica must deduplicate");
         let (metrics, hist_fetched) = hist_merger.metric_result();
         assert_eq!(hist_fetched, 1);
         assert_eq!(metrics.len(), 1);
@@ -3649,6 +3731,8 @@ mod stream_lifecycle_tests {
         let mut too_small = ActiveSeriesMerger::new(empty_size - 1, true);
         assert!(too_small.add(&empty_val_resp).is_err());
         let mut exact = ActiveSeriesMerger::new(empty_size, true);
-        exact.add(&empty_val_resp).expect("exact budget for empty-valued label must fit");
+        exact
+            .add(&empty_val_resp)
+            .expect("exact budget for empty-valued label must fit");
     }
 }

@@ -76,8 +76,7 @@ async fn test_ingester_search_label_names() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = default_ingester_test_config(tmp.path());
     let reg = Registry::new();
-    let (ing, ring, ring_svc) =
-        prepare_ingester_with_blocks_storage(cfg, None, Some(&reg)).await;
+    let (ing, ring, ring_svc) = prepare_ingester_with_blocks_storage(cfg, None, Some(&reg)).await;
     start_and_wait_healthy(&ing, &ring).await;
 
     let user = "test";
@@ -85,8 +84,14 @@ async fn test_ingester_search_label_names() {
         &ing,
         user,
         &[
-            (&[("__name__", "metric_a"), ("status", "200")], &[(100_000, 1.0)]),
-            (&[("__name__", "metric_b"), ("env", "prod")], &[(110_000, 1.0)]),
+            (
+                &[("__name__", "metric_a"), ("status", "200")],
+                &[(100_000, 1.0)],
+            ),
+            (
+                &[("__name__", "metric_b"), ("env", "prod")],
+                &[(110_000, 1.0)],
+            ),
         ],
     )
     .await
@@ -168,8 +173,7 @@ async fn test_ingester_search_label_values() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg = default_ingester_test_config(tmp.path());
     let reg = Registry::new();
-    let (ing, ring, ring_svc) =
-        prepare_ingester_with_blocks_storage(cfg, None, Some(&reg)).await;
+    let (ing, ring, ring_svc) = prepare_ingester_with_blocks_storage(cfg, None, Some(&reg)).await;
     start_and_wait_healthy(&ing, &ring).await;
 
     let user = "test";
@@ -177,9 +181,18 @@ async fn test_ingester_search_label_values() {
         &ing,
         user,
         &[
-            (&[("__name__", "metric"), ("status", "200")], &[(100_000, 1.0)]),
-            (&[("__name__", "metric"), ("status", "300")], &[(110_000, 1.0)]),
-            (&[("__name__", "metric"), ("status", "500")], &[(120_000, 1.0)]),
+            (
+                &[("__name__", "metric"), ("status", "200")],
+                &[(100_000, 1.0)],
+            ),
+            (
+                &[("__name__", "metric"), ("status", "300")],
+                &[(110_000, 1.0)],
+            ),
+            (
+                &[("__name__", "metric"), ("status", "500")],
+                &[(120_000, 1.0)],
+            ),
         ],
     )
     .await
@@ -250,7 +263,10 @@ async fn test_ingester_search_label_values() {
             limit,
             ..Default::default()
         };
-        let batches = ing.handle_search_label_values(&md, user, req).await.unwrap();
+        let batches = ing
+            .handle_search_label_values(&md, user, req)
+            .await
+            .unwrap();
         let got: Vec<String> = batches
             .into_iter()
             .flat_map(|b| b.results.into_iter().map(|r| r.value))
@@ -270,14 +286,26 @@ fn test_stream_search_results_propagates_warnings() {
         (
             "results with warnings: warnings ride on the final batch",
             vec![
-                SearchResult { value: "a".into(), score: 1.0 },
-                SearchResult { value: "b".into(), score: 0.5 },
+                SearchResult {
+                    value: "a".into(),
+                    score: 1.0,
+                },
+                SearchResult {
+                    value: "b".into(),
+                    score: 0.5,
+                },
             ],
             vec!["limit reached".to_string()],
             vec![ingesterpb::SearchResultBatch {
                 results: vec![
-                    ingesterpb::search_result_batch::Result { value: "a".into(), score: 1.0 },
-                    ingesterpb::search_result_batch::Result { value: "b".into(), score: 0.5 },
+                    ingesterpb::search_result_batch::Result {
+                        value: "a".into(),
+                        score: 1.0,
+                    },
+                    ingesterpb::search_result_batch::Result {
+                        value: "b".into(),
+                        score: 0.5,
+                    },
                 ],
                 warnings: vec!["limit reached".into()],
             }],
@@ -291,10 +319,18 @@ fn test_stream_search_results_propagates_warnings() {
                 warnings: vec!["no series matched".into()],
             }],
         ),
-        ("no results, no warnings: sends nothing", vec![], vec![], vec![]),
+        (
+            "no results, no warnings: sends nothing",
+            vec![],
+            vec![],
+            vec![],
+        ),
         (
             "results, no warnings: warnings field stays empty",
-            vec![SearchResult { value: "x".into(), score: 1.0 }],
+            vec![SearchResult {
+                value: "x".into(),
+                score: 1.0,
+            }],
             vec![],
             vec![ingesterpb::SearchResultBatch {
                 results: vec![ingesterpb::search_result_batch::Result {
@@ -314,14 +350,10 @@ fn test_stream_search_results_propagates_warnings() {
             warnings,
         };
         let mut sent = Vec::new();
-        stream_search_results(
-            &|| false,
-            &mut rs,
-            &mut |b| {
-                sent.push(b);
-                Ok(())
-            },
-        )
+        stream_search_results(&|| false, &mut rs, &mut |b| {
+            sent.push(b);
+            Ok(())
+        })
         .unwrap();
         assert_eq!(sent, want_sent, "case {name}");
     }
@@ -344,14 +376,10 @@ fn test_stream_search_results_propagates_err_instead_of_warnings() {
         warnings: vec!["should not appear".to_string()],
     };
     let mut sent = Vec::new();
-    let err = stream_search_results(
-        &|| false,
-        &mut rs,
-        &mut |b| {
-            sent.push(b);
-            Ok(())
-        },
-    )
+    let err = stream_search_results(&|| false, &mut rs, &mut |b| {
+        sent.push(b);
+        Ok(())
+    })
     .unwrap_err();
     assert_eq!(err, "boom");
     assert_eq!(
@@ -383,14 +411,10 @@ fn test_stream_search_results_batching() {
         warnings: vec![],
     };
     let mut sent = Vec::new();
-    stream_search_results(
-        &|| false,
-        &mut rs,
-        &mut |b| {
-            sent.push(b);
-            Ok(())
-        },
-    )
+    stream_search_results(&|| false, &mut rs, &mut |b| {
+        sent.push(b);
+        Ok(())
+    })
     .unwrap();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0].results.len(), SEARCH_BATCH_SIZE);
@@ -541,14 +565,10 @@ fn test_stream_search_results() {
             .collect();
         let mut rs = VecSearchResultSet::new(results, vec![], None);
         let mut sent = Vec::new();
-        stream_search_results(
-            &|| false,
-            &mut rs,
-            &mut |b| {
-                sent.push(b);
-                Ok(())
-            },
-        )
+        stream_search_results(&|| false, &mut rs, &mut |b| {
+            sent.push(b);
+            Ok(())
+        })
         .unwrap();
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[0].results.len(), SEARCH_BATCH_SIZE);
@@ -559,14 +579,10 @@ fn test_stream_search_results() {
     {
         let mut rs = VecSearchResultSet::new(vec![], vec!["all clamped".to_string()], None);
         let mut sent = Vec::new();
-        stream_search_results(
-            &|| false,
-            &mut rs,
-            &mut |b| {
-                sent.push(b);
-                Ok(())
-            },
-        )
+        stream_search_results(&|| false, &mut rs, &mut |b| {
+            sent.push(b);
+            Ok(())
+        })
         .unwrap();
         assert_eq!(sent.len(), 1);
         assert!(sent[0].results.is_empty());
@@ -585,8 +601,10 @@ fn test_stream_search_results_honours_ctx_cancellation() {
         .collect();
     let canceled = AtomicBool::new(true);
     let mut rs = VecSearchResultSet::new(results, vec![], None);
-    let err = stream_search_results(&|| canceled.load(Ordering::Acquire), &mut rs, &mut |_| Ok(()))
-        .unwrap_err();
+    let err = stream_search_results(&|| canceled.load(Ordering::Acquire), &mut rs, &mut |_| {
+        Ok(())
+    })
+    .unwrap_err();
     assert!(err.contains("canceled"));
 }
 
@@ -598,7 +616,12 @@ fn test_build_search_hints_limit_guard() {
         ("positive passes through", 1000, false, 1000),
         ("negative is rejected", -1, true, 0),
         ("min int64 is rejected", i64::MIN, true, 0),
-        ("max int64 clamps to max int", i64::MAX, false, isize::MAX as usize),
+        (
+            "max int64 clamps to max int",
+            i64::MAX,
+            false,
+            isize::MAX as usize,
+        ),
     ];
     for (name, limit, want_err, want) in cases {
         let res = build_search_hints(
@@ -635,7 +658,11 @@ impl QueryStreamSink for BlockingQueryStreamSink {
     ) -> BoxFuture<'a, Result<(), IngesterError>> {
         Box::pin(async move {
             if resp.is_end_of_series_stream {
-                let blocked = self.coordinator.blocked_count.fetch_add(1, Ordering::AcqRel) + 1;
+                let blocked = self
+                    .coordinator
+                    .blocked_count
+                    .fetch_add(1, Ordering::AcqRel)
+                    + 1;
                 if blocked == self.coordinator.total_tasks {
                     // `notify_one` stores a permit when nobody is waiting yet, so the signal is
                     // sticky like upstream's `close(allBlockedCh)` and cannot be lost.

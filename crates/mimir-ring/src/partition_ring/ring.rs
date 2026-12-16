@@ -17,7 +17,9 @@ use super::model::{PartitionDescExt, PartitionRingDescExt, PartitionRingError};
 use crate::prng::{shuffle_shard_seed, GoRand};
 use crate::ring::model::system_time_to_unix_secs;
 use crate::ring::replication_strategy::ReplicationSet;
-use crate::token_gen::{search_token, token_distance, PartitionTokenGenerator, OPTIMAL_TOKENS_PER_INSTANCE};
+use crate::token_gen::{
+    search_token, token_distance, PartitionTokenGenerator, OPTIMAL_TOKENS_PER_INSTANCE,
+};
 
 #[derive(Clone, Default)]
 pub struct PartitionRingOptions {
@@ -68,7 +70,12 @@ impl<V: Clone> BoundedLru<V> {
     }
 
     fn detach(&mut self, idx: usize) {
-        let Some((prev, next)) = self.nodes.get(idx).and_then(|o| o.as_ref()).map(|n| (n.prev, n.next)) else {
+        let Some((prev, next)) = self
+            .nodes
+            .get(idx)
+            .and_then(|o| o.as_ref())
+            .map(|n| (n.prev, n.next))
+        else {
             return;
         };
         if let Some(p) = prev {
@@ -525,12 +532,10 @@ impl PartitionRing {
         size = self.normalize_shuffle_shard_size(size);
 
         if lookback_period.is_zero() && size >= self.active_partitions_count {
-            let res = self.all_active.get_or_init(|| {
-                self.all_active_partitions().map_err(|e| e.to_string())
-            });
-            return res
-                .clone()
-                .map_err(PartitionRingError::Other);
+            let res = self
+                .all_active
+                .get_or_init(|| self.all_active_partitions().map_err(|e| e.to_string()));
+            return res.clone().map_err(PartitionRingError::Other);
         }
 
         let lookback_until = if !lookback_period.is_zero() {

@@ -969,7 +969,12 @@ pub fn clamp_last_chunk_length(
     let Some(last) = prev_refs.last_mut() else {
         return;
     };
-    clamp_chunk_length_against_next(last.segmentFile, last.segFileOffset, &mut last.length, next_metas);
+    clamp_chunk_length_against_next(
+        last.segmentFile,
+        last.segFileOffset,
+        &mut last.length,
+        next_metas,
+    );
 }
 
 pub fn metas_to_chunk_refs(

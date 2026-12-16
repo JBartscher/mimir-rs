@@ -314,36 +314,39 @@ impl Dict {
                 let dc_signed = self.dict.len() as isize - repeat as isize + s as isize;
                 if dc_signed >= 0 {
                     let mut dc = dc_signed as usize;
-                    if repeat - s >= 4 && dc + 4 <= self.dict.len() && (cv as u32) == load32(&self.dict, dc) {
-                    let mut base = s;
-                    let mut i = dc;
-                    while base > next_emit && i > 0 && self.dict[i - 1] == src[base - 1] {
-                        i -= 1;
-                        base -= 1;
-                    }
-                    if d + (base - next_emit) > dst_limit {
-                        return 0;
-                    }
-                    d += emit_literal(&mut dst[d..], &src[next_emit..base]);
-                    s += 4;
-                    dc += 4;
-                    while dc <= self.dict.len().saturating_sub(8) && s <= src.len() - 8 {
-                        let diff = load64(src, s) ^ load64(&self.dict, dc);
-                        if diff != 0 {
-                            s += (diff.trailing_zeros() >> 3) as usize;
-                            break;
+                    if repeat - s >= 4
+                        && dc + 4 <= self.dict.len()
+                        && (cv as u32) == load32(&self.dict, dc)
+                    {
+                        let mut base = s;
+                        let mut i = dc;
+                        while base > next_emit && i > 0 && self.dict[i - 1] == src[base - 1] {
+                            i -= 1;
+                            base -= 1;
                         }
-                        s += 8;
-                        dc += 8;
+                        if d + (base - next_emit) > dst_limit {
+                            return 0;
+                        }
+                        d += emit_literal(&mut dst[d..], &src[next_emit..base]);
+                        s += 4;
+                        dc += 4;
+                        while dc <= self.dict.len().saturating_sub(8) && s <= src.len() - 8 {
+                            let diff = load64(src, s) ^ load64(&self.dict, dc);
+                            if diff != 0 {
+                                s += (diff.trailing_zeros() >> 3) as usize;
+                                break;
+                            }
+                            s += 8;
+                            dc += 8;
+                        }
+                        d += emit_repeat(&mut dst[d..], repeat, s - base);
+                        next_emit = s;
+                        if s >= s_limit {
+                            break 'search_dict;
+                        }
+                        cv = load64(src, s);
+                        continue;
                     }
-                    d += emit_repeat(&mut dst[d..], repeat, s - base);
-                    next_emit = s;
-                    if s >= s_limit {
-                        break 'search_dict;
-                    }
-                    cv = load64(src, s);
-                    continue;
-                }
                 }
             } else if repeat > 0
                 && s + CHECK_REP >= repeat
@@ -675,37 +678,37 @@ impl Dict {
                 if repeat >= s + 4 {
                     let dc_signed = self.dict.len() as isize - repeat as isize + s as isize;
                     if dc_signed > 0 {
-                    let mut dc = dc_signed as usize;
-                    if dc + 4 <= self.dict.len() && (cv as u32) == load32(&self.dict, dc) {
-                        let mut base = s;
-                        let mut i = dc;
-                        while base > next_emit && i > 0 && self.dict[i - 1] == src[base - 1] {
-                            i -= 1;
-                            base -= 1;
-                        }
-                        if d + (base - next_emit) > dst_limit {
-                            return 0;
-                        }
-                        d += emit_literal(&mut dst[d..], &src[next_emit..base]);
-                        s += 4;
-                        dc += 4;
-                        while dc <= self.dict.len().saturating_sub(8) && s <= src.len() - 8 {
-                            let diff = load64(src, s) ^ load64(&self.dict, dc);
-                            if diff != 0 {
-                                s += (diff.trailing_zeros() >> 3) as usize;
-                                break;
+                        let mut dc = dc_signed as usize;
+                        if dc + 4 <= self.dict.len() && (cv as u32) == load32(&self.dict, dc) {
+                            let mut base = s;
+                            let mut i = dc;
+                            while base > next_emit && i > 0 && self.dict[i - 1] == src[base - 1] {
+                                i -= 1;
+                                base -= 1;
                             }
-                            s += 8;
-                            dc += 8;
+                            if d + (base - next_emit) > dst_limit {
+                                return 0;
+                            }
+                            d += emit_literal(&mut dst[d..], &src[next_emit..base]);
+                            s += 4;
+                            dc += 4;
+                            while dc <= self.dict.len().saturating_sub(8) && s <= src.len() - 8 {
+                                let diff = load64(src, s) ^ load64(&self.dict, dc);
+                                if diff != 0 {
+                                    s += (diff.trailing_zeros() >> 3) as usize;
+                                    break;
+                                }
+                                s += 8;
+                                dc += 8;
+                            }
+                            d += emit_repeat(&mut dst[d..], repeat, s - base);
+                            next_emit = s;
+                            if s >= s_limit {
+                                break 'search_dict;
+                            }
+                            cv = load64(src, s);
+                            continue;
                         }
-                        d += emit_repeat(&mut dst[d..], repeat, s - base);
-                        next_emit = s;
-                        if s >= s_limit {
-                            break 'search_dict;
-                        }
-                        cv = load64(src, s);
-                        continue;
-                    }
                     }
                 }
 

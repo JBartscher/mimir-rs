@@ -480,10 +480,8 @@ mod tests {
 
     #[test]
     fn test_activity_tracker_insert_delete_and_reload() {
-        let dir = std::env::temp_dir().join(format!(
-            "mimir-activitytracker-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("mimir-activitytracker-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("activity");
 
@@ -536,17 +534,21 @@ mod tests {
     #[test]
     fn test_validate_raw_max_entries_and_zero_or_overflow() {
         let err_neg = validate_raw_max_entries(-1).unwrap_err();
-        assert!(err_neg.to_string().contains("failed to truncate activity file"));
+        assert!(err_neg
+            .to_string()
+            .contains("failed to truncate activity file"));
         let err_zero = validate_raw_max_entries(0).unwrap_err();
-        assert!(err_zero.to_string().contains("failed to mmap activity file"));
+        assert!(err_zero
+            .to_string()
+            .contains("failed to mmap activity file"));
         let err_ovf = validate_raw_max_entries((i64::MAX / ENTRY_SIZE as i64) + 1).unwrap_err();
-        assert!(err_ovf.to_string().contains("failed to truncate activity file"));
+        assert!(err_ovf
+            .to_string()
+            .contains("failed to truncate activity file"));
         assert_eq!(validate_raw_max_entries(16).unwrap(), 16);
 
-        let dir = std::env::temp_dir().join(format!(
-            "mimir-activitytracker-w19-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("mimir-activitytracker-w19-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("activity");
 

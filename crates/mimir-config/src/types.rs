@@ -696,7 +696,11 @@ impl CIDRSliceCSV {
                         "cidr: {part}: invalid CIDR address: {part}"
                     )));
                 }
-                let mask = if prefix == 0 { 0 } else { !0u32 << (32 - prefix) };
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    !0u32 << (32 - prefix)
+                };
                 let masked = std::net::Ipv4Addr::from(u32::from(v4) & mask);
                 Ok(format!("{masked}/{prefix}"))
             }
@@ -845,7 +849,9 @@ mod s3_bucket_lookup_type_tests {
             assert_eq!(serde_yaml::to_string(&v).unwrap().trim(), s);
         }
         assert_eq!(
-            S3BucketLookupType::parse("virtual-host").unwrap_err().to_string(),
+            S3BucketLookupType::parse("virtual-host")
+                .unwrap_err()
+                .to_string(),
             ConfigError::Flag("unsupported bucket lookup type: virtual-host".into()).to_string()
         );
     }
@@ -907,7 +913,10 @@ mod human_bytes_tests {
             ("+", "units: invalid +"),
             ("-", "units: invalid -"),
             (".KiB", "units: invalid .KiB"),
-            ("99999999999999999999B", "units: invalid 99999999999999999999B"),
+            (
+                "99999999999999999999B",
+                "units: invalid 99999999999999999999B",
+            ),
             ("10EB", "units: overflow parsing unit"),
             ("10EiB", "units: unknown unit EiB in 10EiB"),
         ] {
@@ -918,7 +927,10 @@ mod human_bytes_tests {
 
     #[test]
     fn yaml_deserialization_rejects_non_zero_integers_and_invalid_units() {
-        assert_eq!(serde_yaml::from_str::<HumanBytes>("0").unwrap(), HumanBytes(0));
+        assert_eq!(
+            serde_yaml::from_str::<HumanBytes>("0").unwrap(),
+            HumanBytes(0)
+        );
         assert_eq!(
             serde_yaml::from_str::<HumanBytes>(r#""1.5MiB""#).unwrap(),
             HumanBytes(1_572_864)
@@ -957,7 +969,14 @@ mod human_bytes_tests {
                 false,
             )
             .unwrap();
-        assert_eq!(yaml_zero.ingester_client.grpc_client_config.initial_stream_window_size.0, 0);
+        assert_eq!(
+            yaml_zero
+                .ingester_client
+                .grpc_client_config
+                .initial_stream_window_size
+                .0,
+            0
+        );
 
         let mut yaml_frac = crate::MimirConfig::default();
         yaml_frac
@@ -970,7 +989,11 @@ mod human_bytes_tests {
             )
             .unwrap();
         assert_eq!(
-            yaml_frac.ingester_client.grpc_client_config.initial_stream_window_size.0,
+            yaml_frac
+                .ingester_client
+                .grpc_client_config
+                .initial_stream_window_size
+                .0,
             1_572_864
         );
     }

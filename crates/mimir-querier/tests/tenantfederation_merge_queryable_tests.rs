@@ -1041,14 +1041,8 @@ fn test_federated_merge_querier_label_values_synthetic_and_original_id_label() {
         ("tenant-b".into(), DEFAULT_TENANT_LABEL.into()),
         vec!["orig-b".into()],
     );
-    per_tenant_values.insert(
-        ("tenant-a".into(), "env".into()),
-        vec!["dev".into()],
-    );
-    per_tenant_values.insert(
-        ("tenant-b".into(), "env".into()),
-        vec!["prod".into()],
-    );
+    per_tenant_values.insert(("tenant-a".into(), "env".into()), vec!["dev".into()]);
+    per_tenant_values.insert(("tenant-b".into(), "env".into()), vec!["prod".into()]);
 
     let upstream = Arc::new(RecordingLazyQueryable {
         calls: Arc::clone(&calls),

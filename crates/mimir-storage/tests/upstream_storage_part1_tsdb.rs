@@ -16,10 +16,10 @@ use mimir_storage::{
     mark_for_deletion, mark_for_no_compact, tenant_deletion_mark_exists, upload_block, BlockMeta,
     BlockMetaCompaction, BlockStats, BucketClient, BucketError, DeletionMark, DurationList,
     NoCompactMark, NoCompactReason, ShipperError, SourceType, TSDBMetrics, ThanosMeta,
-    UsersScanner, CHUNKS_DIRNAME, DELETION_MARK_FILENAME, DELETION_MARK_VERSION_1,
-    INDEX_FILENAME, META_FILENAME, MIMIR_INTERNALS_PREFIX, NO_COMPACT_MARK_FILENAME,
-    NO_COMPACT_MARK_VERSION_1, OUT_OF_ORDER_EXTERNAL_LABEL, OUT_OF_ORDER_EXTERNAL_LABEL_VALUE,
-    TENANT_DELETION_MARK_PATH, TSDB_VERSION_1,
+    UsersScanner, CHUNKS_DIRNAME, DELETION_MARK_FILENAME, DELETION_MARK_VERSION_1, INDEX_FILENAME,
+    META_FILENAME, MIMIR_INTERNALS_PREFIX, NO_COMPACT_MARK_FILENAME, NO_COMPACT_MARK_VERSION_1,
+    OUT_OF_ORDER_EXTERNAL_LABEL, OUT_OF_ORDER_EXTERNAL_LABEL_VALUE, TENANT_DELETION_MARK_PATH,
+    TSDB_VERSION_1,
 };
 use object_store::memory::InMemory;
 use object_store::path::Path as ObjPath;
@@ -29,7 +29,9 @@ use object_store::{
 };
 use prometheus::core::Collector;
 use prometheus::proto::{Metric, MetricFamily, MetricType, Quantile, Summary as ProtoSummary};
-use prometheus::{Counter, CounterVec, Gauge, Histogram, HistogramOpts, Opts, Registry, TextEncoder};
+use prometheus::{
+    Counter, CounterVec, Gauge, Histogram, HistogramOpts, Opts, Registry, TextEncoder,
+};
 
 // ===========================================================================
 // pkg/storage/tsdb/config_test.go
@@ -234,8 +236,7 @@ fn test_config_duration_list() {
     // 1. Default to 2h via flag registration.
     let mut cfg = BlocksStorageConfig::default();
     let mut fs1 = FlagSet::new();
-    cfg.clone()
-        .register_flags_into(&mut fs1, |c| c, |c| c);
+    cfg.clone().register_flags_into(&mut fs1, |c| c, |c| c);
     fs1.parse(&mut cfg, &[]).unwrap();
     assert_eq!(
         DurationList(cfg.tsdb.block_ranges_period.clone()).to_milliseconds(),
@@ -252,16 +253,14 @@ fn test_config_duration_list() {
     // 3. Handle multiple flag parses without duplicating default.
     let mut cfg3 = BlocksStorageConfig::default();
     let mut fs_a = FlagSet::new();
-    cfg3.clone()
-        .register_flags_into(&mut fs_a, |c| c, |c| c);
+    cfg3.clone().register_flags_into(&mut fs_a, |c| c, |c| c);
     fs_a.parse(
         &mut cfg3,
         &["-blocks-storage.tsdb.block-ranges-period=2h,10h,50h".to_string()],
     )
     .unwrap();
     let mut fs_b = FlagSet::new();
-    cfg3.clone()
-        .register_flags_into(&mut fs_b, |c| c, |c| c);
+    cfg3.clone().register_flags_into(&mut fs_b, |c| c, |c| c);
     fs_b.parse(
         &mut cfg3,
         &["-blocks-storage.tsdb.block-ranges-period=2h".to_string()],
@@ -299,7 +298,10 @@ async fn test_tenant_deletion_mark_exists() {
         ),
     ];
 
-    assert_eq!(TENANT_DELETION_MARK_PATH, "markers/tenant-deletion-mark.json");
+    assert_eq!(
+        TENANT_DELETION_MARK_PATH,
+        "markers/tenant-deletion-mark.json"
+    );
 
     for (name, objects, expected) in cases {
         let bkt = BucketClient::new_in_memory("test");
@@ -390,9 +392,21 @@ fn populate_tsdb_metrics(base: f64) -> Arc<Registry> {
     };
 
     reg_gauge("prometheus_tsdb_head_series", "head series", 4.0 * base);
-    reg_counter("prometheus_tsdb_head_series_created_total", "created", 5.0 * base);
-    reg_counter("prometheus_tsdb_head_series_removed_total", "removed", 6.0 * base);
-    reg_counter("prometheus_tsdb_compactions_total", "compactions", 7.0 * base);
+    reg_counter(
+        "prometheus_tsdb_head_series_created_total",
+        "created",
+        5.0 * base,
+    );
+    reg_counter(
+        "prometheus_tsdb_head_series_removed_total",
+        "removed",
+        6.0 * base,
+    );
+    reg_counter(
+        "prometheus_tsdb_compactions_total",
+        "compactions",
+        7.0 * base,
+    );
 
     let dur = Histogram::with_opts(
         HistogramOpts::new("prometheus_tsdb_compaction_duration_seconds", "dur")
@@ -411,20 +425,68 @@ fn populate_tsdb_metrics(base: f64) -> Arc<Registry> {
     )))
     .unwrap();
 
-    reg_counter("prometheus_tsdb_wal_page_flushes_total", "flushes", 11.0 * base);
-    reg_counter("prometheus_tsdb_wal_completed_pages_total", "pages", 12.0 * base);
-    reg_counter("prometheus_tsdb_wal_truncations_failed_total", "tfail", 13.0 * base);
+    reg_counter(
+        "prometheus_tsdb_wal_page_flushes_total",
+        "flushes",
+        11.0 * base,
+    );
+    reg_counter(
+        "prometheus_tsdb_wal_completed_pages_total",
+        "pages",
+        12.0 * base,
+    );
+    reg_counter(
+        "prometheus_tsdb_wal_truncations_failed_total",
+        "tfail",
+        13.0 * base,
+    );
     reg_counter("prometheus_tsdb_wal_truncations_total", "ttot", 14.0 * base);
-    reg_counter("prometheus_tsdb_wal_writes_failed_total", "wfail", 15.0 * base);
-    reg_counter("prometheus_tsdb_checkpoint_deletions_failed_total", "cdfail", 16.0 * base);
-    reg_counter("prometheus_tsdb_checkpoint_deletions_total", "cdtot", 17.0 * base);
-    reg_counter("prometheus_tsdb_checkpoint_creations_failed_total", "ccfail", 18.0 * base);
-    reg_counter("prometheus_tsdb_checkpoint_creations_total", "cctot", 19.0 * base);
-    reg_gauge("prometheus_tsdb_head_active_appenders", "appenders", 20.0 * base);
-    reg_counter("prometheus_tsdb_head_series_not_found_total", "notfound", 21.0 * base);
+    reg_counter(
+        "prometheus_tsdb_wal_writes_failed_total",
+        "wfail",
+        15.0 * base,
+    );
+    reg_counter(
+        "prometheus_tsdb_checkpoint_deletions_failed_total",
+        "cdfail",
+        16.0 * base,
+    );
+    reg_counter(
+        "prometheus_tsdb_checkpoint_deletions_total",
+        "cdtot",
+        17.0 * base,
+    );
+    reg_counter(
+        "prometheus_tsdb_checkpoint_creations_failed_total",
+        "ccfail",
+        18.0 * base,
+    );
+    reg_counter(
+        "prometheus_tsdb_checkpoint_creations_total",
+        "cctot",
+        19.0 * base,
+    );
+    reg_gauge(
+        "prometheus_tsdb_head_active_appenders",
+        "appenders",
+        20.0 * base,
+    );
+    reg_counter(
+        "prometheus_tsdb_head_series_not_found_total",
+        "notfound",
+        21.0 * base,
+    );
     reg_gauge("prometheus_tsdb_head_chunks", "chunks", 22.0 * base);
-    reg_counter("prometheus_tsdb_head_chunks_created_total", "ccreated", 23.0 * base);
-    reg_counter("prometheus_tsdb_head_chunks_removed_total", "cremoved", 24.0 * base);
+    reg_counter(
+        "prometheus_tsdb_head_chunks_created_total",
+        "ccreated",
+        23.0 * base,
+    );
+    reg_counter(
+        "prometheus_tsdb_head_chunks_removed_total",
+        "cremoved",
+        24.0 * base,
+    );
 
     r.register(Box::new(ConstSummaryCollector::new(
         "prometheus_tsdb_wal_truncate_duration_seconds",
@@ -435,7 +497,11 @@ fn populate_tsdb_metrics(base: f64) -> Arc<Registry> {
     )))
     .unwrap();
 
-    reg_counter("prometheus_tsdb_mmap_chunk_corruptions_total", "mcorr", 26.0 * base);
+    reg_counter(
+        "prometheus_tsdb_mmap_chunk_corruptions_total",
+        "mcorr",
+        26.0 * base,
+    );
 
     let q_ops = CounterVec::new(
         Opts::new("prometheus_tsdb_chunk_write_queue_operations_total", "qops"),
@@ -455,9 +521,21 @@ fn populate_tsdb_metrics(base: f64) -> Arc<Registry> {
     ooo.observe(7.0 * base);
     r.register(Box::new(ooo)).unwrap();
 
-    reg_counter("prometheus_tsdb_wal_corruptions_total", "wcorr", 27.0 * base);
-    reg_counter("prometheus_tsdb_head_truncations_failed_total", "htfail", 28.0 * base);
-    reg_counter("prometheus_tsdb_head_truncations_total", "httot", 29.0 * base);
+    reg_counter(
+        "prometheus_tsdb_wal_corruptions_total",
+        "wcorr",
+        27.0 * base,
+    );
+    reg_counter(
+        "prometheus_tsdb_head_truncations_failed_total",
+        "htfail",
+        28.0 * base,
+    );
+    reg_counter(
+        "prometheus_tsdb_head_truncations_total",
+        "httot",
+        29.0 * base,
+    );
 
     r.register(Box::new(ConstSummaryCollector::new(
         "prometheus_tsdb_head_gc_duration_seconds",
@@ -471,18 +549,54 @@ fn populate_tsdb_metrics(base: f64) -> Arc<Registry> {
     reg_gauge("prometheus_tsdb_blocks_loaded", "loaded", 5.0);
     reg_counter("prometheus_tsdb_reloads_total", "reloads", 10.0);
     reg_counter("prometheus_tsdb_reloads_failures_total", "rfail", 7.0);
-    reg_gauge("prometheus_tsdb_symbol_table_size_bytes", "sym", 1024.0 * base);
-    reg_gauge("prometheus_tsdb_storage_blocks_bytes", "bytes", 4096.0 * base);
+    reg_gauge(
+        "prometheus_tsdb_symbol_table_size_bytes",
+        "sym",
+        1024.0 * base,
+    );
+    reg_gauge(
+        "prometheus_tsdb_storage_blocks_bytes",
+        "bytes",
+        4096.0 * base,
+    );
     reg_counter("prometheus_tsdb_time_retentions_total", "ret", 11.0);
 
-    reg_counter("prometheus_tsdb_exemplar_exemplars_appended_total", "exapp", 100.0);
-    reg_gauge("prometheus_tsdb_exemplar_exemplars_in_storage", "exstor", 10.0);
-    reg_gauge("prometheus_tsdb_exemplar_series_with_exemplars_in_storage", "exser", 1.0);
-    reg_gauge("prometheus_tsdb_exemplar_last_exemplars_timestamp_seconds", "exts", 1234.0);
-    reg_counter("prometheus_tsdb_exemplar_out_of_order_exemplars_total", "exooo", 3.0);
-    reg_counter("prometheus_tsdb_head_out_of_order_samples_appended_total", "oooapp", 3.0);
+    reg_counter(
+        "prometheus_tsdb_exemplar_exemplars_appended_total",
+        "exapp",
+        100.0,
+    );
+    reg_gauge(
+        "prometheus_tsdb_exemplar_exemplars_in_storage",
+        "exstor",
+        10.0,
+    );
+    reg_gauge(
+        "prometheus_tsdb_exemplar_series_with_exemplars_in_storage",
+        "exser",
+        1.0,
+    );
+    reg_gauge(
+        "prometheus_tsdb_exemplar_last_exemplars_timestamp_seconds",
+        "exts",
+        1234.0,
+    );
+    reg_counter(
+        "prometheus_tsdb_exemplar_out_of_order_exemplars_total",
+        "exooo",
+        3.0,
+    );
+    reg_counter(
+        "prometheus_tsdb_head_out_of_order_samples_appended_total",
+        "oooapp",
+        3.0,
+    );
     reg_counter("prometheus_tsdb_mmap_chunks_total", "mmap", 30.0 * base);
-    reg_gauge("prometheus_tsdb_head_chunks_max_mmapped", "maxmm", 31.0 * base);
+    reg_gauge(
+        "prometheus_tsdb_head_chunks_max_mmapped",
+        "maxmm",
+        31.0 * base,
+    );
 
     let wal_unk = CounterVec::new(
         Opts::new("prometheus_tsdb_wal_replay_unknown_refs_total", "walunk"),
@@ -514,7 +628,9 @@ fn test_tsdb_metrics() {
     tsdb_metrics.set_registry_for_tenant("user2", populate_tsdb_metrics(85787.0));
     tsdb_metrics.set_registry_for_tenant("user3", populate_tsdb_metrics(999.0));
 
-    let text = TextEncoder::new().encode_to_string(&main_reg.gather()).unwrap();
+    let text = TextEncoder::new()
+        .encode_to_string(&main_reg.gather())
+        .unwrap();
 
     let expected_lines = [
         "cortex_ingester_tsdb_compactions_total 693917",
@@ -624,7 +740,9 @@ fn test_tsdb_metrics_with_removal() {
     tsdb_metrics.set_registry_for_tenant("user3", populate_tsdb_metrics(999.0));
     tsdb_metrics.remove_registry_for_tenant("user3");
 
-    let text = TextEncoder::new().encode_to_string(&main_reg.gather()).unwrap();
+    let text = TextEncoder::new()
+        .encode_to_string(&main_reg.gather())
+        .unwrap();
 
     let expected_lines = [
         // Archived counters/histograms/summaries retain user3's values:
@@ -661,7 +779,10 @@ fn test_tsdb_metrics_with_removal() {
     }
 
     // user3 must NOT appear in any per-tenant metric line.
-    assert!(!text.contains(r#"user="user3""#), "user3 should be removed from per-tenant metrics:\n{text}");
+    assert!(
+        !text.contains(r#"user="user3""#),
+        "user3 should be removed from per-tenant metrics:\n{text}"
+    );
 }
 
 // ===========================================================================
@@ -673,9 +794,12 @@ fn test_tsdb_metrics_with_removal() {
 async fn test_users_scanner_scan_users_should_returned_owned_users_only() {
     let bkt = BucketClient::new_in_memory("test");
     for u in ["user-1", "user-2", "user-3", "user-4"] {
-        bkt.upload(&format!("{u}/01EQK4QKFHVSZYVJ908Y7HH9E0/meta.json"), Bytes::from_static(b"{}"))
-            .await
-            .unwrap();
+        bkt.upload(
+            &format!("{u}/01EQK4QKFHVSZYVJ908Y7HH9E0/meta.json"),
+            Bytes::from_static(b"{}"),
+        )
+        .await
+        .unwrap();
     }
     bkt.upload(
         &format!("user-3/{TENANT_DELETION_MARK_PATH}"),
@@ -709,7 +833,9 @@ impl ObjectStore for FailingHeadStore {
         payload: PutPayload,
         opts: PutOptions,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = object_store::Result<PutResult>> + Send + 'async_trait>,
+        Box<
+            dyn std::future::Future<Output = object_store::Result<PutResult>> + Send + 'async_trait,
+        >,
     >
     where
         'life0: 'async_trait,
@@ -743,7 +869,9 @@ impl ObjectStore for FailingHeadStore {
         location: &'life1 ObjPath,
         options: GetOptions,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = object_store::Result<GetResult>> + Send + 'async_trait>,
+        Box<
+            dyn std::future::Future<Output = object_store::Result<GetResult>> + Send + 'async_trait,
+        >,
     >
     where
         'life0: 'async_trait,
@@ -757,7 +885,11 @@ impl ObjectStore for FailingHeadStore {
         &'life0 self,
         location: &'life1 ObjPath,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = object_store::Result<ObjectMeta>> + Send + 'async_trait>,
+        Box<
+            dyn std::future::Future<Output = object_store::Result<ObjectMeta>>
+                + Send
+                + 'async_trait,
+        >,
     >
     where
         'life0: 'async_trait,
@@ -797,7 +929,11 @@ impl ObjectStore for FailingHeadStore {
         &'life0 self,
         prefix: Option<&'life1 ObjPath>,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = object_store::Result<ListResult>> + Send + 'async_trait>,
+        Box<
+            dyn std::future::Future<Output = object_store::Result<ListResult>>
+                + Send
+                + 'async_trait,
+        >,
     >
     where
         'life0: 'async_trait,
@@ -845,16 +981,20 @@ impl ObjectStore for FailingHeadStore {
 
 // Upstream: pkg/storage/tsdb/users_scanner_test.go::TestUsersScanner_ScanUsers_ShouldReturnUsersForWhichOwnerCheckOrTenantDeletionCheckFailed
 #[tokio::test]
-async fn test_users_scanner_scan_users_should_return_users_for_which_owner_or_deletion_check_failed() {
+async fn test_users_scanner_scan_users_should_return_users_for_which_owner_or_deletion_check_failed(
+) {
     let store = Arc::new(FailingHeadStore {
         inner: InMemory::new(),
         fail_head_path: format!("user-2/{TENANT_DELETION_MARK_PATH}"),
     });
     let bkt = BucketClient::from_object_store(store, "test", "MEM");
     for u in ["user-1", "user-2"] {
-        bkt.upload(&format!("{u}/01EQK4QKFHVSZYVJ908Y7HH9E0/meta.json"), Bytes::from_static(b"{}"))
-            .await
-            .unwrap();
+        bkt.upload(
+            &format!("{u}/01EQK4QKFHVSZYVJ908Y7HH9E0/meta.json"),
+            Bytes::from_static(b"{}"),
+        )
+        .await
+        .unwrap();
     }
 
     let scanner = UsersScanner::new(bkt, |_| Err("failed to check if user is owned".to_string()));
@@ -867,12 +1007,18 @@ async fn test_users_scanner_scan_users_should_return_users_for_which_owner_or_de
 #[tokio::test]
 async fn test_users_scanner_scan_users_should_not_return_prefixed_used_by_mimir_internals() {
     let bkt = BucketClient::new_in_memory("test");
-    bkt.upload("user-1/01EQK4QKFHVSZYVJ908Y7HH9E0/meta.json", Bytes::from_static(b"{}"))
-        .await
-        .unwrap();
-    bkt.upload("user-2/01EQK4QKFHVSZYVJ908Y7HH9E0/meta.json", Bytes::from_static(b"{}"))
-        .await
-        .unwrap();
+    bkt.upload(
+        "user-1/01EQK4QKFHVSZYVJ908Y7HH9E0/meta.json",
+        Bytes::from_static(b"{}"),
+    )
+    .await
+    .unwrap();
+    bkt.upload(
+        "user-2/01EQK4QKFHVSZYVJ908Y7HH9E0/meta.json",
+        Bytes::from_static(b"{}"),
+    )
+    .await
+    .unwrap();
     bkt.upload(
         &format!("{MIMIR_INTERNALS_PREFIX}/bucket-index.json.gz"),
         Bytes::from_static(b"{}"),
@@ -973,7 +1119,11 @@ fn create_test_block_dir(parent: &Path, id: Ulid, ext_labels: &[(&str, &str)]) {
     };
     meta.write_to_dir(&block_dir).unwrap();
     fs::write(block_dir.join(INDEX_FILENAME), b"test-index-data").unwrap();
-    fs::write(block_dir.join(CHUNKS_DIRNAME).join("000001"), b"test-chunk-data").unwrap();
+    fs::write(
+        block_dir.join(CHUNKS_DIRNAME).join("000001"),
+        b"test-chunk-data",
+    )
+    .unwrap();
 }
 
 // Upstream: pkg/storage/tsdb/block/block_test.go::TestIsBlockDir
@@ -1015,7 +1165,9 @@ async fn test_delete() {
         assert_eq!(bkt.list_all("").await.unwrap().len(), 3);
 
         let marked = Counter::new("test_marked", "test").unwrap();
-        mark_for_deletion(&bkt, b1, "", Some(&marked)).await.unwrap();
+        mark_for_deletion(&bkt, b1, "", Some(&marked))
+            .await
+            .unwrap();
         assert_eq!(marked.get(), 1.0);
 
         delete_block(&bkt, b1).await.unwrap();
@@ -1068,7 +1220,10 @@ async fn test_upload() {
     // missing chunks
     fs::copy(
         tmp.path().join(b1.to_string()).join(META_FILENAME),
-        tmp.path().join("test").join(b1.to_string()).join(META_FILENAME),
+        tmp.path()
+            .join("test")
+            .join(b1.to_string())
+            .join(META_FILENAME),
     )
     .unwrap();
     let err = upload_block(&bkt, &tmp.path().join("test").join(b1.to_string()), None)
@@ -1110,7 +1265,13 @@ async fn test_upload() {
             .join(INDEX_FILENAME),
     )
     .unwrap();
-    fs::remove_file(tmp.path().join("test").join(b1.to_string()).join(META_FILENAME)).unwrap();
+    fs::remove_file(
+        tmp.path()
+            .join("test")
+            .join(b1.to_string())
+            .join(META_FILENAME),
+    )
+    .unwrap();
     let err = upload_block(&bkt, &tmp.path().join("test").join(b1.to_string()), None)
         .await
         .unwrap_err();
@@ -1130,7 +1291,10 @@ async fn test_upload() {
     // restore meta.json and test full block
     fs::copy(
         tmp.path().join(b1.to_string()).join(META_FILENAME),
-        tmp.path().join("test").join(b1.to_string()).join(META_FILENAME),
+        tmp.path()
+            .join("test")
+            .join(b1.to_string())
+            .join(META_FILENAME),
     )
     .unwrap();
     upload_block(&bkt, &tmp.path().join("test").join(b1.to_string()), None)
@@ -1154,8 +1318,7 @@ async fn test_upload() {
     )
     .unwrap()
     .len() as i64;
-    let orig_meta =
-        BlockMeta::read_from_dir(tmp.path().join("test").join(b1.to_string())).unwrap();
+    let orig_meta = BlockMeta::read_from_dir(tmp.path().join("test").join(b1.to_string())).unwrap();
     let mut uploaded_meta = download_meta(&bkt, b1).await.unwrap();
     assert_eq!(uploaded_meta.thanos.files.len(), 3);
     assert_eq!(uploaded_meta.thanos.files[0].rel_path, "chunks/000001");
@@ -1361,7 +1524,9 @@ impl ObjectStore for SuffixErrStore {
         payload: PutPayload,
         opts: PutOptions,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = object_store::Result<PutResult>> + Send + 'async_trait>,
+        Box<
+            dyn std::future::Future<Output = object_store::Result<PutResult>> + Send + 'async_trait,
+        >,
     >
     where
         'life0: 'async_trait,
@@ -1419,7 +1584,9 @@ impl ObjectStore for SuffixErrStore {
         location: &'life1 ObjPath,
         options: GetOptions,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = object_store::Result<GetResult>> + Send + 'async_trait>,
+        Box<
+            dyn std::future::Future<Output = object_store::Result<GetResult>> + Send + 'async_trait,
+        >,
     >
     where
         'life0: 'async_trait,
@@ -1450,7 +1617,11 @@ impl ObjectStore for SuffixErrStore {
         &'life0 self,
         prefix: Option<&'life1 ObjPath>,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = object_store::Result<ListResult>> + Send + 'async_trait>,
+        Box<
+            dyn std::future::Future<Output = object_store::Result<ListResult>>
+                + Send
+                + 'async_trait,
+        >,
     >
     where
         'life0: 'async_trait,
@@ -1515,7 +1686,13 @@ async fn test_upload_cleanup() {
         let err = upload_block(&bkt, &tmp.path().join(b1.to_string()), None)
             .await
             .unwrap_err();
-        assert!(matches!(err, ShipperError::Upload { file_type: "index", .. }));
+        assert!(matches!(
+            err,
+            ShipperError::Upload {
+                file_type: "index",
+                ..
+            }
+        ));
         assert_eq!(bkt.list_all("").await.unwrap().len(), 0);
     }
 
@@ -1531,7 +1708,13 @@ async fn test_upload_cleanup() {
         let err = upload_block(&bkt, &tmp.path().join(b1.to_string()), None)
             .await
             .unwrap_err();
-        assert!(matches!(err, ShipperError::Upload { file_type: "meta", .. }));
+        assert!(matches!(
+            err,
+            ShipperError::Upload {
+                file_type: "meta",
+                ..
+            }
+        ));
         assert_eq!(bkt.list_all("").await.unwrap().len(), 3);
     }
 }
@@ -1554,5 +1737,11 @@ async fn test_upload_error() {
     let err = upload_block(&bkt, &tmp.path().join(block_id.to_string()), None)
         .await
         .unwrap_err();
-    assert!(matches!(err, ShipperError::Upload { file_type: "meta", .. }));
+    assert!(matches!(
+        err,
+        ShipperError::Upload {
+            file_type: "meta",
+            ..
+        }
+    ));
 }

@@ -153,7 +153,10 @@ impl BlockingGate {
         while *in_flight >= self.max {
             match deadline {
                 Some(deadline) => {
-                    if self.released.wait_until(&mut in_flight, deadline).timed_out()
+                    if self
+                        .released
+                        .wait_until(&mut in_flight, deadline)
+                        .timed_out()
                         && *in_flight >= self.max
                     {
                         return Err(ERR_CONTEXT_DEADLINE_EXCEEDED.to_string());

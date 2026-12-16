@@ -22,8 +22,8 @@ use mimir_cmd::pprof::profile_handler;
 use mimir_cmd::runtime_config_metrics::RuntimeConfigMetrics;
 use mimir_cmd::server::http_server::SharedWriteDeadline;
 use mimir_cmd::server::Server;
-use mimir_config::ServerConfig;
 use mimir_common::logging::{format_rfc3339_utc, LogFormat, LogLevel, LogSink, Logger};
+use mimir_config::ServerConfig;
 use mimir_config::{
     parse_cli_and_load_config, LimitsConfig, MimirConfig, Overrides, RuntimeConfigHttpObserver,
 };
@@ -95,7 +95,11 @@ fn m20_02_runtime_config_http_duration_has_native_histogram() {
         "",
     )
     .unwrap();
-    m.observe_request("http://127.0.0.1:9999/runtime.yaml", "200", Duration::from_millis(25));
+    m.observe_request(
+        "http://127.0.0.1:9999/runtime.yaml",
+        "200",
+        Duration::from_millis(25),
+    );
 
     let families = reg.gather();
     let mf = families
@@ -171,9 +175,18 @@ async fn m20_06_deprecated_usage_tracker_flag_increments_metric_and_logs_warn() 
 #[tokio::test]
 async fn m20_07_instrument_ref_leaks_config_validation_and_push_wiring() {
     for bad_args in [
-        vec!["-target=ingester", "-instrument-reference-leaks.percentage=150"],
-        vec!["-target=ingester", "-instrument-reference-leaks.percentage=-1"],
-        vec!["-target=ingester", "-instrument-reference-leaks.before-reuse-period=-1s"],
+        vec![
+            "-target=ingester",
+            "-instrument-reference-leaks.percentage=150",
+        ],
+        vec![
+            "-target=ingester",
+            "-instrument-reference-leaks.percentage=-1",
+        ],
+        vec![
+            "-target=ingester",
+            "-instrument-reference-leaks.before-reuse-period=-1s",
+        ],
     ] {
         let args: Vec<String> = bad_args.into_iter().map(str::to_string).collect();
         let err = parse_cli_and_load_config("mimir", &args).unwrap_err();
@@ -191,7 +204,11 @@ async fn m20_07_instrument_ref_leaks_config_validation_and_push_wiring() {
             "-instrument-reference-leaks.max-inflight-instrumented-bytes=-1".to_string(),
         ],
     );
-    assert_eq!(out.exit_code, 2, "negative uint64 flag must fail flag parse: {}", out.stderr);
+    assert_eq!(
+        out.exit_code, 2,
+        "negative uint64 flag must fail flag parse: {}",
+        out.stderr
+    );
 
     let loaded = parse_cli_and_load_config(
         "mimir",
@@ -205,7 +222,10 @@ async fn m20_07_instrument_ref_leaks_config_validation_and_push_wiring() {
     .unwrap();
     assert_eq!(loaded.config.instrument_ref_leaks.percentage, 100.0);
     assert_eq!(
-        loaded.config.instrument_ref_leaks.max_inflight_instrumented_bytes,
+        loaded
+            .config
+            .instrument_ref_leaks
+            .max_inflight_instrumented_bytes,
         1_048_576
     );
 
@@ -242,9 +262,8 @@ async fn m20_07_instrument_ref_leaks_config_validation_and_push_wiring() {
     ing.set_ref_leaks_tracker(tracker.clone());
 
     let push = |wr: cortexpb::WriteRequest| {
-        let svc = GrpcCompressionEchoService::new(
-            IngesterService::new(Arc::clone(&ing)).into_server(),
-        );
+        let svc =
+            GrpcCompressionEchoService::new(IngesterService::new(Arc::clone(&ing)).into_server());
         async move {
             let encoded = wr.encode_to_vec();
             let mut framed = Vec::with_capacity(5 + encoded.len());
@@ -287,7 +306,11 @@ async fn m20_07_instrument_ref_leaks_config_validation_and_push_wiring() {
     .await;
     assert_eq!(tracker.instrumented_buffers_total(), 1.0);
     assert_eq!(tracker.inflight_instrumented_bytes(), 0.0);
-    let names: Vec<String> = reg.gather().iter().map(|mf| mf.get_name().to_string()).collect();
+    let names: Vec<String> = reg
+        .gather()
+        .iter()
+        .map(|mf| mf.get_name().to_string())
+        .collect();
     assert!(names.contains(&"mimir_reference_leaks_instrumented_buffers_total".to_string()));
     assert!(names.contains(&"mimir_reference_leaks_inflight_instrumented_bytes".to_string()));
 
@@ -310,11 +333,7 @@ async fn m20_07_instrument_ref_leaks_config_validation_and_push_wiring() {
 async fn w20_cr_04_httpgrpc_and_http_header_parity() {
     let shutdown = Arc::new(AtomicBool::new(true));
     let reg = Registry::new();
-    let router = build_http_router(make_http_state(
-        reg.clone(),
-        None,
-        Arc::clone(&shutdown),
-    ));
+    let router = build_http_router(make_http_state(reg.clone(), None, Arc::clone(&shutdown)));
     let bridge = HttpGrpcBridge::new(router.clone());
 
     for (url, headers) in [
@@ -420,7 +439,8 @@ async fn w20_cr_04_httpgrpc_and_http_header_parity() {
         !grpc_405
             .headers
             .iter()
-            .any(|h| h.key.eq_ignore_ascii_case("allow") || h.key.eq_ignore_ascii_case("content-length")),
+            .any(|h| h.key.eq_ignore_ascii_case("allow")
+                || h.key.eq_ignore_ascii_case("content-length")),
         "unexpected Allow/Content-Length on httpgrpc 405: {:?}",
         grpc_405.headers
     );

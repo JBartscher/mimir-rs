@@ -696,8 +696,11 @@ impl<'a> RemoteReadSamples<'a> {
                                 if idx >= jobs {
                                     break;
                                 }
-                                let result =
-                                    query_sample_result(self.queryable, stats, &request.queries[idx]);
+                                let result = query_sample_result(
+                                    self.queryable,
+                                    stats,
+                                    &request.queries[idx],
+                                );
                                 results.lock()[idx] = Some(result);
                             })
                         },
@@ -1084,7 +1087,8 @@ mod samples_trace_propagation_tests {
     use mimir_common::tracing::TraceContext;
     use mimir_storage::series::ConcreteSeriesSet;
 
-    type CapturedSamples = Arc<parking_lot::Mutex<Vec<(std::thread::ThreadId, Option<TraceContext>)>>>;
+    type CapturedSamples =
+        Arc<parking_lot::Mutex<Vec<(std::thread::ThreadId, Option<TraceContext>)>>>;
 
     struct CaptureSamplesQueryable {
         captured: CapturedSamples,
@@ -1175,7 +1179,10 @@ mod samples_trace_propagation_tests {
         assert!(resp.body_stream.is_none());
         let seen = captured.lock().clone();
         assert_eq!(seen.len(), 1);
-        assert_ne!(seen[0].0, caller_tid, "SAMPLES query runs on a scoped worker thread");
+        assert_ne!(
+            seen[0].0, caller_tid,
+            "SAMPLES query runs on a scoped worker thread"
+        );
         assert_eq!(seen[0].1.as_ref(), Some(&traced));
 
         // 2. Baggage-only request (invalid trace/span IDs, non-empty baggage).

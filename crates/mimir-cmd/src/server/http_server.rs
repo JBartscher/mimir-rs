@@ -25,9 +25,9 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use mimir_common::logging::{LogLevel, Logger};
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use mimir_common::logging::{LogLevel, Logger};
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::watch;
@@ -138,7 +138,11 @@ impl ConnState {
     fn request_started(&self) -> Instant {
         self.inflight.fetch_add(1, Ordering::AcqRel);
         let mut p = self.phase.lock();
-        let header_start = if p.0 == Phase::Header { p.1 } else { Instant::now() };
+        let header_start = if p.0 == Phase::Header {
+            p.1
+        } else {
+            Instant::now()
+        };
         *p = (Phase::Active, Instant::now());
         header_start
     }
@@ -218,9 +222,9 @@ impl Drop for ZeroResponse {
             return;
         }
         static AUTH: std::sync::OnceLock<Option<regex::bytes::Regex>> = std::sync::OnceLock::new();
-        let redacted = match AUTH
-            .get_or_init(|| regex::bytes::Regex::new(r"((?i)\r\nauthorization:\s+)(\S+\s+)(\S+)").ok())
-        {
+        let redacted = match AUTH.get_or_init(|| {
+            regex::bytes::Regex::new(r"((?i)\r\nauthorization:\s+)(\S+\s+)(\S+)").ok()
+        }) {
             Some(re) => re.replace_all(&buf, &b"${1}${2}***"[..]).into_owned(),
             None => buf,
         };
@@ -316,7 +320,10 @@ impl<T> TimedIo<T> {
         if let Some(z) = self.zero_response.as_mut() {
             z.last_read_timed_out = true;
         }
-        Poll::Ready(Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "i/o timeout")))
+        Poll::Ready(Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "i/o timeout",
+        )))
     }
 
     fn wrote(&mut self, res: &Poll<std::io::Result<usize>>) {
@@ -391,7 +398,11 @@ impl<T: AsyncRead + Unpin> AsyncRead for TimedIo<T> {
 }
 
 impl<T: AsyncWrite + Unpin> AsyncWrite for TimedIo<T> {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
         let res = Pin::new(&mut self.inner).poll_write(cx, buf);
         self.wrote(&res);
         res
@@ -422,7 +433,12 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for TimedIo<T> {
 
 /// Serves `router` on `acceptor` until `shutdown` flips to true, then shuts down gracefully
 /// within `graceful_shutdown_timeout` (Go `http.Server.Shutdown(ctx)`).
-pub async fn serve(acceptor: Acceptor, cfg: HttpServerConfig, router: Router, shutdown: watch::Receiver<bool>) {
+pub async fn serve(
+    acceptor: Acceptor,
+    cfg: HttpServerConfig,
+    router: Router,
+    shutdown: watch::Receiver<bool>,
+) {
     let (_keep_open, accept_stop) = watch::channel(false);
     serve_with_accept_stop(acceptor, cfg, router, shutdown, accept_stop).await;
 }
@@ -558,7 +574,10 @@ pub async fn serve_with_accept_stop(
             _ = super::wait_shutdown(&mut shutdown) => {}
         }
     }
-    if tokio::time::timeout(cfg.graceful_shutdown_timeout, join_all(&mut conns)).await.is_err() {
+    if tokio::time::timeout(cfg.graceful_shutdown_timeout, join_all(&mut conns))
+        .await
+        .is_err()
+    {
         conns.abort_all();
     }
 }
@@ -652,21 +671,24 @@ async fn serve_conn<T>(
                 deadline: Arc::new(Mutex::new(initial_write_deadline)),
                 base_write_timeout: write_timeout,
             };
-            req.extensions_mut().insert(ServedOverHttp { remote_addr: remote });
+            req.extensions_mut().insert(ServedOverHttp {
+                remote_addr: remote,
+            });
             req.extensions_mut().insert(shared_write_deadline.clone());
             req.extensions_mut()
                 .insert(axum::extract::ConnectInfo(remote));
             let req = req.map(|b| {
-                axum::body::Body::new(TrackedBody::new(b).deadline(read_deadline, "http: request body read timeout"))
+                axum::body::Body::new(
+                    TrackedBody::new(b).deadline(read_deadline, "http: request body read timeout"),
+                )
             });
             let fut = router.oneshot(req);
             let resp = match run_with_dynamic_deadline(fut, &shared_write_deadline).await {
                 Ok(r) => r,
                 Err(_) => {
-                    return Err::<hyper::Response<axum::body::Body>, std::io::Error>(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "http: write timeout",
-                    ));
+                    return Err::<hyper::Response<axum::body::Body>, std::io::Error>(
+                        std::io::Error::new(std::io::ErrorKind::TimedOut, "http: write timeout"),
+                    );
                 }
             };
             let mut resp: hyper::Response<axum::body::Body> = match resp {
@@ -728,7 +750,10 @@ mod tests {
 
     #[test]
     fn go_quote_matches_strconv_quote() {
-        assert_eq!(go_quote(b"GET / HTTP/1.1\r\nHost: x\r\n"), r#""GET / HTTP/1.1\r\nHost: x\r\n""#);
+        assert_eq!(
+            go_quote(b"GET / HTTP/1.1\r\nHost: x\r\n"),
+            r#""GET / HTTP/1.1\r\nHost: x\r\n""#
+        );
         assert_eq!(go_quote(b"a\"b\\c\x00\x7f\xff"), r#""a\"b\\c\x00\x7f\xff""#);
         assert_eq!(go_quote("ü\u{200b}".as_bytes()), "\"ü\\u200b\"");
     }
@@ -809,15 +834,24 @@ mod tests {
                 }
             }
         }
-        assert!(refused, "listening port must close immediately on HTTP shutdown");
-        assert!(!srv.is_finished(), "server must wait for in-flight HTTP request");
+        assert!(
+            refused,
+            "listening port must close immediately on HTTP shutdown"
+        );
+        assert!(
+            !srv.is_finished(),
+            "server must wait for in-flight HTTP request"
+        );
 
         // Unblock the in-flight request and verify it completes cleanly before serve returns.
         let _ = release_tx.send(());
         let mut buf = Vec::new();
         client.read_to_end(&mut buf).await.unwrap();
         let resp = String::from_utf8_lossy(&buf);
-        assert!(resp.contains("200 OK") && resp.contains("drained-ok"), "unexpected response: {resp}");
+        assert!(
+            resp.contains("200 OK") && resp.contains("drained-ok"),
+            "unexpected response: {resp}"
+        );
         tokio::time::timeout(Duration::from_secs(2), srv)
             .await
             .expect("http server must exit after drain")
@@ -874,14 +908,24 @@ mod tests {
 
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
         let (stop_tx, stop_rx) = watch::channel(false);
-        let srv = tokio::spawn(serve_with_accept_stop(acceptor, cfg, router, shutdown_rx, stop_rx));
+        let srv = tokio::spawn(serve_with_accept_stop(
+            acceptor,
+            cfg,
+            router,
+            shutdown_rx,
+            stop_rx,
+        ));
 
         let mut busy = tokio::net::TcpStream::connect(addr).await.unwrap();
-        busy.write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        busy.write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
         entered_rx.await.unwrap();
 
         let mut idle = tokio::net::TcpStream::connect(addr).await.unwrap();
-        idle.write_all(b"GET /fast HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        idle.write_all(b"GET /fast HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
         let mut buf = [0u8; 512];
         let n = idle.read(&mut buf).await.unwrap();
         assert!(String::from_utf8_lossy(&buf[..n]).contains("fast"));
@@ -911,7 +955,10 @@ mod tests {
             .expect("in-flight connection must close after its response")
             .unwrap();
         let resp = String::from_utf8_lossy(&out);
-        assert!(resp.contains("200 OK") && resp.contains("drained-ok"), "unexpected response: {resp}");
+        assert!(
+            resp.contains("200 OK") && resp.contains("drained-ok"),
+            "unexpected response: {resp}"
+        );
         tokio::time::timeout(Duration::from_secs(2), srv)
             .await
             .expect("serve must return once connections drained")
@@ -962,11 +1009,22 @@ mod tests {
     #[test]
     fn tls_record_header_http_detection_matches_go_net_http() {
         for hdr in [*b"GET /", *b"HEAD ", *b"POST ", *b"PUT /", *b"OPTIO"] {
-            assert!(tls_record_header_looks_like_http(hdr), "expected true for {hdr:?}");
+            assert!(
+                tls_record_header_looks_like_http(hdr),
+                "expected true for {hdr:?}"
+            );
         }
         // TLS 1.2 / 1.3 ClientHello record header (0x16 0x03 0x01 ...) and non-matching verbs.
-        for hdr in [[0x16, 0x03, 0x01, 0x00, 0x50], *b"DELET", *b"PATCH", *b"get /"] {
-            assert!(!tls_record_header_looks_like_http(hdr), "expected false for {hdr:?}");
+        for hdr in [
+            [0x16, 0x03, 0x01, 0x00, 0x50],
+            *b"DELET",
+            *b"PATCH",
+            *b"get /",
+        ] {
+            assert!(
+                !tls_record_header_looks_like_http(hdr),
+                "expected false for {hdr:?}"
+            );
         }
     }
 }

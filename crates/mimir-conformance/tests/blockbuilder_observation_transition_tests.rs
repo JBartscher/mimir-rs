@@ -96,7 +96,9 @@ fn test_failed_transition_rolls_back_queue_and_partition_state_so_retry_keeps_im
             .await
             .unwrap();
         let queue = sched.jobs_queue().unwrap();
-        let imported = queue.job(&key.id).expect("the observed job must be imported");
+        let imported = queue
+            .job(&key.id)
+            .expect("the observed job must be imported");
         assert_eq!(imported.assignee, "w0");
         assert_eq!(sched.get_partition_state("ingest", 0).planned_offset(0), 5);
 
@@ -154,7 +156,10 @@ fn test_worker_update_job_rpc_waits_for_transition_then_renews_lease() {
             })
         };
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!rpc.is_finished(), "the worker RPC must wait out the transition");
+        assert!(
+            !rpc.is_finished(),
+            "the worker RPC must wait out the transition"
+        );
         assert!(!transition.is_finished());
 
         open_gate.send(true).unwrap();

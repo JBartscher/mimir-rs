@@ -619,11 +619,7 @@ pub struct StructuredLogger {
 }
 
 impl StructuredLogger {
-    pub fn new(
-        format: LogFormat,
-        min_level: LogLevel,
-        writer: Box<dyn Write + Send>,
-    ) -> Self {
+    pub fn new(format: LogFormat, min_level: LogLevel, writer: Box<dyn Write + Send>) -> Self {
         Self {
             format,
             min_level,
@@ -928,7 +924,10 @@ const COMPONENT_CONTEXT: &[(&str, &[(&str, &str)])] = &[
     // dskit memberlist: NewTCPTransport(cfg, m.logger, ...) wraps the memberlist logger again.
     (
         "mimir_ring::kv::memberlist::tcp_transport",
-        &[("component", "memberlist"), ("component", "memberlist TCPTransport")],
+        &[
+            ("component", "memberlist"),
+            ("component", "memberlist TCPTransport"),
+        ],
     ),
     // pkg/mimir/modules.go initMemberlistKV: log.With(util_log.Logger, "component", "memberlist").
     ("mimir_ring::kv::memberlist", &[("component", "memberlist")]),
@@ -1526,7 +1525,10 @@ mod tests {
         );
 
         // Invalid key runes are dropped; an empty key drops the whole record.
-        assert_eq!(format_logfmt_line(&[("k ey\"=", "v"), ("level", "warn")]), "key=v level=warn\n");
+        assert_eq!(
+            format_logfmt_line(&[("k ey\"=", "v"), ("level", "warn")]),
+            "key=v level=warn\n"
+        );
         assert_eq!(format_logfmt_line(&[("", "v")]), "");
         // Duplicate keys are kept in logfmt.
         assert_eq!(format_logfmt_line(&[("a", "1"), ("a", "2")]), "a=1 a=2\n");
@@ -1548,9 +1550,15 @@ mod tests {
             "{\"k ey\\\"=\":\"v\",\"level\":\"warn\"}\n"
         );
         assert_eq!(format_json_line(&[("", "v")]), "{\"\":\"v\"}\n");
-        assert_eq!(format_json_line(&[("a", "1"), ("a", "2")]), "{\"a\":\"2\"}\n");
+        assert_eq!(
+            format_json_line(&[("a", "1"), ("a", "2")]),
+            "{\"a\":\"2\"}\n"
+        );
         let mut nan = String::new();
-        assert!(!encode_json_record(&mut nan, &[("f", LogValue::F64(f64::NAN))]));
+        assert!(!encode_json_record(
+            &mut nan,
+            &[("f", LogValue::F64(f64::NAN))]
+        ));
         assert!(nan.is_empty());
     }
 
@@ -1572,7 +1580,11 @@ mod tests {
             (0.0, "0", "0"),
         ] {
             assert_eq!(go_format_float_v(f), v, "fmt.Sprint({f})");
-            assert_eq!(go_format_float_json(f).as_deref(), Some(j), "json.Marshal({f})");
+            assert_eq!(
+                go_format_float_json(f).as_deref(),
+                Some(j),
+                "json.Marshal({f})"
+            );
         }
         assert_eq!(go_format_float_v(f64::INFINITY), "+Inf");
         assert_eq!(go_format_float_v(f64::NEG_INFINITY), "-Inf");
@@ -1584,7 +1596,10 @@ mod tests {
         let (sink, buf) = epoch_sink(LogFormat::Logfmt, LogLevel::Info);
         let logger: Arc<dyn Logger> = sink.clone();
         let line = line!() + 1;
-        logger.log(LogLevel::Info, &[("msg", "Starting application"), ("version", "(version=x)")]);
+        logger.log(
+            LogLevel::Info,
+            &[("msg", "Starting application"), ("version", "(version=x)")],
+        );
         logger.log(LogLevel::Debug, &[("msg", "filtered")]);
         assert_eq!(
             out(&buf),
@@ -1620,7 +1635,12 @@ mod tests {
         let err = TestErr;
         let (l1, l2, l3) = tracing::subscriber::with_default(bridge, || {
             let l1 = line!() + 1;
-            tracing::info!(old_state = "ACTIVE", new_state = "LEAVING", ring = "ingester", "changing instance state from");
+            tracing::info!(
+                old_state = "ACTIVE",
+                new_state = "LEAVING",
+                ring = "ingester",
+                "changing instance state from"
+            );
             let l2 = line!() + 1;
             tracing::warn!(err = &err as &(dyn std::error::Error + 'static), tokens = 128u64, ok = true, ratio = 0.25, d = ?std::time::Duration::from_millis(1500), "failed to \"join\"");
             let l3 = line!() + 1;
@@ -1659,10 +1679,16 @@ mod tests {
 
     #[test]
     fn test_tracing_bridge_component_context() {
-        assert_eq!(component_context("mimir_ring::kv::memberlist::client"), &[("component", "memberlist")]);
+        assert_eq!(
+            component_context("mimir_ring::kv::memberlist::client"),
+            &[("component", "memberlist")]
+        );
         assert_eq!(
             component_context("mimir_ring::kv::memberlist::tcp_transport"),
-            &[("component", "memberlist"), ("component", "memberlist TCPTransport")]
+            &[
+                ("component", "memberlist"),
+                ("component", "memberlist TCPTransport")
+            ]
         );
         assert!(component_context("mimir_ring::lifecycler").is_empty());
 
@@ -1722,26 +1748,31 @@ mod tests {
     fn test_init_logger_example_rate_limited_and_filtered() {
         let buf = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::new(
-            LogSink::new(LogFormat::Logfmt, LogLevel::Info, Box::new(SharedBuf(buf.clone())))
-                .with_clock(Arc::new(|| UNIX_EPOCH))
-                .with_rate_limit(1.0, 4),
+            LogSink::new(
+                LogFormat::Logfmt,
+                LogLevel::Info,
+                Box::new(SharedBuf(buf.clone())),
+            )
+            .with_clock(Arc::new(|| UNIX_EPOCH))
+            .with_rate_limit(1.0, 4),
         );
         let reg = Registry::new();
         sink.register_metrics(&reg);
         let logger: Arc<dyn Logger> = sink.clone();
-        let (l1, l2) = tracing::subscriber::with_default(TracingLogBridge::new(sink.clone()), || {
-            let (mut l1, mut l2) = (0, 0);
-            for i in 0..1000 {
-                let i_s = (i + 1).to_string();
-                l1 = line!() + 1;
-                logger.log(LogLevel::Info, &[("msg", "log.Logger"), ("test", &i_s)]);
-                logger.log(LogLevel::Debug, &[("msg", "log.Logger"), ("test", &i_s)]);
-                l2 = line!() + 1;
-                tracing::info!(test = i + 1, "cfg.Log");
-                tracing::debug!(test = i + 1, "log.Logger");
-            }
-            (l1, l2)
-        });
+        let (l1, l2) =
+            tracing::subscriber::with_default(TracingLogBridge::new(sink.clone()), || {
+                let (mut l1, mut l2) = (0, 0);
+                for i in 0..1000 {
+                    let i_s = (i + 1).to_string();
+                    l1 = line!() + 1;
+                    logger.log(LogLevel::Info, &[("msg", "log.Logger"), ("test", &i_s)]);
+                    logger.log(LogLevel::Debug, &[("msg", "log.Logger"), ("test", &i_s)]);
+                    l2 = line!() + 1;
+                    tracing::info!(test = i + 1, "cfg.Log");
+                    tracing::debug!(test = i + 1, "log.Logger");
+                }
+                (l1, l2)
+            });
         assert_eq!(
             out(&buf),
             format!(
@@ -1773,7 +1804,10 @@ mod tests {
                     let long = "x".repeat(4096);
                     tracing::dispatcher::with_default(&dispatch, || {
                         for _ in 0..200 {
-                            sink.log(LogLevel::Info, &[("msg", "a"), ("t", &t.to_string()), ("p", &long)]);
+                            sink.log(
+                                LogLevel::Info,
+                                &[("msg", "a"), ("t", &t.to_string()), ("p", &long)],
+                            );
                             tracing::info!(t, p = %long, "b");
                         }
                     });
@@ -1786,7 +1820,10 @@ mod tests {
         let o = out(&buf);
         assert_eq!(o.lines().count(), 8 * 200 * 2);
         for l in o.lines() {
-            assert!(l.starts_with("ts=1970-01-01T00:00:00Z caller=logging.rs:"), "{l}");
+            assert!(
+                l.starts_with("ts=1970-01-01T00:00:00Z caller=logging.rs:"),
+                "{l}"
+            );
             assert!(l.ends_with(&"x".repeat(4096)), "interleaved line");
         }
     }

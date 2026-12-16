@@ -47,7 +47,9 @@ fn read_mem_snap(pid: u32) -> MemSnap {
         for line in status.lines() {
             let mut parts = line.split_whitespace();
             let Some(k) = parts.next() else { continue };
-            let Some(v) = parts.next().and_then(|x| x.parse::<f64>().ok()) else { continue };
+            let Some(v) = parts.next().and_then(|x| x.parse::<f64>().ok()) else {
+                continue;
+            };
             let mib = v / 1024.0;
             match k {
                 "VmRSS:" => s.vm_rss_mib = mib,
@@ -62,7 +64,9 @@ fn read_mem_snap(pid: u32) -> MemSnap {
         for line in smaps.lines() {
             let mut parts = line.split_whitespace();
             let Some(k) = parts.next() else { continue };
-            let Some(v) = parts.next().and_then(|x| x.parse::<f64>().ok()) else { continue };
+            let Some(v) = parts.next().and_then(|x| x.parse::<f64>().ok()) else {
+                continue;
+            };
             let mib = v / 1024.0;
             match k {
                 "Pss:" => s.pss_mib = mib,
@@ -75,7 +79,11 @@ fn read_mem_snap(pid: u32) -> MemSnap {
 }
 
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 struct ChildGuard(Option<Child>);
@@ -89,10 +97,16 @@ impl Drop for ChildGuard {
 }
 
 async fn scrape_metric(http: &reqwest::Client, http_port: u16, metric_name: &str) -> f64 {
-    let Ok(resp) = http.get(format!("http://127.0.0.1:{http_port}/metrics")).send().await else {
+    let Ok(resp) = http
+        .get(format!("http://127.0.0.1:{http_port}/metrics"))
+        .send()
+        .await
+    else {
         return -1.0;
     };
-    let Ok(text) = resp.text().await else { return -1.0 };
+    let Ok(text) = resp.text().await else {
+        return -1.0;
+    };
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix(metric_name) {
             if rest.starts_with(' ') || rest.starts_with('{') {
@@ -346,7 +360,11 @@ activity_tracker:
     let http = reqwest::Client::new();
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if let Ok(r) = http.get(format!("http://127.0.0.1:{http_port}/ready")).send().await {
+        if let Ok(r) = http
+            .get(format!("http://127.0.0.1:{http_port}/ready"))
+            .send()
+            .await
+        {
             if r.status().is_success() {
                 break;
             }
@@ -356,7 +374,10 @@ activity_tracker:
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
     let boot = read_mem_snap(pid);
-    println!("=== Allocator Churn Benchmark: {label} ({}) ===", bin.display());
+    println!(
+        "=== Allocator Churn Benchmark: {label} ({}) ===",
+        bin.display()
+    );
     println!(
         "Boot idle (0 series): RssAnon={:.2} MiB  PrivateDirty={:.2} MiB  Pss={:.2} MiB  VmRSS={:.2} MiB  VmSize={:.2} MiB",
         boot.rss_anon_mib, boot.private_dirty_mib, boot.pss_mib, boot.vm_rss_mib, boot.vm_size_mib
@@ -372,7 +393,10 @@ activity_tracker:
         channels.push(ch);
     }
 
-    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
 
     for w in 1..=waves {
         let wave_base_ts = now_ms - ((waves - w + 2) as i64) * 300_000;
@@ -476,7 +500,8 @@ activity_tracker:
                             LOWER_ORG_ID_HEADER_NAME,
                             MetadataValue::try_from(tenant.as_str()).unwrap(),
                         );
-                        let mut stream = client.query_stream(req).await.expect("qs ok").into_inner();
+                        let mut stream =
+                            client.query_stream(req).await.expect("qs ok").into_inner();
                         while let Some(msg) = stream.next().await {
                             let _ = msg.expect("qs chunk ok");
                         }
@@ -493,7 +518,9 @@ activity_tracker:
         let open_series = scrape_metric(&http, http_port, "cortex_ingester_memory_series").await;
 
         let r = http
-            .post(format!("http://127.0.0.1:{http_port}/ingester/flush?wait=true"))
+            .post(format!(
+                "http://127.0.0.1:{http_port}/ingester/flush?wait=true"
+            ))
             .send()
             .await
             .expect("flush");

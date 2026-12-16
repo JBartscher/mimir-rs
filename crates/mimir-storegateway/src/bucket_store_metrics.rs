@@ -135,10 +135,12 @@ impl BucketStoreMetrics {
         Self::new_with_index_header_prefix(registry, "cortex_bucket_store_")
     }
 
-    fn new_with_index_header_prefix(registry: Option<&Registry>, index_header_prefix: &str) -> Self {
-        let registry = registry.map(|r| {
-            Registerer::new(r).wrap_with([("component", "store-gateway")])
-        });
+    fn new_with_index_header_prefix(
+        registry: Option<&Registry>,
+        index_header_prefix: &str,
+    ) -> Self {
+        let registry =
+            registry.map(|r| Registerer::new(r).wrap_with([("component", "store-gateway")]));
         let registry = registry.as_ref();
         let duration = vec![
             0.001, 0.01, 0.1, 0.3, 0.6, 1.0, 3.0, 6.0, 9.0, 20.0, 30.0, 60.0, 90.0, 120.0,
@@ -293,10 +295,7 @@ impl BucketStoreMetrics {
             self.streaming_series_batch_preloading_load_duration
                 .observe(s.streaming_series_batch_load_duration.as_secs_f64());
             self.streaming_series_batch_preloading_wait_duration
-                .observe(
-                    s.streaming_series_wait_batch_loaded_duration
-                        .as_secs_f64(),
-                );
+                .observe(s.streaming_series_wait_batch_loaded_duration.as_secs_f64());
         }
         let categorized = s.streaming_series_expand_postings_duration
             + s.streaming_series_batch_load_duration
@@ -319,8 +318,7 @@ impl BucketStoreMetrics {
             ),
             (
                 "other",
-                s.streaming_series_ambient_time
-                    .saturating_sub(categorized),
+                s.streaming_series_ambient_time.saturating_sub(categorized),
             ),
         ] {
             self.streaming_series_request_duration_by_stage
@@ -430,8 +428,17 @@ mod indexheader_component_label_tests {
     fn indexheader_metrics_have_store_gateway_component_label() {
         let reg = Registry::new();
         let metrics = BucketStoreMetrics::new(Some(&reg));
-        metrics.index_header_reader_metrics.lazy_reader.load_count.inc();
-        metrics.index_header_reader_metrics.stream_reader.file_pool.open_count.inc();
+        metrics
+            .index_header_reader_metrics
+            .lazy_reader
+            .load_count
+            .inc();
+        metrics
+            .index_header_reader_metrics
+            .stream_reader
+            .file_pool
+            .open_count
+            .inc();
         metrics.index_header_reader_metrics.on_disk_version.inc(2);
 
         let families = reg.gather();
@@ -477,7 +484,9 @@ mod indexheader_component_label_tests {
 
         let unpooled_open = families
             .iter()
-            .find(|mf| mf.get_name() == "cortex_bucket_store_indexheader_file_handle_unpooled_open_total")
+            .find(|mf| {
+                mf.get_name() == "cortex_bucket_store_indexheader_file_handle_unpooled_open_total"
+            })
             .unwrap();
         assert_eq!(unpooled_open.get_metric()[0].get_counter().get_value(), 1.0);
 
@@ -561,10 +570,16 @@ mod perf_w3_metrics_tests {
         let metrics = BucketStoreMetrics::new(Some(&registry));
         let s = stats();
         series_call(&metrics, &s);
-        assert_eq!((1, 8.0), samples(&registry, "cortex_bucket_store_series_result_series", &[]));
+        assert_eq!(
+            (1, 8.0),
+            samples(&registry, "cortex_bucket_store_series_result_series", &[])
+        );
         label_call(&metrics, &s);
         label_call(&metrics, &s);
-        assert_eq!((1, 8.0), samples(&registry, "cortex_bucket_store_series_result_series", &[]));
+        assert_eq!(
+            (1, 8.0),
+            samples(&registry, "cortex_bucket_store_series_result_series", &[])
+        );
     }
 
     #[test]
@@ -574,21 +589,104 @@ mod perf_w3_metrics_tests {
         let s = stats();
         label_call(&metrics, &s);
         let fetched = "cortex_bucket_store_series_data_fetched";
-        assert_eq!((1, 2.0), samples(&registry, fetched, &[("data_type", "postings"), ("stage", "")]));
-        assert_eq!((1, 4.0), samples(&registry, fetched, &[("data_type", "series"), ("stage", "")]));
-        assert_eq!((0, 0.0), samples(&registry, fetched, &[("data_type", "series"), ("stage", "processed")]));
-        assert_eq!((0, 0.0), samples(&registry, fetched, &[("data_type", "series"), ("stage", "returned")]));
-        assert_eq!((0, 0.0), samples(&registry, fetched, &[("data_type", "chunks")]));
+        assert_eq!(
+            (1, 2.0),
+            samples(
+                &registry,
+                fetched,
+                &[("data_type", "postings"), ("stage", "")]
+            )
+        );
+        assert_eq!(
+            (1, 4.0),
+            samples(
+                &registry,
+                fetched,
+                &[("data_type", "series"), ("stage", "")]
+            )
+        );
+        assert_eq!(
+            (0, 0.0),
+            samples(
+                &registry,
+                fetched,
+                &[("data_type", "series"), ("stage", "processed")]
+            )
+        );
+        assert_eq!(
+            (0, 0.0),
+            samples(
+                &registry,
+                fetched,
+                &[("data_type", "series"), ("stage", "returned")]
+            )
+        );
+        assert_eq!(
+            (0, 0.0),
+            samples(&registry, fetched, &[("data_type", "chunks")])
+        );
         let touched = "cortex_bucket_store_series_data_touched";
-        assert_eq!((1, 9.0), samples(&registry, touched, &[("data_type", "series"), ("stage", "processed")]));
-        assert_eq!((1, 8.0), samples(&registry, touched, &[("data_type", "series"), ("stage", "returned")]));
-        assert_eq!((0, 0.0), samples(&registry, touched, &[("data_type", "chunks")]));
+        assert_eq!(
+            (1, 9.0),
+            samples(
+                &registry,
+                touched,
+                &[("data_type", "series"), ("stage", "processed")]
+            )
+        );
+        assert_eq!(
+            (1, 8.0),
+            samples(
+                &registry,
+                touched,
+                &[("data_type", "series"), ("stage", "returned")]
+            )
+        );
+        assert_eq!(
+            (0, 0.0),
+            samples(&registry, touched, &[("data_type", "chunks")])
+        );
 
         series_call(&metrics, &s);
-        assert_eq!((1, 5.0), samples(&registry, fetched, &[("data_type", "chunks"), ("stage", "fetched")]));
-        assert_eq!((1, 1.0), samples(&registry, fetched, &[("data_type", "chunks"), ("stage", "refetched")]));
-        assert_eq!((1, 7.0), samples(&registry, touched, &[("data_type", "chunks"), ("stage", "processed")]));
-        assert_eq!((1, 7.0), samples(&registry, touched, &[("data_type", "chunks"), ("stage", "returned")]));
-        assert_eq!((2, 4.0 * 2.0), samples(&registry, fetched, &[("data_type", "series"), ("stage", "")]));
+        assert_eq!(
+            (1, 5.0),
+            samples(
+                &registry,
+                fetched,
+                &[("data_type", "chunks"), ("stage", "fetched")]
+            )
+        );
+        assert_eq!(
+            (1, 1.0),
+            samples(
+                &registry,
+                fetched,
+                &[("data_type", "chunks"), ("stage", "refetched")]
+            )
+        );
+        assert_eq!(
+            (1, 7.0),
+            samples(
+                &registry,
+                touched,
+                &[("data_type", "chunks"), ("stage", "processed")]
+            )
+        );
+        assert_eq!(
+            (1, 7.0),
+            samples(
+                &registry,
+                touched,
+                &[("data_type", "chunks"), ("stage", "returned")]
+            )
+        );
+        assert_eq!(
+            (2, 4.0 * 2.0),
+            samples(
+                &registry,
+                fetched,
+                &[("data_type", "series"), ("stage", "")]
+            )
+        );
     }
 }

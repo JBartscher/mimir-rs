@@ -162,7 +162,10 @@ impl FunctionOverRangeVectorDefinition {
         self
     }
 
-    pub fn with_fast_float_func(mut self, func: crate::types::operator::FastFloatRangeFunc) -> Self {
+    pub fn with_fast_float_func(
+        mut self,
+        func: crate::types::operator::FastFloatRangeFunc,
+    ) -> Self {
         self.fast_float_func = Some(func);
         self
     }

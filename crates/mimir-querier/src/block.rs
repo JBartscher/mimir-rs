@@ -123,13 +123,14 @@ fn adapt_store_chunks(
                 encoding: chunk.raw.r#type,
             });
         }
-        let encoded =
-            chunk::prometheus_chunk::new_from_encoding_id_and_bytes(encoding as u8, &chunk.raw.data).map_err(
-                |err| BlockChunkError::UnmarshalChunk {
-                    labels: lbls.clone(),
-                    reason: err.to_string(),
-                },
-            )?;
+        let encoded = chunk::prometheus_chunk::new_from_encoding_id_and_bytes(
+            encoding as u8,
+            &chunk.raw.data,
+        )
+        .map_err(|err| BlockChunkError::UnmarshalChunk {
+            labels: lbls.clone(),
+            reason: err.to_string(),
+        })?;
         adapted.push(crate::batch::ChunkSlice::new(
             chunk.min_time,
             chunk.max_time,

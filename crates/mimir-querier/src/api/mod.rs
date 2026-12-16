@@ -92,14 +92,12 @@ pub fn read_consistency_max_delay_from_context(
 }
 
 fn header_get_ci<'a>(headers: &'a HashMap<String, String>, target: &str) -> Option<&'a String> {
-    headers
-        .get(target)
-        .or_else(|| {
-            headers
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(target))
-                .map(|(_, v)| v)
-        })
+    headers.get(target).or_else(|| {
+        headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(target))
+            .map(|(_, v)| v)
+    })
 }
 
 pub fn consistency_extract(ctx: &mut ReadConsistencyContext, headers: &HashMap<String, String>) {

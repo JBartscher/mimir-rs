@@ -11,9 +11,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::SystemTime;
 
+use crate::kv::{AsRegisterer, Registerer};
 use mimir_proto::ringpb::InstanceDesc;
 use parking_lot::Mutex;
-use crate::kv::{AsRegisterer, Registerer};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -86,7 +86,11 @@ where
 
 #[derive(Serialize, Deserialize)]
 struct TokensJson {
-    #[serde(default, alias = "Tokens", deserialize_with = "deserialize_null_default")]
+    #[serde(
+        default,
+        alias = "Tokens",
+        deserialize_with = "deserialize_null_default"
+    )]
     tokens: Vec<u32>,
 }
 
@@ -193,7 +197,8 @@ impl TokenGenerator for RandomTokenGenerator {
         if requested_tokens_count == 0 {
             return Vec::new();
         }
-        let mut used: HashSet<u32> = HashSet::with_capacity(all_taken_tokens.len() + requested_tokens_count);
+        let mut used: HashSet<u32> =
+            HashSet::with_capacity(all_taken_tokens.len() + requested_tokens_count);
         for &t in all_taken_tokens {
             used.insert(t);
         }
@@ -260,7 +265,10 @@ pub fn new_ring_token_ownership_info(token: u32, prev_token: u32) -> OwnershipIn
     }
 }
 
-pub fn new_ring_instance_ownership_info(instance_id: usize, ownership: f64) -> OwnershipInfo<usize> {
+pub fn new_ring_instance_ownership_info(
+    instance_id: usize,
+    ownership: f64,
+) -> OwnershipInfo<usize> {
     OwnershipInfo {
         ownership,
         item: instance_id,
@@ -422,7 +430,9 @@ impl SpreadMinimizingTokenGenerator {
                 * MAX_ZONES_COUNT as u64) as u32;
         let mut tokens = Vec::with_capacity(OPTIMAL_TOKENS_PER_INSTANCE);
         for i in 0..OPTIMAL_TOKENS_PER_INSTANCE {
-            let token = (i as u32).wrapping_mul(token_distance).wrapping_add(self.zone_id as u32);
+            let token = (i as u32)
+                .wrapping_mul(token_distance)
+                .wrapping_add(self.zone_id as u32);
             tokens.push(token);
         }
         tokens
@@ -434,7 +444,8 @@ impl SpreadMinimizingTokenGenerator {
         optimal_token_ownership: u32,
     ) -> Result<u32, TokenGenError> {
         let max_zones = MAX_ZONES_COUNT as u32;
-        if optimal_token_ownership < max_zones || !optimal_token_ownership.is_multiple_of(max_zones) {
+        if optimal_token_ownership < max_zones || !optimal_token_ownership.is_multiple_of(max_zones)
+        {
             return Err(TokenGenError::SpreadMinimizing(format!(
                 "calculation of a new token between {} and {} with optimal token ownership {optimal_token_ownership} was impossible: optimal token ownership must be a positive multiple of maximal allowed number of zones {max_zones}",
                 token.prev_token, token.token
@@ -470,8 +481,9 @@ impl SpreadMinimizingTokenGenerator {
         curr_instance_ownership: f64,
         remaining_tokens_count: u32,
     ) -> u32 {
-        let optimal_token_ownership =
-            ((optimal_instance_ownership - curr_instance_ownership) as u32) / remaining_tokens_count;
+        let optimal_token_ownership = ((optimal_instance_ownership - curr_instance_ownership)
+            as u32)
+            / remaining_tokens_count;
         (optimal_token_ownership / MAX_ZONES_COUNT as u32) * MAX_ZONES_COUNT as u32
     }
 
@@ -521,7 +533,10 @@ impl SpreadMinimizingTokenGenerator {
         tokens_queues.push(first_queue);
 
         let mut instance_queue = OwnershipPriorityQueue::with_capacity(self.instance_id);
-        instance_queue.push(new_ring_instance_ownership_info(0, first_instance_ownership));
+        instance_queue.push(new_ring_instance_ownership_info(
+            0,
+            first_instance_ownership,
+        ));
 
         let mut ignored_instances: Vec<OwnershipInfo<usize>> = Vec::with_capacity(self.instance_id);
 
@@ -688,12 +703,8 @@ impl PartitionTokenTable {
             return Ok(Self { tokens: Vec::new() });
         }
         let max_id = partitions - 1;
-        let generator = SpreadMinimizingTokenGenerator::for_instance_and_zone_id(
-            "",
-            max_id as usize,
-            0,
-            false,
-        );
+        let generator =
+            SpreadMinimizingTokenGenerator::for_instance_and_zone_id("", max_id as usize, 0, false);
         let mut tokens = generator.generate_tokens_by_instance_id()?;
         for t in &mut tokens {
             t.sort_unstable();
@@ -754,7 +765,11 @@ mod tests {
 
     #[test]
     fn test_spread_minimizing_basic() {
-        let zones = vec!["zone-a".to_string(), "zone-b".to_string(), "zone-c".to_string()];
+        let zones = vec![
+            "zone-a".to_string(),
+            "zone-b".to_string(),
+            "zone-c".to_string(),
+        ];
         let g0 = SpreadMinimizingTokenGenerator::new("ingester-0", "zone-a", &zones, true).unwrap();
         let g1 = SpreadMinimizingTokenGenerator::new("ingester-1", "zone-a", &zones, true).unwrap();
         let t0 = g0.generate_tokens(512, &[]);

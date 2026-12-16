@@ -150,7 +150,11 @@ async fn run_mimir_subproc_and_collect_logs(extra_env: &[(&str, &str)]) -> Vec<V
     let http_port = free_port();
     let grpc_port = free_port();
     let cfg_path = dir.path().join("mimir.yaml");
-    fs::write(&cfg_path, minimal_mimir_yaml(dir.path(), http_port, grpc_port)).unwrap();
+    fs::write(
+        &cfg_path,
+        minimal_mimir_yaml(dir.path(), http_port, grpc_port),
+    )
+    .unwrap();
 
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mimir"));
     cmd.arg(format!("-config.file={}", cfg_path.display()));
@@ -231,8 +235,7 @@ async fn run_mimir_subproc_and_collect_logs(extra_env: &[(&str, &str)]) -> Vec<V
     });
     greq.metadata_mut().insert(
         "traceparent",
-        MetadataValue::try_from("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
-            .unwrap(),
+        MetadataValue::try_from("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").unwrap(),
     );
     let _ = ing_client.label_names(greq).await.unwrap();
     drop(ing_client);
@@ -264,7 +267,10 @@ async fn s2_02_disabled_mode_emits_no_trace_ids_on_http_and_grpc() {
                 .is_some_and(|m| m.contains("/nonexistent-disabled (404)"))
         })
         .expect("expected HTTP 404 log");
-    assert!(http_404.get("trace_id").is_none(), "unexpected trace_id: {http_404}");
+    assert!(
+        http_404.get("trace_id").is_none(),
+        "unexpected trace_id: {http_404}"
+    );
     assert!(
         http_404.get("trace_id_unsampled").is_none(),
         "unexpected trace_id_unsampled: {http_404}"
@@ -277,7 +283,10 @@ async fn s2_02_disabled_mode_emits_no_trace_ids_on_http_and_grpc() {
                 && v["msg"] == "request with no cluster validation label"
         })
         .expect("expected HTTP cluster validation warning");
-    assert!(http_cv.get("trace_id").is_none(), "unexpected trace_id: {http_cv}");
+    assert!(
+        http_cv.get("trace_id").is_none(),
+        "unexpected trace_id: {http_cv}"
+    );
 
     let grpc_cv = logs
         .iter()
@@ -286,7 +295,10 @@ async fn s2_02_disabled_mode_emits_no_trace_ids_on_http_and_grpc() {
                 && v["msg"] == "request with no cluster validation label"
         })
         .expect("expected gRPC cluster validation warning");
-    assert!(grpc_cv.get("trace_id").is_none(), "unexpected trace_id: {grpc_cv}");
+    assert!(
+        grpc_cv.get("trace_id").is_none(),
+        "unexpected trace_id: {grpc_cv}"
+    );
 }
 
 #[tokio::test]
@@ -415,26 +427,28 @@ async fn s2_01_otlp_protocols_and_5s_shutdown_flush() {
             let gc = Arc::clone(&gc);
             tokio::spawn(async move {
                 let io = hyper_util::rt::TokioIo::new(stream);
-                let svc = hyper::service::service_fn(move |req: http::Request<hyper::body::Incoming>| {
-                    let gc = Arc::clone(&gc);
-                    async move {
-                        let path = req.uri().path().to_string();
-                        let hdrs = req.headers().clone();
-                        let body = req.into_body().collect().await.unwrap().to_bytes();
-                        gc.lock().push((path, hdrs, body));
-                        Ok::<_, hyper::Error>(
-                            http::Response::builder()
-                                .status(200)
-                                .header("content-type", "application/grpc")
-                                .header("grpc-status", "0")
-                                .body(http_body_util::Full::new(Bytes::new()))
-                                .unwrap(),
-                        )
-                    }
-                });
-                let _ = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
-                    .serve_connection(io, svc)
-                    .await;
+                let svc =
+                    hyper::service::service_fn(move |req: http::Request<hyper::body::Incoming>| {
+                        let gc = Arc::clone(&gc);
+                        async move {
+                            let path = req.uri().path().to_string();
+                            let hdrs = req.headers().clone();
+                            let body = req.into_body().collect().await.unwrap().to_bytes();
+                            gc.lock().push((path, hdrs, body));
+                            Ok::<_, hyper::Error>(
+                                http::Response::builder()
+                                    .status(200)
+                                    .header("content-type", "application/grpc")
+                                    .header("grpc-status", "0")
+                                    .body(http_body_util::Full::new(Bytes::new()))
+                                    .unwrap(),
+                            )
+                        }
+                    });
+                let _ =
+                    hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+                        .serve_connection(io, svc)
+                        .await;
             });
         }
     });
@@ -453,7 +467,10 @@ async fn s2_01_otlp_protocols_and_5s_shutdown_flush() {
         g_items[0].0,
         "/opentelemetry.proto.collector.trace.v1.TraceService/Export"
     );
-    assert_eq!(g_items[0].1.get("content-type").unwrap(), "application/grpc");
+    assert_eq!(
+        g_items[0].1.get("content-type").unwrap(),
+        "application/grpc"
+    );
     assert_eq!(g_items[0].2[0], 0);
     let msg_len = u32::from_be_bytes(g_items[0].2[1..5].try_into().unwrap()) as usize;
     assert_eq!(g_items[0].2.len(), 5 + msg_len);
@@ -501,7 +518,10 @@ async fn s2_01_jaeger_http_thrift_and_udp_compact_thrift_exporters() {
 
     let got = thrift_captured.lock().clone();
     assert_eq!(got.len(), 1);
-    assert_eq!(got[0].0.get("content-type").unwrap(), "application/x-thrift");
+    assert_eq!(
+        got[0].0.get("content-type").unwrap(),
+        "application/x-thrift"
+    );
     assert!(got[0]
         .1
         .windows("HTTP GET - ready".len())
@@ -581,14 +601,20 @@ async fn s2_05_create_new_traces_links_http_semconv_overflow_event_and_grpc_semc
     });
     let app = Router::new()
         .route("/config", on(MethodFilter::GET, || async { "ok" }))
-        .layer(axum::middleware::from_fn_with_state(Arc::clone(&cfg), dskit_http_middleware));
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&cfg),
+            dskit_http_middleware,
+        ));
 
     let incoming_tid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let incoming_sid = "1111111111111111";
     let mut builder = Request::builder()
         .method(Method::GET)
         .uri("/config")
-        .header("traceparent", format!("00-{incoming_tid}-{incoming_sid}-01"))
+        .header(
+            "traceparent",
+            format!("00-{incoming_tid}-{incoming_sid}-01"),
+        )
         .header("tracestate", "congo=t61rcWkgMzE");
     for i in 0..103 {
         builder = builder.header(format!("x-extra-{i:03}"), "v");
@@ -607,17 +633,27 @@ async fn s2_05_create_new_traces_links_http_semconv_overflow_event_and_grpc_semc
         .find(|s| s.name.starts_with("HTTP GET"))
         .cloned()
         .expect("exported HTTP span");
-    assert_ne!(http_span.trace_id, [0xaa; 16], "create_new_traces must start new root trace");
+    assert_ne!(
+        http_span.trace_id, [0xaa; 16],
+        "create_new_traces must start new root trace"
+    );
     assert!(http_span.parent_span_id.is_none());
     assert_eq!(
         http_span.trace_state(),
         None,
         "create_new_traces new root span must NOT inherit parent tracestate (only on link, F28)"
     );
-    assert_eq!(http_span.links().len(), 1, "expected 1 SpanLink to incoming trace");
+    assert_eq!(
+        http_span.links().len(),
+        1,
+        "expected 1 SpanLink to incoming trace"
+    );
     assert_eq!(http_span.links()[0].trace_id, [0xaa; 16]);
     assert_eq!(http_span.links()[0].span_id, [0x11; 8]);
-    assert_eq!(http_span.links()[0].trace_state.as_deref(), Some("congo=t61rcWkgMzE"));
+    assert_eq!(
+        http_span.links()[0].trace_state.as_deref(),
+        Some("congo=t61rcWkgMzE")
+    );
 
     // Also verify HTTP middleware WITHOUT create_new_traces preserves parent tracestate on child span (F28).
     spans.lock().clear();
@@ -627,11 +663,17 @@ async fn s2_05_create_new_traces_links_http_semconv_overflow_event_and_grpc_semc
     });
     let app_child = Router::new()
         .route("/config", on(MethodFilter::GET, || async { "ok" }))
-        .layer(axum::middleware::from_fn_with_state(cfg_child, dskit_http_middleware));
+        .layer(axum::middleware::from_fn_with_state(
+            cfg_child,
+            dskit_http_middleware,
+        ));
     let mut req_child = Request::builder()
         .method(Method::GET)
         .uri("/config")
-        .header("traceparent", format!("00-{incoming_tid}-{incoming_sid}-01"))
+        .header(
+            "traceparent",
+            format!("00-{incoming_tid}-{incoming_sid}-01"),
+        )
         .header("tracestate", "congo=childState")
         .body(Body::empty())
         .unwrap();
@@ -671,9 +713,10 @@ async fn s2_05_create_new_traces_links_http_semconv_overflow_event_and_grpc_semc
         events[0].name,
         "Client sent too many headers, some of them were not included in the span attributes: "
     );
-    assert!(events[0].attributes.iter().any(|a| {
-        a.key == "headers_total" && matches!(a.value, SpanAttrValue::Int(105))
-    }));
+    assert!(events[0]
+        .attributes
+        .iter()
+        .any(|a| { a.key == "headers_total" && matches!(a.value, SpanAttrValue::Int(105)) }));
     assert!(events[0].attributes.iter().any(|a| {
         a.key == "headers_not_added_as_span_attributes"
             && matches!(&a.value, SpanAttrValue::StringArray(v) if v.len() == 5)
@@ -694,7 +737,8 @@ async fn s2_05_create_new_traces_links_http_semconv_overflow_event_and_grpc_semc
     let health_modules = ModuleStates::new();
     let srv_state = StateCell::new(State::Running);
     health_modules.add("server", srv_state.state_fn());
-    let health = mimir_cmd::grpc::HealthService::new(Arc::new(AtomicBool::new(false)), health_modules);
+    let health =
+        mimir_cmd::grpc::HealthService::new(Arc::new(AtomicBool::new(false)), health_modules);
     let routes = tonic::service::Routes::new(health);
     let running = server.start(Router::new(), routes).unwrap();
 
@@ -740,10 +784,22 @@ async fn s2_05_create_new_traces_links_http_semconv_overflow_event_and_grpc_semc
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert!(has_str(&grpc_span, "rpc.system.name", "grpc"));
-    assert!(has_str(&grpc_span, "rpc.method", "grpc.health.v1.Health/Check"));
+    assert!(has_str(
+        &grpc_span,
+        "rpc.method",
+        "grpc.health.v1.Health/Check"
+    ));
     assert!(has_str(&grpc_span, "rpc.response.status_code", "OK"));
-    assert!(has_str(&grpc_span, "server.address", &grpc_addr.ip().to_string()));
-    assert!(has_int(&grpc_span, "server.port", i64::from(grpc_addr.port())));
+    assert!(has_str(
+        &grpc_span,
+        "server.address",
+        &grpc_addr.ip().to_string()
+    ));
+    assert!(has_int(
+        &grpc_span,
+        "server.port",
+        i64::from(grpc_addr.port())
+    ));
     assert!(!grpc_span.status_error);
     for old_key in ["rpc.service", "rpc.grpc.status_code", "rpc.system"] {
         assert!(
@@ -790,12 +846,23 @@ async fn s2_05_create_new_traces_links_http_semconv_overflow_event_and_grpc_semc
         {
             break s;
         }
-        assert!(Instant::now() < err_deadline, "timed out waiting for error gRPC span");
+        assert!(
+            Instant::now() < err_deadline,
+            "timed out waiting for error gRPC span"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert!(has_str(&err_span, "rpc.system.name", "grpc"));
-    assert!(has_str(&err_span, "rpc.method", "unknown.Svc/MissingMethod"));
-    assert!(has_str(&err_span, "rpc.response.status_code", "UNIMPLEMENTED"));
+    assert!(has_str(
+        &err_span,
+        "rpc.method",
+        "unknown.Svc/MissingMethod"
+    ));
+    assert!(has_str(
+        &err_span,
+        "rpc.response.status_code",
+        "UNIMPLEMENTED"
+    ));
     assert!(err_span.status_error);
     for old_key in ["rpc.service", "rpc.grpc.status_code", "rpc.system"] {
         assert!(

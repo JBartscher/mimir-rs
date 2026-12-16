@@ -52,18 +52,22 @@ use crate::circuit_breaker::BreakerPermit;
 use crate::errors::IngesterError;
 use crate::ingester::Ingester;
 use crate::lookupplan::{self, BasicLookupPlan, LookupPlanner, QueryStats, SelectHints};
-use crate::push::ADAPTIVE_LIMITER_EXCEEDED_MSG;
 use crate::metrics::REASON_MAX_INFLIGHT_READ_REQUESTS;
 use crate::mirror_querier::{
     ChunkBlockMeta, ChunkQuerier, ChunkSeries, ChunkSeriesSet, MirroredChunkQuerier, QuerierError,
 };
+use crate::push::ADAPTIVE_LIMITER_EXCEEDED_MSG;
 use crate::user_tsdb::UserTsdb;
 
 pub const QUERY_STREAM_BATCH_SIZE: usize = 128;
 pub const FALLBACK_CHUNK_STREAM_BATCH_SIZE: u64 = 256;
 pub const QUERY_STREAM_BATCH_MESSAGE_SIZE: usize = 1024 * 1024;
 pub type QueryStreamBox = std::pin::Pin<
-    Box<dyn futures::Stream<Item = Result<ingesterpb::QueryStreamResponse, Status>> + Send + 'static>,
+    Box<
+        dyn futures::Stream<Item = Result<ingesterpb::QueryStreamResponse, Status>>
+            + Send
+            + 'static,
+    >,
 >;
 pub type RawQueryStreamBox =
     std::pin::Pin<Box<dyn futures::Stream<Item = Result<Bytes, Status>> + Send + 'static>>;
@@ -269,7 +273,9 @@ fn shard_stats_filter(shard: Option<(u64, u64)>) -> Option<SeriesStatsFilter> {
 
 /// Go `isDeadlineExceeded(err)` for the read circuit breaker's `finish`.
 fn deadline_exceeded<T>(res: &Result<T, IngesterError>) -> bool {
-    res.as_ref().err().is_some_and(IngesterError::is_deadline_exceeded)
+    res.as_ref()
+        .err()
+        .is_some_and(IngesterError::is_deadline_exceeded)
 }
 
 pub fn is_only_replica_metadata(md: &MetadataMap) -> bool {
@@ -541,7 +547,12 @@ impl<T> CancellableTx<T> {
         };
         if self
             .stopped
-            .compare_exchange(Self::RUNNING, v, AtomicOrdering::AcqRel, AtomicOrdering::Acquire)
+            .compare_exchange(
+                Self::RUNNING,
+                v,
+                AtomicOrdering::AcqRel,
+                AtomicOrdering::Acquire,
+            )
             .is_ok()
         {
             let status = match outcome {
@@ -725,11 +736,11 @@ pub fn labels_to_proto_pairs(labels: &Labels) -> Vec<cortexpb::LabelPair> {
 /// Maps internal Prometheus TSDB chunk encoding to Mimir wire `chunk.Encoding` (`pkg/ingester/client/custom.go`).
 pub fn tsdb_encoding_to_wire(enc: Encoding) -> i32 {
     match enc {
-        Encoding::Xor => 4,             // PrometheusXorChunk
-        Encoding::Histogram => 5,       // PrometheusHistogramChunk
-        Encoding::FloatHistogram => 6,  // PrometheusFloatHistogramChunk
-        Encoding::Xor2 => 7,            // PrometheusXor2Chunk
-        Encoding::HistogramSt => 8,     // PrometheusHistogramSTChunk
+        Encoding::Xor => 4,              // PrometheusXorChunk
+        Encoding::Histogram => 5,        // PrometheusHistogramChunk
+        Encoding::FloatHistogram => 6,   // PrometheusFloatHistogramChunk
+        Encoding::Xor2 => 7,             // PrometheusXor2Chunk
+        Encoding::HistogramSt => 8,      // PrometheusHistogramSTChunk
         Encoding::FloatHistogramSt => 9, // PrometheusFloatHistogramSTChunk
         Encoding::None => 0,
     }
@@ -1348,7 +1359,9 @@ impl Ingester {
                                     for cm in chks {
                                         let Some(enc_chunk) = cm.chunk else {
                                             return Err(mimir_tsdb::querier::QuerierError::Chunk(
-                                                mimir_tsdb::chunkenc::ChunkError::InvalidEncoding(0),
+                                                mimir_tsdb::chunkenc::ChunkError::InvalidEncoding(
+                                                    0,
+                                                ),
                                             ));
                                         };
                                         num_samples += enc_chunk.num_samples();
@@ -1402,11 +1415,12 @@ impl Ingester {
                             Ok(()) => {
                                 if !receiver_closed {
                                     if !chunks_batch.is_empty() {
-                                        let _ = tx.blocking_send(Ok(ingesterpb::QueryStreamResponse {
-                                            streaming_series: Vec::new(),
-                                            is_end_of_series_stream: false,
-                                            streaming_series_chunks: chunks_batch,
-                                        }));
+                                        let _ =
+                                            tx.blocking_send(Ok(ingesterpb::QueryStreamResponse {
+                                                streaming_series: Vec::new(),
+                                                is_end_of_series_stream: false,
+                                                streaming_series_chunks: chunks_batch,
+                                            }));
                                     }
                                     ingester
                                         .metrics
@@ -1775,7 +1789,10 @@ impl Ingester {
                                         });
                                     }
                                     if let Some(bytes) = chunk_batch.push(
-                                        &mut builder, series_idx as u64, &raw_chunks, batch_limit,
+                                        &mut builder,
+                                        series_idx as u64,
+                                        &raw_chunks,
+                                        batch_limit,
                                     ) {
                                         if tx.blocking_send(Ok(bytes)).is_err() {
                                             receiver_closed = true;
@@ -1860,7 +1877,7 @@ impl Ingester {
                 permit.finish(false);
                 builder.set_end_of_series_stream();
                 return Ok(Box::pin(tokio_stream::iter(std::iter::once(Ok(
-                    builder.finish(),
+                    builder.finish()
                 )))));
             }
 
@@ -2134,8 +2151,14 @@ impl Ingester {
         };
         let head_min_time = db.db.head().min_time();
         let block_range = db.db.head().options().chunk_range_ms.max(1);
-        let index = self.metrics.queried_series.with_label_values(&["single_block_index"]);
-        let filter = self.metrics.queried_series.with_label_values(&["single_block_filter"]);
+        let index = self
+            .metrics
+            .queried_series
+            .with_label_values(&["single_block_index"]);
+        let filter = self
+            .metrics
+            .queried_series
+            .with_label_values(&["single_block_filter"]);
         let lp = &self.lookup_plan_metrics;
         for (idx, mut st) in stats.into_iter().enumerate() {
             let meta = estimates.get(idx).copied().unwrap_or(PlannedSelectMeta {
@@ -2153,7 +2176,8 @@ impl Ingester {
                         .with_label_values(&["unknown"])
                         .inc();
                 } else {
-                    let gen = (head_min_time.saturating_sub(st.block_min_time) / block_range).max(1);
+                    let gen =
+                        (head_min_time.saturating_sub(st.block_min_time) / block_range).max(1);
                     if gen > 100 {
                         self.metrics
                             .queried_blocks
@@ -2237,44 +2261,49 @@ impl Ingester {
             let blocks = snapshot.blocks;
             let head_snap = snapshot.head;
 
-            let run_cq = |cq: &mut dyn ChunkQuerier| -> Result<Vec<QueryChunkSeries>, IngesterError> {
-                let mut ss = cq.select(true, select_hints.as_ref(), matchers);
-                let mut out = Vec::new();
-                while ss.next() {
-                    if let Some(s) = ss.at() {
-                        out.push(QueryChunkSeries {
-                            labels: s.labels(),
-                            chunks: s.chunks(),
+            let run_cq =
+                |cq: &mut dyn ChunkQuerier| -> Result<Vec<QueryChunkSeries>, IngesterError> {
+                    let mut ss = cq.select(true, select_hints.as_ref(), matchers);
+                    let mut out = Vec::new();
+                    while ss.next() {
+                        if let Some(s) = ss.at() {
+                            out.push(QueryChunkSeries {
+                                labels: s.labels(),
+                                chunks: s.chunks(),
+                            });
+                        }
+                    }
+                    let err = ss.err();
+                    drop(ss);
+                    let _ = cq.close();
+                    if let Some(e) = err {
+                        return Err(IngesterError::Internal {
+                            message: format!("selecting series from ChunkQuerier: {e}"),
                         });
                     }
-                }
-                let err = ss.err();
-                drop(ss);
-                let _ = cq.close();
-                if let Some(e) = err {
-                    return Err(IngesterError::Internal {
-                        message: format!("selecting series from ChunkQuerier: {e}"),
-                    });
-                }
-                Ok(out)
-            };
+                    Ok(out)
+                };
             let wrap_mirrored = |planned_cq: PlannedTsdbChunkQuerier,
-                                 meta: ChunkBlockMeta| -> Box<dyn ChunkQuerier> {
+                                 meta: ChunkBlockMeta|
+             -> Box<dyn ChunkQuerier> {
                 if portion > 0.0 && rand::random::<f64>() <= portion {
-                    Box::new(MirroredChunkQuerierAdapter(MirroredChunkQuerier::new_with_meta(
-                        user_id,
-                        self.metrics.index_lookup_comparison_outcomes.clone(),
-                        start_timestamp_ms,
-                        end_timestamp_ms,
-                        meta,
-                        Box::new(planned_cq),
-                    )))
+                    Box::new(MirroredChunkQuerierAdapter(
+                        MirroredChunkQuerier::new_with_meta(
+                            user_id,
+                            self.metrics.index_lookup_comparison_outcomes.clone(),
+                            start_timestamp_ms,
+                            end_timestamp_ms,
+                            meta,
+                            Box::new(planned_cq),
+                        ),
+                    ))
                 } else {
                     Box::new(planned_cq)
                 }
             };
             let run_planned = |planned_cq: PlannedTsdbChunkQuerier,
-                               meta: ChunkBlockMeta| -> Result<Vec<QueryChunkSeries>, IngesterError> {
+                               meta: ChunkBlockMeta|
+             -> Result<Vec<QueryChunkSeries>, IngesterError> {
                 let mut cq = wrap_mirrored(planned_cq, meta);
                 run_cq(cq.as_mut())
             };
@@ -2406,7 +2435,6 @@ impl Ingester {
         batch_limit: usize,
         tx: &mpsc::Sender<Result<ingesterpb::QueryStreamResponse, Status>>,
     ) -> Result<(), IngesterError> {
-
         let num_series = chunk_series.len();
         let mut series_batch = Vec::with_capacity(QUERY_STREAM_BATCH_SIZE.min(num_series.max(1)));
         for cs in chunk_series.iter_mut() {
@@ -2709,9 +2737,9 @@ impl Ingester {
         };
 
         let slices: Vec<&[LabelMatcher]> = matcher_sets.iter().map(Vec::as_slice).collect();
-        let results =
-            db.db
-                .select_exemplars(req.start_timestamp_ms, req.end_timestamp_ms, &slices);
+        let results = db
+            .db
+            .select_exemplars(req.start_timestamp_ms, req.end_timestamp_ms, &slices);
 
         let mut num_exemplars = 0usize;
         let mut timeseries = Vec::with_capacity(results.len());
@@ -3064,7 +3092,9 @@ impl Ingester {
                     let tombs = tombr.get(r);
                     let any_chunk = chks.iter().any(|cm| {
                         cm.overlaps_closed_interval(start_ts, end_ts)
-                            && !tombs.iter().any(|iv| iv.is_subrange(cm.min_time, cm.max_time))
+                            && !tombs
+                                .iter()
+                                .any(|iv| iv.is_subrange(cm.min_time, cm.max_time))
                     });
                     if any_chunk {
                         dedup.insert(labels);
@@ -3106,8 +3136,13 @@ impl Ingester {
         };
 
         tokio::task::spawn_blocking(move || {
-            let sorted_labels =
-                Self::select_sorted_labels_for_matchers(&db, start_ts, end_ts, &matchers_set, limit)?;
+            let sorted_labels = Self::select_sorted_labels_for_matchers(
+                &db,
+                start_ts,
+                end_ts,
+                &matchers_set,
+                limit,
+            )?;
             let metric: Vec<cortexpb::Metric> = sorted_labels
                 .into_iter()
                 .map(|lbls| cortexpb::Metric {
@@ -3145,8 +3180,13 @@ impl Ingester {
         };
 
         tokio::task::spawn_blocking(move || {
-            let sorted_labels =
-                Self::select_sorted_labels_for_matchers(&db, start_ts, end_ts, &matchers_set, limit)?;
+            let sorted_labels = Self::select_sorted_labels_for_matchers(
+                &db,
+                start_ts,
+                end_ts,
+                &matchers_set,
+                limit,
+            )?;
             if sorted_labels.is_empty() {
                 return Ok(Bytes::new());
             }
@@ -3194,17 +3234,10 @@ impl Ingester {
         md: &MetadataMap,
         user_id: &str,
         req: ingesterpb::LabelNamesAndValuesRequest,
-    ) -> Result<
-        TerminatingReceiverStream<ingesterpb::LabelNamesAndValuesResponse>,
-        IngesterError,
-    > {
-        self.handle_label_names_and_values_rx_with_sink(
-            md,
-            user_id,
-            req,
-            ReadErrorSink::default(),
-        )
-        .await
+    ) -> Result<TerminatingReceiverStream<ingesterpb::LabelNamesAndValuesResponse>, IngesterError>
+    {
+        self.handle_label_names_and_values_rx_with_sink(md, user_id, req, ReadErrorSink::default())
+            .await
     }
 
     pub(crate) async fn handle_label_names_and_values_rx_with_sink(
@@ -3213,10 +3246,8 @@ impl Ingester {
         user_id: &str,
         req: ingesterpb::LabelNamesAndValuesRequest,
         err_sink: ReadErrorSink,
-    ) -> Result<
-        TerminatingReceiverStream<ingesterpb::LabelNamesAndValuesResponse>,
-        IngesterError,
-    > {
+    ) -> Result<TerminatingReceiverStream<ingesterpb::LabelNamesAndValuesResponse>, IngesterError>
+    {
         let permit = self.start_read_request(md).await?;
         if let Err(e) = self.enforce_read_consistency(md, user_id).await {
             permit.finish(e.is_deadline_exceeded());
@@ -3302,9 +3333,9 @@ impl Ingester {
                                     || small.iter().any(|&r| {
                                         db.active_series.is_ref_active_fast(r as u64, i64::MIN)
                                     })
-                                    || large.iter().any(|&r| {
-                                        db.active_series.is_ref_active_fast(r, i64::MIN)
-                                    }))
+                                    || large
+                                        .iter()
+                                        .any(|&r| db.active_series.is_ref_active_fast(r, i64::MIN)))
                         },
                         |val_str| {
                             if !val_str.is_empty() {
@@ -3321,9 +3352,9 @@ impl Ingester {
                                     || small.iter().any(|&r| {
                                         db.active_series.is_ref_active_fast(r as u64, i64::MIN)
                                     })
-                                    || large.iter().any(|&r| {
-                                        db.active_series.is_ref_active_fast(r, i64::MIN)
-                                    }))
+                                    || large
+                                        .iter()
+                                        .any(|&r| db.active_series.is_ref_active_fast(r, i64::MIN)))
                         },
                         |val_str| {
                             if !val_str.is_empty() {
@@ -3337,7 +3368,8 @@ impl Ingester {
                 }
                 filtered.sort_unstable();
                 resp_bytes += label_name.len();
-                if resp_bytes >= LABEL_NAMES_AND_VALUES_TARGET_SIZE_BYTES && !resp.items.is_empty() {
+                if resp_bytes >= LABEL_NAMES_AND_VALUES_TARGET_SIZE_BYTES && !resp.items.is_empty()
+                {
                     if tx.blocking_send(Ok(std::mem::take(&mut resp))).is_err() {
                         permit.finish(false);
                         return;
@@ -3384,9 +3416,7 @@ impl Ingester {
         req: ingesterpb::LabelNamesAndValuesRequest,
     ) -> Result<Vec<ingesterpb::LabelNamesAndValuesResponse>, IngesterError> {
         let permit = self.start_read_request(md).await?;
-        let res = self
-            .label_names_and_values_inner(md, user_id, req)
-            .await;
+        let res = self.label_names_and_values_inner(md, user_id, req).await;
         permit.finish(deadline_exceeded(&res));
         res
     }
@@ -3412,119 +3442,121 @@ impl Ingester {
             }
         };
 
-        tokio::task::spawn_blocking(move || -> Result<Vec<ingesterpb::LabelNamesAndValuesResponse>, IngesterError> {
-            let head = db.db.head();
-            let base_refs_arc = if !matchers.is_empty() {
-                let refs = head
-                    .postings_for_matchers_direct_arc(&matchers)
-                    .map_err(|e| IngesterError::Internal {
-                        message: e.to_string(),
-                    })?;
-                if refs.is_empty() {
-                    return Ok(Vec::new());
-                }
-                Some(refs)
-            } else {
-                None
-            };
-            // W3-09: match Go `LabelNamesAndValues(ACTIVE, matchers)`: filter postings by
-            // `matchers` first (accelerated by dense bitset), then check if ANY series carrying
-            // the label value is active.
-            let ref_filter = base_refs_arc
-                .as_deref()
-                .map(mimir_tsdb::postings::DenseRefFilter::from_sorted_refs);
+        tokio::task::spawn_blocking(
+            move || -> Result<Vec<ingesterpb::LabelNamesAndValuesResponse>, IngesterError> {
+                let head = db.db.head();
+                let base_refs_arc = if !matchers.is_empty() {
+                    let refs = head
+                        .postings_for_matchers_direct_arc(&matchers)
+                        .map_err(|e| IngesterError::Internal {
+                            message: e.to_string(),
+                        })?;
+                    if refs.is_empty() {
+                        return Ok(Vec::new());
+                    }
+                    Some(refs)
+                } else {
+                    None
+                };
+                // W3-09: match Go `LabelNamesAndValues(ACTIVE, matchers)`: filter postings by
+                // `matchers` first (accelerated by dense bitset), then check if ANY series carrying
+                // the label value is active.
+                let ref_filter = base_refs_arc
+                    .as_deref()
+                    .map(mimir_tsdb::postings::DenseRefFilter::from_sorted_refs);
 
-            let label_names = head
-                .label_names(&[])
-                .map_err(|e| IngesterError::Internal {
+                let label_names = head.label_names(&[]).map_err(|e| IngesterError::Internal {
                     message: e.to_string(),
                 })?;
 
-            let mut batches = Vec::new();
-            let mut resp = ingesterpb::LabelNamesAndValuesResponse::default();
-            let mut resp_bytes = 0usize;
+                let mut batches = Vec::new();
+                let mut resp = ingesterpb::LabelNamesAndValuesResponse::default();
+                let mut resp_bytes = 0usize;
 
-            for label_name in label_names {
-                let mut filtered = Vec::new();
-                if let Some(ref filter) = ref_filter {
-                    head.visit_matching_values_postings_for_name(
-                        &label_name,
-                        |small, large| {
-                            filter.matches_any(small, large)
-                                && (!active_only
-                                    || small.iter().any(|&r| {
-                                        db.active_series.is_ref_active_fast(r as u64, i64::MIN)
-                                    })
-                                    || large.iter().any(|&r| {
-                                        db.active_series.is_ref_active_fast(r, i64::MIN)
-                                    }))
-                        },
-                        |val_str| {
-                            if !val_str.is_empty() {
-                                filtered.push(val_str.to_owned());
-                            }
-                        },
-                    );
-                } else {
-                    head.visit_matching_values_postings_for_name(
-                        &label_name,
-                        |small, large| {
-                            (!small.is_empty() || !large.is_empty())
-                                && (!active_only
-                                    || small.iter().any(|&r| {
-                                        db.active_series.is_ref_active_fast(r as u64, i64::MIN)
-                                    })
-                                    || large.iter().any(|&r| {
-                                        db.active_series.is_ref_active_fast(r, i64::MIN)
-                                    }))
-                        },
-                        |val_str| {
-                            if !val_str.is_empty() {
-                                filtered.push(val_str.to_owned());
-                            }
-                        },
-                    );
-                }
+                for label_name in label_names {
+                    let mut filtered = Vec::new();
+                    if let Some(ref filter) = ref_filter {
+                        head.visit_matching_values_postings_for_name(
+                            &label_name,
+                            |small, large| {
+                                filter.matches_any(small, large)
+                                    && (!active_only
+                                        || small.iter().any(|&r| {
+                                            db.active_series.is_ref_active_fast(r as u64, i64::MIN)
+                                        })
+                                        || large.iter().any(|&r| {
+                                            db.active_series.is_ref_active_fast(r, i64::MIN)
+                                        }))
+                            },
+                            |val_str| {
+                                if !val_str.is_empty() {
+                                    filtered.push(val_str.to_owned());
+                                }
+                            },
+                        );
+                    } else {
+                        head.visit_matching_values_postings_for_name(
+                            &label_name,
+                            |small, large| {
+                                (!small.is_empty() || !large.is_empty())
+                                    && (!active_only
+                                        || small.iter().any(|&r| {
+                                            db.active_series.is_ref_active_fast(r as u64, i64::MIN)
+                                        })
+                                        || large.iter().any(|&r| {
+                                            db.active_series.is_ref_active_fast(r, i64::MIN)
+                                        }))
+                            },
+                            |val_str| {
+                                if !val_str.is_empty() {
+                                    filtered.push(val_str.to_owned());
+                                }
+                            },
+                        );
+                    }
 
-                if filtered.is_empty() {
-                    continue;
-                }
-                filtered.sort_unstable();
+                    if filtered.is_empty() {
+                        continue;
+                    }
+                    filtered.sort_unstable();
 
-                resp_bytes += label_name.len();
-                if resp_bytes >= LABEL_NAMES_AND_VALUES_TARGET_SIZE_BYTES && !resp.items.is_empty() {
-                    batches.push(std::mem::take(&mut resp));
-                    resp_bytes = label_name.len();
-                }
-
-                let mut cur_vals = Vec::new();
-                for val in filtered {
-                    resp_bytes += val.len();
-                    cur_vals.push(val);
-                    if resp_bytes >= LABEL_NAMES_AND_VALUES_TARGET_SIZE_BYTES {
-                        resp.items.push(ingesterpb::LabelValues {
-                            label_name: label_name.clone(),
-                            values: std::mem::take(&mut cur_vals),
-                        });
+                    resp_bytes += label_name.len();
+                    if resp_bytes >= LABEL_NAMES_AND_VALUES_TARGET_SIZE_BYTES
+                        && !resp.items.is_empty()
+                    {
                         batches.push(std::mem::take(&mut resp));
                         resp_bytes = label_name.len();
                     }
-                }
-                if !cur_vals.is_empty() {
-                    resp.items.push(ingesterpb::LabelValues {
-                        label_name: label_name.clone(),
-                        values: cur_vals,
-                    });
-                } else {
-                    resp_bytes = 0;
-                }
-            }
 
-            if !resp.items.is_empty() {
-                batches.push(resp);
-            }
-            Ok(batches)
-        })
+                    let mut cur_vals = Vec::new();
+                    for val in filtered {
+                        resp_bytes += val.len();
+                        cur_vals.push(val);
+                        if resp_bytes >= LABEL_NAMES_AND_VALUES_TARGET_SIZE_BYTES {
+                            resp.items.push(ingesterpb::LabelValues {
+                                label_name: label_name.clone(),
+                                values: std::mem::take(&mut cur_vals),
+                            });
+                            batches.push(std::mem::take(&mut resp));
+                            resp_bytes = label_name.len();
+                        }
+                    }
+                    if !cur_vals.is_empty() {
+                        resp.items.push(ingesterpb::LabelValues {
+                            label_name: label_name.clone(),
+                            values: cur_vals,
+                        });
+                    } else {
+                        resp_bytes = 0;
+                    }
+                }
+
+                if !resp.items.is_empty() {
+                    batches.push(resp);
+                }
+                Ok(batches)
+            },
+        )
         .await
         .map_err(|e| IngesterError::Internal {
             message: format!("label_names_and_values task join error: {e}"),
@@ -3536,10 +3568,8 @@ impl Ingester {
         md: &MetadataMap,
         user_id: &str,
         req: ingesterpb::LabelValuesCardinalityRequest,
-    ) -> Result<
-        TerminatingReceiverStream<ingesterpb::LabelValuesCardinalityResponse>,
-        IngesterError,
-    > {
+    ) -> Result<TerminatingReceiverStream<ingesterpb::LabelValuesCardinalityResponse>, IngesterError>
+    {
         self.handle_label_values_cardinality_rx_with_sink(
             md,
             user_id,
@@ -3555,10 +3585,8 @@ impl Ingester {
         user_id: &str,
         req: ingesterpb::LabelValuesCardinalityRequest,
         err_sink: ReadErrorSink,
-    ) -> Result<
-        TerminatingReceiverStream<ingesterpb::LabelValuesCardinalityResponse>,
-        IngesterError,
-    > {
+    ) -> Result<TerminatingReceiverStream<ingesterpb::LabelValuesCardinalityResponse>, IngesterError>
+    {
         let permit = self.start_read_request(md).await?;
         if let Err(e) = self.enforce_read_consistency(md, user_id).await {
             permit.finish(e.is_deadline_exceeded());
@@ -3614,14 +3642,15 @@ impl Ingester {
                 message: e.to_string(),
             };
             let head = db.db.head();
-            let is_single_all_postings = matchers.len() == 1
-                && matchers[0].name.is_empty()
-                && matchers[0].value.is_empty();
+            let is_single_all_postings =
+                matchers.len() == 1 && matchers[0].name.is_empty() && matchers[0].value.is_empty();
             let eligible_refs: Option<Arc<[u64]>> = if !matchers.is_empty() {
                 let base_refs = match head.postings_for_matchers_direct_arc(&matchers) {
                     Ok(r) => r,
                     Err(e) => {
-                        let err = IngesterError::Internal { message: e.to_string() };
+                        let err = IngesterError::Internal {
+                            message: e.to_string(),
+                        };
                         let _ = tx.blocking_send(Err(err_sink.map_read_error(err)));
                         permit.finish(false);
                         return;
@@ -3687,13 +3716,18 @@ impl Ingester {
                         }
                     } else {
                         let mut vals = Vec::new();
-                        head.visit_all_values_postings_for_name(lbl_name, |val_str, small, large| {
-                            if !val_str.is_empty()
-                                && mimir_tsdb::postings::intersect_sorted_any(small, large, elig)
-                            {
-                                vals.push(val_str.to_owned());
-                            }
-                        });
+                        head.visit_all_values_postings_for_name(
+                            lbl_name,
+                            |val_str, small, large| {
+                                if !val_str.is_empty()
+                                    && mimir_tsdb::postings::intersect_sorted_any(
+                                        small, large, elig,
+                                    )
+                                {
+                                    vals.push(val_str.to_owned());
+                                }
+                            },
+                        );
                         vals.sort_unstable();
                         vals
                     }
@@ -3701,7 +3735,9 @@ impl Ingester {
                     match head.label_values(lbl_name, &[]) {
                         Ok(v) => v,
                         Err(e) => {
-                            let err = IngesterError::Internal { message: e.to_string() };
+                            let err = IngesterError::Internal {
+                                message: e.to_string(),
+                            };
                             let _ = tx.blocking_send(Err(err_sink.map_read_error(err)));
                             permit.finish(false);
                             return;
@@ -3713,22 +3749,22 @@ impl Ingester {
                         (Arc::clone(&db), eligible_refs.clone(), lbl_name.clone());
                     Arc::new(move |val: &str| -> Result<u64, LabelNamesAndValuesError> {
                         let head = db.db.head();
-                        Ok(head.visit_postings_for_label_value(
-                            &lbl_name,
-                            val,
-                            |small, large| match eligible_refs.as_deref() {
-                                Some(elig) => {
-                                    mimir_tsdb::postings::intersect_sorted_count(small, large, elig)
-                                }
-                                None => {
-                                    if active_only {
-                                        db.active_series.count_active_in_slices(small, large)
-                                    } else {
-                                        (small.len() + large.len()) as u64
+                        Ok(
+                            head.visit_postings_for_label_value(&lbl_name, val, |small, large| {
+                                match eligible_refs.as_deref() {
+                                    Some(elig) => mimir_tsdb::postings::intersect_sorted_count(
+                                        small, large, elig,
+                                    ),
+                                    None => {
+                                        if active_only {
+                                            db.active_series.count_active_in_slices(small, large)
+                                        } else {
+                                            (small.len() + large.len()) as u64
+                                        }
                                     }
                                 }
-                            },
-                        ))
+                            }),
+                        )
                     })
                 };
                 let mut count_rx = compute_label_values_counts(
@@ -3787,9 +3823,7 @@ impl Ingester {
         req: ingesterpb::LabelValuesCardinalityRequest,
     ) -> Result<Vec<ingesterpb::LabelValuesCardinalityResponse>, IngesterError> {
         let permit = self.start_read_request(md).await?;
-        let res = self
-            .label_values_cardinality_inner(md, user_id, req)
-            .await;
+        let res = self.label_values_cardinality_inner(md, user_id, req).await;
         permit.finish(deadline_exceeded(&res));
         res
     }
@@ -3819,172 +3853,178 @@ impl Ingester {
         let pool = Arc::clone(&self.compute_worker_pool);
         let chunk_size = self.cfg.label_values_count.chunk_size.max(1) as usize;
         let tenant_id = user_id.to_string();
-        tokio::task::spawn_blocking(move || -> Result<Vec<ingesterpb::LabelValuesCardinalityResponse>, IngesterError> {
-            // Go: ctx canceled on return so in-flight chunk tasks on the shared pool bail out.
-            struct CancelOnDrop(Arc<AtomicBool>);
-            impl Drop for CancelOnDrop {
-                fn drop(&mut self) {
-                    self.0.store(true, AtomicOrdering::Release);
+        tokio::task::spawn_blocking(
+            move || -> Result<Vec<ingesterpb::LabelValuesCardinalityResponse>, IngesterError> {
+                // Go: ctx canceled on return so in-flight chunk tasks on the shared pool bail out.
+                struct CancelOnDrop(Arc<AtomicBool>);
+                impl Drop for CancelOnDrop {
+                    fn drop(&mut self) {
+                        self.0.store(true, AtomicOrdering::Release);
+                    }
                 }
-            }
-            let canceled = Arc::new(AtomicBool::new(false));
-            let _cancel_guard = CancelOnDrop(Arc::clone(&canceled));
-            let is_canceled: Arc<dyn Fn() -> bool + Send + Sync> = {
-                let c = Arc::clone(&canceled);
-                Arc::new(move || c.load(AtomicOrdering::Acquire))
-            };
-            let to_err = |e: LabelNamesAndValuesError| IngesterError::Internal {
-                message: e.to_string(),
-            };
+                let canceled = Arc::new(AtomicBool::new(false));
+                let _cancel_guard = CancelOnDrop(Arc::clone(&canceled));
+                let is_canceled: Arc<dyn Fn() -> bool + Send + Sync> = {
+                    let c = Arc::clone(&canceled);
+                    Arc::new(move || c.load(AtomicOrdering::Acquire))
+                };
+                let to_err = |e: LabelNamesAndValuesError| IngesterError::Internal {
+                    message: e.to_string(),
+                };
 
-            let head = db.db.head();
-            let is_single_all_postings = matchers.len() == 1
-                && matchers[0].name.is_empty()
-                && matchers[0].value.is_empty();
-            let eligible_refs: Option<Arc<[u64]>> = if !matchers.is_empty() {
-                let base_refs =
-                    head.postings_for_matchers_direct_arc(&matchers)
-                        .map_err(|e| IngesterError::Internal {
-                            message: e.to_string(),
-                        })?;
-                if !base_refs.is_empty() {
-                    for lbl_name in &label_names {
-                        if is_single_all_postings || lbl_name.is_empty() {
-                            let vals = head.label_values(lbl_name, &matchers).map_err(|e| {
-                                IngesterError::Internal {
-                                    message: e.to_string(),
-                                }
+                let head = db.db.head();
+                let is_single_all_postings = matchers.len() == 1
+                    && matchers[0].name.is_empty()
+                    && matchers[0].value.is_empty();
+                let eligible_refs: Option<Arc<[u64]>> = if !matchers.is_empty() {
+                    let base_refs =
+                        head.postings_for_matchers_direct_arc(&matchers)
+                            .map_err(|e| IngesterError::Internal {
+                                message: e.to_string(),
                             })?;
-                            if !vals.is_empty() {
-                                return Err(IngesterError::Internal {
-                                    message: "unexpected all postings".to_string(),
-                                });
+                    if !base_refs.is_empty() {
+                        for lbl_name in &label_names {
+                            if is_single_all_postings || lbl_name.is_empty() {
+                                let vals = head.label_values(lbl_name, &matchers).map_err(|e| {
+                                    IngesterError::Internal {
+                                        message: e.to_string(),
+                                    }
+                                })?;
+                                if !vals.is_empty() {
+                                    return Err(IngesterError::Internal {
+                                        message: "unexpected all postings".to_string(),
+                                    });
+                                }
                             }
                         }
                     }
-                }
-                if active_only {
-                    let mut filtered = Vec::with_capacity(base_refs.len());
-                    for &r in base_refs.iter() {
-                        if db.active_series.is_ref_active_fast(r, i64::MIN) {
-                            filtered.push(r);
+                    if active_only {
+                        let mut filtered = Vec::with_capacity(base_refs.len());
+                        for &r in base_refs.iter() {
+                            if db.active_series.is_ref_active_fast(r, i64::MIN) {
+                                filtered.push(r);
+                            }
                         }
+                        if filtered.is_empty() {
+                            return Ok(Vec::new());
+                        }
+                        Some(Arc::from(filtered))
+                    } else {
+                        if base_refs.is_empty() {
+                            return Ok(Vec::new());
+                        }
+                        Some(base_refs)
                     }
-                    if filtered.is_empty() {
-                        return Ok(Vec::new());
-                    }
-                    Some(Arc::from(filtered))
                 } else {
-                    if base_refs.is_empty() {
-                        return Ok(Vec::new());
-                    }
-                    Some(base_refs)
-                }
-            } else {
-                None
-            };
+                    None
+                };
 
-            let mut batches = Vec::new();
-            let mut resp = ingesterpb::LabelValuesCardinalityResponse::default();
-            let mut resp_bytes = 0usize;
+                let mut batches = Vec::new();
+                let mut resp = ingesterpb::LabelValuesCardinalityResponse::default();
+                let mut resp_bytes = 0usize;
 
-            for lbl_name in &label_names {
-                let lbl_values = if let Some(ref elig) = eligible_refs {
-                    if lbl_name.is_empty() {
-                        if head.visit_postings_for_label_value("", "", |small, large| {
-                            mimir_tsdb::postings::intersect_sorted_any(small, large, elig)
-                        }) {
-                            vec![String::new()]
+                for lbl_name in &label_names {
+                    let lbl_values = if let Some(ref elig) = eligible_refs {
+                        if lbl_name.is_empty() {
+                            if head.visit_postings_for_label_value("", "", |small, large| {
+                                mimir_tsdb::postings::intersect_sorted_any(small, large, elig)
+                            }) {
+                                vec![String::new()]
+                            } else {
+                                Vec::new()
+                            }
                         } else {
-                            Vec::new()
+                            let mut vals = Vec::new();
+                            head.visit_all_values_postings_for_name(
+                                lbl_name,
+                                |val_str, small, large| {
+                                    if !val_str.is_empty()
+                                        && mimir_tsdb::postings::intersect_sorted_any(
+                                            small, large, elig,
+                                        )
+                                    {
+                                        vals.push(val_str.to_owned());
+                                    }
+                                },
+                            );
+                            vals.sort_unstable();
+                            vals
                         }
                     } else {
-                        let mut vals = Vec::new();
-                        head.visit_all_values_postings_for_name(lbl_name, |val_str, small, large| {
-                            if !val_str.is_empty()
-                                && mimir_tsdb::postings::intersect_sorted_any(small, large, elig)
-                            {
-                                vals.push(val_str.to_owned());
-                            }
-                        });
-                        vals.sort_unstable();
-                        vals
-                    }
-                } else {
-                    head.label_values(lbl_name, &[]).map_err(|e| {
-                        IngesterError::Internal {
-                            message: e.to_string(),
-                        }
-                    })?
-                };
+                        head.label_values(lbl_name, &[])
+                            .map_err(|e| IngesterError::Internal {
+                                message: e.to_string(),
+                            })?
+                    };
 
-                let count_fn: LabelValueCountFn = {
-                    let (db, eligible_refs, lbl_name) =
-                        (Arc::clone(&db), eligible_refs.clone(), lbl_name.clone());
-                    Arc::new(move |val: &str| -> Result<u64, LabelNamesAndValuesError> {
-                        let head = db.db.head();
-                        Ok(head.visit_postings_for_label_value(
-                            &lbl_name,
-                            val,
-                            |small, large| match eligible_refs.as_deref() {
-                                Some(elig) => {
-                                    mimir_tsdb::postings::intersect_sorted_count(small, large, elig)
-                                }
-                                None => {
-                                    if active_only {
-                                        db.active_series.count_active_in_slices(small, large)
-                                    } else {
-                                        (small.len() + large.len()) as u64
+                    let count_fn: LabelValueCountFn = {
+                        let (db, eligible_refs, lbl_name) =
+                            (Arc::clone(&db), eligible_refs.clone(), lbl_name.clone());
+                        Arc::new(move |val: &str| -> Result<u64, LabelNamesAndValuesError> {
+                            let head = db.db.head();
+                            Ok(head.visit_postings_for_label_value(
+                                &lbl_name,
+                                val,
+                                |small, large| match eligible_refs.as_deref() {
+                                    Some(elig) => mimir_tsdb::postings::intersect_sorted_count(
+                                        small, large, elig,
+                                    ),
+                                    None => {
+                                        if active_only {
+                                            db.active_series.count_active_in_slices(small, large)
+                                        } else {
+                                            (small.len() + large.len()) as u64
+                                        }
                                     }
-                                }
-                            },
-                        ))
-                    })
-                };
+                                },
+                            ))
+                        })
+                    };
 
-                // Go: labelValuesCardinality consumes computeLabelValuesSeriesCount results in
-                // completion order, starting a new item after each flushed message.
-                let mut rx = compute_label_values_counts(
-                    Arc::clone(&is_canceled),
-                    &pool,
-                    &tenant_id,
-                    chunk_size,
-                    Arc::new(lbl_values),
-                    count_fn,
-                );
-                let mut item: Option<ingesterpb::LabelValueSeriesCount> = None;
-                while let Some(res) = rx.blocking_recv() {
-                    if let Some(e) = res.err {
-                        return Err(to_err(e));
-                    }
-                    if res.count == 0 {
-                        continue;
-                    }
-                    resp_bytes += res.val.len();
-                    item.get_or_insert_with(|| ingesterpb::LabelValueSeriesCount {
-                        label_name: lbl_name.clone(),
-                        label_value_series: HashMap::new(),
-                    })
-                    .label_value_series
-                    .insert(res.val, res.count);
-                    if resp_bytes < LABEL_VALUES_CARDINALITY_TARGET_SIZE_BYTES {
-                        continue;
+                    // Go: labelValuesCardinality consumes computeLabelValuesSeriesCount results in
+                    // completion order, starting a new item after each flushed message.
+                    let mut rx = compute_label_values_counts(
+                        Arc::clone(&is_canceled),
+                        &pool,
+                        &tenant_id,
+                        chunk_size,
+                        Arc::new(lbl_values),
+                        count_fn,
+                    );
+                    let mut item: Option<ingesterpb::LabelValueSeriesCount> = None;
+                    while let Some(res) = rx.blocking_recv() {
+                        if let Some(e) = res.err {
+                            return Err(to_err(e));
+                        }
+                        if res.count == 0 {
+                            continue;
+                        }
+                        resp_bytes += res.val.len();
+                        item.get_or_insert_with(|| ingesterpb::LabelValueSeriesCount {
+                            label_name: lbl_name.clone(),
+                            label_value_series: HashMap::new(),
+                        })
+                        .label_value_series
+                        .insert(res.val, res.count);
+                        if resp_bytes < LABEL_VALUES_CARDINALITY_TARGET_SIZE_BYTES {
+                            continue;
+                        }
+                        if let Some(it) = item.take() {
+                            resp.items.push(it);
+                        }
+                        batches.push(std::mem::take(&mut resp));
+                        resp_bytes = 0;
                     }
                     if let Some(it) = item.take() {
                         resp.items.push(it);
                     }
-                    batches.push(std::mem::take(&mut resp));
-                    resp_bytes = 0;
                 }
-                if let Some(it) = item.take() {
-                    resp.items.push(it);
+                if !resp.items.is_empty() {
+                    batches.push(resp);
                 }
-            }
-            if !resp.items.is_empty() {
-                batches.push(resp);
-            }
-            Ok(batches)
-        })
+                Ok(batches)
+            },
+        )
         .await
         .map_err(|e| IngesterError::Internal {
             message: format!("label_values_cardinality task join error: {e}"),
@@ -3996,8 +4036,7 @@ impl Ingester {
         md: &MetadataMap,
         user_id: &str,
         req: ingesterpb::ActiveSeriesRequest,
-    ) -> Result<TerminatingReceiverStream<ingesterpb::ActiveSeriesResponse>, IngesterError>
-    {
+    ) -> Result<TerminatingReceiverStream<ingesterpb::ActiveSeriesResponse>, IngesterError> {
         self.handle_active_series_rx_with_sink(md, user_id, req, ReadErrorSink::default())
             .await
     }
@@ -4008,8 +4047,7 @@ impl Ingester {
         user_id: &str,
         req: ingesterpb::ActiveSeriesRequest,
         err_sink: ReadErrorSink,
-    ) -> Result<TerminatingReceiverStream<ingesterpb::ActiveSeriesResponse>, IngesterError>
-    {
+    ) -> Result<TerminatingReceiverStream<ingesterpb::ActiveSeriesResponse>, IngesterError> {
         let permit = self.start_read_request(md).await?;
         let matchers = match active_series_matchers(&req.matchers) {
             Ok(m) => m,
@@ -4058,7 +4096,9 @@ impl Ingester {
             } else {
                 head.postings_for_matchers_direct(&matchers)
                     .map_err(|e| IngesterError::Internal {
-                        message: format!("error listing active series: error getting postings: {e}"),
+                        message: format!(
+                            "error listing active series: error getting postings: {e}"
+                        ),
                     })
             };
             let refs = match refs {
@@ -4099,8 +4139,7 @@ impl Ingester {
                     labels: labels_to_proto_pairs(&lbls),
                 };
                 let m_size = m.encoded_len() + if is_native_histogram { 8 } else { 0 };
-                if current_size + m_size > ACTIVE_SERIES_MAX_SIZE_BYTES && !resp.metric.is_empty()
-                {
+                if current_size + m_size > ACTIVE_SERIES_MAX_SIZE_BYTES && !resp.metric.is_empty() {
                     if tx.blocking_send(Ok(std::mem::take(&mut resp))).is_err() {
                         permit.finish(false);
                         return;
@@ -4157,10 +4196,13 @@ impl Ingester {
             let refs = if matchers.is_empty() {
                 Vec::new()
             } else {
-                head.postings_for_matchers_direct(&matchers)
-                    .map_err(|e| IngesterError::Internal {
-                        message: format!("error listing active series: error getting postings: {e}"),
-                    })?
+                head.postings_for_matchers_direct(&matchers).map_err(|e| {
+                    IngesterError::Internal {
+                        message: format!(
+                            "error listing active series: error getting postings: {e}"
+                        ),
+                    }
+                })?
             };
 
             let mut batches = Vec::new();
@@ -4193,8 +4235,7 @@ impl Ingester {
                     labels: labels_to_proto_pairs(&lbls),
                 };
                 let m_size = m.encoded_len() + if is_native_histogram { 8 } else { 0 };
-                if current_size + m_size > ACTIVE_SERIES_MAX_SIZE_BYTES && !resp.metric.is_empty()
-                {
+                if current_size + m_size > ACTIVE_SERIES_MAX_SIZE_BYTES && !resp.metric.is_empty() {
                     batches.push(std::mem::take(&mut resp));
                     current_size = 0;
                 }
@@ -4284,7 +4325,9 @@ impl Ingester {
             let results = match q.search_label_names(&hints, &matchers) {
                 Ok(r) => r,
                 Err(e) => {
-                    let err = IngesterError::Internal { message: e.to_string() };
+                    let err = IngesterError::Internal {
+                        message: e.to_string(),
+                    };
                     let _ = tx.blocking_send(Err(err_sink.map_read_error(err)));
                     permit.finish(false);
                     return;
@@ -4292,17 +4335,13 @@ impl Ingester {
             };
             let mut rs = VecSearchResultSet::new(results, Vec::new(), None);
             let mut receiver_closed = false;
-            let stream_res = stream_search_results(
-                &|| false,
-                &mut rs,
-                &mut |b| {
-                    if tx.blocking_send(Ok(b)).is_err() {
-                        receiver_closed = true;
-                        return Err("receiver closed".to_string());
-                    }
-                    Ok(())
-                },
-            );
+            let stream_res = stream_search_results(&|| false, &mut rs, &mut |b| {
+                if tx.blocking_send(Ok(b)).is_err() {
+                    receiver_closed = true;
+                    return Err("receiver closed".to_string());
+                }
+                Ok(())
+            });
             if let Err(message) = stream_res {
                 if !receiver_closed {
                     let err = IngesterError::Internal { message };
@@ -4343,14 +4382,10 @@ impl Ingester {
             })?;
             let mut rs = VecSearchResultSet::new(results, Vec::new(), None);
             let mut batches = Vec::new();
-            stream_search_results(
-                &|| false,
-                &mut rs,
-                &mut |b| {
-                    batches.push(b);
-                    Ok(())
-                },
-            )
+            stream_search_results(&|| false, &mut rs, &mut |b| {
+                batches.push(b);
+                Ok(())
+            })
             .map_err(|message| IngesterError::Internal { message })?;
             Ok(batches)
         }
@@ -4428,7 +4463,9 @@ impl Ingester {
             let results = match q.search_label_values(&name, &hints, &matchers) {
                 Ok(r) => r,
                 Err(e) => {
-                    let err = IngesterError::Internal { message: e.to_string() };
+                    let err = IngesterError::Internal {
+                        message: e.to_string(),
+                    };
                     let _ = tx.blocking_send(Err(err_sink.map_read_error(err)));
                     permit.finish(false);
                     return;
@@ -4436,17 +4473,13 @@ impl Ingester {
             };
             let mut rs = VecSearchResultSet::new(results, Vec::new(), None);
             let mut receiver_closed = false;
-            let stream_res = stream_search_results(
-                &|| false,
-                &mut rs,
-                &mut |b| {
-                    if tx.blocking_send(Ok(b)).is_err() {
-                        receiver_closed = true;
-                        return Err("receiver closed".to_string());
-                    }
-                    Ok(())
-                },
-            );
+            let stream_res = stream_search_results(&|| false, &mut rs, &mut |b| {
+                if tx.blocking_send(Ok(b)).is_err() {
+                    receiver_closed = true;
+                    return Err("receiver closed".to_string());
+                }
+                Ok(())
+            });
             if let Err(message) = stream_res {
                 if !receiver_closed {
                     let err = IngesterError::Internal { message };
@@ -4488,14 +4521,10 @@ impl Ingester {
             })?;
             let mut rs = VecSearchResultSet::new(results, Vec::new(), None);
             let mut batches = Vec::new();
-            stream_search_results(
-                &|| false,
-                &mut rs,
-                &mut |b| {
-                    batches.push(b);
-                    Ok(())
-                },
-            )
+            stream_search_results(&|| false, &mut rs, &mut |b| {
+                batches.push(b);
+                Ok(())
+            })
             .map_err(|message| IngesterError::Internal { message })?;
             Ok(batches)
         }
@@ -5494,9 +5523,7 @@ impl ChunkQuerier for HeadAndOOOChunkQuerier {
 
         let head = self.db.head();
         let head_ooo = self.overlaps_ooo;
-        if head.is_closed()
-            || (!head_ooo && (!self.overlaps_in_order || !head.initialized()))
-        {
+        if head.is_closed() || (!head_ooo && (!self.overlaps_in_order || !head.initialized())) {
             self.record_planned_stats(
                 planning_disabled,
                 &q_stats,
@@ -5735,7 +5762,10 @@ impl std::fmt::Display for LabelNamesAndValuesError {
 impl std::error::Error for LabelNamesAndValuesError {}
 
 pub trait LabelIndexReader: Send + Sync {
-    fn label_names(&self, matchers: &[LabelMatcher]) -> Result<Vec<String>, LabelNamesAndValuesError>;
+    fn label_names(
+        &self,
+        matchers: &[LabelMatcher],
+    ) -> Result<Vec<String>, LabelNamesAndValuesError>;
     fn label_values(
         &self,
         name: &str,
@@ -6129,16 +6159,7 @@ mod tests {
         let overrides = mimir_config::Overrides::new(mimir_config::LimitsConfig::default());
 
         let ing = Ingester::new(
-            cfg,
-            blocks_cfg,
-            ingest_cfg,
-            overrides,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            cfg, blocks_cfg, ingest_cfg, overrides, None, None, None, None, None, None,
         )
         .unwrap();
         ing.set_state_for_test(mimir_common::services::State::Running);
@@ -6202,7 +6223,10 @@ mod tests {
             }],
             ..Default::default()
         };
-        let expected7 = ing.handle_query_stream(&md, "user-a", req7.clone()).await.unwrap();
+        let expected7 = ing
+            .handle_query_stream(&md, "user-a", req7.clone())
+            .await
+            .unwrap();
         let mut s7 = ing
             .handle_query_stream_bimodal(&md, "user-a", req7)
             .await
@@ -6418,7 +6442,8 @@ mod tests {
                 assert!(previous.is_none());
             }
         }
-        let last = ingesterpb::QueryStreamResponse::decode(batch.finish(&mut builder).unwrap()).unwrap();
+        let last =
+            ingesterpb::QueryStreamResponse::decode(batch.finish(&mut builder).unwrap()).unwrap();
         assert_eq!(last.streaming_series_chunks.len(), 1);
         assert_eq!(last.streaming_series_chunks[0].series_index, 100);
 
@@ -6432,14 +6457,34 @@ mod tests {
         for (value, expected) in [
             ("bad\0", r#"invalid shard ID: "bad\x00""#),
             ("4_of_3", r#"invalid shard ID: "4_of_3""#),
-            ("_of_2", r#"invalid shard ID: "_of_2": strconv.ParseUint: parsing "": invalid syntax"#),
-            ("x_of_+2", r#"invalid shard ID: "x_of_+2": strconv.ParseUint: parsing "x": invalid syntax"#),
-            ("1_of_+2", r#"invalid shard ID: "1_of_+2": strconv.ParseUint: parsing "+2": invalid syntax"#),
-            ("1_of_18446744073709551616", r#"invalid shard ID: "1_of_18446744073709551616": strconv.ParseUint: parsing "18446744073709551616": value out of range"#),
-            ("é\u{2028}_of_2", r#"invalid shard ID: "é\u2028_of_2": strconv.ParseUint: parsing "é\u2028": invalid syntax"#),
+            (
+                "_of_2",
+                r#"invalid shard ID: "_of_2": strconv.ParseUint: parsing "": invalid syntax"#,
+            ),
+            (
+                "x_of_+2",
+                r#"invalid shard ID: "x_of_+2": strconv.ParseUint: parsing "x": invalid syntax"#,
+            ),
+            (
+                "1_of_+2",
+                r#"invalid shard ID: "1_of_+2": strconv.ParseUint: parsing "+2": invalid syntax"#,
+            ),
+            (
+                "1_of_18446744073709551616",
+                r#"invalid shard ID: "1_of_18446744073709551616": strconv.ParseUint: parsing "18446744073709551616": value out of range"#,
+            ),
+            (
+                "é\u{2028}_of_2",
+                r#"invalid shard ID: "é\u2028_of_2": strconv.ParseUint: parsing "é\u2028": invalid syntax"#,
+            ),
         ] {
             let matcher = LabelMatcher::new(MatchType::Equal, "__query_shard__", value).unwrap();
-            assert_eq!(remove_shard_from_matchers(vec![matcher]).unwrap_err().to_string(), expected);
+            assert_eq!(
+                remove_shard_from_matchers(vec![matcher])
+                    .unwrap_err()
+                    .to_string(),
+                expected
+            );
         }
     }
 
@@ -6452,8 +6497,7 @@ mod tests {
         let mut cfg = mimir_config::IngesterConfig::default();
         cfg.ring.instance_id = "test-0".to_string();
         cfg.active_series.active_series_metrics_enabled = true;
-        cfg.active_series.active_series_metrics_idle_timeout =
-            mimir_config::GoDuration(50_000_000); // 50ms
+        cfg.active_series.active_series_metrics_idle_timeout = mimir_config::GoDuration(50_000_000); // 50ms
         let mut blocks_cfg = mimir_config::BlocksStorageConfig::default();
         blocks_cfg.tsdb.dir = tmp.path().to_string_lossy().into_owned();
         let ing = Ingester::new(
@@ -6804,8 +6848,14 @@ mod tests {
                     Some(other) => panic!("unexpected error: {other:?}"),
                 }
             }
-            assert!(ok_count >= 64, "expected channel to have been saturated: {ok_count}");
-            assert!(saw_canceled, "Canceled error must not be dropped when channel is full");
+            assert!(
+                ok_count >= 64,
+                "expected channel to have been saturated: {ok_count}"
+            );
+            assert!(
+                saw_canceled,
+                "Canceled error must not be dropped when channel is full"
+            );
             pool.stop();
         }
 
@@ -6869,8 +6919,14 @@ mod tests {
                     Some(other) => panic!("unexpected error: {other:?}"),
                 }
             }
-            assert!(ok_count >= 64, "expected channel to have been saturated: {ok_count}");
-            assert!(saw_pool_stopped, "PoolStopped error must not be dropped when channel is full");
+            assert!(
+                ok_count >= 64,
+                "expected channel to have been saturated: {ok_count}"
+            );
+            assert!(
+                saw_pool_stopped,
+                "PoolStopped error must not be dropped when channel is full"
+            );
         }
     }
 
@@ -7012,7 +7068,10 @@ mod tests {
         cfg.ring.instance_id = "planned-xor2-head".to_string();
         let mut blocks_cfg = mimir_config::BlocksStorageConfig::default();
         blocks_cfg.tsdb.dir = dir.path().to_string_lossy().into_owned();
-        blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_enabled = true;
+        blocks_cfg
+            .tsdb
+            .index_lookup_planning
+            .index_lookup_planning_enabled = true;
         let limits = mimir_config::LimitsConfig {
             float_chunk_encoding: "xor2".to_string(),
             out_of_order_time_window: mimir_config::ModelDuration::from_mins(30),
@@ -7044,8 +7103,14 @@ mod tests {
                         cortexpb::LabelPair::from_strs("job", "api"),
                     ],
                     samples: vec![
-                        cortexpb::Sample { value: 1.0, timestamp_ms: now },
-                        cortexpb::Sample { value: 3.0, timestamp_ms: now + 2_000 },
+                        cortexpb::Sample {
+                            value: 1.0,
+                            timestamp_ms: now,
+                        },
+                        cortexpb::Sample {
+                            value: 3.0,
+                            timestamp_ms: now + 2_000,
+                        },
                     ],
                     ..Default::default()
                 }],
@@ -7062,7 +7127,10 @@ mod tests {
                         cortexpb::LabelPair::from_strs("__name__", "planned_overlap_xor2"),
                         cortexpb::LabelPair::from_strs("job", "api"),
                     ],
-                    samples: vec![cortexpb::Sample { value: 2.0, timestamp_ms: now + 1_000 }],
+                    samples: vec![cortexpb::Sample {
+                        value: 2.0,
+                        timestamp_ms: now + 1_000,
+                    }],
                     ..Default::default()
                 }],
                 source: cortexpb::write_request::SourceEnum::Api as i32,
@@ -7085,7 +7153,11 @@ mod tests {
         let res = ing.handle_query_stream(&md, user, req).await.unwrap();
         let chunks: Vec<_> = res
             .iter()
-            .flat_map(|r| r.streaming_series_chunks.iter().flat_map(|sc| sc.chunks.iter()))
+            .flat_map(|r| {
+                r.streaming_series_chunks
+                    .iter()
+                    .flat_map(|sc| sc.chunks.iter())
+            })
             .collect();
         assert_eq!(chunks.len(), 1);
         assert_eq!(
@@ -7255,11 +7327,13 @@ mod tests {
             .unwrap(),
         );
         let mut app = db.appender();
-        app.append_float(None, &[("__name__", "guard_m")], 1_000, 1.0).unwrap();
+        app.append_float(None, &[("__name__", "guard_m")], 1_000, 1.0)
+            .unwrap();
         app.commit().unwrap();
         db.compact_head_range(1_000, 2_000).unwrap().unwrap();
         let mut app = db.appender();
-        app.append_float(None, &[("__name__", "guard_m")], 10_000, 2.0).unwrap();
+        app.append_float(None, &[("__name__", "guard_m")], 10_000, 2.0)
+            .unwrap();
         app.commit().unwrap();
         db
     }
@@ -7287,7 +7361,8 @@ mod tests {
         )
         .unwrap();
         let mut app = other.appender();
-        app.append_float(None, &[("__name__", "guard_m")], 3_000, 3.0).unwrap();
+        app.append_float(None, &[("__name__", "guard_m")], 3_000, 3.0)
+            .unwrap();
         app.commit().unwrap();
         let ulid = other.compact_head_all().unwrap().unwrap();
         other.close().unwrap();
@@ -7404,7 +7479,9 @@ mod tests {
         let reader = Arc::new(
             mimir_storage::ingest::SingleClusterPartitionReader::new(
                 mimir_config::KafkaConfig {
-                    address: mimir_config::types::StringSliceCSV(vec!["127.0.0.1:9092".to_string()]),
+                    address: mimir_config::types::StringSliceCSV(
+                        vec!["127.0.0.1:9092".to_string()],
+                    ),
                     topic: "ingest".to_string(),
                     ..Default::default()
                 },
@@ -7437,16 +7514,22 @@ mod tests {
         );
         let md = tonic::metadata::MetadataMap::from_headers(headers);
         assert!(
-            md.get(CONSISTENCY_MAX_DELAY_MD_KEY).unwrap().to_str().is_err(),
+            md.get(CONSISTENCY_MAX_DELAY_MD_KEY)
+                .unwrap()
+                .to_str()
+                .is_err(),
             "tonic to_str rejects non-ASCII µ; production path must decode UTF-8 bytes"
         );
 
         let err = ing
             .enforce_read_consistency(&md, "tenant-10us")
             .await
-            .expect_err("10µs max delay against 60s-lagged reader must fail via enforce_read_max_delay");
+            .expect_err(
+                "10µs max delay against 60s-lagged reader must fail via enforce_read_max_delay",
+            );
         assert!(
-            err.to_string().contains("enforce read consistency max delay"),
+            err.to_string()
+                .contains("enforce read consistency max delay"),
             "unexpected error: {err}"
         );
 

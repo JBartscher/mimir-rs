@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_common::backoff::{Backoff, BackoffConfig};
 use mimir_common::services::{
-    basic_service, FailureWatcher, ManagedBasicService, RunningFn, Service, ServiceContext, ServiceError,
-    StartingFn, StoppingFn,
+    basic_service, FailureWatcher, ManagedBasicService, RunningFn, Service, ServiceContext,
+    ServiceError, StartingFn, StoppingFn,
 };
 use mimir_proto::ringpb::{InstanceDesc, InstanceState};
 use mimir_ring::kv::{inmemory::InMemoryKv, AsRegisterer, KvClient, Registerer};
@@ -1939,7 +1939,10 @@ mod cancel_tests {
         let bucket = BucketClient::new_in_memory("test");
         for user in ["user-1", "user-2", "user-3"] {
             bucket
-                .upload(&format!("{user}/01AAAAAAAAAAAAAAAAAAAAAAAA/meta.json"), "{}")
+                .upload(
+                    &format!("{user}/01AAAAAAAAAAAAAAAAAAAAAAAA/meta.json"),
+                    "{}",
+                )
                 .await
                 .unwrap();
         }
@@ -1952,8 +1955,10 @@ mod cancel_tests {
         cfg.sharding_ring.common.instance_id = "compactor-1".into();
         cfg.sharding_ring.common.instance_addr = "1.2.3.4".into();
         cfg.sharding_ring.listen_port = 9095;
-        let mut deps =
-            MultitenantCompactorDeps::new(bucket, Arc::new(StaticMultitenantConfigProvider::default()));
+        let mut deps = MultitenantCompactorDeps::new(
+            bucket,
+            Arc::new(StaticMultitenantConfigProvider::default()),
+        );
         deps.compactors = Some(Arc::new(BlockingOps {
             calls: calls.clone(),
             entered: entered.clone(),

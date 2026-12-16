@@ -210,7 +210,12 @@ impl GrpcFrameCounter {
                 self.remaining -= n;
                 data = &data[n..];
                 if self.remaining == 0 {
-                    let len = u32::from_be_bytes([self.header[1], self.header[2], self.header[3], self.header[4]]);
+                    let len = u32::from_be_bytes([
+                        self.header[1],
+                        self.header[2],
+                        self.header[3],
+                        self.header[4],
+                    ]);
                     on_message(len as usize + 5);
                 }
                 continue;
@@ -221,7 +226,12 @@ impl GrpcFrameCounter {
             data = &data[n..];
             if self.header_len == 5 {
                 self.header_len = 0;
-                let len = u32::from_be_bytes([self.header[1], self.header[2], self.header[3], self.header[4]]) as usize;
+                let len = u32::from_be_bytes([
+                    self.header[1],
+                    self.header[2],
+                    self.header[3],
+                    self.header[4],
+                ]) as usize;
                 if len == 0 {
                     on_message(5);
                 } else {
