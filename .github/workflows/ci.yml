@@ -1,10 +1,15 @@
 name: CI
 
+# Lint, unit/integration tests, upstream test parity, and the Go-vs-Rust conformance suites
+# (Tier-1 oracle, twin-process, and Docker/testcontainers suites incl. Kafka TLS/SASL + outage,
+# ring instance address in distroless pods, etcd KV over mTLS). k3d + Helm e2e lives in k3d-helm-e2e.yml.
+
 on:
-  pull_request:
   push:
     branches:
       - main
+  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -13,18 +18,161 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  REDPANDA_IMAGE: redpandadata/redpanda:v26.2.7@sha256:43545ee03966431f5451e0b3c1e651b39fbe3eb383360220311021f50133b649
+  DISTROLESS_IMAGE: gcr.io/distroless/cc-debian13@sha256:809d04afa1be033c441f76bb0051878c342fb76d0ea236bc6dc94b655fa0fbd6
+  # Tag must match ETCD_IMAGE / ETCD_TAG in crates/mimir-conformance/tests/w8_kv_etcd_tls_testcontainers.rs.
+  ETCD_IMAGE: quay.io/coreos/etcd:v3.5.17
+  SILO_IMAGE: pgsty/silo:RELEASE.2026-09-03T13-18-01Z@sha256:b616a0cf8cb281e7e6bb3c9b1fb53875b4016a2878223925541c18f82d6c5ca3
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Smaller target dirs on GitHub runners (debug info is not needed to run tests).
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_PROFILE_RELEASE_DEBUG: 0
+
 jobs:
   rustfmt:
     name: rustfmt
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-
+      - uses: actions/checkout@v4
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
       - name: Check formatting
         run: cargo fmt --all -- --check
+
+  lint:
+    name: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: lint
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    name: unit & integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Fetch upstream Go reference (.ref/mimir)
+        run: ./scripts/fetch-upstream-mimir.sh
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+      - name: cargo test (all crates except mimir-conformance)
+        run: cargo test --workspace --exclude mimir-conformance
+
+  miri:
+    name: miri (unsafe primitives)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      MIRIFLAGS: "-Zmiri-disable-isolation -Zmiri-permissive-provenance"
+      PROPTEST_CASES: "8"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust nightly with Miri
+        run: |
+          rustup toolchain install nightly --profile minimal --component miri
+          rustup override set nightly
+          cargo +nightly miri setup
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: miri
+      - name: Run Miri on unsafe primitives
+        run: |
+          cargo +nightly miri test -p mimir-common --lib -- thread_pool labels_hash
+          cargo +nightly miri test -p mimir-proto --lib -- zerocopy snappy s2 query_stream_enc
+          cargo +nightly miri test -p mimir-tsdb --lib -- bstream paged_by_id hash_sorted_pairs labels:: symbols:: postings:: postings_cache:: ooo::
+          cargo +nightly miri test -p mimir-ingester --lib -- nanos_slab
+
+  parity:
+    name: upstream test parity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch upstream Go reference (.ref/mimir)
+        run: ./scripts/fetch-upstream-mimir.sh
+      - name: Install ripgrep
+        run: sudo apt-get update -q && sudo apt-get install -y -q ripgrep
+      - name: Check upstream pin
+        run: ./scripts/fetch-upstream-mimir.sh --check
+      - name: verify-test-parity
+        run: ./scripts/verify-test-parity.sh
+
+  conformance:
+    name: conformance (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [oracle, twin-process, docker, docker-k8s]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Fetch upstream Go reference (.ref/mimir)
+        run: ./scripts/fetch-upstream-mimir.sh
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: .ref/mimir/go.mod
+          cache: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: conformance-${{ matrix.shard }}
+      - name: Select test targets
+        id: targets
+        run: |
+          args=()
+          for f in crates/mimir-conformance/tests/*.rs; do
+            name=$(basename "$f" .rs)
+            case "$name" in
+              w7_k8s_helm_*testcontainers*) shard=docker-k8s ;;
+              *testcontainers*|w5_core_stack_mixed_conformance) shard=docker ;;
+              w2_wave1_targets_twin_conformance|w3_wave2_targets_twin_conformance|w4_*|w5_*|w10_*) shard=twin-process ;;
+              *) shard=oracle ;;
+            esac
+            [[ "$shard" == "${{ matrix.shard }}" ]] && args+=(--test "$name")
+          done
+          echo "args=${args[*]}" >> "$GITHUB_OUTPUT"
+          echo "selected: ${args[*]}"
+      - name: Pull container images
+        if: startsWith(matrix.shard, 'docker')
+        run: docker pull "$REDPANDA_IMAGE" && docker pull "$DISTROLESS_IMAGE" && docker pull pgsty/silo:RELEASE.2026-09-03T13-18-01Z && docker pull mcr.microsoft.com/azure-storage/azurite:latest && docker pull "$ETCD_IMAGE" && docker pull memcached:1.6
+      - name: Build Go mimir, Go oracle and Rust mimir
+        run: |
+          ./scripts/build-go-oracle.sh
+          go -C .ref/mimir build -mod=vendor -o "$PWD/target/go-query-tee" ./cmd/query-tee
+          go -C .ref/mimir build -mod=vendor -o "$PWD/target/go-metaconvert" ./cmd/metaconvert
+          go -C .ref/mimir build -mod=vendor -o "$PWD/target/go-mimirtool" ./cmd/mimirtool
+          cargo build --release -p mimir-cmd
+          cargo build -p mimir-query-tee --bin query-tee -p mimir-metaconvert --bin metaconvert -p mimirtool --bin mimirtool
+          cargo build -p mimir-metaconvert -p mimir-query-tee
+          cargo test -p mimir-conformance ${{ steps.targets.outputs.args }} --no-run
+      - name: Run conformance tests
+        run: |
+          threads=3
+          [[ "${{ matrix.shard }}" == "docker" ]] && threads=2
+          [[ "${{ matrix.shard }}" == "docker-k8s" ]] && threads=1
+          cargo test -p mimir-conformance ${{ steps.targets.outputs.args }} -- --nocapture --test-threads "$threads"
+      - name: Remove leftover containers
+        if: always() && startsWith(matrix.shard, 'docker')
+        run: docker ps -aq --filter label=org.mimir-rs.conformance | xargs -r docker rm -f
