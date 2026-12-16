@@ -1961,8 +1961,10 @@ fn validate_wire_alerts(items: &[Option<WirePostableAlert>]) -> Option<Response>
 
 fn validate_wire_silence(
     s: &WirePostableSilence,
-) -> std::result::Result<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>), Box<Response>>
-{
+) -> std::result::Result<
+    (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>),
+    Box<Response>,
+> {
     // Go Silence.Validate field order (models/silence.go:64-94) flattened by
     // errors.ServeError to the first leaf violation.
     if s.comment.is_none() {
