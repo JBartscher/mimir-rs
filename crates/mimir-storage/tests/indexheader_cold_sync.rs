@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regressions for pkg/storage/indexheader/{lazy_binary_reader,reader_pool,stream_binary_reader}.go.
 
 use std::path::Path;

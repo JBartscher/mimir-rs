@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! The bucket index is read and written through the store caching bucket like Go does
 //! (NewBucketIndexLoader(userID, cachingBucket)): the tenant prefix sits outside the cache layer.
 

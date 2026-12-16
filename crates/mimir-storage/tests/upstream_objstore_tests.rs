@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! 1:1 upstream test ports for `github.com/thanos-io/objstore` (10 files, 54 tests).
 
 use std::collections::BTreeMap;

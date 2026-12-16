@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of upstream bucketindex tests.
 //!
 //! Ported from github.com/grafana/mimir/pkg/storage/tsdb/bucketindex/*_test.go

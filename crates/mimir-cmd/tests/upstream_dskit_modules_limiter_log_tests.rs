@@ -1,4 +1,3 @@
-#![allow(unsafe_code)]
 //! Ported from github.com/grafana/dskit/{modules,limiter,log}/*_test.go (39 tests total).
 
 use std::alloc::{GlobalAlloc, Layout, System};

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Upstream tests for index-header reader pool.
 //!
 //! Ported from github.com/grafana/mimir/pkg/storage/indexheader/reader_pool_test.go.

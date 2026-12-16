@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Upstream test ports for pkg/storage/tsdb/caching_config_test.go.
 
 use mimir_config::GoDuration;

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream `github.com/twmb/franz-go/pkg/kgo` protocol, compression, config, error
 //! classification, partitioner, ring, legacy message set, record formatter, and metrics tests.
 

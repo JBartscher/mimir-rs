@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! OBSERV-1374: Kafka TLS + SASL on every connection site of the ingest storage clients.
 //!
 //! Covers github.com/grafana/mimir/pkg/storage/ingest/util.go (`commonKafkaClientOptions`:

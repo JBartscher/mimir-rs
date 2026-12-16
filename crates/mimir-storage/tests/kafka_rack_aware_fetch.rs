@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! KAFKA-1: rack-aware brokers (KIP-392 follower fetching) against both reader fetch paths.
 //!
 //! A minimal 3-broker fake (racks `zone-a` / `zone-b` / `zone-c`, partition leader on broker 2)

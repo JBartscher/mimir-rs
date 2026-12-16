@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of Mimir `pkg/storage/tsdb/block/global_markers_test.go` and
 //! `global_markers_bucket_client_test.go`.
 

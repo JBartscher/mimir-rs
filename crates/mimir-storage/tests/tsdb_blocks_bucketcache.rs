@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Upstream test ports for pkg/storage/tsdb/bucketcache/caching_bucket_test.go.
 
 use std::sync::Arc;

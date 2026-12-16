@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used)]
-
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Upstream tests for pkg/storage/concurrent_searchresult.go and soft_append_error_processor.go.
 
 use std::sync::{Arc, Condvar, Mutex};

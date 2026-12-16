@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! 1:1 ports of cmd/metaconvert/main_test.go's two upstream test functions.
 //!
 //! Ported from github.com/grafana/mimir/cmd/metaconvert/main_test.go.

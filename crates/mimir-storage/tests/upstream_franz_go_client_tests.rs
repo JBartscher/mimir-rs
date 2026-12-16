@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream github.com/twmb/franz-go/pkg/kgo client lifecycle, broker connection,
 //! metadata cache, SCRAM auth, hooks, coordinator race, sharder, KIP-951, and share group tests.
 

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Regression tests for Wave 18 Kafka wire protocol, SASL re-auth, consumer/producer,
 //! multi-cluster teardown, committer, and W3C tracing fixes (W18-SR-06 & W18-KM-01..08).
 

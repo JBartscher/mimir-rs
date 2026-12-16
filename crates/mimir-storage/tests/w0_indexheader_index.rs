@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! 1:1 upstream test ports for pkg/storage/indexheader/index.
 
 use std::collections::HashMap;

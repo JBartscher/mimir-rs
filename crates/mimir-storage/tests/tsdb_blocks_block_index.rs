@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ports of Mimir pkg/storage/tsdb/block/index_test.go.
 
 use mimir_storage::shipper::{

@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Upstream tests for pkg/storage/chunk.
 //!
 //! Ported from github.com/grafana/mimir/pkg/storage/chunk/chunk_test.go.

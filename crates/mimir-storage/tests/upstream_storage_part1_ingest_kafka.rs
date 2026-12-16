@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! 1:1 upstream test ports for `pkg/storage/ingest/` (Kafka-backed tests: 6 files, 30 tests).
 
 use std::collections::HashMap;

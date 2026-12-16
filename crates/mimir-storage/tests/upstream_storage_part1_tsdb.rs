@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! 1:1 upstream test ports for `pkg/storage/tsdb/` (7 files, 18 tests).
 
 use std::collections::HashMap;

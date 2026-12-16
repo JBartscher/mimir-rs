@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Tests for storage.MergeSearchResultSets (prometheus/storage/generic.go).
 
 use mimir_storage::lazyquery::{

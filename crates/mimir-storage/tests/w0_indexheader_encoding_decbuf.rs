@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Ported upstream tests for indexheader encoding Decbuf.
 //!
 //! Source: github.com/grafana/mimir/pkg/storage/indexheader/encoding/encoding_test.go

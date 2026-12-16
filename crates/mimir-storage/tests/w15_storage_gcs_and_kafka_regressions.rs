@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Wave 15 Track 3 regression tests:
 //! - P1-1: GCS ServiceAccountJwtProvider OAuth2 token exchange, external_account, impersonated_service_account
 //! - P1-3: KafkaProducer::produce_sync contended callback completion race

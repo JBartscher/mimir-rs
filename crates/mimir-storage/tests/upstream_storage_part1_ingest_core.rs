@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! 1:1 upstream test ports for `pkg/storage/ingest/` (core/non-TCP-broker files: 8 files, 39 tests).
 
 use std::collections::{BinaryHeap, HashMap, HashSet};

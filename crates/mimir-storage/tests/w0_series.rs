@@ -1,4 +1,3 @@
-#![allow(clippy::unwrap_used)]
 //! Upstream tests for pkg/storage/series.
 
 use std::collections::BTreeMap;

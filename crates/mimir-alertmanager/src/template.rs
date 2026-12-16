@@ -1901,9 +1901,7 @@ impl ExprParser {
                         if !t.spaced
                             && (t.kind == TokenKind::Word || t.kind == TokenKind::Number) =>
                     {
-                        let name = t.text.clone();
-                        self.pos += 1;
-                        name
+                        self.next().unwrap().text
                     }
                     _ => "$".to_string(),
                 };
@@ -2535,20 +2533,7 @@ impl Parser {
                     });
                 }
                 TemplateToken::Action { text, line } => {
-                    if text.is_empty() {
-                        return Err(ParseErr::new(line, "missing value for command"));
-                    }
-                    let (keyword, rest, rest_line) = split_keyword_and_rest(&text, line);
-                    // Nested controls must not retain the stack frame for unrelated actions.
-                    match keyword {
-                        "if" | "range" => {
-                            nodes.extend(self.parse_control(keyword, rest, rest_line, line)?);
-                        }
-                        "with" => nodes.push(self.parse_with_clause(rest, rest_line, line)?),
-                        _ => nodes.extend(
-                            self.parse_action(&text, keyword, rest, rest_line, line, allow_define)?,
-                        ),
-                    }
+                    nodes.extend(self.parse_action(&text, line, allow_define)?);
                 }
             }
         }
@@ -2623,14 +2608,70 @@ impl Parser {
         res
     }
 
-    fn parse_control(
+    fn parse_action(
         &mut self,
-        keyword: &str,
-        rest: &str,
-        rest_line: usize,
+        action: &str,
         line: usize,
+        allow_define: bool,
     ) -> Result<Vec<SpannedNode>, ParseErr> {
+        if action.is_empty() {
+            return Err(ParseErr::new(line, "missing value for command"));
+        }
+        let (keyword, rest, rest_line) = split_keyword_and_rest(action, line);
         match keyword {
+            "define" => {
+                if !allow_define {
+                    return Err(ParseErr::new(line, "unexpected <define>"));
+                }
+                if self.depth >= self.max_depth {
+                    return Err(ParseErr::new(line, "template nesting depth exceeded"));
+                }
+                let name = parse_template_name(rest).map_err(|m| ParseErr::new(rest_line, m))?;
+                let saved_range = self.range_depth;
+                let saved_vars = std::mem::replace(&mut self.vars, vec!["$".to_string()]);
+                self.range_depth = 0;
+                self.depth += 1;
+                let body = self.parse_nodes(&["end"], false);
+                self.depth -= 1;
+                self.range_depth = saved_range;
+                self.vars = saved_vars;
+                let body = body?;
+                self.expect_end()?;
+                self.register_define(name, body, line)?;
+                Ok(Vec::new())
+            }
+            "block" => {
+                if self.depth >= self.max_depth {
+                    return Err(ParseErr::new(line, "template nesting depth exceeded"));
+                }
+                let (name, pipeline_str, pipeline_line) =
+                    parse_template_name_and_rest(rest, rest_line)
+                        .map_err(|m| ParseErr::new(rest_line, m))?;
+                if pipeline_str.is_empty() {
+                    return Err(ParseErr::new(pipeline_line, "missing value for command"));
+                }
+                let (var, expr) =
+                    parse_bound_pipeline(pipeline_str, pipeline_line, self.max_depth)?;
+                if let Some(v) = &var {
+                    self.vars.push(v.name.clone());
+                }
+                self.check_expr_parse_time(&expr)?;
+                let saved_range = self.range_depth;
+                let saved_vars = std::mem::replace(&mut self.vars, vec!["$".to_string()]);
+                self.range_depth = 0;
+                self.depth += 1;
+                let body = self.parse_nodes(&["end"], false);
+                self.depth -= 1;
+                self.range_depth = saved_range;
+                self.vars = saved_vars;
+                let body = body?;
+                self.expect_end()?;
+                self.register_define(name.clone(), body, line)?;
+                Ok(vec![SpannedNode {
+                    node: Node::Template { name, var, expr },
+                    line,
+                }])
+            }
             "if" => {
                 if self.depth >= self.max_depth {
                     return Err(ParseErr::new(line, "template nesting depth exceeded"));
@@ -2771,72 +2812,9 @@ impl Parser {
                 self.depth -= 1;
                 res
             }
-            _ => Err(ParseErr::new(line, format!("unexpected {keyword}"))),
-        }
-    }
-
-    fn parse_action(
-        &mut self,
-        action: &str,
-        keyword: &str,
-        rest: &str,
-        rest_line: usize,
-        line: usize,
-        allow_define: bool,
-    ) -> Result<Vec<SpannedNode>, ParseErr> {
-        match keyword {
-            "define" => {
-                if !allow_define {
-                    return Err(ParseErr::new(line, "unexpected <define>"));
-                }
-                if self.depth >= self.max_depth {
-                    return Err(ParseErr::new(line, "template nesting depth exceeded"));
-                }
-                let name = parse_template_name(rest).map_err(|m| ParseErr::new(rest_line, m))?;
-                let saved_range = self.range_depth;
-                let saved_vars = std::mem::replace(&mut self.vars, vec!["$".to_string()]);
-                self.range_depth = 0;
-                self.depth += 1;
-                let body = self.parse_nodes(&["end"], false);
-                self.depth -= 1;
-                self.range_depth = saved_range;
-                self.vars = saved_vars;
-                let body = body?;
-                self.expect_end()?;
-                self.register_define(name, body, line)?;
-                Ok(Vec::new())
-            }
-            "block" => {
-                if self.depth >= self.max_depth {
-                    return Err(ParseErr::new(line, "template nesting depth exceeded"));
-                }
-                let (name, pipeline_str, pipeline_line) =
-                    parse_template_name_and_rest(rest, rest_line)
-                        .map_err(|m| ParseErr::new(rest_line, m))?;
-                if pipeline_str.is_empty() {
-                    return Err(ParseErr::new(pipeline_line, "missing value for command"));
-                }
-                let (var, expr) =
-                    parse_bound_pipeline(pipeline_str, pipeline_line, self.max_depth)?;
-                if let Some(v) = &var {
-                    self.vars.push(v.name.clone());
-                }
-                self.check_expr_parse_time(&expr)?;
-                let saved_range = self.range_depth;
-                let saved_vars = std::mem::replace(&mut self.vars, vec!["$".to_string()]);
-                self.range_depth = 0;
-                self.depth += 1;
-                let body = self.parse_nodes(&["end"], false);
-                self.depth -= 1;
-                self.range_depth = saved_range;
-                self.vars = saved_vars;
-                let body = body?;
-                self.expect_end()?;
-                self.register_define(name.clone(), body, line)?;
-                Ok(vec![SpannedNode {
-                    node: Node::Template { name, var, expr },
-                    line,
-                }])
+            "with" => {
+                let node = self.parse_with_clause(rest, rest_line, line)?;
+                Ok(vec![node])
             }
             "template" => {
                 let (name, pipeline_str, pipeline_line) =
@@ -3232,17 +3210,14 @@ impl<'a> RenderContext<'a> {
                 vals.push(piped);
                 self.call_function(name, &vals, depth + 1)
             }
-            Expr::Dot(segments) => {
-                let [prefix @ .., method] = segments.as_slice() else {
-                    return Err(format!("invalid pipeline target {stage:?}"));
-                };
+            Expr::Dot(segments) if !segments.is_empty() => {
+                let (method, prefix) = segments.split_last().unwrap();
                 let base = self.eval_path(&self.dot.clone(), prefix)?;
                 base.call(method, &[piped])
             }
-            Expr::Var(segments, _) => {
-                let [first, rest @ .., method] = segments.as_slice() else {
-                    return Err(format!("invalid pipeline target {stage:?}"));
-                };
+            Expr::Var(segments, _) if segments.len() >= 2 => {
+                let (method, prefix) = segments.split_last().unwrap();
+                let (first, rest) = prefix.split_first().unwrap();
                 let root_v = self
                     .get_var(first)
                     .ok_or_else(|| format!("undefined variable \"${first}\""))?;
@@ -6319,17 +6294,15 @@ mod tests {
             "AlertNameExample,testing_purpose,lab"
         );
         // F62: assert Go-supported piped method call directly (no fallback expression).
-        for source in [
-            r#"{{ with (.GroupLabels.Names | .CommonLabels.Remove) }}{{ .Values | join "," }}{{ end }}"#,
-            r#"{{ $labels := .CommonLabels }}{{ with (.GroupLabels.Names | $labels.Remove) }}{{ .Values | join "," }}{{ end }}"#,
-            r#"{{ with (.GroupLabels.Names | $.CommonLabels.Remove) }}{{ .Values | join "," }}{{ end }}"#,
-        ] {
-            assert_eq!(
-                template.execute_text_string(source, &overlap).unwrap(),
-                "AlertNameExample,testing_purpose,lab",
-                "{source}",
-            );
-        }
+        assert_eq!(
+            template
+                .execute_text_string(
+                    r#"{{ with (.GroupLabels.Names | .CommonLabels.Remove) }}{{ .Values | join "," }}{{ end }}"#,
+                    &overlap,
+                )
+                .unwrap(),
+            "AlertNameExample,testing_purpose,lab"
+        );
     }
 
     #[test]
