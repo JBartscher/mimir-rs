@@ -27,253 +27,54 @@ impl ChunkSlice {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum Sample {
-    Float {
-        timestamp: i64,
-        start_timestamp: i64,
-        value: f64,
-    },
-    Histogram {
-        timestamp: i64,
-        start_timestamp: i64,
-        histogram: Box<mimir_tsdb::chunkenc::Histogram>,
-    },
-    FloatHistogram {
-        timestamp: i64,
-        start_timestamp: i64,
-        histogram: Box<mimir_tsdb::chunkenc::FloatHistogram>,
-    },
-}
+mod go_merge;
 
-impl Sample {
-    fn timestamp(&self) -> i64 {
-        match self {
-            Self::Float { timestamp, .. }
-            | Self::Histogram { timestamp, .. }
-            | Self::FloatHistogram { timestamp, .. } => *timestamp,
-        }
-    }
+use go_merge::GoMergeAdapter;
 
-    fn start_timestamp(&self) -> i64 {
-        match self {
-            Self::Float {
-                start_timestamp, ..
-            }
-            | Self::Histogram {
-                start_timestamp, ..
-            }
-            | Self::FloatHistogram {
-                start_timestamp, ..
-            } => *start_timestamp,
-        }
-    }
-
-    fn value_type(&self) -> ValueType {
-        match self {
-            Self::Float { .. } => ValueType::Float,
-            Self::Histogram { .. } => ValueType::Histogram,
-            Self::FloatHistogram { .. } => ValueType::FloatHistogram,
-        }
-    }
-
-    fn reset_counter_reset_hint_on_switch(&mut self) {
-        use mimir_tsdb::chunkenc::CounterResetHint;
-        match self {
-            Self::Histogram { histogram, .. } => {
-                if histogram.counter_reset_hint != CounterResetHint::GaugeType
-                    && histogram.counter_reset_hint != CounterResetHint::UnknownCounterReset
-                {
-                    histogram.counter_reset_hint = CounterResetHint::UnknownCounterReset;
-                }
-            }
-            Self::FloatHistogram { histogram, .. } => {
-                if histogram.counter_reset_hint != CounterResetHint::GaugeType
-                    && histogram.counter_reset_hint != CounterResetHint::UnknownCounterReset
-                {
-                    histogram.counter_reset_hint = CounterResetHint::UnknownCounterReset;
-                }
-            }
-            Self::Float { .. } => {}
-        }
-    }
-
-    /// Matches Go `decideTimestampConflict(left, right)`: returns true if `self` (left) wins over `other` (right).
-    fn left_wins_over(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Float { value: left, .. }, Self::Float { value: right, .. }) => left > right,
-            (
-                Self::Histogram {
-                    histogram: left, ..
-                },
-                Self::Histogram {
-                    histogram: right, ..
-                },
-            ) => {
-                if left.count == right.count {
-                    left.sum > right.sum
-                } else {
-                    left.count > right.count
-                }
-            }
-            (
-                Self::FloatHistogram {
-                    histogram: left, ..
-                },
-                Self::FloatHistogram {
-                    histogram: right, ..
-                },
-            ) => {
-                if left.count == right.count {
-                    left.sum > right.sum
-                } else {
-                    left.count > right.count
-                }
-            }
-            (Self::FloatHistogram { .. }, _) => true,
-            (_, Self::FloatHistogram { .. }) => false,
-            (Self::Histogram { .. }, _) => true,
-            (_, Self::Histogram { .. }) => false,
-        }
-    }
-}
-
-fn decode_chunk_into(
-    chunk: &ChunkSlice,
-    reuse: &mut Option<Box<dyn ChunkIterator>>,
-    out: &mut Vec<Sample>,
-) -> Result<(), String> {
-    let mut iter = chunk.data.new_iterator(reuse.take());
-    loop {
-        match iter.scan() {
-            ValueType::None => break,
-            ValueType::Float => {
-                let sample = iter.value();
-                out.push(Sample::Float {
-                    timestamp: sample.timestamp,
-                    start_timestamp: iter.at_st(),
-                    value: sample.value,
-                });
-            }
-            ValueType::Histogram => {
-                let (timestamp, histogram) = iter.at_histogram();
-                out.push(Sample::Histogram {
-                    timestamp,
-                    start_timestamp: iter.at_st(),
-                    histogram: Box::new(histogram),
-                });
-            }
-            ValueType::FloatHistogram => {
-                let (timestamp, histogram) = iter.at_float_histogram();
-                out.push(Sample::FloatHistogram {
-                    timestamp,
-                    start_timestamp: iter.at_st(),
-                    histogram: Box::new(histogram),
-                });
-            }
-        }
-    }
-    if let Some(err) = iter.err() {
-        return Err(err.to_string());
-    }
-    *reuse = Some(iter);
-    Ok(())
-}
-
+/// Go `partitionChunks`: chunks sorted by `From` with Go's exact (unstable) `slices.SortFunc`
+/// pdqsort, then packed into the first group whose last chunk ends before they start. Equal starts
+/// must keep Go's order because it decides which group wins a timestamp conflict.
 pub fn partition_chunks(chunks: &mut [ChunkSlice]) -> Vec<Vec<ChunkSlice>> {
-    if chunks.is_empty() {
-        return Vec::new();
+    match chunks.len() {
+        0 => return Vec::new(),
+        1 => return vec![vec![chunks[0].clone()]],
+        _ => {}
     }
-    if chunks.len() == 1 {
-        return vec![chunks.to_vec()];
+    mimir_common::gosort::sort_by(chunks, |a, b| a.from < b.from);
+    partition_sorted_chunks(chunks.iter().cloned())
+}
+
+fn partition_chunks_owned(mut chunks: Vec<ChunkSlice>) -> Vec<Vec<ChunkSlice>> {
+    if chunks.len() > 1 {
+        mimir_common::gosort::sort_by(&mut chunks, |a, b| a.from < b.from);
     }
-    chunks.sort_by_key(|chunk| chunk.from);
+    partition_sorted_chunks(chunks.into_iter())
+}
+
+fn partition_sorted_chunks(chunks: impl Iterator<Item = ChunkSlice>) -> Vec<Vec<ChunkSlice>> {
     let mut groups: Vec<Vec<ChunkSlice>> = Vec::new();
-    for chunk in chunks.iter() {
-        let mut placed = false;
-        for group in &mut groups {
-            if let Some(last) = group.last() {
-                if last.through < chunk.from {
-                    group.push(chunk.clone());
-                    placed = true;
-                    break;
-                }
-            }
-        }
-        if !placed {
-            groups.push(vec![chunk.clone()]);
+    for chunk in chunks {
+        match groups
+            .iter_mut()
+            .find(|group| group.last().is_some_and(|last| last.through < chunk.from))
+        {
+            Some(group) => group.push(chunk),
+            None => groups.push(vec![chunk]),
         }
     }
     groups
 }
 
-#[derive(Clone, Debug)]
-struct MergeIterator {
-    samples: Vec<Sample>,
-    next_idx: usize,
-    current_idx: Option<usize>,
-    err: Option<String>,
-}
-
-impl MergeIterator {
-    fn new(mut chunks: Vec<ChunkSlice>) -> Self {
-        let mut merged = Self {
-            samples: Vec::new(),
-            next_idx: 0,
-            current_idx: None,
-            err: None,
-        };
-        let groups = partition_chunks(&mut chunks);
-        let mut decoded_groups: Vec<Vec<Sample>> = Vec::with_capacity(groups.len());
-        let mut reuse_iter: Option<Box<dyn ChunkIterator>> = None;
-        for group in &groups {
-            let mut values = Vec::new();
-            for chunk in group {
-                if let Err(err) = decode_chunk_into(chunk, &mut reuse_iter, &mut values) {
-                    merged.err = Some(err);
-                    return merged;
-                }
-            }
-            values.sort_by_key(Sample::timestamp);
-            decoded_groups.push(values);
-        }
-        merged.samples = merge_sample_vectors(&decoded_groups);
-        merged
+fn is_non_overlapping(chunks: &[ChunkSlice]) -> bool {
+    if !chunks.iter().all(|c| c.from <= c.through) {
+        return false;
     }
-
-    #[inline]
-    fn current_sample(&self) -> Option<&Sample> {
-        self.current_idx.and_then(|idx| self.samples.get(idx))
+    if chunks.is_sorted_by_key(|chunk| chunk.from) {
+        return chunks.windows(2).all(|w| w[0].through < w[1].from);
     }
-
-    fn advance(&mut self) -> ValueType {
-        if self.err.is_some() || self.next_idx >= self.samples.len() {
-            self.current_idx = None;
-            return ValueType::None;
-        }
-        let idx = self.next_idx;
-        self.next_idx += 1;
-        self.current_idx = Some(idx);
-        self.samples[idx].value_type()
-    }
-
-    fn seek_to(&mut self, timestamp: i64) -> ValueType {
-        if self.err.is_some() {
-            self.current_idx = None;
-            return ValueType::None;
-        }
-        if let Some(current) = self.current_sample() {
-            if current.timestamp() >= timestamp {
-                return current.value_type();
-            }
-        }
-        let start = self.next_idx.min(self.samples.len());
-        let offset = self.samples[start..]
-            .partition_point(|sample| sample.timestamp() < timestamp);
-        self.next_idx = start + offset;
-        self.current_idx = None;
-        self.advance()
-    }
+    let mut bounds: Vec<(i64, i64)> = chunks.iter().map(|c| (c.from, c.through)).collect();
+    bounds.sort_unstable();
+    bounds.windows(2).all(|w| w[0].1 < w[1].0)
 }
 
 struct NonOverlappingIterator {
@@ -367,7 +168,12 @@ impl NonOverlappingIterator {
                 let vt = iter.scan();
                 if vt != ValueType::None {
                     self.cur_type = vt;
-                    self.cache_fallback_if_needed();
+                    if vt != ValueType::Float
+                        || self.fallback_hist.is_some()
+                        || self.fallback_fhist.is_some()
+                    {
+                        self.cache_fallback_if_needed();
+                    }
                     return vt;
                 }
                 if let Some(err) = iter.err() {
@@ -543,60 +349,80 @@ impl NonOverlappingIterator {
 
 enum BatchInner {
     NonOverlapping(NonOverlappingIterator),
-    Merged(MergeIterator),
+    Merged(Box<GoMergeAdapter>),
 }
 
-fn merge_sample_vectors(groups: &[Vec<Sample>]) -> Vec<Sample> {
-    let mut positions = vec![0_usize; groups.len()];
-    let mut out: Vec<Sample> = Vec::new();
-    let mut prev_group_idx: Option<usize> = None;
-    loop {
-        let mut min_ts: Option<i64> = None;
-        for (idx, group) in groups.iter().enumerate() {
-            let Some(sample) = group.get(positions[idx]) else {
-                continue;
-            };
-            min_ts = Some(match min_ts {
-                None => sample.timestamp(),
-                Some(cur) => cur.min(sample.timestamp()),
-            });
-        }
-        let Some(ts) = min_ts else { break };
+/// Min-heap over group indices keyed by each group's next timestamp. A literal port of Go
+/// `container/heap` (`Init`, `Fix(0)`, `Pop`) with `Less(i, j) = key(i) < key(j)`: which of several
+/// groups holding the same timestamp is popped first depends on the exact swap sequence, and that
+/// order decides `decideTimestampConflict` (`pkg/querier/batch/merge.go`).
+#[derive(Default)]
+struct GoTimestampHeap {
+    items: Vec<usize>,
+}
 
-        // Resolve all candidates at timestamp `ts` left-to-right via decideTimestampConflict
-        // before comparing the final winner's iterator ID against the previous emitted output
-        // (Go pkg/querier/batch/stream.go:203-270).
-        let mut winner: Option<(usize, &Sample)> = None;
-        for (idx, group) in groups.iter().enumerate() {
-            let Some(sample) = group.get(positions[idx]) else {
-                continue;
-            };
-            if sample.timestamp() != ts {
-                continue;
-            }
-            positions[idx] += 1;
-            winner = match winner {
-                None => Some((idx, sample)),
-                Some((win_idx, win_sample)) => {
-                    if win_sample.left_wins_over(sample) {
-                        Some((win_idx, win_sample))
-                    } else {
-                        Some((idx, sample))
-                    }
-                }
-            };
+impl GoTimestampHeap {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            items: Vec::with_capacity(capacity),
         }
-        let Some((win_idx, win_sample)) = winner else {
-            continue;
-        };
-        let mut chosen = win_sample.clone();
-        if prev_group_idx.is_some_and(|prev| prev != win_idx) {
-            chosen.reset_counter_reset_hint_on_switch();
-        }
-        prev_group_idx = Some(win_idx);
-        out.push(chosen);
     }
-    out
+
+    fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    fn push_unordered(&mut self, group: usize) {
+        self.items.push(group);
+    }
+
+    fn init(&mut self, key: &impl Fn(usize) -> i64) {
+        let n = self.items.len();
+        for i in (0..n / 2).rev() {
+            self.down(i, n, key);
+        }
+    }
+
+    fn top(&self) -> Option<usize> {
+        self.items.first().copied()
+    }
+
+    /// `heap.Fix(h, 0)`: the top's key changed.
+    fn fix_top(&mut self, key: &impl Fn(usize) -> i64) {
+        let n = self.items.len();
+        self.down(0, n, key);
+    }
+
+    /// `heap.Pop(h)` discarding the popped group.
+    fn pop_top(&mut self, key: &impl Fn(usize) -> i64) {
+        let Some(last) = self.items.len().checked_sub(1) else {
+            return;
+        };
+        self.items.swap(0, last);
+        self.down(0, last, key);
+        self.items.pop();
+    }
+
+    fn down(&mut self, i0: usize, n: usize, key: &impl Fn(usize) -> i64) -> bool {
+        let mut i = i0;
+        loop {
+            let j1 = 2 * i + 1;
+            if j1 >= n {
+                break;
+            }
+            let mut j = j1;
+            let j2 = j1 + 1;
+            if j2 < n && key(self.items[j2]) < key(self.items[j1]) {
+                j = j2;
+            }
+            if key(self.items[j]) >= key(self.items[i]) {
+                break;
+            }
+            self.items.swap(i, j);
+            i = j;
+        }
+        i > i0
+    }
 }
 
 pub struct BatchIterator {
@@ -609,15 +435,13 @@ impl BatchIterator {
     }
 
     pub fn from_chunks(_labels: Labels, mut chunks: Vec<ChunkSlice>) -> Self {
-        if chunks.len() > 1 {
-            chunks.sort_by_key(|chunk| chunk.from);
-        }
-        let non_overlapping = chunks.iter().all(|c| c.from <= c.through)
-            && chunks.windows(2).all(|w| w[0].through < w[1].from);
-        let inner = if non_overlapping {
+        let inner = if is_non_overlapping(&chunks) {
+            if chunks.len() > 1 && !chunks.is_sorted_by_key(|chunk| chunk.from) {
+                chunks.sort_by_key(|chunk| chunk.from);
+            }
             BatchInner::NonOverlapping(NonOverlappingIterator::new(chunks))
         } else {
-            BatchInner::Merged(MergeIterator::new(chunks))
+            BatchInner::Merged(Box::new(GoMergeAdapter::new(partition_chunks_owned(chunks))))
         };
         Self { inner }
     }
@@ -627,7 +451,7 @@ impl SeriesIterator for BatchIterator {
     fn next(&mut self) -> ValueType {
         match &mut self.inner {
             BatchInner::NonOverlapping(it) => it.advance(),
-            BatchInner::Merged(it) => it.advance(),
+            BatchInner::Merged(it) => it.next(),
         }
     }
     fn next_float_batch(&mut self, dst: &mut [(i64, f64)], stop_after_t: i64) -> (usize, ValueType) {
@@ -654,94 +478,77 @@ impl SeriesIterator for BatchIterator {
     fn seek(&mut self, timestamp: i64) -> ValueType {
         match &mut self.inner {
             BatchInner::NonOverlapping(it) => it.seek_to(timestamp),
-            BatchInner::Merged(it) => it.seek_to(timestamp),
+            BatchInner::Merged(it) => it.seek(timestamp),
         }
     }
     fn at(&self) -> (i64, f64) {
         match &self.inner {
             BatchInner::NonOverlapping(it) => it.at(),
-            BatchInner::Merged(it) => match it.current_sample() {
-                Some(Sample::Float {
-                    timestamp, value, ..
-                }) => (*timestamp, *value),
-                _ => (0, 0.0),
-            },
+            BatchInner::Merged(it) => it.float(),
         }
     }
     fn at_histogram(&self) -> (i64, mimir_proto::compat::PromHistogram) {
         match &self.inner {
             BatchInner::NonOverlapping(it) => it.at_histogram(),
-            BatchInner::Merged(it) => match it.current_sample() {
-                Some(Sample::Histogram {
+            BatchInner::Merged(it) => match it.histogram() {
+                Some((timestamp, histogram)) => (
                     timestamp,
-                    histogram,
-                    ..
-                }) => (
-                    *timestamp,
                     super::block::integer_histogram_to_prom_for_batch(histogram),
                 ),
-                _ => (0, Default::default()),
+                None => (0, Default::default()),
             },
         }
     }
     fn at_float_histogram(&self) -> (i64, mimir_proto::compat::PromFloatHistogram) {
         match &self.inner {
             BatchInner::NonOverlapping(it) => it.at_float_histogram(),
-            BatchInner::Merged(it) => match it.current_sample() {
-                Some(Sample::FloatHistogram {
-                    timestamp,
-                    histogram,
-                    ..
-                }) => (
-                    *timestamp,
-                    super::block::float_histogram_to_prom_for_batch(histogram),
-                ),
-                Some(Sample::Histogram {
-                    timestamp,
-                    histogram,
-                    ..
-                }) => (
-                    *timestamp,
-                    super::block::float_histogram_to_prom_for_batch(&histogram.to_float()),
-                ),
-                _ => (0, Default::default()),
-            },
+            BatchInner::Merged(it) => {
+                if let Some((timestamp, histogram)) = it.float_histogram() {
+                    (
+                        timestamp,
+                        super::block::float_histogram_to_prom_for_batch(histogram),
+                    )
+                } else if let Some((timestamp, histogram)) = it.histogram() {
+                    (
+                        timestamp,
+                        super::block::float_histogram_to_prom_for_batch(&histogram.to_float()),
+                    )
+                } else {
+                    (0, Default::default())
+                }
+            }
         }
     }
     fn at_tsdb_float_histogram(&self) -> (i64, mimir_tsdb::chunkenc::FloatHistogram) {
         match &self.inner {
             BatchInner::NonOverlapping(it) => it.at_tsdb_float_histogram(),
-            BatchInner::Merged(it) => match it.current_sample() {
-                Some(Sample::FloatHistogram {
-                    timestamp,
-                    histogram,
-                    ..
-                }) => (*timestamp, (**histogram).clone()),
-                Some(Sample::Histogram {
-                    timestamp,
-                    histogram,
-                    ..
-                }) => (*timestamp, histogram.to_float()),
-                _ => (0, Default::default()),
-            },
+            BatchInner::Merged(it) => {
+                if let Some((timestamp, histogram)) = it.float_histogram() {
+                    (timestamp, histogram.clone())
+                } else if let Some((timestamp, histogram)) = it.histogram() {
+                    (timestamp, histogram.to_float())
+                } else {
+                    (0, Default::default())
+                }
+            }
         }
     }
     fn at_t(&self) -> i64 {
         match &self.inner {
             BatchInner::NonOverlapping(it) => it.at_t(),
-            BatchInner::Merged(it) => it.current_sample().map_or(0, Sample::timestamp),
+            BatchInner::Merged(it) => it.timestamp(),
         }
     }
     fn at_st(&self) -> i64 {
         match &self.inner {
             BatchInner::NonOverlapping(it) => it.at_st(),
-            BatchInner::Merged(it) => it.current_sample().map_or(0, Sample::start_timestamp),
+            BatchInner::Merged(_) => 0,
         }
     }
     fn err(&self) -> Option<String> {
         match &self.inner {
             BatchInner::NonOverlapping(it) => it.err(),
-            BatchInner::Merged(it) => it.err.clone(),
+            BatchInner::Merged(it) => it.err(),
         }
     }
 }
@@ -1165,7 +972,8 @@ mod next_float_batch_tests {
             assert_eq!(counters.same_box_reused.load(Ordering::Relaxed), 1);
         }
 
-        // 4. MergeIterator (overlapping chunks) hands off Some(reuse) across groups/chunks.
+        // 4. FloatMergeIterator (overlapping XOR chunks) decodes the groups lazily and interleaved:
+        // each group opens its first chunk fresh and only reuses its own finished iterator.
         {
             let counters = Arc::new(ReuseCounters::default());
             let chunks = vec![
@@ -1184,106 +992,11 @@ mod next_float_batch_tests {
                 vec![0, 1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 10_000, 11_000, 12_000, 13_000, 14_000]
             );
             assert_eq!(counters.total_calls.load(Ordering::Relaxed), 3);
-            assert_eq!(counters.some_reuse_calls.load(Ordering::Relaxed), 2);
-            assert_eq!(counters.reset_accepted.load(Ordering::Relaxed), 2);
-            assert_eq!(counters.same_box_reused.load(Ordering::Relaxed), 2);
+            assert_eq!(counters.some_reuse_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(counters.reset_accepted.load(Ordering::Relaxed), 1);
+            assert_eq!(counters.same_box_reused.load(Ordering::Relaxed), 1);
             assert_eq!(counters.reset_rejected.load(Ordering::Relaxed), 0);
         }
-    }
-
-    #[test]
-    fn merge_sample_vectors_preserves_reset_hint_when_same_iterator_keeps_winning() {
-        use mimir_tsdb::chunkenc::{CounterResetHint, Histogram};
-        let mk = |timestamp: i64, count: u64, hint: CounterResetHint| Sample::Histogram {
-            timestamp,
-            start_timestamp: 0,
-            histogram: Box::new(Histogram {
-                counter_reset_hint: hint,
-                count,
-                sum: count as f64,
-                ..Default::default()
-            }),
-        };
-        let reset = CounterResetHint::CounterReset;
-        let not_reset = CounterResetHint::NotCounterReset;
-        let unknown = CounterResetHint::UnknownCounterReset;
-        let gauge = CounterResetHint::GaugeType;
-
-        // Left iterator A wins consecutive timestamps despite losing duplicate in B:
-        // A's explicit CounterReset must NOT be erased.
-        let a_left = vec![mk(0, 5, unknown), mk(10, 10, reset)];
-        let b_left = vec![mk(10, 8, not_reset)];
-        let merged_left = merge_sample_vectors(&[a_left, b_left]);
-        let got_left: Vec<(i64, u64, CounterResetHint)> = merged_left
-            .iter()
-            .map(|s| match s {
-                Sample::Histogram {
-                    timestamp,
-                    histogram,
-                    ..
-                } => (*timestamp, histogram.count, histogram.counter_reset_hint),
-                _ => panic!("expected histogram"),
-            })
-            .collect();
-        assert_eq!(got_left, vec![(0, 5, unknown), (10, 10, reset)]);
-
-        // Right iterator B wins consecutive timestamps despite losing duplicates in A:
-        // B's explicit CounterReset must NOT be erased, switching to A at t=20 resets counter to
-        // Unknown, and switching onto a GaugeType histogram at t=30 preserves GaugeType.
-        let a_right = vec![
-            mk(0, 2, unknown),
-            mk(10, 4, not_reset),
-            mk(20, 6, not_reset),
-            mk(30, 3, gauge),
-        ];
-        let b_right = vec![mk(0, 7, unknown), mk(10, 11, reset), mk(30, 9, gauge)];
-        let merged_right = merge_sample_vectors(&[a_right, b_right]);
-        let got_right: Vec<(i64, u64, CounterResetHint)> = merged_right
-            .iter()
-            .map(|s| match s {
-                Sample::Histogram {
-                    timestamp,
-                    histogram,
-                    ..
-                } => (*timestamp, histogram.count, histogram.counter_reset_hint),
-                _ => panic!("expected histogram"),
-            })
-            .collect();
-        assert_eq!(
-            got_right,
-            vec![
-                (0, 7, unknown),
-                (10, 11, reset),
-                (20, 6, unknown),
-                (30, 9, gauge),
-            ]
-        );
-
-        // Same GaugeType switch exemption for float histograms.
-        let mk_f = |timestamp: i64, count: f64, hint: CounterResetHint| Sample::FloatHistogram {
-            timestamp,
-            start_timestamp: 0,
-            histogram: Box::new(mimir_tsdb::chunkenc::FloatHistogram {
-                counter_reset_hint: hint,
-                count,
-                sum: count,
-                ..Default::default()
-            }),
-        };
-        let fa = vec![mk_f(0, 5.0, unknown), mk_f(10, 2.0, gauge)];
-        let fb = vec![mk_f(10, 9.0, gauge)];
-        let got_f: Vec<(i64, u64, CounterResetHint)> = merge_sample_vectors(&[fa, fb])
-            .iter()
-            .map(|s| match s {
-                Sample::FloatHistogram {
-                    timestamp,
-                    histogram,
-                    ..
-                } => (*timestamp, histogram.count as u64, histogram.counter_reset_hint),
-                _ => panic!("expected float histogram"),
-            })
-            .collect();
-        assert_eq!(got_f, vec![(0, 5, unknown), (10, 9, gauge)]);
     }
 
     #[test]
@@ -1370,5 +1083,226 @@ mod next_float_batch_tests {
             got_float.push((t, fh.count as u64, fh.counter_reset_hint));
         }
         assert_eq!(got_float, expected);
+    }
+}
+
+#[cfg(test)]
+mod go_merge_tests {
+    use super::*;
+    use mimir_storage::chunk::prometheus_chunk::new_from_encoding_id_and_bytes;
+    use mimir_storage::chunk::{new_for_encoding, Encoding};
+    use mimir_tsdb::chunkenc::{stale_nan, CounterResetHint};
+
+    fn xor_chunk(samples: &[(i64, f64)]) -> ChunkSlice {
+        let mut data = new_for_encoding(Encoding::PrometheusXorChunk).expect("xor chunk");
+        for &(timestamp, value) in samples {
+            data.add(SamplePair { timestamp, value }).expect("add");
+        }
+        ChunkSlice::new(samples[0].0, samples[samples.len() - 1].0, data)
+    }
+
+    fn histogram_chunk(points: &[(i64, u64)]) -> ChunkSlice {
+        let mut data = new_for_encoding(Encoding::PrometheusHistogramChunk).expect("histogram chunk");
+        for &(timestamp, count) in points {
+            let h = mimir_tsdb::chunkenc::Histogram {
+                counter_reset_hint: CounterResetHint::UnknownCounterReset,
+                count,
+                sum: count as f64,
+                zero_threshold: 0.001,
+                positive_spans: vec![mimir_tsdb::chunkenc::HistogramSpan {
+                    offset: 0,
+                    length: 1,
+                }],
+                positive_buckets: vec![1],
+                ..Default::default()
+            };
+            data.add_histogram(timestamp, &h).expect("add histogram");
+        }
+        ChunkSlice::new(points[0].0, points[points.len() - 1].0, data)
+    }
+
+    fn bits(it: &mut BatchIterator) -> Vec<(i64, u64)> {
+        let mut out = Vec::new();
+        while it.next() == ValueType::Float {
+            let (t, v) = it.at();
+            out.push((t, v.to_bits()));
+        }
+        out
+    }
+
+    /// Go's adapter fetches batches of 1, 2, 4, ... samples on repeated \`Next\`: A[0,1,2,4] and
+    /// B[0,1,3,4] fold A4 before B4, so the duplicate at t=4 resolves to B's StaleNaN. Folding one
+    /// sample per heap update would pick A's 2.0.
+    #[test]
+    fn repeated_next_follows_go_adaptive_batch_ramp() {
+        let a = xor_chunk(&[(0, 0.0), (1, 0.0), (2, 0.0), (4, 2.0)]);
+        let b = xor_chunk(&[(0, 0.0), (1, 0.0), (3, 0.0), (4, stale_nan())]);
+        let mut it = BatchIterator::from_chunks(Labels::default(), vec![a, b]);
+        assert_eq!(
+            bits(&mut it),
+            vec![
+                (0, 0.0_f64.to_bits()),
+                (1, 0.0_f64.to_bits()),
+                (2, 0.0_f64.to_bits()),
+                (3, 0.0_f64.to_bits()),
+                (4, stale_nan().to_bits()),
+            ]
+        );
+        assert!(it.err().is_none());
+    }
+
+    /// A fresh \`Seek\` rebuilds from the sought heads (batch size 1): the t=4 duplicates fold A then
+    /// B, on the all-float path and with a histogram chunk in the mix.
+    #[test]
+    fn first_seek_rebuilds_from_sought_heads_on_float_and_mixed_paths() {
+        let floats = || {
+            vec![
+                xor_chunk(&[(0, 0.0), (4, 2.0)]),
+                xor_chunk(&[(1, 0.0), (4, stale_nan())]),
+            ]
+        };
+        let mut it = BatchIterator::from_chunks(Labels::default(), floats());
+        assert_eq!(it.seek(4), ValueType::Float);
+        assert_eq!((it.at_t(), it.at().1.to_bits()), (4, stale_nan().to_bits()));
+        assert_eq!(it.next(), ValueType::None);
+
+        let mut mixed_chunks = floats();
+        mixed_chunks.push(histogram_chunk(&[(8, 8)]));
+        let mut mixed = BatchIterator::from_chunks(Labels::default(), mixed_chunks);
+        assert!(matches!(mixed.inner, BatchInner::Merged(_)));
+        assert_eq!(mixed.seek(4), ValueType::Float);
+        assert_eq!((mixed.at_t(), mixed.at().1.to_bits()), (4, stale_nan().to_bits()));
+        assert_eq!(mixed.next(), ValueType::Histogram);
+        assert_eq!(mixed.at_t(), 8);
+        assert_eq!(mixed.next(), ValueType::None);
+    }
+
+    /// 64 descending one-sample chunks plus two chunks starting at 0: Go's pdqsort swaps the equal
+    /// starts, so the heap pops the StaleNaN group first and 2.0 wins (insertion-style stable sorting
+    /// would keep input order and return StaleNaN).
+    #[test]
+    fn equal_start_chunks_are_ordered_like_go_pdqsort() {
+        let mut chunks: Vec<ChunkSlice> = (1..=62).rev().map(|t| xor_chunk(&[(t, 0.0)])).collect();
+        chunks.push(xor_chunk(&[(0, 2.0)]));
+        chunks.push(xor_chunk(&[(0, stale_nan())]));
+        assert_eq!(chunks.len(), 64);
+        let mut it = BatchIterator::from_chunks(Labels::default(), chunks);
+        assert_eq!(it.next(), ValueType::Float);
+        assert_eq!((it.at_t(), it.at().1.to_bits()), (0, 2.0_f64.to_bits()));
+    }
+
+    /// Go tracks the source iterator per merged sample: the provisional B10 -> A10 switch clears
+    /// A10's NotCounterReset hint even though A wins every timestamp.
+    #[test]
+    fn histogram_hint_is_cleared_by_provisional_source_switch() {
+        let a = histogram_chunk(&[(0, 5), (10, 10)]);
+        let b = histogram_chunk(&[(0, 1), (10, 2)]);
+        let mut it = BatchIterator::from_chunks(Labels::default(), vec![a, b]);
+        assert_eq!(it.next(), ValueType::Histogram);
+        let (t, h) = it.at_histogram();
+        assert_eq!((t, h.count, h.counter_reset_hint), (0, 5, CounterResetHint::UnknownCounterReset as i32));
+        assert_eq!(it.next(), ValueType::Histogram);
+        let (t, h) = it.at_histogram();
+        assert_eq!((t, h.count, h.counter_reset_hint), (10, 10, CounterResetHint::UnknownCounterReset as i32));
+        assert_eq!(it.next(), ValueType::None);
+    }
+
+    fn truncated_xor_chunk(from: i64, count: usize, step: i64, cut: usize) -> (ChunkSlice, Vec<i64>) {
+        let samples: Vec<(i64, f64)> = (0..count)
+            .map(|i| (from + i as i64 * step, (i * i) as f64 * 1.37 + 0.5))
+            .collect();
+        let full = xor_chunk(&samples);
+        let bytes = full.data.marshal().expect("marshal");
+        let data = new_from_encoding_id_and_bytes(
+            Encoding::PrometheusXorChunk as u8,
+            &bytes[..bytes.len() - cut],
+        )
+        .expect("truncated chunk still loads");
+        let mut it = data.new_iterator(None);
+        let mut valid = Vec::new();
+        while it.scan() == ValueType::Float {
+            valid.push(it.timestamp());
+        }
+        assert!(it.err().is_some(), "chunk must be truncated");
+        assert!(!valid.is_empty() && valid.len() < count);
+        (ChunkSlice::new(from, samples[count - 1].0, data), valid)
+    }
+
+    #[test]
+    fn corrupt_sample_count_header_never_drives_allocation() {
+        let corrupt = || {
+            ChunkSlice::new(
+                0,
+                100,
+                new_from_encoding_id_and_bytes(
+                    Encoding::PrometheusXorChunk as u8,
+                    &[0xFF, 0xFF, 0x01, 0x02, 0x03],
+                )
+                .expect("corrupt chunk loads"),
+            )
+        };
+        assert_eq!(corrupt().data.len(), 65_535);
+        let many: Vec<ChunkSlice> = (0..1_000).map(|_| corrupt()).collect();
+        let mut it = BatchIterator::from_chunks(Labels::default(), many);
+        assert_eq!(it.next(), ValueType::None);
+        assert!(it.err().is_some());
+    }
+
+    fn assert_prefix_then_error(chunks: Vec<ChunkSlice>, expected_ts: &[i64]) {
+        let mut it = BatchIterator::from_chunks(Labels::default(), chunks);
+        let mut got = Vec::new();
+        loop {
+            let vt = it.next();
+            if vt != ValueType::Float {
+                assert_eq!(vt, ValueType::None);
+                break;
+            }
+            let (t, v) = it.at();
+            assert!(it.err().is_none(), "no error may be visible beside the float at {t}");
+            assert_eq!(it.seek(t), ValueType::Float, "seek(current_t) must keep {t}");
+            let (kept_t, kept_v) = it.at();
+            assert_eq!((kept_t, kept_v.to_bits()), (t, v.to_bits()));
+            assert!(it.err().is_none());
+            got.push(t);
+        }
+        assert_eq!(got, expected_ts);
+        assert!(it.err().is_some(), "terminal error must surface on the next advance");
+        assert_eq!(it.seek(i64::MAX), ValueType::None);
+    }
+
+    #[test]
+    fn truncated_xor_tail_keeps_valid_prefix_and_noop_seek_on_every_path() {
+        let (cut, valid) = truncated_xor_chunk(0, 40, 1_000, 3);
+        assert_prefix_then_error(vec![cut.clone()], &valid);
+
+        let healthy: Vec<(i64, f64)> = (0..40).map(|i| (500 + i * 1_000, i as f64)).collect();
+        let last_valid = *valid.last().expect("valid prefix");
+        let mut union: Vec<i64> = valid
+            .iter()
+            .copied()
+            .chain(healthy.iter().map(|s| s.0).filter(|&t| t <= last_valid))
+            .collect();
+        union.sort_unstable();
+        union.dedup();
+        let overlapping = vec![cut.clone(), xor_chunk(&healthy)];
+        assert_prefix_then_error(overlapping.clone(), &union);
+
+        let mut it = BatchIterator::from_chunks(Labels::default(), overlapping);
+        let mut buf = [(0_i64, 0.0_f64); 128];
+        let (n, vt) = it.next_float_batch(&mut buf, last_valid);
+        assert_eq!(vt, ValueType::Float);
+        assert_eq!(buf[..n].iter().map(|s| s.0).collect::<Vec<_>>(), union);
+        assert!(it.err().is_none());
+        assert_eq!(it.seek(last_valid), ValueType::Float);
+        assert_eq!(it.at_t(), last_valid);
+        assert_eq!(it.next(), ValueType::None);
+        assert!(it.err().is_some());
+
+        let mut single = BatchIterator::from_chunks(Labels::default(), vec![cut]);
+        let (n, vt) = single.next_float_batch(&mut buf, last_valid);
+        assert_eq!((n, vt), (valid.len(), ValueType::Float));
+        assert!(single.err().is_none());
+        assert_eq!(single.next(), ValueType::None);
+        assert!(single.err().is_some());
     }
 }
