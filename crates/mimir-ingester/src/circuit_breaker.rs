@@ -181,11 +181,7 @@ impl BreakerMetrics {
             let _ = transitions.with_label_values(&[s.as_str()]);
             if let Some(reg) = reg {
                 let sf = state_fn.clone();
-                let _ = reg.register(Box::new(CurrentStateCollector::new(
-                    request_type,
-                    s,
-                    sf,
-                )));
+                let _ = reg.register(Box::new(CurrentStateCollector::new(request_type, s, sf)));
             }
         }
         for r in [RESULT_SUCCESS, RESULT_ERROR, RESULT_OPEN] {
@@ -358,7 +354,8 @@ impl TimedStats {
     }
 
     fn expire_buckets(&mut self, now: Instant) -> &mut TimedBucket {
-        let unix_nanos = self.epoch_unix_nanos + now.saturating_duration_since(self.epoch).as_nanos();
+        let unix_nanos =
+            self.epoch_unix_nanos + now.saturating_duration_since(self.epoch).as_nanos();
         let new_head = (unix_nanos / self.bucket_nanos) as u64;
         if new_head > self.head_time {
             let buckets_to_move = (DEFAULT_BUCKET_COUNT as u64).min(new_head - self.head_time);
@@ -506,8 +503,7 @@ impl CircuitBreaker {
         let cooldown = Duration::from_nanos(cfg.cooldown_period.as_nanos().max(1) as u64);
         let thresholding_period =
             Duration::from_nanos(cfg.thresholding_period.as_nanos().max(0) as u64);
-        let request_timeout =
-            Duration::from_nanos(cfg.request_timeout.as_nanos().max(1) as u64);
+        let request_timeout = Duration::from_nanos(cfg.request_timeout.as_nanos().max(1) as u64);
         let initial_delay = Duration::from_nanos(cfg.initial_delay.as_nanos().max(0) as u64);
 
         let now = Instant::now();
@@ -520,14 +516,18 @@ impl CircuitBreaker {
         );
         let closed_stats = if test_mode_count_based {
             ClosedStats::Counting(CountingStats::new(
-                cfg.failure_threshold_percentage.max(1) as usize,
+                cfg.failure_threshold_percentage.max(1) as usize
             ))
         } else if thresholding_period.is_zero() {
             ClosedStats::Counting(CountingStats::new(
-                cfg.failure_execution_threshold.max(1) as usize,
+                cfg.failure_execution_threshold.max(1) as usize
             ))
         } else {
-            ClosedStats::Timed(TimedStats::new(thresholding_period, unix_anchor.0, unix_anchor.1))
+            ClosedStats::Timed(TimedStats::new(
+                thresholding_period,
+                unix_anchor.0,
+                unix_anchor.1,
+            ))
         };
         let half_open_cap = if test_mode_count_based {
             cfg.failure_threshold_percentage.max(1) as usize
@@ -542,9 +542,7 @@ impl CircuitBreaker {
             closed_stats,
         }));
         let inner_for_gauge = Arc::clone(&inner);
-        let metrics = BreakerMetrics::new(reg, request_type, move || {
-            inner_for_gauge.lock().state
-        });
+        let metrics = BreakerMetrics::new(reg, request_type, move || inner_for_gauge.lock().state);
 
         Ok(Some(Arc::new(Self {
             cfg: cfg.clone(),
@@ -600,8 +598,10 @@ impl CircuitBreaker {
     }
 
     pub fn set_test_request_delay(&self, delay: Duration) {
-        self.test_request_delay_ns
-            .store(delay.as_nanos().min(u64::MAX as u128) as u64, Ordering::Release);
+        self.test_request_delay_ns.store(
+            delay.as_nanos().min(u64::MAX as u128) as u64,
+            Ordering::Release,
+        );
     }
 
     pub fn test_request_delay(&self) -> Duration {
@@ -708,7 +708,10 @@ impl CircuitBreaker {
             self.activation_state
                 .store(ActivationState::Pending as u8, Ordering::Release);
         } else {
-            info!(request_type = self.request_type, "activating circuit breaker");
+            info!(
+                request_type = self.request_type,
+                "activating circuit breaker"
+            );
             self.activation_state
                 .store(ActivationState::Active as u8, Ordering::Release);
         }
@@ -719,7 +722,10 @@ impl CircuitBreaker {
         if self.activation_state.load(Ordering::Acquire) == ActivationState::Inactive as u8 {
             return;
         }
-        info!(request_type = self.request_type, "deactivating circuit breaker");
+        info!(
+            request_type = self.request_type,
+            "deactivating circuit breaker"
+        );
         self.activation_needed.store(false, Ordering::Release);
         self.activation_gen.fetch_add(1, Ordering::AcqRel);
         self.activation_state
@@ -745,7 +751,8 @@ impl CircuitBreaker {
                 if me.activation_gen.load(Ordering::Acquire) != gen {
                     return;
                 }
-                if me.activation_state.load(Ordering::Acquire) != ActivationState::Activating as u8 {
+                if me.activation_state.load(Ordering::Acquire) != ActivationState::Activating as u8
+                {
                     return;
                 }
                 info!(request_type = me.request_type, "activating circuit breaker");
@@ -759,7 +766,8 @@ impl CircuitBreaker {
                 if me.activation_gen.load(Ordering::Acquire) != gen {
                     return;
                 }
-                if me.activation_state.load(Ordering::Acquire) != ActivationState::Activating as u8 {
+                if me.activation_state.load(Ordering::Acquire) != ActivationState::Activating as u8
+                {
                     return;
                 }
                 me.activation_state
@@ -788,7 +796,10 @@ impl CircuitBreaker {
                         .transitions
                         .with_label_values(&[BreakerState::HalfOpen.as_str()])
                         .inc();
-                    info!(request_type = self.request_type, "circuit breaker is half-open");
+                    info!(
+                        request_type = self.request_type,
+                        "circuit breaker is half-open"
+                    );
                 }
             }
         }
@@ -822,7 +833,10 @@ impl CircuitBreaker {
             BreakerState::Open => {
                 let rem = inner
                     .opened_at
-                    .map(|at| self.cooldown.saturating_sub(now.saturating_duration_since(at)))
+                    .map(|at| {
+                        self.cooldown
+                            .saturating_sub(now.saturating_duration_since(at))
+                    })
                     .unwrap_or(Duration::ZERO);
                 self.metrics.results.with_label_values(&[RESULT_OPEN]).inc();
                 Err(IngesterError::CircuitBreakerOpen {
@@ -857,7 +871,10 @@ impl CircuitBreaker {
         };
         if err.is_deadline_exceeded() {
             self.metrics.request_timeouts.inc();
-            self.metrics.results.with_label_values(&[RESULT_ERROR]).inc();
+            self.metrics
+                .results
+                .with_label_values(&[RESULT_ERROR])
+                .inc();
             self.record_failure_inner(false);
             return true;
         }
@@ -874,7 +891,10 @@ impl CircuitBreaker {
             }
         }
         self.record_success_inner(false);
-        self.metrics.results.with_label_values(&[RESULT_SUCCESS]).inc();
+        self.metrics
+            .results
+            .with_label_values(&[RESULT_SUCCESS])
+            .inc();
         None
     }
 
@@ -895,23 +915,37 @@ impl CircuitBreaker {
         if let Some(e) = err {
             if e.is_deadline_exceeded() {
                 self.metrics.request_timeouts.inc();
-                self.metrics.results.with_label_values(&[RESULT_ERROR]).inc();
+                self.metrics
+                    .results
+                    .with_label_values(&[RESULT_ERROR])
+                    .inc();
                 self.record_failure_inner(is_half_open);
                 return Some(e.clone());
             }
         }
         if deadline_exceeded {
             self.metrics.request_timeouts.inc();
-            self.metrics.results.with_label_values(&[RESULT_ERROR]).inc();
+            self.metrics
+                .results
+                .with_label_values(&[RESULT_ERROR])
+                .inc();
             self.record_failure_inner(is_half_open);
             return Some(BreakerError::DeadlineExceeded);
         }
         self.record_success_inner(is_half_open);
-        self.metrics.results.with_label_values(&[RESULT_SUCCESS]).inc();
+        self.metrics
+            .results
+            .with_label_values(&[RESULT_SUCCESS])
+            .inc();
         None
     }
 
-    pub fn finish_request(&self, duration: Duration, timed_out_or_deadline: bool, is_half_open: bool) {
+    pub fn finish_request(
+        &self,
+        duration: Duration,
+        timed_out_or_deadline: bool,
+        is_half_open: bool,
+    ) {
         let err = if timed_out_or_deadline {
             Some(BreakerError::DeadlineExceeded)
         } else {
@@ -1018,7 +1052,8 @@ impl CircuitBreaker {
                 if rate_threshold != 0.0 {
                     (
                         exec_exceeded && inner.half_open_stats.failure_rate() >= rate_threshold,
-                        exec_exceeded && inner.half_open_stats.success_rate() > 1.0 - rate_threshold,
+                        exec_exceeded
+                            && inner.half_open_stats.success_rate() > 1.0 - rate_threshold,
                     )
                 } else {
                     (
@@ -1037,7 +1072,10 @@ impl CircuitBreaker {
                 .transitions
                 .with_label_values(&[BreakerState::Closed.as_str()])
                 .inc();
-            info!(request_type = self.request_type, "circuit breaker is closed");
+            info!(
+                request_type = self.request_type,
+                "circuit breaker is closed"
+            );
         } else if failures_exceeded {
             inner.state = BreakerState::Open;
             inner.opened_at = Some(now);
@@ -1238,7 +1276,9 @@ mod tests {
         };
 
         let reg = Registry::new();
-        let cb = CircuitBreaker::new(&cfg, Some(&reg), "push", true).unwrap().unwrap();
+        let cb = CircuitBreaker::new(&cfg, Some(&reg), "push", true)
+            .unwrap()
+            .unwrap();
         cb.activate();
         assert_eq!(cb.state(), BreakerState::Closed);
 
@@ -1272,7 +1312,9 @@ mod tests {
             ..Default::default()
         };
         let reg = Registry::new();
-        let cb = CircuitBreaker::new(&cfg, Some(&reg), "push", true).unwrap().unwrap();
+        let cb = CircuitBreaker::new(&cfg, Some(&reg), "push", true)
+            .unwrap()
+            .unwrap();
         cb.activate();
         cb.force_open();
         std::thread::sleep(Duration::from_millis(30));
@@ -1312,7 +1354,9 @@ mod tests {
             request_timeout: mimir_config::GoDuration::from_millis(100),
             ..Default::default()
         };
-        let cb = CircuitBreaker::new(&cfg, None, "push", false).unwrap().unwrap();
+        let cb = CircuitBreaker::new(&cfg, None, "push", false)
+            .unwrap()
+            .unwrap();
         cb.activate();
         cb.force_half_open();
 
@@ -1396,7 +1440,9 @@ mod tests {
         };
 
         // 94 / 1000 = 0.094 -> Round = 0.09 < 0.10 -> stays Closed.
-        let cb1 = CircuitBreaker::new(&cfg, None, "push", false).unwrap().unwrap();
+        let cb1 = CircuitBreaker::new(&cfg, None, "push", false)
+            .unwrap()
+            .unwrap();
         cb1.activate();
         for _ in 0..94 {
             let p = cb1.try_acquire_permit().unwrap().unwrap();
@@ -1409,7 +1455,9 @@ mod tests {
         assert_eq!(cb1.state(), BreakerState::Closed);
 
         // 95 / 1000 = 0.095 -> Round = 0.10 >= 0.10 -> opens (even when the 1000th is a success).
-        let cb2 = CircuitBreaker::new(&cfg, None, "push", false).unwrap().unwrap();
+        let cb2 = CircuitBreaker::new(&cfg, None, "push", false)
+            .unwrap()
+            .unwrap();
         cb2.activate();
         for _ in 0..95 {
             let p = cb2.try_acquire_permit().unwrap().unwrap();
@@ -1436,7 +1484,9 @@ mod tests {
 
         // 10 failures then 90 successes: at the 100th record (the 90th success),
         // failure_rate = 0.10 >= 0.10 and success_rate = 0.90 is NOT > 0.90 -> re-opens immediately!
-        let cb = CircuitBreaker::new(&cfg, None, "push", false).unwrap().unwrap();
+        let cb = CircuitBreaker::new(&cfg, None, "push", false)
+            .unwrap()
+            .unwrap();
         cb.activate();
         cb.force_half_open();
         for _ in 0..10 {

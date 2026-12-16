@@ -325,7 +325,10 @@ mod tests {
         assert_eq!(go_duration_string(Duration::from_millis(1500)), "1.5s");
         assert_eq!(go_duration_string(Duration::from_micros(10)), "10µs");
         assert_eq!(go_duration_string(Duration::from_nanos(1_005)), "1.005µs");
-        assert_eq!(go_duration_string(Duration::from_nanos(9_007_199_254_740_993)), "2501h59m59.254740993s");
+        assert_eq!(
+            go_duration_string(Duration::from_nanos(9_007_199_254_740_993)),
+            "2501h59m59.254740993s"
+        );
     }
 
     #[test]
@@ -353,8 +356,14 @@ mod tests {
             Some(Duration::from_millis(1500))
         );
         // Exact signed boundaries for parse_go_duration_nanos (Go time.Duration = int64 ns).
-        assert_eq!(parse_go_duration_nanos("9223372036854775807ns").unwrap(), i64::MAX);
-        assert_eq!(parse_go_duration_nanos("-9223372036854775808ns").unwrap(), i64::MIN);
+        assert_eq!(
+            parse_go_duration_nanos("9223372036854775807ns").unwrap(),
+            i64::MAX
+        );
+        assert_eq!(
+            parse_go_duration_nanos("-9223372036854775808ns").unwrap(),
+            i64::MIN
+        );
         assert_eq!(parse_go_duration_nanos("-5s").unwrap(), -5_000_000_000);
         assert!(parse_go_duration_nanos("9223372036854775808ns").is_err());
         assert!(parse_go_duration_nanos("-9223372036854775809ns").is_err());

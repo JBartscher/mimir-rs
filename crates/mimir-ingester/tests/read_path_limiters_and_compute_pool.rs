@@ -43,8 +43,12 @@ async fn read_path_memory_utilization_limit_rejects_reads() {
         default_limits_test_config(),
         Some(&reg),
     );
-    assert!(metric_value(&reg, "cortex_ingester_utilization_limiter_current_cpu_load", &[])
-        .is_some());
+    assert!(metric_value(
+        &reg,
+        "cortex_ingester_utilization_limiter_current_cpu_load",
+        &[]
+    )
+    .is_some());
     start_and_wait_healthy(&ing).await;
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -109,8 +113,12 @@ async fn utilization_limiter_disabled_by_default() {
         Some(&reg),
     );
     assert!(ing.utilization_based_limiter.read().is_none());
-    assert!(metric_value(&reg, "cortex_ingester_utilization_limiter_current_cpu_load", &[])
-        .is_none());
+    assert!(metric_value(
+        &reg,
+        "cortex_ingester_utilization_limiter_current_cpu_load",
+        &[]
+    )
+    .is_none());
     // Prioritizer only when both reactive limiters are enabled.
     assert!(ing.reactive_limiter.prioritizer.is_none());
     assert!(metric_value(&reg, "cortex_ingester_rejection_rate", &[]).is_none());
@@ -132,20 +140,34 @@ async fn prioritizer_wired_when_push_and_read_reactive_limiters_enabled() {
         default_limits_test_config(),
         Some(&reg),
     );
-    let p = ing.reactive_limiter.prioritizer.clone().expect("prioritizer");
+    let p = ing
+        .reactive_limiter
+        .prioritizer
+        .clone()
+        .expect("prioritizer");
     assert_eq!(p.registered_policies(), 2);
     assert_eq!(
         ing.reactive_limiter.calibration_interval,
         Duration::from_millis(20)
     );
-    assert_eq!(metric_value(&reg, "cortex_ingester_rejection_rate", &[]), Some(0.0));
-    assert_eq!(metric_value(&reg, "cortex_ingester_rejection_threshold", &[]), Some(0.0));
+    assert_eq!(
+        metric_value(&reg, "cortex_ingester_rejection_rate", &[]),
+        Some(0.0)
+    );
+    assert_eq!(
+        metric_value(&reg, "cortex_ingester_rejection_threshold", &[]),
+        Some(0.0)
+    );
     start_and_wait_healthy(&ing).await;
 
     // Reads and pushes are admitted while not overloaded.
     ing.push_grpc(
         USER,
-        &mock_write_request(&Labels::from_pairs([("__name__", "m"), ("a", "1")]), 1.0, 1000),
+        &mock_write_request(
+            &Labels::from_pairs([("__name__", "m"), ("a", "1")]),
+            1.0,
+            1000,
+        ),
     )
     .await
     .unwrap();

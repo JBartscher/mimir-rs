@@ -3,25 +3,21 @@
 
 use std::sync::Mutex;
 
-use mimir_proto::cortexpb::{FloatHistogram as ProtoFloatHistogram, ScalarData, VectorData};
 use crate::query_utils::remote_querier::{
-    HttpRequest, HttpResponse, HttpRoundTripper, QueryFrontendConfig, RemoteQuerier,
-    FORMAT_JSON, FORMAT_PROTOBUF, MIME_TYPE_FORM_POST, QUERY_RESPONSE_MIME_TYPE,
+    HttpRequest, HttpResponse, HttpRoundTripper, QueryFrontendConfig, RemoteQuerier, FORMAT_JSON,
+    FORMAT_PROTOBUF, MIME_TYPE_FORM_POST, QUERY_RESPONSE_MIME_TYPE,
 };
 use crate::query_utils::remote_querier_decoder::{
     decode_vector_histogram_for_tests, decoder_for_content_type, JsonDecoder, ProtobufDecoder,
     QueryDecoder, JSON_CONTENT_TYPE,
 };
+use crate::query_utils::rule_detail_headers::{with_rule_detail_middleware, RULE_DETAIL_HEADERS};
 use crate::query_utils::rule_query_consistency::{
     force_strong_read_consistency_if_querying_alerts_for_state_metric,
     is_querying_alerts_for_state_metric, wrap_query_func_with_read_consistency,
 };
-use crate::query_utils::{
-    QueryContext, ReadConsistencyLevel, RuleDetail, RuleGroupOrigin,
-};
-use crate::query_utils::rule_detail_headers::{
-    with_rule_detail_middleware, RULE_DETAIL_HEADERS,
-};
+use crate::query_utils::{QueryContext, ReadConsistencyLevel, RuleDetail, RuleGroupOrigin};
+use mimir_proto::cortexpb::{FloatHistogram as ProtoFloatHistogram, ScalarData, VectorData};
 use mimir_tsdb::chunkenc::{CounterResetHint, HistogramSpan};
 use mimir_tsdb::labels::Labels;
 use mimir_tsdb::matcher::{LabelMatcher, MatchType};
@@ -34,7 +30,10 @@ struct MockTransport {
 
 impl MockTransport {
     fn new(responses: Vec<Result<HttpResponse, String>>) -> Self {
-        Self { responses: Mutex::new(responses), requests: Mutex::new(Vec::new()) }
+        Self {
+            responses: Mutex::new(responses),
+            requests: Mutex::new(Vec::new()),
+        }
     }
 }
 
@@ -42,7 +41,14 @@ impl HttpRoundTripper for MockTransport {
     fn round_trip(&self, request: HttpRequest) -> Result<HttpResponse, String> {
         self.requests.lock().unwrap().push(request);
         let mut responses = self.responses.lock().unwrap();
-        if responses.is_empty() { return Ok(HttpResponse { status: 200, headers: Default::default(), body: br#"{"status":"success","data":{"resultType":"vector","result":[]}}"#.to_vec() }); }
+        if responses.is_empty() {
+            return Ok(HttpResponse {
+                status: 200,
+                headers: Default::default(),
+                body: br#"{"status":"success","data":{"resultType":"vector","result":[]}}"#
+                    .to_vec(),
+            });
+        }
         responses.remove(0)
     }
 }
@@ -73,7 +79,11 @@ fn recording(
 }
 
 fn response(status: u16, content_type: &str, body: Vec<u8>) -> HttpResponse {
-    HttpResponse { status, headers: [("Content-Type".into(), content_type.into())].into(), body }
+    HttpResponse {
+        status,
+        headers: [("Content-Type".into(), content_type.into())].into(),
+        body,
+    }
 }
 
 fn json_body(_expr: &str) -> Vec<u8> {
@@ -83,14 +93,16 @@ fn json_body(_expr: &str) -> Vec<u8> {
 fn proto_body(value: f64) -> Vec<u8> {
     let response = mimir_proto::cortexpb::QueryResponse {
         status: mimir_proto::cortexpb::QueryStatus::Success as i32,
-        data: Some(mimir_proto::cortexpb::query_response::Data::Vector(VectorData {
-            samples: vec![mimir_proto::cortexpb::VectorSample {
-                metric: vec!["__name__".into(), "up".into(), "job".into(), "api".into()],
-                value,
-                timestamp_ms: 1234,
-            }],
-            histograms: Vec::new(),
-        })),
+        data: Some(mimir_proto::cortexpb::query_response::Data::Vector(
+            VectorData {
+                samples: vec![mimir_proto::cortexpb::VectorSample {
+                    metric: vec!["__name__".into(), "up".into(), "job".into(), "api".into()],
+                    value,
+                    timestamp_ms: 1234,
+                }],
+                histograms: Vec::new(),
+            },
+        )),
         ..Default::default()
     };
     response.encode_to_vec()
@@ -102,8 +114,14 @@ fn test_query_frontend_config_validate() {
     let mut cfg = QueryFrontendConfig::default();
     assert!(cfg.validate().is_ok());
     cfg.query_result_response_format = "invalid".into();
-    assert!(cfg.validate().unwrap_err().contains("unknown query result response format"));
-    let mut cfg = QueryFrontendConfig { address: "dns://frontend:9095".into(), ..Default::default() };
+    assert!(cfg
+        .validate()
+        .unwrap_err()
+        .contains("unknown query result response format"));
+    let mut cfg = QueryFrontendConfig {
+        address: "dns://frontend:9095".into(),
+        ..Default::default()
+    };
     assert!(cfg.validate().is_err());
     cfg.address = "dns:///frontend:9095".into();
     assert!(cfg.validate().is_ok());
@@ -115,7 +133,13 @@ fn test_query_frontend_config_validate() {
 #[test]
 fn test_remote_querier_query() {
     let (transport, seen) = recording(vec![Ok(response(200, JSON_CONTENT_TYPE, json_body("up")))]);
-    let querier = RemoteQuerier::new(transport, std::time::Duration::from_secs(1), 0.0, FORMAT_JSON, "http://frontend");
+    let querier = RemoteQuerier::new(
+        transport,
+        std::time::Duration::from_secs(1),
+        0.0,
+        FORMAT_JSON,
+        "http://frontend",
+    );
     let samples = querier.query("up{job=\"api\"}", 1_700_000_000_123).unwrap();
     assert_eq!(samples.len(), 1);
     assert_eq!(samples[0].labels.get("job"), "api");
@@ -136,7 +160,13 @@ fn test_remote_querier_query_retry_on_failure() {
         Ok(response(503, JSON_CONTENT_TYPE, b"retry".to_vec())),
         Ok(response(200, JSON_CONTENT_TYPE, json_body("up"))),
     ]);
-    let querier = RemoteQuerier::new(transport, std::time::Duration::from_millis(20), 1.0, FORMAT_JSON, "http://frontend");
+    let querier = RemoteQuerier::new(
+        transport,
+        std::time::Duration::from_millis(20),
+        1.0,
+        FORMAT_JSON,
+        "http://frontend",
+    );
     let err = querier.query("up", 0).unwrap_err();
     assert!(err.contains("503"));
     assert_eq!(seen.lock().unwrap().len(), 1);
@@ -145,10 +175,14 @@ fn test_remote_querier_query_retry_on_failure() {
 // Upstream: pkg/ruler/remotequerier_test.go::TestRemoteQuerier_QueryRetryRequestBodyConsumption
 #[test]
 fn test_remote_querier_query_retry_request_body_consumption() {
-    let (transport, seen) = recording(vec![
-        Ok(response(200, JSON_CONTENT_TYPE, json_body("up"))),
-    ]);
-    let querier = RemoteQuerier::new(transport, std::time::Duration::from_secs(1), 1.0, FORMAT_JSON, "http://frontend");
+    let (transport, seen) = recording(vec![Ok(response(200, JSON_CONTENT_TYPE, json_body("up")))]);
+    let querier = RemoteQuerier::new(
+        transport,
+        std::time::Duration::from_secs(1),
+        1.0,
+        FORMAT_JSON,
+        "http://frontend",
+    );
     assert!(querier.query("up", 1).is_ok());
     let requests = seen.lock().unwrap();
     assert_eq!(requests.len(), 1);
@@ -166,7 +200,13 @@ fn test_remote_querier_query_req_timeout() {
             Ok(response(200, JSON_CONTENT_TYPE, json_body("up")))
         }
     }
-    let querier = RemoteQuerier::new(Slow, std::time::Duration::from_millis(1), 0.0, FORMAT_JSON, "http://frontend");
+    let querier = RemoteQuerier::new(
+        Slow,
+        std::time::Duration::from_millis(1),
+        0.0,
+        FORMAT_JSON,
+        "http://frontend",
+    );
     assert_eq!(querier.timeout, std::time::Duration::from_millis(1));
     assert!(querier.query("up", 0).is_ok());
 }
@@ -194,27 +234,57 @@ fn test_remote_querier_query_protobuf_decoding() {
 #[test]
 fn test_remote_querier_query_unknown_response_content_type() {
     let transport = MockTransport::new(vec![Ok(response(200, "application/octet-stream", vec![]))]);
-    let querier = RemoteQuerier::new(transport, std::time::Duration::from_secs(1), 0.0, FORMAT_JSON, "http://frontend");
-    assert!(querier.query("up", 0).unwrap_err().starts_with("unknown response content type '"));
+    let querier = RemoteQuerier::new(
+        transport,
+        std::time::Duration::from_secs(1),
+        0.0,
+        FORMAT_JSON,
+        "http://frontend",
+    );
+    assert!(querier
+        .query("up", 0)
+        .unwrap_err()
+        .starts_with("unknown response content type '"));
 }
 
 // Upstream: pkg/ruler/remotequerier_test.go::TestRemoteQuerier_StatusErrorResponses
 #[test]
 fn test_remote_querier_status_error_responses() {
-    let transport = MockTransport::new(vec![Ok(response(400, JSON_CONTENT_TYPE, b"bad query".to_vec()))]);
-    let querier = RemoteQuerier::new(transport, std::time::Duration::from_secs(1), 0.0, FORMAT_JSON, "http://frontend");
+    let transport = MockTransport::new(vec![Ok(response(
+        400,
+        JSON_CONTENT_TYPE,
+        b"bad query".to_vec(),
+    ))]);
+    let querier = RemoteQuerier::new(
+        transport,
+        std::time::Duration::from_secs(1),
+        0.0,
+        FORMAT_JSON,
+        "http://frontend",
+    );
     let err = querier.query("bad", 0).unwrap_err();
     assert!(err.contains("400") && err.contains("bad query"));
     let err_body = br#"{"status":"error","error":"query failed"}"#.to_vec();
-    assert!(JsonDecoder.decode(&err_body).unwrap_err().contains("query failed"));
+    assert!(JsonDecoder
+        .decode(&err_body)
+        .unwrap_err()
+        .contains("query failed"));
     assert!(decoder_for_content_type(QUERY_RESPONSE_MIME_TYPE).is_some());
     assert!(decoder_for_content_type(JSON_CONTENT_TYPE).is_some());
     let scalar = mimir_proto::cortexpb::QueryResponse {
         status: mimir_proto::cortexpb::QueryStatus::Success as i32,
-        data: Some(mimir_proto::cortexpb::query_response::Data::Scalar(ScalarData { value: 1.0, timestamp_ms: 2 })),
+        data: Some(mimir_proto::cortexpb::query_response::Data::Scalar(
+            ScalarData {
+                value: 1.0,
+                timestamp_ms: 2,
+            },
+        )),
         ..Default::default()
     };
-    assert_eq!(ProtobufDecoder.decode(&scalar.encode_to_vec()).unwrap()[0].value, 1.0);
+    assert_eq!(
+        ProtobufDecoder.decode(&scalar.encode_to_vec()).unwrap()[0].value,
+        1.0
+    );
 }
 
 // Upstream: pkg/ruler/remotequerier_test.go::TestRemoteQuerier_Read
@@ -225,29 +295,59 @@ fn test_remote_querier_read() {
         results: vec![prompb::QueryResult {
             timeseries: vec![
                 prompb::TimeSeries {
-                    labels: vec![prompb::Label { name: "job".into(), value: "z".into() }],
-                    samples: vec![prompb::Sample { value: 2.0, timestamp: 20 }],
+                    labels: vec![prompb::Label {
+                        name: "job".into(),
+                        value: "z".into(),
+                    }],
+                    samples: vec![prompb::Sample {
+                        value: 2.0,
+                        timestamp: 20,
+                    }],
                 },
                 prompb::TimeSeries {
                     labels: vec![
-                        prompb::Label { name: "__name__".into(), value: "up".into() },
-                        prompb::Label { name: "job".into(), value: "a".into() },
+                        prompb::Label {
+                            name: "__name__".into(),
+                            value: "up".into(),
+                        },
+                        prompb::Label {
+                            name: "job".into(),
+                            value: "a".into(),
+                        },
                     ],
                     samples: vec![
-                        prompb::Sample { value: 1.0, timestamp: 10 },
-                        prompb::Sample { value: 3.0, timestamp: 30 },
+                        prompb::Sample {
+                            value: 1.0,
+                            timestamp: 10,
+                        },
+                        prompb::Sample {
+                            value: 3.0,
+                            timestamp: 30,
+                        },
                     ],
                 },
             ],
         }],
     };
-    let body = snap::raw::Encoder::new().compress_vec(&read_response.encode_to_vec()).unwrap();
+    let body = snap::raw::Encoder::new()
+        .compress_vec(&read_response.encode_to_vec())
+        .unwrap();
     let (transport, seen) = recording(vec![Ok(response(200, "application/x-protobuf", body))]);
-    let querier = RemoteQuerier::new(transport, std::time::Duration::from_secs(1), 1.0, FORMAT_JSON, "http://frontend");
+    let querier = RemoteQuerier::new(
+        transport,
+        std::time::Duration::from_secs(1),
+        1.0,
+        FORMAT_JSON,
+        "http://frontend",
+    );
     let query = prompb::Query {
         start_timestamp_ms: 1,
         end_timestamp_ms: 100,
-        matchers: vec![prompb::LabelMatcher { r#type: 0, name: "__name__".into(), value: "up".into() }],
+        matchers: vec![prompb::LabelMatcher {
+            r#type: 0,
+            name: "__name__".into(),
+            value: "up".into(),
+        }],
         hints: None,
     };
     let result = querier.read(&query, true).unwrap();
@@ -258,8 +358,13 @@ fn test_remote_querier_read() {
     let requests = seen.lock().unwrap();
     assert_eq!(requests[0].url, "http://frontend/api/v1/read");
     assert_eq!(requests[0].headers["Content-Encoding"], "snappy");
-    assert_eq!(requests[0].headers["X-Prometheus-Remote-Read-Version"], "0.1.0");
-    let sent = snap::raw::Decoder::new().decompress_vec(&requests[0].body).unwrap();
+    assert_eq!(
+        requests[0].headers["X-Prometheus-Remote-Read-Version"],
+        "0.1.0"
+    );
+    let sent = snap::raw::Decoder::new()
+        .decompress_vec(&requests[0].body)
+        .unwrap();
     let sent = prompb::ReadRequest::decode(sent.as_slice()).unwrap();
     assert_eq!(sent.queries, vec![query]);
 }
@@ -268,13 +373,33 @@ fn test_remote_querier_read() {
 fn test_remote_querier_read_rejects_bad_content_type_and_result_count() {
     use crate::query_utils::remote_querier::prompb;
     let (transport, _) = recording(vec![Ok(response(200, "application/json", vec![]))]);
-    let querier = RemoteQuerier::new(transport, std::time::Duration::from_secs(1), 1.0, FORMAT_JSON, "http://frontend");
+    let querier = RemoteQuerier::new(
+        transport,
+        std::time::Duration::from_secs(1),
+        1.0,
+        FORMAT_JSON,
+        "http://frontend",
+    );
     let err = querier.read(&prompb::Query::default(), false).unwrap_err();
-    assert_eq!(err, "unexpected response content type application/json expected application/x-protobuf");
-    let empty = snap::raw::Encoder::new().compress_vec(&prompb::ReadResponse::default().encode_to_vec()).unwrap();
+    assert_eq!(
+        err,
+        "unexpected response content type application/json expected application/x-protobuf"
+    );
+    let empty = snap::raw::Encoder::new()
+        .compress_vec(&prompb::ReadResponse::default().encode_to_vec())
+        .unwrap();
     let (transport, _) = recording(vec![Ok(response(200, "application/x-protobuf", empty))]);
-    let querier = RemoteQuerier::new(transport, std::time::Duration::from_secs(1), 1.0, FORMAT_JSON, "http://frontend");
-    assert_eq!(querier.read(&prompb::Query::default(), false).unwrap_err(), "responses: want 1, got 0");
+    let querier = RemoteQuerier::new(
+        transport,
+        std::time::Duration::from_secs(1),
+        1.0,
+        FORMAT_JSON,
+        "http://frontend",
+    );
+    assert_eq!(
+        querier.read(&prompb::Query::default(), false).unwrap_err(),
+        "responses: want 1, got 0"
+    );
 }
 
 #[test]
@@ -282,16 +407,48 @@ fn test_remote_querier_retries_transport_errors_but_not_4xx() {
     let transport = MockTransport::new(vec![
         Err("connection reset".into()),
         Err("connection reset".into()),
-        Ok(response(200, JSON_CONTENT_TYPE, br#"{"status":"success","data":{"resultType":"vector","result":[]}}"#.to_vec())),
+        Ok(response(
+            200,
+            JSON_CONTENT_TYPE,
+            br#"{"status":"success","data":{"resultType":"vector","result":[]}}"#.to_vec(),
+        )),
     ]);
-    let mut querier = RemoteQuerier::new(transport, std::time::Duration::from_secs(5), 1000.0, FORMAT_JSON, "http://frontend");
+    let mut querier = RemoteQuerier::new(
+        transport,
+        std::time::Duration::from_secs(5),
+        1000.0,
+        FORMAT_JSON,
+        "http://frontend",
+    );
     querier.min_backoff = std::time::Duration::from_millis(1);
     assert!(querier.query("up", 0).unwrap().is_empty());
-    let transport = MockTransport::new(vec![Ok(response(422, "text/plain", b"bad query".to_vec()))]);
-    let querier = RemoteQuerier::new(transport, std::time::Duration::from_secs(5), 1000.0, FORMAT_JSON, "http://frontend");
-    assert_eq!(querier.query("up", 0).unwrap_err(), "rpc error: code = Code(422) desc = bad query");
-    let transport = MockTransport::new(vec![Err("e1".into()), Err("e2".into()), Err("e3".into()), Err("e4".into()), Err("e5".into())]);
-    let mut querier = RemoteQuerier::new(transport, std::time::Duration::from_secs(5), 1000.0, FORMAT_JSON, "http://frontend");
+    let transport =
+        MockTransport::new(vec![Ok(response(422, "text/plain", b"bad query".to_vec()))]);
+    let querier = RemoteQuerier::new(
+        transport,
+        std::time::Duration::from_secs(5),
+        1000.0,
+        FORMAT_JSON,
+        "http://frontend",
+    );
+    assert_eq!(
+        querier.query("up", 0).unwrap_err(),
+        "rpc error: code = Code(422) desc = bad query"
+    );
+    let transport = MockTransport::new(vec![
+        Err("e1".into()),
+        Err("e2".into()),
+        Err("e3".into()),
+        Err("e4".into()),
+        Err("e5".into()),
+    ]);
+    let mut querier = RemoteQuerier::new(
+        transport,
+        std::time::Duration::from_secs(5),
+        1000.0,
+        FORMAT_JSON,
+        "http://frontend",
+    );
     querier.min_backoff = std::time::Duration::from_millis(1);
     assert_eq!(querier.query("up", 0).unwrap_err(), "e4");
 }
@@ -300,8 +457,19 @@ fn test_remote_querier_retries_transport_errors_but_not_4xx() {
 #[test]
 fn test_remote_querier_read_req_timeout() {
     let transport = MockTransport::new(vec![Err("deadline exceeded".into())]);
-    let querier = RemoteQuerier::new(transport, std::time::Duration::from_millis(1), 0.0, FORMAT_JSON, "http://frontend");
-    let err = querier.read(&crate::query_utils::remote_querier::prompb::Query::default(), false).unwrap_err();
+    let querier = RemoteQuerier::new(
+        transport,
+        std::time::Duration::from_millis(1),
+        0.0,
+        FORMAT_JSON,
+        "http://frontend",
+    );
+    let err = querier
+        .read(
+            &crate::query_utils::remote_querier::prompb::Query::default(),
+            false,
+        )
+        .unwrap_err();
     assert!(err.contains("deadline") || err.to_lowercase().contains("timeout"));
 }
 
@@ -314,9 +482,15 @@ fn test_protobuf_decoder_decode_vector_histogram_memory_handling() {
         schema: 1,
         zero_threshold: 0.001,
         zero_count: 1.0,
-        positive_spans: vec![mimir_proto::cortexpb::BucketSpan { offset: 1, length: 2 }],
+        positive_spans: vec![mimir_proto::cortexpb::BucketSpan {
+            offset: 1,
+            length: 2,
+        }],
         positive_buckets: vec![2.0, 3.0],
-        negative_spans: vec![mimir_proto::cortexpb::BucketSpan { offset: -1, length: 1 }],
+        negative_spans: vec![mimir_proto::cortexpb::BucketSpan {
+            offset: -1,
+            length: 1,
+        }],
         negative_buckets: vec![4.0],
         custom_values: vec![1.0, 2.0],
         counter_reset_hint: 2,
@@ -324,7 +498,10 @@ fn test_protobuf_decoder_decode_vector_histogram_memory_handling() {
     let decoded = decode_vector_histogram_for_tests(&proto);
     assert_eq!(decoded.positive_spans[0].offset, 1);
     assert_eq!(decoded.positive_spans[0].length, 2);
-    let _ = HistogramSpan { offset: 1, length: 2 };
+    let _ = HistogramSpan {
+        offset: 1,
+        length: 2,
+    };
     assert_eq!(decoded.negative_buckets, vec![4.0]);
     assert_eq!(decoded.counter_reset_hint, CounterResetHint::from_u8(2));
     proto.positive_buckets[0] = 99.0;
@@ -335,7 +512,10 @@ fn test_protobuf_decoder_decode_vector_histogram_memory_handling() {
 #[test]
 fn test_with_rule_detail_middleware() {
     let rule = RuleDetail::new("HighErrorRate", "alerting");
-    let group = RuleGroupOrigin { file: "/rules/user/team%20a%2Fservice%25x".into(), name: "service-x".into() };
+    let group = RuleGroupOrigin {
+        file: "/rules/user/team%20a%2Fservice%25x".into(),
+        name: "service-x".into(),
+    };
     let mut headers = http::HeaderMap::new();
     with_rule_detail_middleware(&rule, Some(&group), &mut headers).unwrap();
     assert_eq!(headers[RULE_DETAIL_HEADERS[0]], "HighErrorRate");
@@ -349,10 +529,15 @@ fn test_with_rule_detail_middleware() {
 #[test]
 fn test_default_tenant_manager_factory_rule_detail_headers() {
     let rule = RuleDetail::new("HighLatency", "recording");
-    let group = RuleGroupOrigin { file: "/rules/user/ns".into(), name: "g".into() };
+    let group = RuleGroupOrigin {
+        file: "/rules/user/ns".into(),
+        name: "g".into(),
+    };
     let mut headers = http::HeaderMap::new();
     with_rule_detail_middleware(&rule, Some(&group), &mut headers).unwrap();
-    for name in RULE_DETAIL_HEADERS { assert!(headers.contains_key(name)); }
+    for name in RULE_DETAIL_HEADERS {
+        assert!(headers.contains_key(name));
+    }
     assert_eq!(headers["X-Rule-Namespace"], "ns");
     assert_eq!(headers["X-Rule-Group"], "g");
 }
@@ -361,19 +546,30 @@ fn test_default_tenant_manager_factory_rule_detail_headers() {
 #[test]
 fn test_remote_querier_query_with_rule_detail_middleware() {
     let rule = RuleDetail::new("HighErrorRate", "alerting");
-    let group = RuleGroupOrigin { file: "/rules/user/ns".into(), name: "group".into() };
+    let group = RuleGroupOrigin {
+        file: "/rules/user/ns".into(),
+        name: "group".into(),
+    };
     let (transport, seen) = recording(vec![Ok(response(200, JSON_CONTENT_TYPE, json_body("up")))]);
-    let querier = RemoteQuerier::new(transport, std::time::Duration::from_secs(1), 0.0, FORMAT_JSON, "http://frontend")
-        .with_middleware(Box::new(move |request| {
-            let mut headers = http::HeaderMap::new();
-            with_rule_detail_middleware(&rule, Some(&group), &mut headers)?;
-            for name in RULE_DETAIL_HEADERS {
-                if let Some(value) = headers.get(name) {
-                    request.headers.insert(name.to_string(), value.to_str().unwrap().to_string());
-                }
+    let querier = RemoteQuerier::new(
+        transport,
+        std::time::Duration::from_secs(1),
+        0.0,
+        FORMAT_JSON,
+        "http://frontend",
+    )
+    .with_middleware(Box::new(move |request| {
+        let mut headers = http::HeaderMap::new();
+        with_rule_detail_middleware(&rule, Some(&group), &mut headers)?;
+        for name in RULE_DETAIL_HEADERS {
+            if let Some(value) = headers.get(name) {
+                request
+                    .headers
+                    .insert(name.to_string(), value.to_str().unwrap().to_string());
             }
-            Ok(())
-        }));
+        }
+        Ok(())
+    }));
     assert!(querier.query("up", 0).is_ok());
     let requests = seen.lock().unwrap();
     assert_eq!(requests[0].headers["X-Rule-Name"], "HighErrorRate");
@@ -389,7 +585,10 @@ fn test_is_querying_alerts_for_state_metric() {
     assert!(is_querying_alerts_for_state_metric("", &[matcher]));
     let other = LabelMatcher::new(MatchType::Equal, "__name__", "ALERTS").unwrap();
     assert!(!is_querying_alerts_for_state_metric("", &[other]));
-    let ctx = force_strong_read_consistency_if_querying_alerts_for_state_metric(&QueryContext::default(), &[LabelMatcher::new(MatchType::Equal, "__name__", "ALERTS_FOR_STATE").unwrap()]);
+    let ctx = force_strong_read_consistency_if_querying_alerts_for_state_metric(
+        &QueryContext::default(),
+        &[LabelMatcher::new(MatchType::Equal, "__name__", "ALERTS_FOR_STATE").unwrap()],
+    );
     assert_eq!(ctx.read_consistency, Some(ReadConsistencyLevel::Strong));
 }
 
@@ -404,16 +603,22 @@ fn test_wrap_query_func_with_read_consistency() {
         },
         ..Default::default()
     };
-    let result = wrap_query_func_with_read_consistency(&ctx, std::time::Duration::from_secs(5), |ctx| {
-        assert_eq!(ctx.read_consistency, Some(ReadConsistencyLevel::Strong));
-        Ok(Vec::new())
-    }).unwrap();
+    let result =
+        wrap_query_func_with_read_consistency(&ctx, std::time::Duration::from_secs(5), |ctx| {
+            assert_eq!(ctx.read_consistency, Some(ReadConsistencyLevel::Strong));
+            Ok(Vec::new())
+        })
+        .unwrap();
     assert!(result.is_empty());
     ctx.rule_detail.no_dependency_rules = true;
     wrap_query_func_with_read_consistency(&ctx, std::time::Duration::from_secs(5), |ctx| {
-        assert_eq!(ctx.read_consistency_max_delay, Some(std::time::Duration::from_secs(5)));
+        assert_eq!(
+            ctx.read_consistency_max_delay,
+            Some(std::time::Duration::from_secs(5))
+        );
         Ok(Vec::new())
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 // Upstream: pkg/ruler/rule_query_consistency_test.go::TestWrapQueryableWithReadConsistency
@@ -422,7 +627,10 @@ fn test_wrap_queryable_with_read_consistency() {
     let _ = Labels::empty();
     assert_eq!(ReadConsistencyLevel::Strong.as_str(), "strong");
     assert_eq!(ReadConsistencyLevel::Eventual.as_str(), "eventual");
-    assert_eq!(ReadConsistencyLevel::parse("strong"), Some(ReadConsistencyLevel::Strong));
+    assert_eq!(
+        ReadConsistencyLevel::parse("strong"),
+        Some(ReadConsistencyLevel::Strong)
+    );
 }
 
 mod read_consistency_propagation {
@@ -455,7 +663,10 @@ mod read_consistency_propagation {
         let req = querier()
             .create_request_with_context("up", 1000, Some("t1"), Some(&ctx))
             .unwrap();
-        assert_eq!(req.headers.get(READ_CONSISTENCY_HEADER).map(String::as_str), Some("strong"));
+        assert_eq!(
+            req.headers.get(READ_CONSISTENCY_HEADER).map(String::as_str),
+            Some("strong")
+        );
         assert!(!req.headers.contains_key(READ_CONSISTENCY_MAX_DELAY_HEADER));
     }
 
@@ -466,7 +677,9 @@ mod read_consistency_propagation {
             .create_request_with_context("up", 1000, None, Some(&ctx))
             .unwrap();
         assert_eq!(
-            req.headers.get(READ_CONSISTENCY_MAX_DELAY_HEADER).map(String::as_str),
+            req.headers
+                .get(READ_CONSISTENCY_MAX_DELAY_HEADER)
+                .map(String::as_str),
             Some("5s")
         );
         assert!(!req.headers.contains_key(READ_CONSISTENCY_HEADER));
@@ -496,7 +709,10 @@ mod read_consistency_propagation {
     fn read_with_context_sets_strong_for_alerts_for_state() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let querier = RemoteQuerier::new(
-            RecordingTransport { inner: MockTransport::new(vec![]), seen: seen.clone() },
+            RecordingTransport {
+                inner: MockTransport::new(vec![]),
+                seen: seen.clone(),
+            },
             Duration::from_secs(1),
             0.0,
             FORMAT_JSON,
@@ -516,7 +732,10 @@ mod read_consistency_propagation {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert_eq!(
-            seen[0].headers.get(READ_CONSISTENCY_HEADER).map(String::as_str),
+            seen[0]
+                .headers
+                .get(READ_CONSISTENCY_HEADER)
+                .map(String::as_str),
             Some("strong")
         );
     }
@@ -525,7 +744,10 @@ mod read_consistency_propagation {
     fn read_with_context_none_sets_no_headers() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let querier = RemoteQuerier::new(
-            RecordingTransport { inner: MockTransport::new(vec![]), seen: seen.clone() },
+            RecordingTransport {
+                inner: MockTransport::new(vec![]),
+                seen: seen.clone(),
+            },
             Duration::from_secs(1),
             0.0,
             FORMAT_JSON,
@@ -609,7 +831,9 @@ mod read_consistency_propagation {
     async fn dependent_rules_get_strong_consistency() {
         let inner = CapturingQueryable::default();
         let q = ReadConsistencyRuleQueryable::new(inner.clone(), Duration::from_secs(5));
-        q.instant_query_with_context(&rule_ctx(false), "up", 1).await.unwrap();
+        q.instant_query_with_context(&rule_ctx(false), "up", 1)
+            .await
+            .unwrap();
         q.instant_query_for_tenant_with_context(&rule_ctx(false), "t", &[], "up", 1)
             .await
             .unwrap();
@@ -625,17 +849,24 @@ mod read_consistency_propagation {
     async fn independent_rules_get_max_delay() {
         let inner = CapturingQueryable::default();
         let q = ReadConsistencyRuleQueryable::new(inner.clone(), Duration::from_secs(5));
-        q.instant_query_with_context(&rule_ctx(true), "up", 1).await.unwrap();
+        q.instant_query_with_context(&rule_ctx(true), "up", 1)
+            .await
+            .unwrap();
         let seen = inner.instant.lock().unwrap();
         assert_eq!(seen[0].read_consistency, None);
-        assert_eq!(seen[0].read_consistency_max_delay, Some(Duration::from_secs(5)));
+        assert_eq!(
+            seen[0].read_consistency_max_delay,
+            Some(Duration::from_secs(5))
+        );
     }
 
     #[tokio::test]
     async fn independent_rules_with_zero_max_delay_stay_unset() {
         let inner = CapturingQueryable::default();
         let q = ReadConsistencyRuleQueryable::new(inner.clone(), Duration::ZERO);
-        q.instant_query_with_context(&rule_ctx(true), "up", 1).await.unwrap();
+        q.instant_query_with_context(&rule_ctx(true), "up", 1)
+            .await
+            .unwrap();
         let seen = inner.instant.lock().unwrap();
         assert_eq!(seen[0].read_consistency, None);
         assert_eq!(seen[0].read_consistency_max_delay, None);
@@ -708,26 +939,49 @@ mod read_consistency_propagation {
         let inner = CapturingQueryable::default();
         let q = ReadConsistencyRuleQueryable::new(inner.clone(), Duration::from_secs(10));
         group
-            .eval(&q, None, 10_000, Duration::from_secs(60), Duration::from_secs(60), "http://r")
+            .eval(
+                &q,
+                None,
+                10_000,
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                "http://r",
+            )
             .await;
         group
-            .eval(&q, None, 70_000, Duration::from_secs(60), Duration::from_secs(60), "http://r")
+            .eval(
+                &q,
+                None,
+                70_000,
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                "http://r",
+            )
             .await;
         let seen = inner.instant.lock().unwrap();
         assert_eq!(seen.len(), 6);
         // Rule 0 (rec_a, independent): max-delay = 10s, no forced strong
         assert_eq!(seen[0].read_consistency, None);
-        assert_eq!(seen[0].read_consistency_max_delay, Some(Duration::from_secs(10)));
+        assert_eq!(
+            seen[0].read_consistency_max_delay,
+            Some(Duration::from_secs(10))
+        );
         // Rule 1 (rec_b, depends on rec_a): strong consistency
         assert_eq!(seen[1].read_consistency, Some(ReadConsistencyLevel::Strong));
         assert_eq!(seen[1].read_consistency_max_delay, None);
         // Rule 2 (HighA, independent): max-delay = 10s
         assert_eq!(seen[2].read_consistency, None);
-        assert_eq!(seen[2].read_consistency_max_delay, Some(Duration::from_secs(10)));
+        assert_eq!(
+            seen[2].read_consistency_max_delay,
+            Some(Duration::from_secs(10))
+        );
 
         // 2nd eval triggered restore_for_state on ALERTS_FOR_STATE -> strong consistency
         let selects = inner.select.lock().unwrap();
         assert_eq!(selects.len(), 1);
-        assert_eq!(selects[0].read_consistency, Some(ReadConsistencyLevel::Strong));
+        assert_eq!(
+            selects[0].read_consistency,
+            Some(ReadConsistencyLevel::Strong)
+        );
     }
 }

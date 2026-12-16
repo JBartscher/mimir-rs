@@ -38,14 +38,14 @@ use crate::operators::{
     DeduplicateAndMerge, DropNameInstant, DropNameRange, NoOpInstant, NoOpRange,
     StringLiteral as StringOperator, Subquery, Time,
 };
+use crate::optimize::plan::commonsubexpressionelimination::planning_nodes as cse;
+use crate::optimize::plan::multiaggregation::planning_nodes as multiagg;
 use crate::planning::core::{
     AggregateExpression, BinaryExpression, DataLabelSelector, DeduplicateAndMerge as DedupNode,
     DropName, EvaluationRoot, FunctionCall, MatrixSelector, NoOp, NumberLiteral,
     StepInvariantExpression, StringLiteral, Subquery as SubqueryNode, UnaryExpression,
     VectorSelector,
 };
-use crate::optimize::plan::commonsubexpressionelimination::planning_nodes as cse;
-use crate::optimize::plan::multiaggregation::planning_nodes as multiagg;
 use crate::planning::{Node, QueryParameters, RangeParams};
 use crate::types::{
     Error, InstantVectorOperator, Operator, QueryTimeRange, RangeVectorOperator, ScalarOperator,
@@ -162,7 +162,10 @@ impl MaterializeContext {
         Ok(factory)
     }
 
-    pub fn with_query_context(mut self, query_context: Option<crate::planning::QueryContext>) -> Self {
+    pub fn with_query_context(
+        mut self,
+        query_context: Option<crate::planning::QueryContext>,
+    ) -> Self {
         self.query_context = query_context;
         self
     }
@@ -269,7 +272,10 @@ pub fn materialize_node(
         let selector = ctx.selector(
             time_range,
             &n.details.matchers,
-            n.details.timestamp.as_ref().map(crate::planning::core::timestamp_ms),
+            n.details
+                .timestamp
+                .as_ref()
+                .map(crate::planning::core::timestamp_ms),
             &n.details.offset,
             0,
             n.details.skip_histogram_buckets,
@@ -452,10 +458,16 @@ pub fn materialize_node(
     if let Some(n) = node.as_any().downcast_ref::<cse::DuplicateFilter>() {
         return cse::materialize_duplicate_filter(n, time_range, ctx);
     }
-    if let Some(n) = node.as_any().downcast_ref::<multiagg::MultiAggregationGroup>() {
+    if let Some(n) = node
+        .as_any()
+        .downcast_ref::<multiagg::MultiAggregationGroup>()
+    {
         return multiagg::materialize_multi_aggregation_group(n, time_range, ctx);
     }
-    if let Some(n) = node.as_any().downcast_ref::<multiagg::MultiAggregationInstance>() {
+    if let Some(n) = node
+        .as_any()
+        .downcast_ref::<multiagg::MultiAggregationInstance>()
+    {
         return multiagg::materialize_multi_aggregation_instance(n, time_range, ctx);
     }
     Err(Error::NotSupported(format!(
@@ -505,7 +517,11 @@ fn materialize_matrix_selector(
     ctx: &MaterializeContext,
 ) -> Result<MaterializedOperator, Error> {
     let mut selector_range = duration_ms(&n.details.range);
-    let mut selector_ts = n.details.timestamp.as_ref().map(crate::planning::core::timestamp_ms);
+    let mut selector_ts = n
+        .details
+        .timestamp
+        .as_ref()
+        .map(crate::planning::core::timestamp_ms);
     let mut selector_offset = n.details.offset;
     if override_time_params.is_set {
         selector_range = i64::try_from(override_time_params.range.as_millis()).unwrap_or(i64::MAX);
@@ -535,11 +551,9 @@ fn materialize_matrix_selector(
         },
     )?;
     let node_id = if ctx.explain_cost() { n.node_id } else { 0 };
-    Ok(MaterializedOperator::Range(Box::new(RangeVectorSelector::new(
-        selector,
-        Arc::clone(&ctx.memory_tracker),
-        node_id,
-    ))))
+    Ok(MaterializedOperator::Range(Box::new(
+        RangeVectorSelector::new(selector, Arc::clone(&ctx.memory_tracker), node_id),
+    )))
 }
 
 /// Go `core.MaterializeSubquery`.
@@ -551,7 +565,11 @@ fn materialize_subquery(
 ) -> Result<MaterializedOperator, Error> {
     let mut range_ms = duration_ms(&n.details.range);
     let mut offset_ms = n.details.offset.0 / 1_000_000;
-    let mut timestamp_ms = n.details.timestamp.as_ref().map(crate::planning::core::timestamp_ms);
+    let mut timestamp_ms = n
+        .details
+        .timestamp
+        .as_ref()
+        .map(crate::planning::core::timestamp_ms);
     if override_time_params.is_set {
         range_ms = i64::try_from(override_time_params.range.as_millis()).unwrap_or(i64::MAX);
         offset_ms = override_time_params.offset_ms;

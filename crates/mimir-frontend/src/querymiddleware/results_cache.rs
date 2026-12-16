@@ -256,7 +256,8 @@ impl CacheRequest for crate::querymiddleware::roundtrip::MetricsQueryRequest {
         self.get_options()
     }
     fn with_start_end(&self, start: i64, end: i64) -> Result<Self, String> {
-        self.with_start_end(start, end).map_err(|err| err.to_string())
+        self.with_start_end(start, end)
+            .map_err(|err| err.to_string())
     }
     fn with_estimated_series_count_hint(&self, count: u64) -> Self {
         self.with_estimated_series_count_hint(count)
@@ -283,10 +284,13 @@ pub struct PrometheusResponseExtractor;
 impl ExtentMerger for PrometheusResponseExtractor {
     fn merge_response(&self, responses: &[Response]) -> Result<Response, String> {
         use super::roundtrip::Response as QueryResponse;
-        let inputs = responses.iter().map(|response| match response {
-            Response::Prometheus(r) => Ok(QueryResponse::Prometheus(r.clone())),
-            Response::Raw { .. } => Err("expected a Prometheus response".to_string()),
-        }).collect::<Result<Vec<_>, _>>()?;
+        let inputs = responses
+            .iter()
+            .map(|response| match response {
+                Response::Prometheus(r) => Ok(QueryResponse::Prometheus(r.clone())),
+                Response::Raw { .. } => Err("expected a Prometheus response".to_string()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         match super::codec::merge_response(&inputs).map_err(|err| err.to_string())? {
             QueryResponse::Prometheus(response) => Ok(Response::Prometheus(response)),
             _ => Err("expected a Prometheus response".to_string()),
@@ -371,7 +375,9 @@ fn extract_sample_stream(start: i64, end: i64, stream: &SampleStream) -> Option<
 
 pub fn response_headers_allow_caching(response: &Response) -> bool {
     for header in response.get_headers() {
-        if header.name.eq_ignore_ascii_case(CACHE_CONTROL_HEADER) && header.values.iter().any(|value| value == NO_STORE_VALUE) {
+        if header.name.eq_ignore_ascii_case(CACHE_CONTROL_HEADER)
+            && header.values.iter().any(|value| value == NO_STORE_VALUE)
+        {
             return false;
         }
     }

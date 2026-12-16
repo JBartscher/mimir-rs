@@ -399,8 +399,7 @@ pub(crate) fn router(module: &StoreGatewayModule) -> Router {
                 // RingPageHandler), and only renders the store-gateway template while
                 // the gateway is not Running.
                 if gateway.state() == State::Running {
-                    let access: Arc<dyn mimir_ring::ring::http::RingAccess> =
-                        gateway.ring.clone();
+                    let access: Arc<dyn mimir_ring::ring::http::RingAccess> = gateway.ring.clone();
                     let handler = RingPageHandler::new(
                         access,
                         gateway.gateway_cfg.sharding_ring.heartbeat_timeout,
@@ -575,7 +574,9 @@ impl mimir_proto::storegatewaypb::store_gateway_server::StoreGateway for StoreGa
     ) -> Result<tonic::Response<Self::SeriesStream>, tonic::Status> {
         let tenant = tenant_from_metadata(&request)?;
         Ok(tonic::Response::new(
-            self.gateway.stores.series_stream(&tenant, request.into_inner()),
+            self.gateway
+                .stores
+                .series_stream(&tenant, request.into_inner()),
         ))
     }
 
@@ -642,7 +643,9 @@ impl tonic::codec::Encoder for RawSeriesEncoder {
 /// Decodes the request exactly like the generated `ProstCodec`; encodes already-encoded
 /// `SeriesResponse` frames as they are.
 #[derive(Default)]
-struct RawSeriesCodec(tonic::codec::ProstCodec<mimir_proto::storepb::SeriesResponse, SeriesRequest>);
+struct RawSeriesCodec(
+    tonic::codec::ProstCodec<mimir_proto::storepb::SeriesResponse, SeriesRequest>,
+);
 
 impl tonic::codec::Codec for RawSeriesCodec {
     type Encode = bytes::Bytes;
@@ -669,7 +672,11 @@ impl tonic::server::ServerStreamingService<SeriesRequest> for RawSeriesSvc {
     type Response = bytes::Bytes;
     type ResponseStream = mimir_storegateway::bucket_stores::RawSeriesResponseStream;
     type Future = std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<tonic::Response<Self::ResponseStream>, tonic::Status>> + Send>,
+        Box<
+            dyn std::future::Future<
+                    Output = Result<tonic::Response<Self::ResponseStream>, tonic::Status>,
+                > + Send,
+        >,
     >;
 
     fn call(&mut self, request: tonic::Request<SeriesRequest>) -> Self::Future {
@@ -770,7 +777,10 @@ mod tests {
     fn store_gateway_dynamic_replication_is_loaded_and_validated() {
         let c = config(&MimirConfig::default(), &overrides()).unwrap();
         assert!(!c.dynamic_replication.enabled);
-        assert_eq!(c.dynamic_replication.max_time_threshold, Duration::from_secs(25 * 3600));
+        assert_eq!(
+            c.dynamic_replication.max_time_threshold,
+            Duration::from_secs(25 * 3600)
+        );
         assert_eq!(c.dynamic_replication.multiple, 5);
 
         let cfg = cfg_from_yaml(
@@ -778,7 +788,10 @@ mod tests {
         );
         let c = config(&cfg, &overrides()).unwrap();
         assert!(c.dynamic_replication.enabled);
-        assert_eq!(c.dynamic_replication.max_time_threshold, Duration::from_secs(7200));
+        assert_eq!(
+            c.dynamic_replication.max_time_threshold,
+            Duration::from_secs(7200)
+        );
         assert_eq!(c.dynamic_replication.multiple, 3);
 
         let cfg = cfg_from_yaml(
@@ -809,14 +822,19 @@ mod tests {
             "store_gateway:\n  sharding_ring:\n    instance_interface_names: [ethX, ethY]\n    excluded_zones: zone-a,zone-b\n",
         );
         let c = config(&cfg, &overrides()).unwrap();
-        assert_eq!(c.sharding_ring.instance_interface_names, vec!["ethX", "ethY"]);
+        assert_eq!(
+            c.sharding_ring.instance_interface_names,
+            vec!["ethX", "ethY"]
+        );
         assert_eq!(c.sharding_ring.excluded_zones, vec!["zone-a", "zone-b"]);
     }
 
     fn cfg_from_args(args: &[&str]) -> MimirConfig {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         let outcome = crate::cli::parse_cli_for_run("mimir", &args);
-        outcome.config.unwrap_or_else(|| panic!("{}", outcome.stderr))
+        outcome
+            .config
+            .unwrap_or_else(|| panic!("{}", outcome.stderr))
     }
 
     #[test]
@@ -828,7 +846,10 @@ mod tests {
         let kv = &c.sharding_ring.kvstore;
         assert_eq!(kv.store, "etcd");
         assert_eq!(kv.prefix, "collectors/");
-        assert_eq!(kv.etcd.endpoints, vec!["e1.example.com:2379", "e2.example.com:2379"]);
+        assert_eq!(
+            kv.etcd.endpoints,
+            vec!["e1.example.com:2379", "e2.example.com:2379"]
+        );
         assert_eq!(kv.etcd.tls_cert_path, "/tls/cert");
         assert_eq!(kv.etcd.tls_min_version, "VersionTLS12");
         assert_eq!(kv.consul.watch_rate_limit, 3.0);
@@ -865,7 +886,10 @@ mod tests {
         assert_eq!(kv.etcd.tls_min_version, "VersionTLS13");
         assert_eq!(kv.consul.watch_rate_limit, 7.0);
         assert_eq!(kv.consul.watch_burst_size, 9);
-        assert_eq!(kv.consul.cas_retry_delay, mimir_config::GoDuration::from_secs(2));
+        assert_eq!(
+            kv.consul.cas_retry_delay,
+            mimir_config::GoDuration::from_secs(2)
+        );
     }
 
     #[test]
@@ -879,9 +903,14 @@ mod tests {
             .unwrap();
         let families = registry.gather();
         assert!(
-            families.iter().any(|f| f.get_name().starts_with("thanos_objstore_bucket_")),
+            families
+                .iter()
+                .any(|f| f.get_name().starts_with("thanos_objstore_bucket_")),
             "{:?}",
-            families.iter().map(|f| f.get_name().to_string()).collect::<Vec<_>>()
+            families
+                .iter()
+                .map(|f| f.get_name().to_string())
+                .collect::<Vec<_>>()
         );
     }
 
@@ -937,7 +966,8 @@ mod tests {
             .collect();
         assert!(expected.len() > 4);
 
-        let router = add_grpc_services(&module, tonic::service::Routes::default()).into_axum_router();
+        let router =
+            add_grpc_services(&module, tonic::service::Routes::default()).into_axum_router();
         let payload = req.encode_to_vec();
         let mut frame = vec![0u8];
         frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
@@ -952,7 +982,13 @@ mod tests {
         let resp = router.oneshot(http_req).await.unwrap();
         let collected = resp.into_body().collect().await.unwrap();
         let trailers = collected.trailers().cloned();
-        assert_eq!(trailers.as_ref().and_then(|t| t.get("grpc-status")).unwrap(), "0");
+        assert_eq!(
+            trailers
+                .as_ref()
+                .and_then(|t| t.get("grpc-status"))
+                .unwrap(),
+            "0"
+        );
         let body = collected.to_bytes();
         let mut got = Vec::new();
         let mut rest = &body[..];
@@ -964,7 +1000,10 @@ mod tests {
         }
         assert_eq!(got, expected);
         assert!(
-            RAW_SERIES_TENANTS.lock().iter().any(|t| t == "user-raw-route"),
+            RAW_SERIES_TENANTS
+                .lock()
+                .iter()
+                .any(|t| t == "user-raw-route"),
             "Series was not served by the raw codec route"
         );
     }
@@ -1003,7 +1042,8 @@ mod tests {
         let service = gateway.service();
         let module = StoreGatewayModule { gateway, service };
 
-        let router = add_grpc_services(&module, tonic::service::Routes::default()).into_axum_router();
+        let router =
+            add_grpc_services(&module, tonic::service::Routes::default()).into_axum_router();
         let payload = SeriesRequest {
             min_time: 0,
             max_time: 1000,

@@ -33,8 +33,7 @@ impl KafkaReaderClient {
         metrics: Option<Arc<KpromMetrics>>,
     ) -> Result<Self, KafkaClientError> {
         let client = Arc::new(IngestKafkaClient::from_config_with_kprom(cfg, metrics)?);
-        let fetch_max_wait =
-            Duration::from_nanos(cfg.fetch_max_wait.as_nanos().max(0) as u64);
+        let fetch_max_wait = Duration::from_nanos(cfg.fetch_max_wait.as_nanos().max(0) as u64);
         Ok(Self {
             client,
             fetch_min_bytes: READER_FETCH_MIN_BYTES,
@@ -83,8 +82,8 @@ mod tests {
         ApiKey, ApiVersionsResponse, BrokerId, MetadataResponse, RequestHeader, ResponseHeader,
     };
     use kafka_protocol::protocol::{Decodable, Encodable, StrBytes};
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use prometheus::{Encoder, TextEncoder};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 

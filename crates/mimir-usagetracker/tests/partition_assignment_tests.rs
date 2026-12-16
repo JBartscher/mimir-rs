@@ -46,7 +46,10 @@ impl FakeBroker {
             EVENTS_KAFKA_READER_COMPONENT, READER_METRICS_PREFIX, SNAPSHOTS_KAFKA_READER_COMPONENT,
         };
         let mut reader_registries = Vec::new();
-        for component in [EVENTS_KAFKA_READER_COMPONENT, SNAPSHOTS_KAFKA_READER_COMPONENT] {
+        for component in [
+            EVENTS_KAFKA_READER_COMPONENT,
+            SNAPSHOTS_KAFKA_READER_COMPONENT,
+        ] {
             let reg = Registry::new();
             let _ = KpromMetrics::new(READER_METRICS_PREFIX, component, Some(&reg));
             reader_registries.push(reg);
@@ -364,10 +367,11 @@ async fn test_usage_tracker_enforces_overrides_limits() {
         ..mimir_config::LimitsConfig::default()
     };
     let overrides = Arc::new(mimir_config::Overrides::new(limits));
-    let a0 = test_tracker_with_overrides(&f, "usage-tracker-zone-a-0", "zone-a", overrides, |cfg| {
-        cfg.partitions = 4;
-        cfg.max_partitions_to_create_per_reconcile = 4;
-    });
+    let a0 =
+        test_tracker_with_overrides(&f, "usage-tracker-zone-a-0", "zone-a", overrides, |cfg| {
+            cfg.partitions = 4;
+            cfg.max_partitions_to_create_per_reconcile = 4;
+        });
     assert_eq!(16, a0.local_series_limit("tenant-1"));
     a0.start_and_await_running().await.unwrap();
     a0.reconcile_partitions().await.unwrap();
@@ -418,11 +422,13 @@ fn kafka_topics_config(cfg: &mut Config, events: &FakeKafkaCluster, snapshots: &
     cfg.events_storage_writer.auto_create_topic_enabled = true;
     cfg.events_storage_writer.address.set(&events.addr);
     cfg.events_storage_writer.topic = "ut-events-topic".to_string();
-    cfg.events_storage_writer.auto_create_topic_default_partitions = 16;
+    cfg.events_storage_writer
+        .auto_create_topic_default_partitions = 16;
     cfg.snapshots_metadata_writer.auto_create_topic_enabled = true;
     cfg.snapshots_metadata_writer.address.set(&snapshots.addr);
     cfg.snapshots_metadata_writer.topic = "ut-snapshots-topic".to_string();
-    cfg.snapshots_metadata_writer.auto_create_topic_default_partitions = 8;
+    cfg.snapshots_metadata_writer
+        .auto_create_topic_default_partitions = 8;
 }
 
 // Go creates the events and snapshots-metadata topics at startup when auto-create is enabled, each
@@ -447,7 +453,10 @@ async fn test_usage_tracker_creates_both_configured_topics_at_startup() {
         t.stop_and_await_terminated().await;
 
         if round == 0 {
-            assert_eq!(vec!["ut-events-topic".to_string()], events_kafka.list_topics());
+            assert_eq!(
+                vec!["ut-events-topic".to_string()],
+                events_kafka.list_topics()
+            );
             assert_eq!(
                 vec!["ut-snapshots-topic".to_string()],
                 snapshots_kafka.list_topics()
@@ -464,7 +473,10 @@ async fn test_usage_tracker_creates_both_configured_topics_at_startup() {
         vec![("ut-snapshots-topic".to_string(), 8); 2],
         *snapshots_seen.lock().unwrap()
     );
-    assert_eq!(vec!["ut-events-topic".to_string()], events_kafka.list_topics());
+    assert_eq!(
+        vec!["ut-events-topic".to_string()],
+        events_kafka.list_topics()
+    );
     assert_eq!(
         vec!["ut-snapshots-topic".to_string()],
         snapshots_kafka.list_topics()
@@ -480,7 +492,11 @@ async fn test_usage_tracker_topic_creation_failure_carries_kafka_error_text() {
     for events_fails in [true, false] {
         let events_kafka = FakeKafkaCluster::start(0, "").await;
         let snapshots_kafka = FakeKafkaCluster::start(0, "").await;
-        let denied = if events_fails { &events_kafka } else { &snapshots_kafka };
+        let denied = if events_fails {
+            &events_kafka
+        } else {
+            &snapshots_kafka
+        };
         *denied.hooks.create_topics.lock() = Some(Arc::new(|req| {
             Box::pin(async move {
                 let mut resp = CreateTopicsResponse::default();
@@ -547,7 +563,10 @@ fn reader_components(reg: &Registry, partition: i32) -> BTreeSet<String> {
     let partition = partition.to_string();
     let mut out = BTreeSet::new();
     for mf in reg.gather() {
-        if !mf.get_name().starts_with("cortex_usage_tracker_kafka_reader__") {
+        if !mf
+            .get_name()
+            .starts_with("cortex_usage_tracker_kafka_reader__")
+        {
             continue;
         }
         for m in mf.get_metric() {
@@ -570,7 +589,9 @@ fn reader_components(reg: &Registry, partition: i32) -> BTreeSet<String> {
 fn for_partition(samples: &Samples, partition: i32) -> Samples {
     samples
         .iter()
-        .filter(|(l, _)| l.get("partition").map(String::as_str) == Some(partition.to_string().as_str()))
+        .filter(|(l, _)| {
+            l.get("partition").map(String::as_str) == Some(partition.to_string().as_str())
+        })
         .cloned()
         .collect()
 }
@@ -598,7 +619,9 @@ async fn test_usage_tracker_partition_metrics_follow_partition_ownership() {
         &f,
         "usage-tracker-zone-a-0",
         "zone-a",
-        Arc::new(mimir_config::Overrides::new(mimir_config::LimitsConfig::default())),
+        Arc::new(mimir_config::Overrides::new(
+            mimir_config::LimitsConfig::default(),
+        )),
         Some(Arc::clone(&registry)),
         |cfg| {
             cfg.partitions = 4;
@@ -620,13 +643,26 @@ async fn test_usage_tracker_partition_metrics_follow_partition_ownership() {
     }
 
     for pid in 0..4 {
-        let loaded = wait_for_samples(&registry, "cortex_usage_tracker_snapshot_load_failed_at_startup", pid).await;
+        let loaded = wait_for_samples(
+            &registry,
+            "cortex_usage_tracker_snapshot_load_failed_at_startup",
+            pid,
+        )
+        .await;
         assert_eq!(1, loaded.len(), "partition {pid}: {loaded:?}");
         assert_eq!(0.0, loaded[0].1);
-        wait_for_samples(&registry, "cortex_partition_ring_lifecycler_reconciles_total", pid).await;
+        wait_for_samples(
+            &registry,
+            "cortex_partition_ring_lifecycler_reconciles_total",
+            pid,
+        )
+        .await;
     }
     for (pid, count) in tenant_series {
-        let active = for_partition(&samples(&registry, "cortex_usage_tracker_active_series"), pid);
+        let active = for_partition(
+            &samples(&registry, "cortex_usage_tracker_active_series"),
+            pid,
+        );
         assert_eq!(1, active.len(), "{active:?}");
         assert_eq!("tenant-x", active[0].0["user"]);
         assert_eq!(count as f64, active[0].1);
@@ -661,17 +697,36 @@ async fn test_usage_tracker_partition_metrics_follow_partition_ownership() {
         reader_components(&registry, 1).is_empty(),
         "the released partition's Kafka reader metrics must be gone"
     );
-    assert_eq!(2, reader_components(&registry, 2).len(), "partition 2 keeps its reader metrics");
+    assert_eq!(
+        2,
+        reader_components(&registry, 2).len(),
+        "partition 2 keeps its reader metrics"
+    );
     let still = for_partition(&samples(&registry, "cortex_usage_tracker_active_series"), 2);
     assert_eq!(5.0, still[0].1, "partition 2 is undisturbed");
-    wait_for_samples(&registry, "cortex_partition_ring_lifecycler_reconciles_total", 2).await;
+    wait_for_samples(
+        &registry,
+        "cortex_partition_ring_lifecycler_reconciles_total",
+        2,
+    )
+    .await;
 
     // Re-acquire it: a new handler must register again and its metrics must be scraped.
     a0.reconcile_partitions().await.unwrap();
     assert_eq!(4, a0.partitions.read().len());
-    let loaded = wait_for_samples(&registry, "cortex_usage_tracker_snapshot_load_failed_at_startup", 1).await;
+    let loaded = wait_for_samples(
+        &registry,
+        "cortex_usage_tracker_snapshot_load_failed_at_startup",
+        1,
+    )
+    .await;
     assert_eq!(1, loaded.len());
-    wait_for_samples(&registry, "cortex_partition_ring_lifecycler_reconciles_total", 1).await;
+    wait_for_samples(
+        &registry,
+        "cortex_partition_ring_lifecycler_reconciles_total",
+        1,
+    )
+    .await;
     assert_eq!(
         2,
         reader_components(&registry, 1).len(),

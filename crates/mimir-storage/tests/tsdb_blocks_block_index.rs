@@ -4,9 +4,9 @@ use mimir_storage::shipper::{
     BlockMeta, BlockMetaCompaction, BlockStats, ThanosMeta, TSDB_VERSION_1,
 };
 use mimir_storage::tsdb_blocks::block::index::{
-    gather_block_health_stats, read_block_series, rewrite, update_stats, verify_block,
-    write_block, write_block_with_chunk_segment_size, ChunkData, ChunkEncoding, ChunkMeta,
-    HealthStats, SeriesEntry,
+    gather_block_health_stats, read_block_series, rewrite, update_stats, verify_block, write_block,
+    write_block_with_chunk_segment_size, ChunkData, ChunkEncoding, ChunkMeta, HealthStats,
+    SeriesEntry,
 };
 use ulid::Ulid;
 
@@ -347,7 +347,10 @@ fn write_block_rotates_chunk_segments_and_encodes_refs() {
     write_block_with_chunk_segment_size(&dir, &meta, &mut series, SEGMENT_SIZE).unwrap();
 
     let segments = chunk_segment_files(&dir);
-    assert!(segments.len() > 1, "expected segment rotation, got {segments:?}");
+    assert!(
+        segments.len() > 1,
+        "expected segment rotation, got {segments:?}"
+    );
     for (i, name) in segments.iter().enumerate() {
         assert_eq!(name, &format!("{:06}", i + 1));
     }
@@ -361,7 +364,10 @@ fn write_block_rotates_chunk_segments_and_encodes_refs() {
             assert!(off as usize >= SEGMENT_HEADER_SIZE);
             assert!((off as usize) < SEGMENT_SIZE);
             seen_segments.insert(seg);
-            assert_eq!(reader.chunk(c.ref_id).unwrap().as_bytes(), c.chunk.data.as_slice());
+            assert_eq!(
+                reader.chunk(c.ref_id).unwrap().as_bytes(),
+                c.chunk.data.as_slice()
+            );
         }
     }
     assert_eq!(seen_segments.len(), segments.len());
@@ -382,8 +388,16 @@ fn write_block_rotates_chunk_segments_and_encodes_refs() {
     assert_eq!(rewritten.len(), series.len());
     for (a, b) in rewritten.iter().zip(&series) {
         assert_eq!(a.labels, b.labels);
-        let ac: Vec<_> = a.chunks.iter().map(|c| (c.min_time, c.max_time, &c.chunk)).collect();
-        let bc: Vec<_> = b.chunks.iter().map(|c| (c.min_time, c.max_time, &c.chunk)).collect();
+        let ac: Vec<_> = a
+            .chunks
+            .iter()
+            .map(|c| (c.min_time, c.max_time, &c.chunk))
+            .collect();
+        let bc: Vec<_> = b
+            .chunks
+            .iter()
+            .map(|c| (c.min_time, c.max_time, &c.chunk))
+            .collect();
         assert_eq!(ac, bc);
     }
     verify_block(&out_dir, 0, 1000, true).unwrap();
@@ -436,7 +450,9 @@ fn verify_block_rejects_chunk_samples_outside_indexed_bounds() {
         write_block(&dir, &test_meta(id), &mut series).unwrap();
 
         verify_block(&dir, 0, 1000, false).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let err = verify_block(&dir, 0, 1000, true).expect_err(name).to_string();
+        let err = verify_block(&dir, 0, 1000, true)
+            .expect_err(name)
+            .to_string();
         assert!(err.contains(want), "{name}: {err}");
         assert!(err.contains("verify chunk 0 of series"), "{name}: {err}");
     }

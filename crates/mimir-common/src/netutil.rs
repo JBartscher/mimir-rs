@@ -124,7 +124,9 @@ pub fn interfaces_with_addrs() -> std::io::Result<Vec<InterfaceWithAddrs>> {
             continue;
         }
         // SAFETY: ifa_name is a NUL-terminated C string owned by the list.
-        let raw_name = unsafe { CStr::from_ptr(ifa.ifa_name) }.to_string_lossy().into_owned();
+        let raw_name = unsafe { CStr::from_ptr(ifa.ifa_name) }
+            .to_string_lossy()
+            .into_owned();
         // IPv4 addresses carry their IFA_LABEL ("eth0:1"); Go attributes them to the link by
         // index. ':' is not a valid character in Linux link names, so strip the alias suffix.
         let link_name = match raw_name.split_once(':') {
@@ -159,7 +161,10 @@ pub fn interfaces_with_addrs() -> std::io::Result<Vec<InterfaceWithAddrs>> {
             libc::AF_INET => {
                 // SAFETY: family is AF_INET.
                 let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
-                (IpAddr::V4(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr))), 32u8)
+                (
+                    IpAddr::V4(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr))),
+                    32u8,
+                )
             }
             libc::AF_INET6 => {
                 // SAFETY: family is AF_INET6.
@@ -234,7 +239,10 @@ unsafe fn netmask_prefix_len(mask: *const libc::sockaddr, family: i32) -> Option
 
 /// Go `net.Interfaces()`.
 pub fn interfaces() -> std::io::Result<Vec<Interface>> {
-    Ok(interfaces_with_addrs()?.into_iter().map(|i| i.iface).collect())
+    Ok(interfaces_with_addrs()?
+        .into_iter()
+        .map(|i| i.iface)
+        .collect())
 }
 
 /// Go `(*net.Interface).Addrs()` for the interface with the given name.
@@ -313,7 +321,9 @@ pub fn parse_cidr_ip(s: &str) -> Result<IpAddr, String> {
     let (addr, len) = s
         .split_once('/')
         .ok_or_else(|| format!("invalid CIDR address: {s}"))?;
-    let ip: IpAddr = addr.parse().map_err(|_| format!("invalid CIDR address: {s}"))?;
+    let ip: IpAddr = addr
+        .parse()
+        .map_err(|_| format!("invalid CIDR address: {s}"))?;
     let max = if ip.is_ipv4() { 32 } else { 128 };
     match len.parse::<u32>() {
         Ok(n) if n <= max && !len.starts_with('+') && !len.is_empty() => Ok(ip),
@@ -593,7 +603,11 @@ mod tests {
         names
             .iter()
             .enumerate()
-            .map(|(i, n)| Interface { index: i as u32 + 1, name: n.to_string(), flags: 0 })
+            .map(|(i, n)| Interface {
+                index: i as u32 + 1,
+                name: n.to_string(),
+                flags: 0,
+            })
             .collect()
     }
 
@@ -611,11 +625,31 @@ mod tests {
         let default_output = s(&["eth0", "en0"]);
         let cases: Vec<(&str, Vec<&str>, Vec<String>)> = vec![
             ("empty interface list", vec![], default_output.clone()),
-            ("single private interface", vec!["privNetA"], s(&["privNetA"])),
-            ("single public interface", vec!["pubNet"], default_output.clone()),
-            ("single interface multi address private", vec!["multiPriv"], s(&["multiPriv"])),
-            ("single interface multi address mix", vec!["multiMix"], s(&["multiMix"])),
-            ("single interface multi address public", vec!["multiPub"], default_output.clone()),
+            (
+                "single private interface",
+                vec!["privNetA"],
+                s(&["privNetA"]),
+            ),
+            (
+                "single public interface",
+                vec!["pubNet"],
+                default_output.clone(),
+            ),
+            (
+                "single interface multi address private",
+                vec!["multiPriv"],
+                s(&["multiPriv"]),
+            ),
+            (
+                "single interface multi address mix",
+                vec!["multiMix"],
+                s(&["multiMix"]),
+            ),
+            (
+                "single interface multi address public",
+                vec!["multiPub"],
+                default_output.clone(),
+            ),
             (
                 "all private interfaces",
                 vec!["privNetA", "privNetB", "privNetC"],
@@ -623,7 +657,15 @@ mod tests {
             ),
             (
                 "mix of public and private interfaces",
-                vec!["pubNet", "privNetA", "privNetB", "privNetC", "multiPriv", "multiMix", "multiPub"],
+                vec![
+                    "pubNet",
+                    "privNetA",
+                    "privNetB",
+                    "privNetC",
+                    "multiPriv",
+                    "multiMix",
+                    "multiPub",
+                ],
                 s(&["privNetA", "privNetB", "privNetC", "multiPriv", "multiMix"]),
             ),
         ];
@@ -663,7 +705,13 @@ mod tests {
                     to_addr("fe80::ec62:ed39:f931:bf6d/64"),
                 ],
             ),
-            ("em0", vec![to_addr("fe80::ec62:ed39:f931:bf6d/64"), to_addr("fc99::9a/64")]),
+            (
+                "em0",
+                vec![
+                    to_addr("fe80::ec62:ed39:f931:bf6d/64"),
+                    to_addr("fc99::9a/64"),
+                ],
+            ),
             (
                 "em1",
                 vec![
@@ -701,21 +749,61 @@ mod tests {
             err: Option<&'static str>,
             enable_inet6: bool,
         }
-        let c = |names: Vec<&'static str>, addr, err, enable_inet6| Case { names, addr, err, enable_inet6 };
+        let c = |names: Vec<&'static str>, addr, err, enable_inet6| Case {
+            names,
+            addr,
+            err,
+            enable_inet6,
+        };
         let cases = vec![
             c(vec!["wlan0"], "172.16.16.51", None, false),
-            c(vec!["em0"], "", Some("no useable address found for interfaces [em0]"), false),
+            c(
+                vec!["em0"],
+                "",
+                Some("no useable address found for interfaces [em0]"),
+                false,
+            ),
             c(vec!["em0"], "fc99::9a", None, true),
-            c(vec!["lo1"], "", Some("no useable address found for interfaces [lo1]"), false),
+            c(
+                vec!["lo1"],
+                "",
+                Some("no useable address found for interfaces [lo1]"),
+                false,
+            ),
             c(vec!["lo1"], "fe80::ec62:ed39:f931:bf6d", None, true),
             c(vec!["lo2"], "169.254.1.1", None, false),
-            c(vec!["lo9"], "", Some("no useable address found for interfaces [lo9]"), false),
-            c(vec!["lo9", "lo10"], "", Some("no useable address found for interfaces [lo9 lo10]"), false),
+            c(
+                vec!["lo9"],
+                "",
+                Some("no useable address found for interfaces [lo9]"),
+                false,
+            ),
+            c(
+                vec!["lo9", "lo10"],
+                "",
+                Some("no useable address found for interfaces [lo9 lo10]"),
+                false,
+            ),
             c(vec!["lo1", "lo2", "enp0s31f6"], "1.1.1.1", None, false),
             c(vec!["lo1", "lo2", "enp0s31f7"], "169.254.1.1", None, false),
-            c(vec!["lo1", "lo2", "enp0s31f7", "enp0s31f6"], "2001::1111", None, true),
-            c(vec!["lo1", "lo2", "enp0s31f6", "enp0s31f7"], "1.1.1.1", None, false),
-            c(vec!["lo1", "lo2", "enp0s31f6", "enp0s31f7"], "2001::1111", None, true),
+            c(
+                vec!["lo1", "lo2", "enp0s31f7", "enp0s31f6"],
+                "2001::1111",
+                None,
+                true,
+            ),
+            c(
+                vec!["lo1", "lo2", "enp0s31f6", "enp0s31f7"],
+                "1.1.1.1",
+                None,
+                false,
+            ),
+            c(
+                vec!["lo1", "lo2", "enp0s31f6", "enp0s31f7"],
+                "2001::1111",
+                None,
+                true,
+            ),
             c(vec!["em0", "em1"], "fc99::9a", None, true),
             c(vec!["em1"], "fcca::e6:9274:f580:7a1b:c335", None, true),
             c(vec!["lo1", "enp0s31f6"], "1.1.1.1", None, true),
@@ -750,7 +838,9 @@ mod tests {
         });
         assert_eq!(
             res,
-            Err(NetutilError("no useable address found for interfaces [lo9 lo10]".into()))
+            Err(NetutilError(
+                "no useable address found for interfaces [lo9 lo10]".into()
+            ))
         );
         let res = get_first_address_of_with(&[], get_mock_interface_addresses, false, || {
             Err(std::io::Error::other("boom"))
@@ -774,12 +864,24 @@ mod tests {
             (vec!["169.254.1.1", "fe80::1"], "fe80::1", true),
             (vec!["169.254.1.1", "fe80::1"], "fe80::1", true),
             (vec!["fc99::1", "fe80::1"], "invalid IP", false),
-            (vec!["169.254.1.1", "10.54.99.53", "fc99::1", "fe80::1"], "fc99::1", true),
-            (vec!["169.254.1.1", "10.54.99.53", "fc99::1", "fe80::1"], "10.54.99.53", false),
+            (
+                vec!["169.254.1.1", "10.54.99.53", "fc99::1", "fe80::1"],
+                "fc99::1",
+                true,
+            ),
+            (
+                vec!["169.254.1.1", "10.54.99.53", "fc99::1", "fe80::1"],
+                "10.54.99.53",
+                false,
+            ),
         ];
         for (addrs, expected, inet6) in cases {
             let addrs: Vec<IpAddr> = addrs.into_iter().map(to_addr).collect();
-            assert_eq!(go_addr_string(filter_best_ip(&addrs, inet6)), expected, "{addrs:?}");
+            assert_eq!(
+                go_addr_string(filter_best_ip(&addrs, inet6)),
+                expected,
+                "{addrs:?}"
+            );
         }
     }
 
@@ -788,7 +890,11 @@ mod tests {
     /// skipped in order.
     #[test]
     fn test_pr2_loopback_and_skipped_interfaces() {
-        let ips = |s: &[&str]| s.iter().map(|a| a.parse::<IpAddr>().unwrap()).collect::<Vec<_>>();
+        let ips = |s: &[&str]| {
+            s.iter()
+                .map(|a| a.parse::<IpAddr>().unwrap())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(filter_best_ip(&ips(&["127.0.0.1", "::1"]), true), None);
         assert_eq!(filter_best_ip(&ips(&["127.0.0.1", "::1"]), false), None);
 
@@ -800,12 +906,19 @@ mod tests {
         };
         let no_listing = || -> std::io::Result<Vec<String>> { panic!("names were supplied") };
         assert_eq!(
-            get_first_address_of_with(&s(&["missing", "lo", "empty", "eth0"]), lookup, false, no_listing),
+            get_first_address_of_with(
+                &s(&["missing", "lo", "empty", "eth0"]),
+                lookup,
+                false,
+                no_listing
+            ),
             Ok("10.1.2.3".to_string())
         );
         assert_eq!(
             get_first_address_of_with(&s(&["lo"]), lookup, false, no_listing),
-            Err(NetutilError("no useable address found for interfaces [lo]".into()))
+            Err(NetutilError(
+                "no useable address found for interfaces [lo]".into()
+            ))
         );
         // Real interfaces never yield loopback.
         if let Ok(addr) = get_first_address_of(&[], false) {
@@ -837,9 +950,18 @@ mod tests {
     #[test]
     fn test_os_enumeration_sees_loopback() {
         let all = interfaces_with_addrs().unwrap();
-        let lo = all.iter().find(|i| i.iface.name == "lo").expect("lo present");
+        let lo = all
+            .iter()
+            .find(|i| i.iface.name == "lo")
+            .expect("lo present");
         assert!(lo.iface.flags & flags::LOOPBACK != 0);
-        assert!(lo.addrs.iter().any(|a| a.ip == IpAddr::V4(Ipv4Addr::LOCALHOST) && a.prefix_len == 8));
-        assert_eq!(get_interface_addresses("does-not-exist-0"), Err("route ip+net: no such network interface".into()));
+        assert!(lo
+            .addrs
+            .iter()
+            .any(|a| a.ip == IpAddr::V4(Ipv4Addr::LOCALHOST) && a.prefix_len == 8));
+        assert_eq!(
+            get_interface_addresses("does-not-exist-0"),
+            Err("route ip+net: no such network interface".into())
+        );
     }
 }

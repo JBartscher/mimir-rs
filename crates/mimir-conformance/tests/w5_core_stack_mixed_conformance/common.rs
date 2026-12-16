@@ -277,15 +277,26 @@ pub fn metric_sum(expo: &str, name: &str, want: &[(&str, &str)]) -> f64 {
         .sum()
 }
 
-pub fn series(metric: &str, labels: &[(&str, &str)], samples: &[(i64, f64)]) -> cortexpb::TimeSeries {
+pub fn series(
+    metric: &str,
+    labels: &[(&str, &str)],
+    samples: &[(i64, f64)],
+) -> cortexpb::TimeSeries {
     let mut all = vec![cortexpb::LabelPair::from_strs("__name__", metric)];
-    all.extend(labels.iter().map(|(n, v)| cortexpb::LabelPair::from_strs(n, v)));
+    all.extend(
+        labels
+            .iter()
+            .map(|(n, v)| cortexpb::LabelPair::from_strs(n, v)),
+    );
     all.sort_by(|a, b| a.name.cmp(&b.name));
     cortexpb::TimeSeries {
         labels: all,
         samples: samples
             .iter()
-            .map(|&(timestamp_ms, value)| cortexpb::Sample { value, timestamp_ms })
+            .map(|&(timestamp_ms, value)| cortexpb::Sample {
+                value,
+                timestamp_ms,
+            })
             .collect(),
         ..Default::default()
     }
@@ -343,7 +354,9 @@ pub fn enc(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -351,7 +364,12 @@ pub fn enc(s: &str) -> String {
 }
 
 /// Polls `probe` until it yields `Some`; panics with `context()` after `timeout`.
-pub async fn eventually<T, F, Fut>(what: &str, timeout: Duration, mut probe: F, context: impl Fn() -> String) -> T
+pub async fn eventually<T, F, Fut>(
+    what: &str,
+    timeout: Duration,
+    mut probe: F,
+    context: impl Fn() -> String,
+) -> T
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, String>>,

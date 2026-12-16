@@ -161,29 +161,51 @@ impl ProxyError {
 impl fmt::Display for ProxyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::CantReadVersion1Header(None) => write!(f, "proxyproto: can't read version 1 header"),
-            Self::CantReadVersion1Header(Some(e)) => write!(f, "proxyproto: can't read version 1 header: {e}"),
-            Self::Version1HeaderTooLong => write!(f, "proxyproto: version 1 header must be 107 bytes or less"),
-            Self::LineMustEndWithCrlf => write!(f, "proxyproto: version 1 header is invalid, must end with \\r\\n"),
+            Self::CantReadVersion1Header(None) => {
+                write!(f, "proxyproto: can't read version 1 header")
+            }
+            Self::CantReadVersion1Header(Some(e)) => {
+                write!(f, "proxyproto: can't read version 1 header: {e}")
+            }
+            Self::Version1HeaderTooLong => {
+                write!(f, "proxyproto: version 1 header must be 107 bytes or less")
+            }
+            Self::LineMustEndWithCrlf => write!(
+                f,
+                "proxyproto: version 1 header is invalid, must end with \\r\\n"
+            ),
             Self::CantReadProtocolVersionAndCommand(None) => {
-                write!(f, "proxyproto: can't read proxy protocol version and command")
+                write!(
+                    f,
+                    "proxyproto: can't read proxy protocol version and command"
+                )
             }
             Self::CantReadProtocolVersionAndCommand(Some(e)) => {
-                write!(f, "proxyproto: can't read proxy protocol version and command: {e}")
+                write!(
+                    f,
+                    "proxyproto: can't read proxy protocol version and command: {e}"
+                )
             }
             Self::CantReadAddressFamilyAndProtocol => {
                 write!(f, "proxyproto: can't read address family or protocol")
             }
             Self::CantReadLength(None) => write!(f, "proxyproto: can't read length"),
             Self::CantReadLength(Some(e)) => write!(f, "proxyproto: can't read length: {e}"),
-            Self::CantResolveSourceUnixAddress => write!(f, "proxyproto: can't resolve source Unix address"),
+            Self::CantResolveSourceUnixAddress => {
+                write!(f, "proxyproto: can't resolve source Unix address")
+            }
             Self::CantResolveDestinationUnixAddress => {
                 write!(f, "proxyproto: can't resolve destination Unix address")
             }
             Self::NoProxyProtocol => write!(f, "proxyproto: proxy protocol signature not present"),
-            Self::UnknownProxyProtocolVersion => write!(f, "proxyproto: unknown proxy protocol version"),
+            Self::UnknownProxyProtocolVersion => {
+                write!(f, "proxyproto: unknown proxy protocol version")
+            }
             Self::UnsupportedProtocolVersionAndCommand => {
-                write!(f, "proxyproto: unsupported proxy protocol version and command")
+                write!(
+                    f,
+                    "proxyproto: unsupported proxy protocol version and command"
+                )
             }
             Self::UnsupportedAddressFamilyAndProtocol => {
                 write!(f, "proxyproto: unsupported address family and protocol")
@@ -202,7 +224,10 @@ impl fmt::Display for ProxyError {
             Self::IncompatibleTlv => write!(f, "proxyproto: incompatible TLV type"),
             Self::InvalidUpstream(detail) => {
                 if detail.is_empty() {
-                    write!(f, "proxyproto: upstream connection address not trusted for PROXY information")
+                    write!(
+                        f,
+                        "proxyproto: upstream connection address not trusted for PROXY information"
+                    )
                 } else {
                     write!(
                         f,
@@ -212,11 +237,17 @@ impl fmt::Display for ProxyError {
             }
             Self::Uint16Overflow => write!(f, "proxyproto: uint16 overflow"),
             Self::CannotFormatTlv { typ, len } => {
-                write!(f, "proxyproto: cannot format TLV {} with length {len}", typ.0)
+                write!(
+                    f,
+                    "proxyproto: cannot format TLV {} with length {len}",
+                    typ.0
+                )
             }
             Self::InvalidIpRange(msg) => write!(f, "proxyproto: {msg}"),
             Self::InvalidIpAddress(msg) => write!(f, "proxyproto: {msg}"),
-            Self::BothPoliciesSet => write!(f, "only one of policy or connpolicy must be provided."),
+            Self::BothPoliciesSet => {
+                write!(f, "only one of policy or connpolicy must be provided.")
+            }
             Self::Io(e) => write!(f, "{e}"),
             Self::Custom(s) => write!(f, "{s}"),
         }
@@ -253,14 +284,18 @@ impl Clone for ProxyError {
             Self::CantReadVersion1Header(s) => Self::CantReadVersion1Header(s.clone()),
             Self::Version1HeaderTooLong => Self::Version1HeaderTooLong,
             Self::LineMustEndWithCrlf => Self::LineMustEndWithCrlf,
-            Self::CantReadProtocolVersionAndCommand(s) => Self::CantReadProtocolVersionAndCommand(s.clone()),
+            Self::CantReadProtocolVersionAndCommand(s) => {
+                Self::CantReadProtocolVersionAndCommand(s.clone())
+            }
             Self::CantReadAddressFamilyAndProtocol => Self::CantReadAddressFamilyAndProtocol,
             Self::CantReadLength(s) => Self::CantReadLength(s.clone()),
             Self::CantResolveSourceUnixAddress => Self::CantResolveSourceUnixAddress,
             Self::CantResolveDestinationUnixAddress => Self::CantResolveDestinationUnixAddress,
             Self::NoProxyProtocol => Self::NoProxyProtocol,
             Self::UnknownProxyProtocolVersion => Self::UnknownProxyProtocolVersion,
-            Self::UnsupportedProtocolVersionAndCommand => Self::UnsupportedProtocolVersionAndCommand,
+            Self::UnsupportedProtocolVersionAndCommand => {
+                Self::UnsupportedProtocolVersionAndCommand
+            }
             Self::UnsupportedAddressFamilyAndProtocol => Self::UnsupportedAddressFamilyAndProtocol,
             Self::InvalidLength(s) => Self::InvalidLength(s.clone()),
             Self::InvalidAddress(s) => Self::InvalidAddress(s.clone()),
@@ -271,7 +306,10 @@ impl Clone for ProxyError {
             Self::IncompatibleTlv => Self::IncompatibleTlv,
             Self::InvalidUpstream(s) => Self::InvalidUpstream(s.clone()),
             Self::Uint16Overflow => Self::Uint16Overflow,
-            Self::CannotFormatTlv { typ, len } => Self::CannotFormatTlv { typ: *typ, len: *len },
+            Self::CannotFormatTlv { typ, len } => Self::CannotFormatTlv {
+                typ: *typ,
+                len: *len,
+            },
             Self::InvalidIpRange(s) => Self::InvalidIpRange(s.clone()),
             Self::InvalidIpAddress(s) => Self::InvalidIpAddress(s.clone()),
             Self::BothPoliciesSet => Self::BothPoliciesSet,
@@ -658,7 +696,11 @@ impl Default for Header {
 impl Header {
     /// Creates a new PROXY header from source and destination addresses (`HeaderProxyFromAddrs`).
     pub fn proxy_from_addrs(version: u8, source_addr: &ProxyAddr, dest_addr: &ProxyAddr) -> Self {
-        let ver = if !(1..=2).contains(&version) { 2 } else { version };
+        let ver = if !(1..=2).contains(&version) {
+            2
+        } else {
+            version
+        };
         let mut h = Self {
             version: ver,
             command: ProtocolVersionAndCommand::LOCAL,
@@ -739,10 +781,12 @@ impl Header {
 
     /// Returns source/destination IPs for TCP/UDP headers (`IPs`).
     pub fn ips(&self) -> Option<(Option<IpAddr>, Option<IpAddr>)> {
-        if let Some((ProxyAddr::Tcp { ip: s, .. }, ProxyAddr::Tcp { ip: d, .. })) = self.tcp_addrs() {
+        if let Some((ProxyAddr::Tcp { ip: s, .. }, ProxyAddr::Tcp { ip: d, .. })) = self.tcp_addrs()
+        {
             return Some((*s, *d));
         }
-        if let Some((ProxyAddr::Udp { ip: s, .. }, ProxyAddr::Udp { ip: d, .. })) = self.udp_addrs() {
+        if let Some((ProxyAddr::Udp { ip: s, .. }, ProxyAddr::Udp { ip: d, .. })) = self.udp_addrs()
+        {
             return Some((*s, *d));
         }
         None
@@ -750,10 +794,14 @@ impl Header {
 
     /// Returns source/destination ports for TCP/UDP headers (`Ports`).
     pub fn ports(&self) -> Option<(i32, i32)> {
-        if let Some((ProxyAddr::Tcp { port: s, .. }, ProxyAddr::Tcp { port: d, .. })) = self.tcp_addrs() {
+        if let Some((ProxyAddr::Tcp { port: s, .. }, ProxyAddr::Tcp { port: d, .. })) =
+            self.tcp_addrs()
+        {
             return Some((*s, *d));
         }
-        if let Some((ProxyAddr::Udp { port: s, .. }, ProxyAddr::Udp { port: d, .. })) = self.udp_addrs() {
+        if let Some((ProxyAddr::Udp { port: s, .. }, ProxyAddr::Udp { port: d, .. })) =
+            self.udp_addrs()
+        {
             return Some((*s, *d));
         }
         None
@@ -782,7 +830,10 @@ impl Header {
             return true;
         }
         addrs_equal(self.source_addr.as_ref(), other.source_addr.as_ref())
-            && addrs_equal(self.destination_addr.as_ref(), other.destination_addr.as_ref())
+            && addrs_equal(
+                self.destination_addr.as_ref(),
+                other.destination_addr.as_ref(),
+            )
     }
 
     /// Returns the TLVs stored in this header (`TLVs`).
@@ -843,14 +894,22 @@ impl Header {
         };
 
         let (
-            Some(ProxyAddr::Tcp { ip: src_ip_opt, port: src_port }),
-            Some(ProxyAddr::Tcp { ip: dst_ip_opt, port: dst_port }),
+            Some(ProxyAddr::Tcp {
+                ip: src_ip_opt,
+                port: src_port,
+            }),
+            Some(ProxyAddr::Tcp {
+                ip: dst_ip_opt,
+                port: dst_port,
+            }),
         ) = (self.source_addr.as_ref(), self.destination_addr.as_ref())
         else {
             return Err(ProxyError::InvalidAddress(None));
         };
 
-        if !(0..=i32::from(u16::MAX)).contains(src_port) || !(0..=i32::from(u16::MAX)).contains(dst_port) {
+        if !(0..=i32::from(u16::MAX)).contains(src_port)
+            || !(0..=i32::from(u16::MAX)).contains(dst_port)
+        {
             return Err(ProxyError::InvalidPortNumber(None));
         }
 
@@ -941,8 +1000,10 @@ impl Header {
             } else if self.transport_protocol.is_unix() {
                 let hdr_len = add_tlv_len(LENGTH_UNIX, self.raw_tlvs.len())?;
                 buf.extend_from_slice(&hdr_len.to_be_bytes());
-                let Some((ProxyAddr::Unix { name: src_name, .. }, ProxyAddr::Unix { name: dst_name, .. })) =
-                    self.unix_addrs()
+                let Some((
+                    ProxyAddr::Unix { name: src_name, .. },
+                    ProxyAddr::Unix { name: dst_name, .. },
+                )) = self.unix_addrs()
                 else {
                     return Err(ProxyError::InvalidAddress(None));
                 };
@@ -958,7 +1019,9 @@ impl Header {
             buf.extend_from_slice(&addr_dst);
 
             if let Some((src_port, dst_port)) = self.ports() {
-                if !(0..=i32::from(u16::MAX)).contains(&src_port) || !(0..=i32::from(u16::MAX)).contains(&dst_port) {
+                if !(0..=i32::from(u16::MAX)).contains(&src_port)
+                    || !(0..=i32::from(u16::MAX)).contains(&dst_port)
+                {
                     return Err(ProxyError::InvalidPortNumber(None));
                 }
                 buf.extend_from_slice(&(src_port as u16).to_be_bytes());
@@ -981,7 +1044,11 @@ fn add_tlv_len(base: u16, tlv_len: usize) -> Result<u16, ProxyError> {
     u16::try_from(sum).map_err(|_| ProxyError::Uint16Overflow)
 }
 
-pub fn new_ip_addr(transport: AddressFamilyAndProtocol, ip: IpAddr, port: u16) -> Option<ProxyAddr> {
+pub fn new_ip_addr(
+    transport: AddressFamilyAndProtocol,
+    ip: IpAddr,
+    port: u16,
+) -> Option<ProxyAddr> {
     if transport.is_stream() {
         Some(ProxyAddr::tcp(ip, i32::from(port)))
     } else if transport.is_datagram() {
@@ -1130,7 +1197,11 @@ impl<R: Read> ProxyBufReader<R> {
     }
 
     fn peek(&mut self, n: usize) -> Result<&[u8], PeekErr> {
-        while self.w - self.r < n && self.w - self.r < self.buf.len() && self.pending_err.is_none() && !self.eof {
+        while self.w - self.r < n
+            && self.w - self.r < self.buf.len()
+            && self.pending_err.is_none()
+            && !self.eof
+        {
             self.fill();
         }
         if self.w - self.r >= n {
@@ -1320,7 +1391,11 @@ impl<R: AsyncRead + Unpin> ProxyAsyncBufReader<R> {
     }
 
     async fn peek(&mut self, n: usize) -> Result<&[u8], PeekErr> {
-        while self.w - self.r < n && self.w - self.r < self.buf.len() && self.pending_err.is_none() && !self.eof {
+        while self.w - self.r < n
+            && self.w - self.r < self.buf.len()
+            && self.pending_err.is_none()
+            && !self.eof
+        {
             self.fill().await;
         }
         if self.w - self.r >= n {
@@ -1372,7 +1447,10 @@ impl<R: AsyncRead + Unpin> ProxyAsyncBufReader<R> {
     async fn read_exact_bytes(&mut self, out: &mut [u8]) -> Result<(), ByteErr> {
         let mut pos = 0;
         while pos < out.len() {
-            let n = self.read_chunk(&mut out[pos..]).await.map_err(ByteErr::Io)?;
+            let n = self
+                .read_chunk(&mut out[pos..])
+                .await
+                .map_err(ByteErr::Io)?;
             if n == 0 {
                 return Err(ByteErr::Eof);
             }
@@ -1423,7 +1501,9 @@ fn parse_v1_port_number(port_str: &str) -> Result<i32, ProxyError> {
         return Err(ProxyError::InvalidPortNumber(None));
     }
     if !port_str.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(ProxyError::InvalidPortNumber(Some("invalid syntax".to_string())));
+        return Err(ProxyError::InvalidPortNumber(Some(
+            "invalid syntax".to_string(),
+        )));
     }
     let port: u16 = port_str
         .parse()
@@ -1616,8 +1696,12 @@ fn decode_v2_addrs(
     payload: &[u8],
 ) -> (Option<ProxyAddr>, Option<ProxyAddr>) {
     if transport.is_ipv4() {
-        let src_ip = IpAddr::V4(Ipv4Addr::new(payload[0], payload[1], payload[2], payload[3]));
-        let dst_ip = IpAddr::V4(Ipv4Addr::new(payload[4], payload[5], payload[6], payload[7]));
+        let src_ip = IpAddr::V4(Ipv4Addr::new(
+            payload[0], payload[1], payload[2], payload[3],
+        ));
+        let dst_ip = IpAddr::V4(Ipv4Addr::new(
+            payload[4], payload[5], payload[6], payload[7],
+        ));
         let src_port = u16::from_be_bytes([payload[8], payload[9]]);
         let dst_port = u16::from_be_bytes([payload[10], payload[11]]);
         (
@@ -1973,7 +2057,8 @@ pub struct ConnPolicyOptions {
 }
 
 pub type PolicyFunc = Arc<dyn Fn(&ProxyAddr) -> Result<Policy, ProxyError> + Send + Sync>;
-pub type ConnPolicyFunc = Arc<dyn Fn(&ConnPolicyOptions) -> Result<Policy, ProxyError> + Send + Sync>;
+pub type ConnPolicyFunc =
+    Arc<dyn Fn(&ConnPolicyOptions) -> Result<Policy, ProxyError> + Send + Sync>;
 pub type Validator = Arc<dyn Fn(&Header) -> Result<(), ProxyError> + Send + Sync>;
 
 /// IP CIDR matcher supporting both IPv4 and IPv6 (matching Go `net.IPNet.Contains`).
@@ -1991,10 +2076,14 @@ impl IpNet {
             )));
         };
         let ip = IpAddr::from_str(ip_part).map_err(|e| {
-            ProxyError::InvalidIpRange(format!("given string {cidr:?} is not a valid IP range: {e}"))
+            ProxyError::InvalidIpRange(format!(
+                "given string {cidr:?} is not a valid IP range: {e}"
+            ))
         })?;
         let prefix: u32 = prefix_part.parse().map_err(|e| {
-            ProxyError::InvalidIpRange(format!("given string {cidr:?} is not a valid IP range: {e}"))
+            ProxyError::InvalidIpRange(format!(
+                "given string {cidr:?} is not a valid IP range: {e}"
+            ))
         })?;
         match ip {
             IpAddr::V4(v4) => {
@@ -2003,7 +2092,11 @@ impl IpNet {
                         "given string {cidr:?} is not a valid IP range: invalid prefix {prefix}"
                     )));
                 }
-                let mask = if prefix == 0 { 0 } else { !0u32 << (32 - prefix) };
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    !0u32 << (32 - prefix)
+                };
                 Ok(Self::V4 {
                     network: u32::from(v4) & mask,
                     mask,
@@ -2015,7 +2108,11 @@ impl IpNet {
                         "given string {cidr:?} is not a valid IP range: invalid prefix {prefix}"
                     )));
                 }
-                let mask = if prefix == 0 { 0 } else { !0u128 << (128 - prefix) };
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    !0u128 << (128 - prefix)
+                };
                 Ok(Self::V6 {
                     network: u128::from(v6) & mask,
                     mask,
@@ -2058,7 +2155,9 @@ fn parse_ranges(allowed: &[&str]) -> Result<Vec<IpMatcher>, ProxyError> {
             matchers.push(IpMatcher::Net(IpNet::parse(entry)?));
         } else {
             let ip = IpAddr::from_str(entry).map_err(|_| {
-                ProxyError::InvalidIpAddress(format!("given string {entry:?} is not a valid IP address"))
+                ProxyError::InvalidIpAddress(format!(
+                    "given string {entry:?} is not a valid IP address"
+                ))
             })?;
             matchers.push(IpMatcher::Exact(ip));
         }
@@ -2073,7 +2172,9 @@ pub fn ip_from_addr(addr: &ProxyAddr) -> Result<IpAddr, ProxyError> {
             if let Ok(sock) = SocketAddr::from_str(s) {
                 return Ok(sock.ip());
             }
-            Err(ProxyError::InvalidIpAddress("invalid IP address".to_string()))
+            Err(ProxyError::InvalidIpAddress(
+                "invalid IP address".to_string(),
+            ))
         }
         _ => Err(ProxyError::InvalidIpAddress(format!(
             "address {addr}: missing port in address"
@@ -2086,7 +2187,8 @@ pub fn conn_skip_proxy_header_for_cidr(
     def: Policy,
 ) -> ConnPolicyFunc {
     Arc::new(move |opts: &ConnPolicyOptions| {
-        let ip = ip_from_addr(&opts.upstream).map_err(|e| ProxyError::InvalidUpstream(e.to_string()))?;
+        let ip =
+            ip_from_addr(&opts.upstream).map_err(|e| ProxyError::InvalidUpstream(e.to_string()))?;
         if let Some(cidr) = skip_header_cidr {
             if cidr.contains(ip) {
                 return Ok(Policy::Skip);
@@ -2113,7 +2215,8 @@ pub fn policy_from_ranges(
 ) -> Result<ConnPolicyFunc, ProxyError> {
     let allow_from = parse_ranges(ranges)?;
     Ok(Arc::new(move |opts: &ConnPolicyOptions| {
-        let ip = ip_from_addr(&opts.upstream).map_err(|e| ProxyError::InvalidUpstream(e.to_string()))?;
+        let ip =
+            ip_from_addr(&opts.upstream).map_err(|e| ProxyError::InvalidUpstream(e.to_string()))?;
         for m in &allow_from {
             if m.matches(ip) {
                 return Ok(matched);
@@ -2153,7 +2256,8 @@ pub fn strict_whitelist_policy(allowed: &[&str]) -> Result<PolicyFunc, ProxyErro
 
 pub fn trust_proxy_header_from(trusted_ips: Vec<IpAddr>) -> ConnPolicyFunc {
     Arc::new(move |opts: &ConnPolicyOptions| {
-        let ip = ip_from_addr(&opts.upstream).map_err(|e| ProxyError::InvalidUpstream(e.to_string()))?;
+        let ip =
+            ip_from_addr(&opts.upstream).map_err(|e| ProxyError::InvalidUpstream(e.to_string()))?;
         for trusted in &trusted_ips {
             if normalize_ip(*trusted) == normalize_ip(ip) {
                 return Ok(Policy::Require);
@@ -2169,7 +2273,8 @@ pub fn trust_proxy_header_from(trusted_ips: Vec<IpAddr>) -> ConnPolicyFunc {
 pub fn trust_proxy_header_from_ranges(trusted: &[&str]) -> Result<ConnPolicyFunc, ProxyError> {
     let allow_from = parse_ranges(trusted)?;
     Ok(Arc::new(move |opts: &ConnPolicyOptions| {
-        let ip = ip_from_addr(&opts.upstream).map_err(|e| ProxyError::InvalidUpstream(e.to_string()))?;
+        let ip =
+            ip_from_addr(&opts.upstream).map_err(|e| ProxyError::InvalidUpstream(e.to_string()))?;
         for m in &allow_from {
             if m.matches(ip) {
                 return Ok(Policy::Require);
@@ -2184,7 +2289,8 @@ pub fn trust_proxy_header_from_ranges(trusted: &[&str]) -> Result<ConnPolicyFunc
 
 pub fn ignore_proxy_header_not_on_interface(allowed_ip: IpAddr) -> ConnPolicyFunc {
     Arc::new(move |opts: &ConnPolicyOptions| {
-        let ip = ip_from_addr(&opts.downstream).map_err(|e| ProxyError::InvalidUpstream(e.to_string()))?;
+        let ip = ip_from_addr(&opts.downstream)
+            .map_err(|e| ProxyError::InvalidUpstream(e.to_string()))?;
         if normalize_ip(allowed_ip) == normalize_ip(ip) {
             return Ok(Policy::Use);
         }

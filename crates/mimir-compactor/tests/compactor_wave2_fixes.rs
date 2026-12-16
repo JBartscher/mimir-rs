@@ -361,14 +361,20 @@ async fn compactor_ring_lifecycler_and_live_block_upload_validations_gauge() {
     upload_cfg
         .validation_enabled
         .insert("tenant-1".to_string(), true);
-    let upload_state = Arc::new(compactor.build_block_upload_state(
-        Arc::new(upload_cfg),
-        BlockUploadSettings {
-            data_dir: dir.path().join("upload-data").to_string_lossy().into_owned(),
-            max_validation_concurrency: 1,
-            ..Default::default()
-        },
-    ));
+    let upload_state = Arc::new(
+        compactor.build_block_upload_state(
+            Arc::new(upload_cfg),
+            BlockUploadSettings {
+                data_dir: dir
+                    .path()
+                    .join("upload-data")
+                    .to_string_lossy()
+                    .into_owned(),
+                max_validation_concurrency: 1,
+                ..Default::default()
+            },
+        ),
+    );
     std::fs::create_dir_all(dir.path().join("upload-data")).unwrap();
 
     let block_id = write_level1_block(&prepare, 0, 7_200_000);
@@ -644,15 +650,23 @@ async fn bucket_compactor_delay_and_gc_histograms_match_upstream_buckets_and_obs
     let now = Utc::now();
     {
         let mut st = state.lock();
-        st.mtimes
-            .insert(format!("{id1}/{META_FILENAME}"), now - chrono::Duration::seconds(120));
-        st.mtimes
-            .insert(format!("{id2}/{META_FILENAME}"), now - chrono::Duration::seconds(2000));
+        st.mtimes.insert(
+            format!("{id1}/{META_FILENAME}"),
+            now - chrono::Duration::seconds(120),
+        );
+        st.mtimes.insert(
+            format!("{id2}/{META_FILENAME}"),
+            now - chrono::Duration::seconds(2000),
+        );
     }
 
     let comp_reg = Registry::new();
     let metrics = BucketCompactorMetrics::new(
-        Counter::new("cortex_compactor_blocks_marked_for_deletion_total", "marked").unwrap(),
+        Counter::new(
+            "cortex_compactor_blocks_marked_for_deletion_total",
+            "marked",
+        )
+        .unwrap(),
         Some(&comp_reg),
     );
     let compactor = BucketCompactor::new(
@@ -726,9 +740,14 @@ async fn bucket_compactor_delay_and_gc_histograms_match_upstream_buckets_and_obs
     let gc_id = write_level1_block(&prepare, 0, 1000);
     let gc_bdir = prepare.join(gc_id.to_string());
     let gc_meta = block_meta_from_tsdb_dir(&gc_bdir).unwrap();
-    upload_block_dir(&tenant_bucket, &gc_bdir, &gc_meta, &ServiceContext::background())
-        .await
-        .unwrap();
+    upload_block_dir(
+        &tenant_bucket,
+        &gc_bdir,
+        &gc_meta,
+        &ServiceContext::background(),
+    )
+    .await
+    .unwrap();
 
     let cfg = Config {
         data_dir: dir.path().join("gc-data").to_string_lossy().into_owned(),
@@ -758,8 +777,7 @@ async fn bucket_compactor_delay_and_gc_histograms_match_upstream_buckets_and_obs
     let gc_hist = gc_dur.get_metric()[0].get_histogram();
     assert!(gc_hist.get_sample_count() >= 1);
     let expected_gc_bounds = vec![
-        0.01, 0.1, 0.3, 0.6, 1.0, 3.0, 6.0, 9.0, 20.0, 30.0, 60.0, 90.0, 120.0, 240.0, 360.0,
-        720.0,
+        0.01, 0.1, 0.3, 0.6, 1.0, 3.0, 6.0, 9.0, 20.0, 30.0, 60.0, 90.0, 120.0, 240.0, 360.0, 720.0,
     ];
     let gc_bounds: Vec<f64> = gc_hist
         .get_bucket()

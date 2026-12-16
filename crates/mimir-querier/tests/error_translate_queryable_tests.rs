@@ -321,11 +321,13 @@ fn test_last_error_classification_is_not_shared_between_concurrent_queries() {
     })
     .join()
     .unwrap();
-    let classification = take_last_error_classification().expect("classification survives other queries");
+    let classification =
+        take_last_error_classification().expect("classification survives other queries");
     assert_eq!(classification.error_type, "internal");
 }
 
-const BUCKET_INDEX_TOO_OLD_MSG: &str = "the bucket index is too old (err-mimir-bucket-index-too-old)";
+const BUCKET_INDEX_TOO_OLD_MSG: &str =
+    "the bucket index is too old (err-mimir-bucket-index-too-old)";
 
 fn store_consistency_message() -> String {
     mimir_querier::blocks_store_queryable::new_store_consistency_check_failed_error(&[
@@ -356,7 +358,10 @@ fn test_store_consistency_check_failed_is_internal_500() {
 #[test]
 fn test_classify_error_string_non_limit_mimir_errors_are_internal() {
     use mimir_querier::error_translate_queryable::classify_error_string;
-    for msg in [store_consistency_message(), BUCKET_INDEX_TOO_OLD_MSG.to_string()] {
+    for msg in [
+        store_consistency_message(),
+        BUCKET_INDEX_TOO_OLD_MSG.to_string(),
+    ] {
         let c = classify_error_string(&msg);
         assert_eq!(c.status_code(), 500, "{msg}");
         assert_eq!(c.error_type(), "internal", "{msg}");

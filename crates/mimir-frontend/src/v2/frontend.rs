@@ -80,9 +80,7 @@ impl Default for QuerySchedulerDiscoveryConfig {
 }
 
 impl QuerySchedulerDiscoveryConfig {
-    pub fn to_scheduler_discovery_config(
-        &self,
-    ) -> mimir_scheduler::schedulerdiscovery::Config {
+    pub fn to_scheduler_discovery_config(&self) -> mimir_scheduler::schedulerdiscovery::Config {
         mimir_scheduler::schedulerdiscovery::Config {
             service_discovery_mode: self.mode.clone(),
             ring: self.ring.clone().unwrap_or_default(),
@@ -253,7 +251,9 @@ impl Config {
         }
         self.grpc_client_config.validate()?;
         if self.query_scheduler_discovery.mode == QUERY_SCHEDULER_MODE_RING {
-            let discovery = self.query_scheduler_discovery.to_scheduler_discovery_config();
+            let discovery = self
+                .query_scheduler_discovery
+                .to_scheduler_discovery_config();
             discovery.validate()?;
         }
         Ok(())
@@ -1049,8 +1049,11 @@ impl PendingEnqueue<'_> {
             return false;
         };
         let mut pending = self.sender.inner.queue.lock();
-        pending.iter().position(|req| Arc::ptr_eq(req, request))
-            .and_then(|index| pending.remove(index)).is_some()
+        pending
+            .iter()
+            .position(|req| Arc::ptr_eq(req, request))
+            .and_then(|index| pending.remove(index))
+            .is_some()
     }
 }
 
@@ -1213,7 +1216,11 @@ impl Frontend {
             let gauge = mimir_scheduler::metrics::GaugeFunc::new(
                 "cortex_query_frontend_connected_schedulers",
                 "Number of schedulers this frontend is connected to.",
-                move || workers.upgrade().map_or(0.0, |w| w.get_workers_count() as f64),
+                move || {
+                    workers
+                        .upgrade()
+                        .map_or(0.0, |w| w.get_workers_count() as f64)
+                },
             )
             .map_err(FrontendError::message)?;
             let _ = registry.register(Box::new(gauge));
@@ -1485,7 +1492,10 @@ impl Frontend {
             if self.requests.send(freq.clone()).is_err() {
                 break;
             }
-            let mut offer = PendingEnqueue { sender: &self.requests, request: Some(&freq) };
+            let mut offer = PendingEnqueue {
+                sender: &self.requests,
+                request: Some(&freq),
+            };
             let enq = tokio::select! {
                 _ = ctx.cancelled() => {
                     if offer.withdraw() {
@@ -1603,8 +1613,7 @@ impl Frontend {
         now: std::time::SystemTime,
     ) -> Result<(HttpResponse, Option<Box<dyn Read + Send>>), FrontendError> {
         let (freq, stream_ctx, _cancel) = self.create_new_request(ctx)?;
-        let touched =
-            self.extract_touched_query_components_for_http_request(ctx, &request, now)?;
+        let touched = self.extract_touched_query_components_for_http_request(ctx, &request, now)?;
         let payload = Arc::new(request);
         let mut freq = freq;
         if let Some(unique) = Arc::get_mut(&mut freq) {
@@ -1879,8 +1888,7 @@ impl StreamPipe {
             drop(state);
             match tokio::runtime::Handle::try_current() {
                 Ok(handle)
-                    if handle.runtime_flavor()
-                        == tokio::runtime::RuntimeFlavor::MultiThread =>
+                    if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
                 {
                     tokio::task::block_in_place(|| {
                         handle.block_on(async {
@@ -2313,7 +2321,11 @@ impl ProtobufResponseStream {
         message: Option<QueryResultStreamRequest>,
         err: Option<FrontendError>,
     ) -> Result<(), FrontendError> {
-        let item = match err.or_else(|| message.as_ref().and_then(|msg| self.error_from_message(msg))) {
+        let item = match err.or_else(|| {
+            message
+                .as_ref()
+                .and_then(|msg| self.error_from_message(msg))
+        }) {
             Some(err) => Err(err),
             None => match message {
                 Some(msg) => Ok(msg),
@@ -2410,7 +2422,10 @@ impl ProtobufResponseStream {
         None
     }
 
-    fn try_next(&self, ctx: &RequestContext) -> Option<Result<QueryResultStreamRequest, FrontendError>> {
+    fn try_next(
+        &self,
+        ctx: &RequestContext,
+    ) -> Option<Result<QueryResultStreamRequest, FrontendError>> {
         let mut state = self.state.lock();
         if let Some(err) = self.should_abort_reading(ctx) {
             return Some(Err(err));
@@ -2784,7 +2799,8 @@ impl Frontend {
         &self,
         req: &Arc<FrontendRequest>,
         first_message: QueryResultStreamRequest,
-        mut messages: impl futures::Stream<Item = Result<QueryResultStreamRequest, FrontendError>> + Unpin,
+        mut messages: impl futures::Stream<Item = Result<QueryResultStreamRequest, FrontendError>>
+            + Unpin,
     ) -> Result<(), FrontendError> {
         use futures::StreamExt;
         let Some(QueryResultData::Metadata(metadata)) = first_message.data else {
@@ -2861,7 +2877,8 @@ impl Frontend {
         &self,
         req: &Arc<FrontendRequest>,
         first_message: QueryResultStreamRequest,
-        mut messages: impl futures::Stream<Item = Result<QueryResultStreamRequest, FrontendError>> + Unpin,
+        mut messages: impl futures::Stream<Item = Result<QueryResultStreamRequest, FrontendError>>
+            + Unpin,
     ) -> Result<(), FrontendError> {
         use futures::StreamExt;
         let Some(stream) = req.protobuf_response_stream.clone() else {
@@ -2913,7 +2930,8 @@ impl Frontend {
         mut next: impl FnMut() -> Result<Option<QueryResultStreamRequest>, FrontendError>,
     ) -> Result<(), FrontendError> {
         let messages = futures::stream::iter(std::iter::from_fn(move || next().transpose()));
-        self.receive_result_for_protobuf_request_async(req, first_message, messages).await
+        self.receive_result_for_protobuf_request_async(req, first_message, messages)
+            .await
     }
 }
 

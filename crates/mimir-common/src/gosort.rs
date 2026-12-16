@@ -337,7 +337,12 @@ fn choose_pivot<D: Interface + ?Sized>(data: &mut D, a: usize, b: usize) -> (usi
     }
 }
 
-fn order2<D: Interface + ?Sized>(data: &D, a: usize, b: usize, swaps: &mut usize) -> (usize, usize) {
+fn order2<D: Interface + ?Sized>(
+    data: &D,
+    a: usize,
+    b: usize,
+    swaps: &mut usize,
+) -> (usize, usize) {
     if data.less(b, a) {
         *swaps += 1;
         return (b, a);
@@ -345,7 +350,13 @@ fn order2<D: Interface + ?Sized>(data: &D, a: usize, b: usize, swaps: &mut usize
     (a, b)
 }
 
-fn median<D: Interface + ?Sized>(data: &D, a: usize, b: usize, c: usize, swaps: &mut usize) -> usize {
+fn median<D: Interface + ?Sized>(
+    data: &D,
+    a: usize,
+    b: usize,
+    c: usize,
+    swaps: &mut usize,
+) -> usize {
     let (a, b) = order2(data, a, b, swaps);
     let (b, c) = order2(data, b, c, swaps);
     let _ = c;

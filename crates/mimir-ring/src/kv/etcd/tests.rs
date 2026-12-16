@@ -8,12 +8,12 @@ use std::time::Duration;
 use axum::{body::Body, extract::Request, response::IntoResponse, routing::post, Router};
 use bytes::{Buf, BufMut, Bytes};
 use futures::{stream, StreamExt};
+use mimir_common::backoff::BackoffConfig;
 use mimir_common::services::ServiceContext;
 use mimir_config::{EtcdConfig, GoDuration};
 use mimir_proto::ringpb::Desc;
 use parking_lot::Mutex;
 use prost::Message;
-use mimir_common::backoff::BackoffConfig;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use tokio_stream::wrappers::UnboundedReceiverStream;
@@ -155,31 +155,32 @@ impl Script {
                                     req.into_inner().message().await?.ok_or_else(|| {
                                         Status::invalid_argument("missing request")
                                     })?;
-                                let reply = {
-                                    let mut state = script.lock();
-                                    let Some(step) = state.steps.pop_front() else {
-                                        state.errors.push(format!("unexpected {path}"));
-                                        return Err(Status::unimplemented("unexpected RPC"));
-                                    };
-                                    if path != step.path
-                                        || step.request != request
-                                        || token.as_deref() != step.token.map(str::as_bytes)
+                                let reply =
                                     {
-                                        state.errors.push(format!(
+                                        let mut state = script.lock();
+                                        let Some(step) = state.steps.pop_front() else {
+                                            state.errors.push(format!("unexpected {path}"));
+                                            return Err(Status::unimplemented("unexpected RPC"));
+                                        };
+                                        if path != step.path
+                                            || step.request != request
+                                            || token.as_deref() != step.token.map(str::as_bytes)
+                                        {
+                                            state.errors.push(format!(
                                         "expected {} {:?} token {:?}, got {} {:?} token {:?}",
                                         step.path, step.request, step.token, path, request, token
                                     ));
-                                        return Err(Status::invalid_argument("RPC mismatch"));
-                                    }
-                                    if step.lose {
-                                        for conn in state.conns.drain(..) {
-                                            let _ = conn.shutdown(std::net::Shutdown::Both);
+                                            return Err(Status::invalid_argument("RPC mismatch"));
                                         }
-                                        None
-                                    } else {
-                                        Some((step.reply, step.then_error))
-                                    }
-                                };
+                                        if step.lose {
+                                            for conn in state.conns.drain(..) {
+                                                let _ = conn.shutdown(std::net::Shutdown::Both);
+                                            }
+                                            None
+                                        } else {
+                                            Some((step.reply, step.then_error))
+                                        }
+                                    };
                                 let Some((reply, then_error)) = reply else {
                                     return std::future::pending().await;
                                 };
@@ -672,10 +673,18 @@ async fn watch_survives_a_recovering_peer_while_another_keeps_rejecting_the_refr
         .token("two"),
     ])
     .await;
-    let rejecting = Peer::tcp(vec![stale_watch("one"), stale_watch("two"), stale_watch("two")]).await;
-    let kv = EtcdKv::connect(two_peer_auth_cfg(&recovering, &rejecting), Arc::new(StringCodec))
-        .await
-        .unwrap();
+    let rejecting = Peer::tcp(vec![
+        stale_watch("one"),
+        stale_watch("two"),
+        stale_watch("two"),
+    ])
+    .await;
+    let kv = EtcdKv::connect(
+        two_peer_auth_cfg(&recovering, &rejecting),
+        Arc::new(StringCodec),
+    )
+    .await
+    .unwrap();
     assert_eq!(read_watch(&kv, "k", 1).await, ["ok"]);
     recovering.check();
     rejecting.check();
@@ -1006,7 +1015,6 @@ async fn range_and_compacted_watch_recovery_accept_responses_over_64mib() {
     peer.check();
 }
 
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn watch_does_not_exit_when_concurrent_unary_refresh_occurs_between_peer_rejections() {
     // Peer 0 starts with token "one", rejects watch -> watch refreshes to "two".
@@ -1029,7 +1037,8 @@ async fn watch_does_not_exit_when_concurrent_unary_refresh_occurs_between_peer_r
     .await;
     let second = Peer::tcp(vec![
         stale_watch("two"),
-        Exchange::error(WATCH, WATCH_K, Status::unavailable("etcdserver: no leader")).token("three"),
+        Exchange::error(WATCH, WATCH_K, Status::unavailable("etcdserver: no leader"))
+            .token("three"),
         Exchange::watch(
             WATCH_K.to_vec(),
             vec![watch_response(5, false, vec![event("k", Some(b"ok"), 5)])],
@@ -1056,7 +1065,11 @@ async fn watch_does_not_exit_when_concurrent_unary_refresh_occurs_between_peer_r
     .expect("timed out waiting for first sweep on token two");
 
     // Trigger concurrent unary refresh from "two" -> "three" before the next watch attempt.
-    assert!(timeout(LIMIT, kv.get("k")).await.unwrap().unwrap().is_none());
+    assert!(timeout(LIMIT, kv.get("k"))
+        .await
+        .unwrap()
+        .unwrap()
+        .is_none());
 
     let delivered = timeout(LIMIT, watch_task)
         .await
@@ -1146,29 +1159,31 @@ async fn watch_rechecks_current_token_before_exiting_after_all_peers_reject_old_
                         let n = wh.fetch_add(1, Ordering::SeqCst);
                         Grpc::new(Payload)
                             .streaming(
-                                tower::service_fn(
-                                    move |_r: tonic::Request<Streaming<Bytes>>| {
-                                        let rr = Arc::clone(&rr);
-                                        let ud = Arc::clone(&ud);
-                                        async move {
-                                            if n == 1 {
-                                                // Second watch hit on peer 0 is with token "two"
-                                                // after peer 1 already rejected "two". Pause until
-                                                // the concurrent unary RPC refreshes to "three".
-                                                rr.notify_one();
-                                                ud.notified().await;
-                                            }
-                                            Err::<
-                                                tonic::Response<
-                                                    stream::Iter<std::vec::IntoIter<Result<Bytes, Status>>>,
-                                                >,
-                                                Status,
-                                            >(Status::unauthenticated(
-                                                "etcdserver: invalid auth token",
-                                            ))
+                                tower::service_fn(move |_r: tonic::Request<Streaming<Bytes>>| {
+                                    let rr = Arc::clone(&rr);
+                                    let ud = Arc::clone(&ud);
+                                    async move {
+                                        if n == 1 {
+                                            // Second watch hit on peer 0 is with token "two"
+                                            // after peer 1 already rejected "two". Pause until
+                                            // the concurrent unary RPC refreshes to "three".
+                                            rr.notify_one();
+                                            ud.notified().await;
                                         }
-                                    },
-                                ),
+                                        Err::<
+                                            tonic::Response<
+                                                stream::Iter<
+                                                    std::vec::IntoIter<Result<Bytes, Status>>,
+                                                >,
+                                            >,
+                                            Status,
+                                        >(
+                                            Status::unauthenticated(
+                                                "etcdserver: invalid auth token",
+                                            ),
+                                        )
+                                    }
+                                }),
                                 req,
                             )
                             .await
@@ -1202,7 +1217,11 @@ async fn watch_rechecks_current_token_before_exiting_after_all_peers_reject_old_
         .expect("peer 0 never saw second watch attempt");
 
     // Concurrent unary RPC refreshes token from "two" to "three" while peer 0 is mid-rejection.
-    assert!(timeout(LIMIT, kv.get("k")).await.unwrap().unwrap().is_none());
+    assert!(timeout(LIMIT, kv.get("k"))
+        .await
+        .unwrap()
+        .unwrap()
+        .is_none());
     unary_done.notify_one();
 
     let delivered = timeout(LIMIT, watch_task)

@@ -168,14 +168,27 @@ pub(crate) fn validate_url_escapes(s: &str) -> Result<(), String> {
     // net/url does not unescape RawQuery or the opaque part of a scheme URL.
     let path = if let Some((scheme, rest)) = hierarchical.split_once(':') {
         if scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-            && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
-            && !rest.starts_with('/') { "" } else { hierarchical }
-    } else { hierarchical };
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+            && !rest.starts_with('/')
+        {
+            ""
+        } else {
+            hierarchical
+        }
+    } else {
+        hierarchical
+    };
     for component in [path, fragment] {
         let bytes = component.as_bytes();
         for (i, &b) in bytes.iter().enumerate() {
-            if b == b'%' && !bytes.get(i+1..i+3).is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit)) {
-                let escape = String::from_utf8_lossy(&bytes[i..bytes.len().min(i+3)]);
+            if b == b'%'
+                && !bytes
+                    .get(i + 1..i + 3)
+                    .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+            {
+                let escape = String::from_utf8_lossy(&bytes[i..bytes.len().min(i + 3)]);
                 return Err(format!("invalid URL escape {escape:?}"));
             }
         }
@@ -346,7 +359,10 @@ pub fn go_json_error(input: &str, e: &serde_json::Error) -> String {
     if e.is_eof() {
         return "unexpected end of JSON input".to_string();
     }
-    let first = input.trim_start_matches([' ', '\t', '\n', '\r']).chars().next();
+    let first = input
+        .trim_start_matches([' ', '\t', '\n', '\r'])
+        .chars()
+        .next();
     if let (true, Some(c)) = (e.is_syntax(), first) {
         if !matches!(c, '{' | '[' | '"' | '-' | '0'..='9' | 't' | 'f' | 'n') {
             let quoted = match c {
@@ -365,12 +381,14 @@ where
     T: serde::de::DeserializeOwned,
 {
     pub fn set(&mut self, s: &str) -> Result<(), String> {
-        let new_map: BTreeMap<String, T> = serde_json::from_str(s).map_err(|e| go_json_error(s, &e))?;
+        let new_map: BTreeMap<String, T> =
+            serde_json::from_str(s).map_err(|e| go_json_error(s, &e))?;
         self.update_map(new_map)
     }
 
     pub fn unmarshal_yaml(&mut self, input: &str) -> Result<(), String> {
-        let new_map: BTreeMap<String, T> = serde_yaml::from_str(input).map_err(|e| e.to_string())?;
+        let new_map: BTreeMap<String, T> =
+            serde_yaml::from_str(input).map_err(|e| e.to_string())?;
         self.update_map(new_map)
     }
 }

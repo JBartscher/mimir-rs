@@ -14,9 +14,9 @@ use hickory_resolver::proto::op::{Message, Query, ResponseCode};
 use hickory_resolver::proto::rr::{DNSClass, Name, RData, RecordType};
 use hickory_resolver::proto::serialize::binary::{BinDecodable, BinEncodable};
 use parking_lot::{Mutex, RwLock};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use std::sync::mpsc::{self, RecvTimeoutError};
 
 use super::error::DnsError;
 use super::net::join_host_port;
@@ -377,7 +377,11 @@ impl ReloadableConfig {
     fn load(&self, client: &dyn DnsClient) -> Result<(), LookupError> {
         let conf = ClientConfig::from_file(&self.path)
             .map_err(|e| err_box(format!("could not load {}: {e}", self.path)))?;
-        let servers: Vec<_> = conf.servers.iter().map(|ip| join_host_port(ip, &conf.port)).collect();
+        let servers: Vec<_> = conf
+            .servers
+            .iter()
+            .map(|ip| join_host_port(ip, &conf.port))
+            .collect();
         *self.current.write() = conf;
         client.clean(&servers);
         Ok(())

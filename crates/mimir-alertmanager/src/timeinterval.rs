@@ -40,11 +40,7 @@ impl Location {
         Self::load_with_env(name, tz.as_deref(), zoneinfo.as_deref())
     }
 
-    fn load_with_env(
-        name: &str,
-        tz: Option<&str>,
-        zoneinfo: Option<&str>,
-    ) -> Result<Self, String> {
+    fn load_with_env(name: &str, tz: Option<&str>, zoneinfo: Option<&str>) -> Result<Self, String> {
         match name {
             "" | "UTC" => Ok(Self {
                 name: "UTC".into(),
@@ -244,21 +240,15 @@ fn load_tzinfo_from_zip(zip_path: &Path, name: &str) -> Result<Option<Vec<u8>>, 
             break;
         }
         let method = u16::from_le_bytes([buf[cur + 10], buf[cur + 11]]);
-        let comp_size = u32::from_le_bytes([
-            buf[cur + 20],
-            buf[cur + 21],
-            buf[cur + 22],
-            buf[cur + 23],
-        ]) as usize;
+        let comp_size =
+            u32::from_le_bytes([buf[cur + 20], buf[cur + 21], buf[cur + 22], buf[cur + 23]])
+                as usize;
         let name_len = u16::from_le_bytes([buf[cur + 28], buf[cur + 29]]) as usize;
         let extra_len = u16::from_le_bytes([buf[cur + 30], buf[cur + 31]]) as usize;
         let comment_len = u16::from_le_bytes([buf[cur + 32], buf[cur + 33]]) as usize;
-        let local_off = u32::from_le_bytes([
-            buf[cur + 42],
-            buf[cur + 43],
-            buf[cur + 44],
-            buf[cur + 45],
-        ]) as usize;
+        let local_off =
+            u32::from_le_bytes([buf[cur + 42], buf[cur + 43], buf[cur + 44], buf[cur + 45]])
+                as usize;
         let Some(entry_name) = buf.get(cur + 46..cur + 46 + name_len) else {
             break;
         };
@@ -422,7 +412,9 @@ fn serialize_weekdays<S: Serializer>(r: &InclusiveRange, s: S) -> Result<S::Ok, 
         DAYS.iter()
             .find(|(_, n)| *n == d)
             .map(|(name, _)| *name)
-            .ok_or_else(|| serde::ser::Error::custom(format!("unable to convert {d} into weekday string")))
+            .ok_or_else(|| {
+                serde::ser::Error::custom(format!("unable to convert {d} into weekday string"))
+            })
     };
     if r.begin == r.end {
         s.serialize_str(name(r.begin)?)
@@ -430,7 +422,14 @@ fn serialize_weekdays<S: Serializer>(r: &InclusiveRange, s: S) -> Result<S::Ok, 
         s.serialize_str(&format!("{}:{}", name(r.begin)?, name(r.end)?))
     }
 }
-range_type!(WeekdayRange, "day of the week", 0, 6, DAYS, serialize_weekdays);
+range_type!(
+    WeekdayRange,
+    "day of the week",
+    0,
+    6,
+    DAYS,
+    serialize_weekdays
+);
 range_type!(MonthRange, "month", 1, 12, MONTHS);
 range_type!(YearRange, "year", 0, 9999, &[]);
 
@@ -955,12 +954,9 @@ times: [{start_time: '09:00', end_time: '17:00'}]
         fs::create_dir_all(&custom_dir).unwrap();
         let tz_bytes = build_minimal_tzif(5 * 3600 + 30 * 60, "CSTX");
         fs::write(custom_dir.join("ZoneA"), &tz_bytes).unwrap();
-        let loc_dir = Location::load_with_env(
-            "Custom/ZoneA",
-            None,
-            Some(tmp.path().to_str().unwrap()),
-        )
-        .unwrap();
+        let loc_dir =
+            Location::load_with_env("Custom/ZoneA", None, Some(tmp.path().to_str().unwrap()))
+                .unwrap();
         let (dt_d, abbr_d) = loc_dir.convert_with_name(july);
         assert_eq!(dt_d.offset().local_minus_utc(), 5 * 3600 + 30 * 60);
         assert_eq!(abbr_d, "CSTX");
@@ -968,12 +964,9 @@ times: [{start_time: '09:00', end_time: '17:00'}]
         let zip_path = tmp.path().join("zoneinfo.zip");
         let zip_bytes = build_stored_zip("Custom/ZoneZip", &tz_bytes);
         fs::write(&zip_path, &zip_bytes).unwrap();
-        let loc_zip = Location::load_with_env(
-            "Custom/ZoneZip",
-            None,
-            Some(zip_path.to_str().unwrap()),
-        )
-        .unwrap();
+        let loc_zip =
+            Location::load_with_env("Custom/ZoneZip", None, Some(zip_path.to_str().unwrap()))
+                .unwrap();
         let (dt_z, abbr_z) = loc_zip.convert_with_name(july);
         assert_eq!(dt_z.offset().local_minus_utc(), 5 * 3600 + 30 * 60);
         assert_eq!(abbr_z, "CSTX");

@@ -212,14 +212,24 @@ fn check(s: &Scenario) {
     });
     let go: PageResp = invoke_oracle("memberlist-status-page", &req).expect("oracle");
 
-    assert_eq!(rust.to_go_json().unwrap(), go.json, "{}: StatusPageData JSON", s.name);
+    assert_eq!(
+        rust.to_go_json().unwrap(),
+        go.json,
+        "{}: StatusPageData JSON",
+        s.name
+    );
     assert_eq!(
         render_memberlist_status_page(&rust),
         go.mimir_html,
         "{}: Mimir memberlist_status.gohtml",
         s.name
     );
-    assert_eq!(render_default_page(&rust), go.dskit_html, "{}: dskit status.gohtml", s.name);
+    assert_eq!(
+        render_default_page(&rust),
+        go.dskit_html,
+        "{}: dskit status.gohtml",
+        s.name
+    );
 }
 
 fn mapped(a: u8, b: u8, c: u8, d: u8) -> Vec<u8> {
@@ -228,8 +238,14 @@ fn mapped(a: u8, b: u8, c: u8, d: u8) -> Vec<u8> {
 
 #[test]
 fn w8_memberlist_status_page_matches_go() {
-    let utc = |unix_nano| T { unix_nano, offset_secs: 0 };
-    let ist = |unix_nano| T { unix_nano, offset_secs: 5 * 3600 + 1800 };
+    let utc = |unix_nano| T {
+        unix_nano,
+        offset_secs: 0,
+    };
+    let ist = |unix_nano| T {
+        unix_nano,
+        offset_secs: 5 * 3600 + 1800,
+    };
     let vsn = [1, 5, 2, 0, 0, 0];
 
     // Healthy, no store, history disabled (what a fresh ingester shows).
@@ -261,14 +277,56 @@ fn w8_memberlist_status_page_matches_go() {
         health_score: 0,
         num_members: 3,
         members: vec![
-            Member { name: "mimir-compactor-0-348a3ca2", addr: mapped(10, 42, 1, 7), port: 7946, meta: None, state: NodeStateType::Alive, vsn },
-            Member { name: "mimir-distributor-x-68caec66", addr: vec![10, 42, 0, 3], port: 7946, meta: None, state: NodeStateType::Alive, vsn },
-            Member { name: "mimir-store-gateway-0-d1a70766", addr: mapped(10, 42, 0, 10), port: 7946, meta: None, state: NodeStateType::Alive, vsn },
+            Member {
+                name: "mimir-compactor-0-348a3ca2",
+                addr: mapped(10, 42, 1, 7),
+                port: 7946,
+                meta: None,
+                state: NodeStateType::Alive,
+                vsn,
+            },
+            Member {
+                name: "mimir-distributor-x-68caec66",
+                addr: vec![10, 42, 0, 3],
+                port: 7946,
+                meta: None,
+                state: NodeStateType::Alive,
+                vsn,
+            },
+            Member {
+                name: "mimir-store-gateway-0-d1a70766",
+                addr: mapped(10, 42, 0, 10),
+                port: 7946,
+                meta: None,
+                state: NodeStateType::Alive,
+                vsn,
+            },
         ],
         store: vec![
-            Store { key: "collectors/compactor", version: 2, codec: "ringDesc", deleted: false, update_time: None, size: Some(2602) },
-            Store { key: "collectors/ingester-partitions", version: 4, codec: "partitionRingDesc", deleted: false, update_time: None, size: Some(2111) },
-            Store { key: "collectors/ring", version: 6, codec: "ringDesc", deleted: false, update_time: None, size: Some(7854) },
+            Store {
+                key: "collectors/compactor",
+                version: 2,
+                codec: "ringDesc",
+                deleted: false,
+                update_time: None,
+                size: Some(2602),
+            },
+            Store {
+                key: "collectors/ingester-partitions",
+                version: 4,
+                codec: "partitionRingDesc",
+                deleted: false,
+                update_time: None,
+                size: Some(2111),
+            },
+            Store {
+                key: "collectors/ring",
+                version: 6,
+                codec: "ringDesc",
+                deleted: false,
+                update_time: None,
+                size: Some(7854),
+            },
         ],
         total_store_size: 12567,
         history_bytes: 0,
@@ -286,24 +344,106 @@ fn w8_memberlist_status_page_matches_go() {
         health_score: 3,
         num_members: 4,
         members: vec![
-            Member { name: "a-alive", addr: mapped(10, 0, 0, 1), port: 7946, meta: Some(meta.clone()), state: NodeStateType::Alive, vsn },
-            Member { name: "b-suspect", addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1).octets().to_vec(), port: 7947, meta: Some(encode_node_metadata(NodeRole::Member, "zone-a").unwrap()), state: NodeStateType::Suspect, vsn },
-            Member { name: "c-dead&<x>'\"+", addr: vec![192, 168, 0, 1], port: 1, meta: None, state: NodeStateType::Dead, vsn: [0; 6] },
-            Member { name: "d-alive", addr: mapped(10, 0, 0, 4), port: 65535, meta: Some(vec![9, 9]), state: NodeStateType::Alive, vsn: [1, 5, 2, 1, 2, 3] },
+            Member {
+                name: "a-alive",
+                addr: mapped(10, 0, 0, 1),
+                port: 7946,
+                meta: Some(meta.clone()),
+                state: NodeStateType::Alive,
+                vsn,
+            },
+            Member {
+                name: "b-suspect",
+                addr: Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)
+                    .octets()
+                    .to_vec(),
+                port: 7947,
+                meta: Some(encode_node_metadata(NodeRole::Member, "zone-a").unwrap()),
+                state: NodeStateType::Suspect,
+                vsn,
+            },
+            Member {
+                name: "c-dead&<x>'\"+",
+                addr: vec![192, 168, 0, 1],
+                port: 1,
+                meta: None,
+                state: NodeStateType::Dead,
+                vsn: [0; 6],
+            },
+            Member {
+                name: "d-alive",
+                addr: mapped(10, 0, 0, 4),
+                port: 65535,
+                meta: Some(vec![9, 9]),
+                state: NodeStateType::Alive,
+                vsn: [1, 5, 2, 1, 2, 3],
+            },
         ],
         store: vec![
-            Store { key: "collectors/ring", version: 12, codec: "ringDesc", deleted: false, update_time: Some(ist(1_700_000_000_500_000_000)), size: Some(1_048_576) },
-            Store { key: "ha/a<b>&c+d ü", version: 1, codec: "replicaDesc", deleted: true, update_time: Some(utc(1_699_999_999_000_000_001)), size: Some(9) },
-            Store { key: "no-size", version: 0, codec: "unknown", deleted: false, update_time: None, size: None },
+            Store {
+                key: "collectors/ring",
+                version: 12,
+                codec: "ringDesc",
+                deleted: false,
+                update_time: Some(ist(1_700_000_000_500_000_000)),
+                size: Some(1_048_576),
+            },
+            Store {
+                key: "ha/a<b>&c+d ü",
+                version: 1,
+                codec: "replicaDesc",
+                deleted: true,
+                update_time: Some(utc(1_699_999_999_000_000_001)),
+                size: Some(9),
+            },
+            Store {
+                key: "no-size",
+                version: 0,
+                codec: "unknown",
+                deleted: false,
+                update_time: None,
+                size: None,
+            },
         ],
         total_store_size: 1_048_585,
         history_bytes: 1 << 20,
         sent: vec![
-            Msg { id: 2, time: ist(1_700_000_000_007_000_000), size: 120, key: "collectors/ring", value: vec![1, 2, 3], codec: "ringDesc", version: 12, changes: vec!["ing-1", "ing<2>"] },
-            Msg { id: 4, time: ist(1_700_000_001_999_999_999), size: 0, key: "collectors/ring", value: vec![], codec: "ringDesc", version: 0, changes: vec![] },
+            Msg {
+                id: 2,
+                time: ist(1_700_000_000_007_000_000),
+                size: 120,
+                key: "collectors/ring",
+                value: vec![1, 2, 3],
+                codec: "ringDesc",
+                version: 12,
+                changes: vec!["ing-1", "ing<2>"],
+            },
+            Msg {
+                id: 4,
+                time: ist(1_700_000_001_999_999_999),
+                size: 0,
+                key: "collectors/ring",
+                value: vec![],
+                codec: "ringDesc",
+                version: 0,
+                changes: vec![],
+            },
         ],
-        received: vec![Msg { id: 3, time: utc(1_700_000_000_000_000_000), size: 77, key: "ha/x", value: vec![0; 77], codec: "replicaDesc", version: 0, changes: vec!["r1"] }],
-        zone_aware: ZoneAwareRoutingConfig { enabled: true, instance_availability_zone: "zone-<b>".into(), role: "bridge".into() },
+        received: vec![Msg {
+            id: 3,
+            time: utc(1_700_000_000_000_000_000),
+            size: 77,
+            key: "ha/x",
+            value: vec![0; 77],
+            codec: "replicaDesc",
+            version: 0,
+            changes: vec!["r1"],
+        }],
+        zone_aware: ZoneAwareRoutingConfig {
+            enabled: true,
+            instance_availability_zone: "zone-<b>".into(),
+            role: "bridge".into(),
+        },
     });
 
     // A left member: Mimir's template fails on `{{ else if eq.State 3}}` (partial page + error).
@@ -313,8 +453,22 @@ fn w8_memberlist_status_page_matches_go() {
         health_score: 0,
         num_members: 1,
         members: vec![
-            Member { name: "a", addr: mapped(10, 0, 0, 1), port: 7946, meta: None, state: NodeStateType::Alive, vsn },
-            Member { name: "b-left", addr: mapped(10, 0, 0, 2), port: 7946, meta: None, state: NodeStateType::Left, vsn },
+            Member {
+                name: "a",
+                addr: mapped(10, 0, 0, 1),
+                port: 7946,
+                meta: None,
+                state: NodeStateType::Alive,
+                vsn,
+            },
+            Member {
+                name: "b-left",
+                addr: mapped(10, 0, 0, 2),
+                port: 7946,
+                meta: None,
+                state: NodeStateType::Left,
+                vsn,
+            },
         ],
         store: vec![],
         total_store_size: 0,
@@ -336,7 +490,11 @@ fn w8_memberlist_status_page_matches_go() {
         history_bytes: 4096,
         sent: vec![],
         received: vec![],
-        zone_aware: ZoneAwareRoutingConfig { enabled: false, instance_availability_zone: String::new(), role: "member".into() },
+        zone_aware: ZoneAwareRoutingConfig {
+            enabled: false,
+            instance_availability_zone: String::new(),
+            role: "member".into(),
+        },
     });
 }
 
@@ -383,10 +541,21 @@ fn w8_memberlist_format_value_matches_go() {
     );
     desc.ingesters.insert(
         "b<&>\"ü".into(),
-        InstanceDesc { state: 2, ..Default::default() },
+        InstanceDesc {
+            state: 2,
+            ..Default::default()
+        },
     );
-    check_format_value(ring.as_ref(), &ring.encode_mergeable(&desc).unwrap(), "ring.Desc");
-    check_format_value(ring.as_ref(), &ring.encode_mergeable(&Desc::default()).unwrap(), "empty ring.Desc");
+    check_format_value(
+        ring.as_ref(),
+        &ring.encode_mergeable(&desc).unwrap(),
+        "ring.Desc",
+    );
+    check_format_value(
+        ring.as_ref(),
+        &ring.encode_mergeable(&Desc::default()).unwrap(),
+        "empty ring.Desc",
+    );
 
     let prc = partition_ring_desc_codec();
     let mut prd = PartitionRingDesc::default();
@@ -404,9 +573,27 @@ fn w8_memberlist_format_value_matches_go() {
             },
         );
     }
-    prd.owners.insert("ingester-zone-b-0".into(), OwnerDesc { owned_partition: 0, state: 1, updated_timestamp: 1_700_000_000 });
-    prd.owners.insert("ingester-zone-a-0".into(), OwnerDesc { owned_partition: 10, state: 2, updated_timestamp: 0 });
-    check_format_value(prc.as_ref(), &prc.encode_mergeable(&prd).unwrap(), "ring.PartitionRingDesc");
+    prd.owners.insert(
+        "ingester-zone-b-0".into(),
+        OwnerDesc {
+            owned_partition: 0,
+            state: 1,
+            updated_timestamp: 1_700_000_000,
+        },
+    );
+    prd.owners.insert(
+        "ingester-zone-a-0".into(),
+        OwnerDesc {
+            owned_partition: 10,
+            state: 2,
+            updated_timestamp: 0,
+        },
+    );
+    check_format_value(
+        prc.as_ref(),
+        &prc.encode_mergeable(&prd).unwrap(),
+        "ring.PartitionRingDesc",
+    );
 
     let rdc = replica_desc_codec();
     let rd = ReplicaDesc {
@@ -416,7 +603,11 @@ fn w8_memberlist_format_value_matches_go() {
         elected_at: 1_699_999_999_000,
         elected_changes: 3,
     };
-    check_format_value(rdc.as_ref(), &rdc.encode_mergeable(&rd).unwrap(), "distributor.ReplicaDesc");
+    check_format_value(
+        rdc.as_ref(),
+        &rdc.encode_mergeable(&rd).unwrap(),
+        "distributor.ReplicaDesc",
+    );
 }
 
 #[derive(Deserialize)]
@@ -467,7 +658,11 @@ fn w8_propagation_tracker_format_value_matches_go() {
         )
         .expect("oracle format-propagation-tracker");
 
-        assert_eq!(val.to_go_json().encode(), go.json_encode, "{what} format=json");
+        assert_eq!(
+            val.to_go_json().encode(),
+            go.json_encode,
+            "{what} format=json"
+        );
         assert_eq!(
             val.to_go_json().encode_indent("    "),
             go.json_encode_indent,

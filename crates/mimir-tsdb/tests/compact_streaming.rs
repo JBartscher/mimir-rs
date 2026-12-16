@@ -5,11 +5,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mimir_tsdb::block::{read_meta_file, Block, BlockMetaCompaction};
-use mimir_tsdb::chunkenc::{HistogramSpan, CounterResetHint, EncodedChunk, Encoding, FloatHistogram, FloatHistogramChunk, Histogram, HistogramChunk, XorChunk};
+use mimir_tsdb::chunkenc::{
+    CounterResetHint, EncodedChunk, Encoding, FloatHistogram, FloatHistogramChunk, Histogram,
+    HistogramChunk, HistogramSpan, XorChunk,
+};
 use mimir_tsdb::chunks_block::ChunkMeta;
 use mimir_tsdb::compact::{
     compact_blocks, compact_blocks_with_float_encoding, compact_blocks_with_splitting,
-    compact_blocks_with_splitting_and_float_encoding, decode_chunk_samples, write_block_from_series, CompactionSeries, SampleValue,
+    compact_blocks_with_splitting_and_float_encoding, decode_chunk_samples,
+    write_block_from_series, CompactionSeries, SampleValue,
 };
 use mimir_tsdb::labels::Labels;
 use mimir_tsdb::tombstones::{write_tombstones_file, Interval, MemTombstones};
@@ -65,9 +69,7 @@ fn make_block(
         });
         let entry = model.entry(labels_for(i)).or_default();
         for (t, v) in samples {
-            let dead = tombs
-                .iter()
-                .any(|(id, iv)| *id == i && iv.in_bounds(t));
+            let dead = tombs.iter().any(|(id, iv)| *id == i && iv.in_bounds(t));
             if !dead {
                 entry.push((t, v));
             }
@@ -142,7 +144,10 @@ fn assert_no_leftovers(dir: &Path) {
         if p.is_dir() {
             for f in fs::read_dir(&p).unwrap() {
                 let fname = f.unwrap().file_name().to_string_lossy().into_owned();
-                assert!(!fname.starts_with("symbols_"), "leftover symbols file in {name}");
+                assert!(
+                    !fname.starts_with("symbols_"),
+                    "leftover symbols file in {name}"
+                );
             }
         }
     }
@@ -203,10 +208,7 @@ fn streaming_merge_overlapping_blocks_with_tombstones() {
         assert_eq!(meta.stats.num_samples, n);
         assert_eq!(meta.stats.num_float_samples, n);
         assert_eq!(meta.stats.num_histogram_samples, 0);
-        assert_eq!(
-            n as usize,
-            model.values().map(Vec::len).sum::<usize>()
-        );
+        assert_eq!(n as usize, model.values().map(Vec::len).sum::<usize>());
         assert_eq!(meta.compaction.level, 2);
         assert_eq!(meta.compaction.parents.len(), 3);
         for b in &blocks {
@@ -265,7 +267,9 @@ fn streaming_all_deleted_blocks_are_marked_deletable() {
         10,
         10,
         0.0,
-        &(0..5).map(|i| (i, Interval::new(0, 1000))).collect::<Vec<_>>(),
+        &(0..5)
+            .map(|i| (i, Interval::new(0, 1000)))
+            .collect::<Vec<_>>(),
         &mut model,
     );
     let b = make_block(
@@ -277,7 +281,9 @@ fn streaming_all_deleted_blocks_are_marked_deletable() {
         10,
         10,
         0.0,
-        &(2..7).map(|i| (i, Interval::new(0, 1000))).collect::<Vec<_>>(),
+        &(2..7)
+            .map(|i| (i, Interval::new(0, 1000)))
+            .collect::<Vec<_>>(),
         &mut model,
     );
     assert!(finish(model).is_empty());
@@ -351,7 +357,10 @@ fn streaming_merge_and_split_histograms_and_ooo_hints() {
         zero_count: 1,
         count,
         sum,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 1,
+        }],
         positive_buckets: vec![count as i64],
         ..Histogram::default()
     };
@@ -362,7 +371,10 @@ fn streaming_merge_and_split_histograms_and_ooo_hints() {
         zero_count: 1.0,
         count,
         sum,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 1,
+        }],
         positive_buckets: vec![count],
         ..FloatHistogram::default()
     };
@@ -370,7 +382,8 @@ fn streaming_merge_and_split_histograms_and_ooo_hints() {
         let mut hc = HistogramChunk::new();
         let mut app = hc.appender().unwrap();
         for &(t, c, s) in samples {
-            app.append_histogram(None, 0, t, &make_hist(c, s), false).unwrap();
+            app.append_histogram(None, 0, t, &make_hist(c, s), false)
+                .unwrap();
         }
         drop(app);
         EncodedChunk::Histogram(hc)
@@ -379,7 +392,8 @@ fn streaming_merge_and_split_histograms_and_ooo_hints() {
         let mut fhc = FloatHistogramChunk::new();
         let mut app = fhc.appender().unwrap();
         for &(t, c, s) in samples {
-            app.append_float_histogram(None, 0, t, &make_fhist(c, s), false).unwrap();
+            app.append_float_histogram(None, 0, t, &make_fhist(c, s), false)
+                .unwrap();
         }
         drop(app);
         EncodedChunk::FloatHistogram(fhc)
@@ -498,12 +512,24 @@ fn streaming_split_reencodes_overlapping_floats_with_selected_encoding() {
         let dir = tempfile::tempdir().unwrap();
         let mut model = Model::new();
         let a = make_block(dir.path(), 0..20, 0, 100, 0, 10, 10, 0.0, &[], &mut model);
-        let b = make_block(dir.path(), 0..20, 0, 100, 5, 10, 10, 1000.0, &[], &mut model);
+        let b = make_block(
+            dir.path(),
+            0..20,
+            0,
+            100,
+            5,
+            10,
+            10,
+            1000.0,
+            &[],
+            &mut model,
+        );
         let model = finish(model);
         let blocks = open_all(dir.path(), &[a, b]);
         let brefs: Vec<&Block> = blocks.iter().collect();
 
-        let ids = compact_blocks_with_splitting_and_float_encoding(dir.path(), &brefs, 4, enc).unwrap();
+        let ids =
+            compact_blocks_with_splitting_and_float_encoding(dir.path(), &brefs, 4, enc).unwrap();
         let mut got = Model::new();
         let mut chunks = 0;
         for id in ids.iter().flatten() {

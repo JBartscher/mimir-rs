@@ -24,7 +24,13 @@ impl Resp {
     }
 }
 
-async fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> std::io::Result<Resp> {
+async fn http(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> std::io::Result<Resp> {
     let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
     for (k, v) in headers {
@@ -55,7 +61,10 @@ async fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], bod
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| std::io::Error::other("no status"))?;
     let mut body = buf[split + 4..].to_vec();
-    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+    if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
         body = dechunk(&body);
     }
     Ok(Resp { status, head, body })
@@ -167,7 +176,11 @@ async fn boot(targets: &str, extra_yaml: &str, extra_args: &[&str]) -> Running {
     ];
     args.extend(extra_args.iter().map(|a| a.to_string()));
     let outcome = parse_cli_for_run("mimir", &args);
-    assert_eq!(outcome.exit_code, 0, "{targets}: CLI parse failed: {}", outcome.stderr);
+    assert_eq!(
+        outcome.exit_code, 0,
+        "{targets}: CLI parse failed: {}",
+        outcome.stderr
+    );
     let handle = tokio::spawn(run_mimir(outcome));
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
@@ -178,14 +191,23 @@ async fn boot(targets: &str, extra_yaml: &str, extra_args: &[&str]) -> Running {
         if http(port, "GET", "/ready", &[], b"").await.is_ok() {
             break;
         }
-        assert!(Instant::now() < deadline, "{targets}: HTTP server never came up");
+        assert!(
+            Instant::now() < deadline,
+            "{targets}: HTTP server never came up"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    Running { port, handle, _dir: dir }
+    Running {
+        port,
+        handle,
+        _dir: dir,
+    }
 }
 
 async fn get(r: &Running, path: &str) -> Resp {
-    http(r.port, "GET", path, &[("X-Scope-OrgID", "tenant-1")], b"").await.unwrap()
+    http(r.port, "GET", path, &[("X-Scope-OrgID", "tenant-1")], b"")
+        .await
+        .unwrap()
 }
 
 /// Waits until the module services are started (GET /ready is 200).
@@ -215,7 +237,12 @@ async fn s1_s2_multi_target_routers_build_without_overlapping_routes() {
     ] {
         let r = boot(targets, "", &[]).await;
         let ring = get(&r, "/ingester/ring").await;
-        assert_eq!(ring.status, 200, "{targets}: /ingester/ring: {}", ring.text());
+        assert_eq!(
+            ring.status,
+            200,
+            "{targets}: /ingester/ring: {}",
+            ring.text()
+        );
         if targets == "all" {
             let bi = get(&r, "/prometheus/api/v1/status/buildinfo").await;
             assert_eq!(bi.status, 200, "{targets}: buildinfo {}", bi.text());
@@ -267,10 +294,15 @@ async fn distributor_joins_ring_and_serves_go_admin_pages() {
     assert_eq!(ha.status, 404);
     assert_eq!(ha.text(), "404 page not found\n");
     let head = ha.head.to_ascii_lowercase();
-    assert!(head.contains("content-type: text/plain; charset=utf-8"), "{head}");
+    assert!(
+        head.contains("content-type: text/plain; charset=utf-8"),
+        "{head}"
+    );
     assert!(head.contains("x-content-type-options: nosniff"), "{head}");
 
-    let limits = get(&r, "/metrics?name%5B%5D=cortex_distributor_instance_limits").await.text();
+    let limits = get(&r, "/metrics?name%5B%5D=cortex_distributor_instance_limits")
+        .await
+        .text();
     for line in [
         "cortex_distributor_instance_limits{limit=\"max_inflight_push_requests\"} 2000",
         "cortex_distributor_instance_limits{limit=\"max_inflight_push_requests_bytes\"} 0",
@@ -278,15 +310,19 @@ async fn distributor_joins_ring_and_serves_go_admin_pages() {
     ] {
         assert!(limits.contains(line), "missing {line}:\n{limits}");
     }
-    let rejected = get(&r, "/metrics?name%5B%5D=cortex_distributor_instance_rejected_requests_total")
-        .await
-        .text();
+    let rejected = get(
+        &r,
+        "/metrics?name%5B%5D=cortex_distributor_instance_rejected_requests_total",
+    )
+    .await
+    .text();
     for reason in [
         "distributor_max_inflight_push_requests",
         "distributor_max_inflight_push_requests_bytes",
         "distributor_max_ingestion_rate",
     ] {
-        let line = format!("cortex_distributor_instance_rejected_requests_total{{reason=\"{reason}\"}} 0");
+        let line =
+            format!("cortex_distributor_instance_rejected_requests_total{{reason=\"{reason}\"}} 0");
         assert!(rejected.contains(&line), "missing {line}:\n{rejected}");
     }
 
@@ -296,9 +332,15 @@ async fn distributor_joins_ring_and_serves_go_admin_pages() {
         "a distributor must not export ingester metrics"
     );
 
-    let push = http(r.port, "POST", "/api/v1/push", &[("Content-Type", "application/x-protobuf")], b"x")
-        .await
-        .unwrap();
+    let push = http(
+        r.port,
+        "POST",
+        "/api/v1/push",
+        &[("Content-Type", "application/x-protobuf")],
+        b"x",
+    )
+    .await
+    .unwrap();
     assert_eq!(push.status, 401);
     assert_eq!(push.text(), "no org id\n");
     for path in ["/otlp/v1/metrics"] {
@@ -313,13 +355,20 @@ async fn distributor_joins_ring_and_serves_go_admin_pages() {
 // is rejected with the Go 400 before decompression.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn push_body_limits_follow_max_recv_msg_size() {
-    let r = boot("distributor", "", &["-distributor.max-recv-msg-size=4194304"]).await;
+    let r = boot(
+        "distributor",
+        "",
+        &["-distributor.max-recv-msg-size=4194304"],
+    )
+    .await;
     wait_ready(&r).await;
     let org = ("X-Scope-OrgID", "tenant-1");
 
     let mut bomb = vec![0x80, 0x80, 0x80, 0x40];
     bomb.extend_from_slice(&[0u8; 64]);
-    let resp = http(r.port, "POST", "/api/v1/push", &[org], &bomb).await.unwrap();
+    let resp = http(r.port, "POST", "/api/v1/push", &[org], &bomb)
+        .await
+        .unwrap();
     assert_eq!(resp.status, 400, "{}", resp.text());
     assert_eq!(
         resp.text(),
@@ -327,11 +376,15 @@ async fn push_body_limits_follow_max_recv_msg_size() {
     );
 
     let big = vec![0u8; 3 << 20];
-    let resp = http(r.port, "POST", "/api/v1/push", &[org], &big).await.unwrap();
+    let resp = http(r.port, "POST", "/api/v1/push", &[org], &big)
+        .await
+        .unwrap();
     assert_ne!(resp.status, 413, "{}", resp.text());
 
     let too_big = vec![0u8; 5 << 20];
-    let resp = http(r.port, "POST", "/api/v1/push", &[org], &too_big).await.unwrap();
+    let resp = http(r.port, "POST", "/api/v1/push", &[org], &too_big)
+        .await
+        .unwrap();
     assert_eq!(resp.status, 400, "{}", resp.text());
     assert!(
         resp.text().contains("message size of 5242880 bytes (compressed) is larger than the allowed limit of 4194304 bytes"),
@@ -352,7 +405,9 @@ async fn querier_does_not_expose_the_write_path() {
         ("GET", "/distributor/all_user_stats"),
         ("GET", "/distributor/ha_tracker"),
     ] {
-        let resp = http(r.port, method, path, &[("X-Scope-OrgID", "t")], b"").await.unwrap();
+        let resp = http(r.port, method, path, &[("X-Scope-OrgID", "t")], b"")
+            .await
+            .unwrap();
         assert_eq!(resp.status, 404, "{method} {path}: {}", resp.text());
     }
     let index = get(&r, "/").await.text();
@@ -381,9 +436,15 @@ async fn p0_3_non_ingester_with_ingest_storage_builds_only_ring_watchers() {
     let ring = get(&r, "/ingester/ring").await;
     assert_eq!(ring.status, 200, "{}", ring.text());
     let index = get(&r, "/").await.text();
-    assert!(index.contains("href=\"ingester/partition-ring\""), "{index}");
+    assert!(
+        index.contains("href=\"ingester/partition-ring\""),
+        "{index}"
+    );
     let metrics = get(&r, "/metrics").await.text();
-    assert!(!metrics.contains("\ncortex_ingester_"), "a querier must not export ingester metrics");
+    assert!(
+        !metrics.contains("\ncortex_ingester_"),
+        "a querier must not export ingester metrics"
+    );
 }
 
 // cmdapp P0-4 / P1-1 / dist-am P0-3 / P1-5 / A7 / P1-10: -distributor.ha-tracker.enable turns the
@@ -398,13 +459,29 @@ async fn ha_tracker_enable_flag_uses_memberlist_and_serves_status_page() {
     let html = page.text();
     assert!(html.starts_with("<!DOCTYPE html>\n<html>\n<head>\n    <meta charset=\"UTF-8\">\n    <title>HA Tracker Status</title>"), "{html}");
     assert!(html.contains("<th>Time Until Failover</th>"), "{html}");
-    assert!(page.head.to_ascii_lowercase().contains("content-type: text/html; charset=utf-8"));
-    let json = http(r.port, "GET", "/distributor/ha_tracker", &[("Accept", "application/json")], b"")
-        .await
-        .unwrap();
+    assert!(page
+        .head
+        .to_ascii_lowercase()
+        .contains("content-type: text/html; charset=utf-8"));
+    let json = http(
+        r.port,
+        "GET",
+        "/distributor/ha_tracker",
+        &[("Accept", "application/json")],
+        b"",
+    )
+    .await
+    .unwrap();
     assert_eq!(json.status, 200);
-    assert!(json.text().starts_with("{\"elected\":null,\"now\":\""), "{}", json.text());
-    assert!(json.head.to_ascii_lowercase().contains("content-type: application/json"));
+    assert!(
+        json.text().starts_with("{\"elected\":null,\"now\":\""),
+        "{}",
+        json.text()
+    );
+    assert!(json
+        .head
+        .to_ascii_lowercase()
+        .contains("content-type: application/json"));
 }
 
 // A6 / dist-am P1-9: /distributor/all_user_stats serves Go's sorted JSON array (written by
@@ -414,16 +491,31 @@ async fn ha_tracker_enable_flag_uses_memberlist_and_serves_status_page() {
 async fn all_user_stats_serves_go_json_array_and_html_page() {
     let r = boot("ingester,distributor", "", &[]).await;
     wait_ready(&r).await;
-    let json = http(r.port, "GET", "/distributor/all_user_stats", &[("Accept", "application/json")], b"")
-        .await
-        .unwrap();
+    let json = http(
+        r.port,
+        "GET",
+        "/distributor/all_user_stats",
+        &[("Accept", "application/json")],
+        b"",
+    )
+    .await
+    .unwrap();
     assert_eq!(json.status, 200, "{}", json.text());
     assert_eq!(json.text(), "[]\n");
-    assert!(json.head.to_ascii_lowercase().contains("content-type: text/plain; charset=utf-8"));
+    assert!(json
+        .head
+        .to_ascii_lowercase()
+        .contains("content-type: text/plain; charset=utf-8"));
     let html = get(&r, "/distributor/all_user_stats").await;
     assert_eq!(html.status, 200);
     let body = html.text();
     assert!(body.starts_with("<!DOCTYPE html>\n<html>\n<head>\n    <meta charset=\"UTF-8\">\n    <title>Ingester Stats</title>"), "{body}");
-    assert!(body.contains("which is currently set to 1</b></p>"), "{body}");
-    assert!(html.head.to_ascii_lowercase().contains("content-type: text/html; charset=utf-8"));
+    assert!(
+        body.contains("which is currently set to 1</b></p>"),
+        "{body}"
+    );
+    assert!(html
+        .head
+        .to_ascii_lowercase()
+        .contains("content-type: text/html; charset=utf-8"));
 }

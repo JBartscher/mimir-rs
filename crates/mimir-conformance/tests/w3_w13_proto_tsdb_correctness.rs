@@ -20,9 +20,9 @@ use mimir_conformance::oracle::{
     VerifyTsdbDirResponse, WriteTsdbFixtureRequest, WriteTsdbFixtureResponse,
 };
 use mimir_proto::cortexpb;
-use mimir_proto::grpcutilpb::{
-    pack_any, unpack_any, CORTEXPB_ERROR_DETAILS_TYPE_URL,
-};
+use mimir_proto::grpcutilpb::{pack_any, unpack_any, CORTEXPB_ERROR_DETAILS_TYPE_URL};
+use mimir_proto::prost;
+use mimir_proto::prost::Message as _;
 use mimir_proto::split::resymbolize_timeseries_rw2;
 use mimir_proto::symbols::{v2_common_symbols, FastSymbolsTable, V2_RECORD_SYMBOL_OFFSET};
 use mimir_proto::zerocopy::{
@@ -30,8 +30,6 @@ use mimir_proto::zerocopy::{
     from_write_request_to_rw2, DecodeError, DecodeMode, DecodeOptions, Rw2ResolvedScratch,
     WriteRequestScratch,
 };
-use mimir_proto::prost;
-use mimir_proto::prost::Message as _;
 use mimir_tsdb::block::{Block, BlockMetaCompaction};
 use mimir_tsdb::chunkenc::Encoding;
 use mimir_tsdb::compact::{
@@ -255,11 +253,18 @@ fn w13_p0_4_go_oracle_negative_to_positive_ulid_block_cross_read_write() {
     assert_eq!(compacted_meta.max_time, 1_700_000_002_001);
 
     // Verify Rust IndexReader::series decodes chunks with u64 delta > i64::MAX
-    let idx = IndexReader::open(dir_out.path().join(compacted_meta.ulid.to_string()).join("index"))
-        .expect("open compacted index");
+    let idx = IndexReader::open(
+        dir_out
+            .path()
+            .join(compacted_meta.ulid.to_string())
+            .join("index"),
+    )
+    .expect("open compacted index");
     let p = idx.postings("__name__", &["wide_cross_epoch"]).unwrap();
     assert_eq!(p.len(), 1);
-    let (_lbls, chks) = idx.series(p[0]).expect("IndexReader::series across > i64::MAX delta");
+    let (_lbls, chks) = idx
+        .series(p[0])
+        .expect("IndexReader::series across > i64::MAX delta");
     assert_eq!(chks.len(), 2);
     assert_eq!(chks[0].min_time, i64::MIN + 10_000_000);
     assert_eq!(chks[1].max_time, 1_700_000_002_000);
@@ -335,7 +340,10 @@ fn w13_p0_4_go_oracle_negative_to_positive_ulid_block_cross_read_write() {
         },
     )
     .expect("go verify-tsdb-dir on single-chunk wide block");
-    assert_eq!(go_verify_single.block_ulids, vec![single_meta.ulid.to_string()]);
+    assert_eq!(
+        go_verify_single.block_ulids,
+        vec![single_meta.ulid.to_string()]
+    );
     assert_eq!(
         go_verify_single.series[0]
             .samples
@@ -345,9 +353,13 @@ fn w13_p0_4_go_oracle_negative_to_positive_ulid_block_cross_read_write() {
         vec![(i64::MIN + 1_000, 1.0), (1_700_000_000_000, 2.0)]
     );
 
-    let rust_db = Tsdb::open(dir_single.path(), TsdbOptions::default()).expect("rust open single wide");
+    let rust_db =
+        Tsdb::open(dir_single.path(), TsdbOptions::default()).expect("rust open single wide");
     let m = LabelMatcher::new(MatchType::Equal, "__name__", "single_chunk_wide").unwrap();
-    let rust_res = rust_db.querier(i64::MIN, i64::MAX).select(true, &[m]).unwrap();
+    let rust_res = rust_db
+        .querier(i64::MIN, i64::MAX)
+        .select(true, &[m])
+        .unwrap();
     assert_eq!(rust_res.len(), 1);
     assert_eq!(rust_res[0].samples.len(), 2);
     rust_db.close().unwrap();
@@ -377,7 +389,11 @@ fn w13_p0_5_ooo_and_selected_compaction_negative_timestamps() {
         app.commit().unwrap();
     }
 
-    let sel_ref = db.head().get_entry_by_sorted_pairs(&sel_lbls).unwrap().ref_id;
+    let sel_ref = db
+        .head()
+        .get_entry_by_sorted_pairs(&sel_lbls)
+        .unwrap()
+        .ref_id;
     let sel_ulids = db.compact_selected_series(&[sel_ref]).unwrap();
     assert!(!sel_ulids.is_empty());
     let ooo_ulids = db.compact_ooo_head().unwrap();
@@ -386,7 +402,9 @@ fn w13_p0_5_ooo_and_selected_compaction_negative_timestamps() {
     // Verify Rust querier sees all 5 samples (including in-order head sample -100)
     let m_sel = LabelMatcher::new(MatchType::Equal, "__name__", "neg_sel_metric").unwrap();
     assert_eq!(
-        db.querier(i64::MIN, i64::MAX).select(true, &[m_sel]).unwrap()[0]
+        db.querier(i64::MIN, i64::MAX)
+            .select(true, &[m_sel])
+            .unwrap()[0]
             .samples
             .iter()
             .map(|s| match s.value {
@@ -398,7 +416,9 @@ fn w13_p0_5_ooo_and_selected_compaction_negative_timestamps() {
     );
     let m_ooo = LabelMatcher::new(MatchType::Equal, "__name__", "neg_ooo_metric").unwrap();
     assert_eq!(
-        db.querier(i64::MIN, i64::MAX).select(true, &[m_ooo]).unwrap()[0]
+        db.querier(i64::MIN, i64::MAX)
+            .select(true, &[m_ooo])
+            .unwrap()[0]
             .samples
             .iter()
             .map(|s| match s.value {
@@ -432,7 +452,10 @@ fn w13_p0_5_ooo_and_selected_compaction_negative_timestamps() {
         by_name.insert(name, s.samples.iter().map(|p| (p.t, p.v)).collect());
     }
     assert_eq!(by_name["neg_sel_metric"], vec![(-1_000, 1.0), (-500, 2.0)]);
-    assert_eq!(by_name["neg_ooo_metric"], vec![(-2_000, 4.0), (-1_500, 5.0)]);
+    assert_eq!(
+        by_name["neg_ooo_metric"],
+        vec![(-2_000, 4.0), (-1_500, 5.0)]
+    );
 }
 
 #[test]
@@ -572,8 +595,13 @@ fn w13_p1_rw2_ref_zero_and_illegal_field_num_rejection_and_proto_parity() {
         ..Default::default()
     };
     let mut kv2_wire = Vec::new();
-    encode_write_request_rw2_bytes(&rw1, V2_RECORD_SYMBOL_OFFSET, Some(v2_common_symbols()), &mut kv2_wire)
-        .unwrap();
+    encode_write_request_rw2_bytes(
+        &rw1,
+        V2_RECORD_SYMBOL_OFFSET,
+        Some(v2_common_symbols()),
+        &mut kv2_wire,
+    )
+    .unwrap();
     decode_write_request(&kv2_wire, DecodeOptions::kafka_v2(), &mut scratch).unwrap();
     let metas: Vec<_> = scratch.metadata(&kv2_wire).collect();
     assert_eq!(metas.len(), 1);
@@ -588,7 +616,10 @@ fn w13_p1_rw2_ref_zero_and_illegal_field_num_rejection_and_proto_parity() {
         None,
     )
     .unwrap();
-    assert!(rw2_no_meta.encode_to_vec().windows(2).any(|w| w == [0x2a, 0x00]));
+    assert!(rw2_no_meta
+        .encode_to_vec()
+        .windows(2)
+        .any(|w| w == [0x2a, 0x00]));
 
     // 4. unpack_any suffix matching & extreme i64 TSDB helpers
     let det = cortexpb::ErrorDetails {

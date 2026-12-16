@@ -159,7 +159,10 @@ pub struct WrappedRequest {
 }
 
 impl WrappedRequest {
-    pub fn new(request: Arc<cortexpb::WriteRequest>, slab_pool: Arc<FastReleasingSlabPool>) -> Self {
+    pub fn new(
+        request: Arc<cortexpb::WriteRequest>,
+        slab_pool: Arc<FastReleasingSlabPool>,
+    ) -> Self {
         Self {
             request,
             slab_pool,
@@ -259,11 +262,7 @@ pub struct BufferingIngesterClient<T> {
 
 impl<T> BufferingIngesterClient<T>
 where
-    T: Clone
-        + tonic::client::GrpcService<tonic::body::BoxBody>
-        + Send
-        + Sync
-        + 'static,
+    T: Clone + tonic::client::GrpcService<tonic::body::BoxBody> + Send + Sync + 'static,
     T::Error: Into<StdError>,
     T::ResponseBody: Body<Data = Bytes> + Send + 'static,
     <T::ResponseBody as Body>::Error: Into<StdError> + Send,

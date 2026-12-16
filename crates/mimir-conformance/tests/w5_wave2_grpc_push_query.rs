@@ -112,8 +112,10 @@ fn float_hist(ts: i64, schema: i32, count: f64, counts: Vec<f64>) -> cortexpb::H
 fn with_org<T>(org: Option<&str>, msg: T) -> tonic::Request<T> {
     let mut req = tonic::Request::new(msg);
     if let Some(org) = org {
-        req.metadata_mut()
-            .insert("x-scope-orgid", MetadataValue::try_from(org).expect("ascii org"));
+        req.metadata_mut().insert(
+            "x-scope-orgid",
+            MetadataValue::try_from(org).expect("ascii org"),
+        );
     }
     req
 }
@@ -215,7 +217,14 @@ impl Side {
     }
 }
 
-async fn boot(which: Impl, name: &str, dir: &Path, yaml: &str, http_port: u16, grpc_port: u16) -> Side {
+async fn boot(
+    which: Impl,
+    name: &str,
+    dir: &Path,
+    yaml: &str,
+    http_port: u16,
+    grpc_port: u16,
+) -> Side {
     let mut proc = start_mimir(which, name, dir, yaml, &[]);
     let http = reqwest::Client::new();
     wait_ready(&http, &mut proc, http_port, Duration::from_secs(60)).await;
@@ -373,9 +382,13 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
     let mut r = Report::new();
 
     // --- W2-06: sampled soft errors (1 log line per 10) ---------------------------------------
-    push(side, "t-a", vec![float_series(&[("__name__", "ooo_metric")], now, 1.0)])
-        .await
-        .expect("initial push");
+    push(
+        side,
+        "t-a",
+        vec![float_series(&[("__name__", "ooo_metric")], now, 1.0)],
+    )
+    .await
+    .expect("initial push");
     // Go's logger may buffer lines: let earlier phases' lines arrive first.
     tokio::time::sleep(LOG_SETTLE).await;
     let before = side.push_log_lines();
@@ -384,7 +397,11 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
         let res = push(
             side,
             "t-a",
-            vec![float_series(&[("__name__", "ooo_metric")], now - 60_000 - i, 2.0)],
+            vec![float_series(
+                &[("__name__", "ooo_metric")],
+                now - 60_000 - i,
+                2.0,
+            )],
         )
         .await;
         sampled.push(code_of(&res));
@@ -400,10 +417,16 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
     let hard_cases: Vec<(&str, cortexpb::TimeSeries)> = vec![
         ("nameless", float_series(&[("job", "only_job")], now, 1.0)),
         ("empty-labelset", float_series(&[("a", "")], now, 1.0)),
-        ("schema-9", hist_series(&[("__name__", "nh_bad")], int_hist(now, 9, 3, vec![1, 1]))),
+        (
+            "schema-9",
+            hist_series(&[("__name__", "nh_bad")], int_hist(now, 9, 3, vec![1, 1])),
+        ),
         (
             "negative-float-count",
-            hist_series(&[("__name__", "nh_bad")], float_hist(now, 0, -1.0, vec![1.0])),
+            hist_series(
+                &[("__name__", "nh_bad")],
+                float_hist(now, 0, -1.0, vec![1.0]),
+            ),
         ),
         (
             "nhcb-nan-bound",
@@ -435,8 +458,13 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
         )
         .await;
         r.insert(format!("w2-07 {name}"), outcome(&res));
-        let committed = query_series(side, "t-b", "valid_s").await.map_err(|e| e.to_string());
-        r.insert(format!("w2-07 {name} committed valid_s"), format!("{committed:?}"));
+        let committed = query_series(side, "t-b", "valid_s")
+            .await
+            .map_err(|e| e.to_string());
+        r.insert(
+            format!("w2-07 {name} committed valid_s"),
+            format!("{committed:?}"),
+        );
     }
 
     // --- W2-07 / W2-17: soft errors and their messages -----------------------------------------
@@ -504,13 +532,22 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
         ("ex_s", "c", base + 100),
     ] {
         let res = push(side, "t-ex", vec![ex(metric, trace, ts)]).await;
-        r.insert(format!("w2-18 push {metric} {trace}"), format!("{:?}", code_of(&res)));
+        r.insert(
+            format!("w2-18 push {metric} {trace}"),
+            format!("{:?}", code_of(&res)),
+        );
     }
 
     // --- W2-08: QueryExemplars [] vs [{}] -------------------------------------------------------
     for (name, org, matchers) in [
         ("[]", "t-ex", Vec::new()),
-        ("[{}]", "t-ex", vec![ingesterpb::LabelMatchers { matchers: Vec::new() }]),
+        (
+            "[{}]",
+            "t-ex",
+            vec![ingesterpb::LabelMatchers {
+                matchers: Vec::new(),
+            }],
+        ),
     ] {
         let res = side
             .ingester()
@@ -536,7 +573,8 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
                             .map(|l| String::from_utf8_lossy(&l.value).into_owned())
                             .collect::<Vec<_>>()
                             .join(",");
-                        let exs: Vec<i64> = ts.exemplars.iter().map(|e| e.timestamp_ms - base).collect();
+                        let exs: Vec<i64> =
+                            ts.exemplars.iter().map(|e| e.timestamp_ms - base).collect();
                         format!("{name}:{exs:?}")
                     })
                     .collect();
@@ -551,7 +589,9 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
     // --- W2-15: queried_series stages of one QueryStream ----------------------------------------
     let stages = ["merged_blocks", "single_block_index", "single_block_filter"];
     let before = side.metrics(http).await;
-    let n = query_series(side, "t-a", "ooo_metric").await.expect("query stream");
+    let n = query_series(side, "t-a", "ooo_metric")
+        .await
+        .expect("query stream");
     r.insert("w2-15 query series".into(), n.to_string());
     let after = side.metrics(http).await;
     for stage in stages {
@@ -559,7 +599,10 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
             let name = format!("cortex_ingester_queried_series{suffix}");
             let d = metric_value(&after, &name, &[("stage", stage)]).unwrap_or(0.0)
                 - metric_value(&before, &name, &[("stage", stage)]).unwrap_or(0.0);
-            r.insert(format!("w2-15 queried_series{suffix} {stage}"), d.to_string());
+            r.insert(
+                format!("w2-15 queried_series{suffix} {stage}"),
+                d.to_string(),
+            );
         }
     }
 
@@ -579,7 +622,10 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
         )
     };
     let res = drain_stream(c.query_stream(qs(bad_regex())).await).await;
-    r.insert("w2-10 QueryStream bad regex".into(), format!("{:?}", code_of(&res)));
+    r.insert(
+        "w2-10 QueryStream bad regex".into(),
+        format!("{:?}", code_of(&res)),
+    );
     let res = drain_stream(c.query_stream(qs(bad_shard())).await).await;
     r.insert("w2-10 QueryStream bad shard".into(), outcome(&res));
     let res = c
@@ -589,23 +635,33 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
                 label_name: "job".into(),
                 start_timestamp_ms: 0,
                 end_timestamp_ms: now + 1000,
-                matchers: Some(ingesterpb::LabelMatchers { matchers: bad_regex() }),
+                matchers: Some(ingesterpb::LabelMatchers {
+                    matchers: bad_regex(),
+                }),
                 limit: 0,
             },
         ))
         .await;
-    r.insert("w2-10 LabelValues bad regex".into(), format!("{:?}", code_of(&res)));
+    r.insert(
+        "w2-10 LabelValues bad regex".into(),
+        format!("{:?}", code_of(&res)),
+    );
     let res = c
         .query_exemplars(with_org(
             Some("t-a"),
             ingesterpb::ExemplarQueryRequest {
                 start_timestamp_ms: 0,
                 end_timestamp_ms: now + 1000,
-                matchers: vec![ingesterpb::LabelMatchers { matchers: bad_regex() }],
+                matchers: vec![ingesterpb::LabelMatchers {
+                    matchers: bad_regex(),
+                }],
             },
         ))
         .await;
-    r.insert("w2-10 QueryExemplars bad regex".into(), format!("{:?}", code_of(&res)));
+    r.insert(
+        "w2-10 QueryExemplars bad regex".into(),
+        format!("{:?}", code_of(&res)),
+    );
     let res = drain_stream(
         c.label_names_and_values(with_org(
             Some("t-a"),
@@ -617,7 +673,10 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
         .await,
     )
     .await;
-    r.insert("w2-10 LabelNamesAndValues bad regex".into(), format!("{:?}", code_of(&res)));
+    r.insert(
+        "w2-10 LabelNamesAndValues bad regex".into(),
+        format!("{:?}", code_of(&res)),
+    );
     let res = drain_stream(
         c.search_label_names(with_org(
             Some("t-a"),
@@ -631,15 +690,31 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
         .await,
     )
     .await;
-    r.insert("w2-10 SearchLabelNames bad regex".into(), format!("{:?}", code_of(&res)));
+    r.insert(
+        "w2-10 SearchLabelNames bad regex".into(),
+        format!("{:?}", code_of(&res)),
+    );
     let res = c
-        .label_names(with_org(Some("a|b"), ingesterpb::LabelNamesRequest::default()))
+        .label_names(with_org(
+            Some("a|b"),
+            ingesterpb::LabelNamesRequest::default(),
+        ))
         .await;
     r.insert("w2-10 LabelNames org a|b".into(), outcome(&res));
-    let res = c.all_user_stats(with_org(None, ingesterpb::UserStatsRequest::default())).await;
+    let res = c
+        .all_user_stats(with_org(None, ingesterpb::UserStatsRequest::default()))
+        .await;
     r.insert("w2-10 AllUserStats no org".into(), outcome(&res));
-    let res = c.all_user_stats(with_org(Some("t-a"), ingesterpb::UserStatsRequest::default())).await;
-    r.insert("w2-10 AllUserStats with org".into(), format!("{:?}", code_of(&res)));
+    let res = c
+        .all_user_stats(with_org(
+            Some("t-a"),
+            ingesterpb::UserStatsRequest::default(),
+        ))
+        .await;
+    r.insert(
+        "w2-10 AllUserStats with org".into(),
+        format!("{:?}", code_of(&res)),
+    );
 
     // --- W2-09: httpgrpc and Snappy -------------------------------------------------------------
     let mut hg = HttpClient::new(side.channel.clone());
@@ -657,7 +732,11 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
         match res {
             Ok(resp) => {
                 let resp = resp.into_inner();
-                format!("{}|{}", resp.code, String::from_utf8_lossy(&resp.body).trim())
+                format!(
+                    "{}|{}",
+                    resp.code,
+                    String::from_utf8_lossy(&resp.body).trim()
+                )
             }
             Err(e) => outcome::<()>(&Err(e)),
         },
@@ -684,7 +763,10 @@ async fn classic_report(side: &Side, http: &reqwest::Client, now: i64) -> Report
     )
     .await;
     let names = ingesterpb::LabelNamesResponse::decode(body).map(|r| r.label_names);
-    r.insert("w2-09 LabelNames snappy".into(), format!("{code:?}|{names:?}"));
+    r.insert(
+        "w2-09 LabelNames snappy".into(),
+        format!("{code:?}|{names:?}"),
+    );
 
     // --- W2-06: DoNotLogError instance-limit rejections are never logged -----------------------
     // Go's logger may buffer lines: let earlier phases' lines arrive first.
@@ -718,7 +800,11 @@ fn assert_reports_equal(go: &Report, rust: &Report) {
             diffs.push(format!("{k}:\n    go:   {gv}\n    rust: {rv}"));
         }
     }
-    assert!(diffs.is_empty(), "Go vs Rust divergences:\n{}", diffs.join("\n"));
+    assert!(
+        diffs.is_empty(),
+        "Go vs Rust divergences:\n{}",
+        diffs.join("\n")
+    );
 }
 
 #[test]
@@ -731,7 +817,15 @@ fn twin_process_wave2_grpc_push_query_parity() {
         for which in IMPLS {
             let (hp, gp) = (free_test_port(), free_test_port());
             let dir = tmp.path().join(which.name());
-            let side = boot(which, "w2-classic", &dir, &classic_yaml(hp, gp, &dir), hp, gp).await;
+            let side = boot(
+                which,
+                "w2-classic",
+                &dir,
+                &classic_yaml(hp, gp, &dir),
+                hp,
+                gp,
+            )
+            .await;
             let report = classic_report(&side, &http, now).await;
             reports.push((side.which, report, side.proc.log()));
         }
@@ -751,21 +845,37 @@ fn twin_process_wave2_grpc_push_query_parity() {
         };
         expect("w2-06 sampled push warn lines", "1");
         expect("w2-06 max_tenants push warn lines", "0");
-        expect("w2-07 nameless", "Internal|user=t-b: no metric name label|details=false");
-        expect("w2-07 empty-labelset", "Internal|user=t-b: empty labelset: invalid sample|details=false");
+        expect(
+            "w2-07 nameless",
+            "Internal|user=t-b: no metric name label|details=false",
+        );
+        expect(
+            "w2-07 empty-labelset",
+            "Internal|user=t-b: empty labelset: invalid sample|details=false",
+        );
         expect("w2-07 schema-9", "Internal|");
         expect("w2-07 nhcb-nan-bound", "Internal|");
         expect("w2-07 nameless committed valid_s", "Ok(0)");
         expect("w2-07 schema-9 committed valid_s", "Ok(0)");
         expect("w2-17 nh-count-mismatch", "InvalidArgument|");
-        assert!(rust["w2-17 nh-count-mismatch"].contains("series=[{__name__ nh_mismatch} {job api}]"));
+        assert!(
+            rust["w2-17 nh-count-mismatch"].contains("series=[{__name__ nh_mismatch} {job api}]")
+        );
         assert!(rust["w2-17 unsorted-with-empty-value"].contains("m_new{b=\"\", a=\"1\"}"));
-        assert!(rust["w2-17 duplicate-exemplar-label"].contains("label name \"trace_id\" is not unique: invalid exemplar"));
+        assert!(rust["w2-17 duplicate-exemplar-label"]
+            .contains("label name \"trace_id\" is not unique: invalid exemplar"));
         expect("w2-08/18 exemplars []", "[]");
-        assert!(rust["w2-08/18 exemplars [{}]"].contains("ex_other"), "{}", rust["w2-08/18 exemplars [{}]"]);
+        assert!(
+            rust["w2-08/18 exemplars [{}]"].contains("ex_other"),
+            "{}",
+            rust["w2-08/18 exemplars [{}]"]
+        );
         expect("w2-10 QueryStream bad regex", "Internal");
         expect("w2-10 SearchLabelNames bad regex", "InvalidArgument");
-        expect("w2-10 LabelNames org a|b", "Internal|multiple org IDs present");
+        expect(
+            "w2-10 LabelNames org a|b",
+            "Internal|multiple org IDs present",
+        );
         expect("w2-10 AllUserStats no org", "Unknown|no org id");
         expect("w2-09 httpgrpc no org", "Unknown|no org id");
         expect("w2-09 httpgrpc empty method", "200|ready");
@@ -836,8 +946,10 @@ activity_tracker:
 /// LabelNames with strong read consistency on an offset that is never produced.
 fn strong_label_names() -> tonic::Request<ingesterpb::LabelNamesRequest> {
     let mut req = with_org(Some("t1"), ingesterpb::LabelNamesRequest::default());
-    req.metadata_mut()
-        .insert("__consistency_level__", MetadataValue::from_static("strong"));
+    req.metadata_mut().insert(
+        "__consistency_level__",
+        MetadataValue::from_static("strong"),
+    );
     req.metadata_mut().insert(
         "__consistency_offsets__",
         MetadataValue::from_static("v1=0:999999"),
@@ -865,7 +977,9 @@ async fn strong_label_names_server_deadline(grpc_port: u16, grpc_timeout: &str) 
     let framed = mimir_proto::snappy::encode_grpc_frame(&msg, false).expect("frame");
     let req = axum::http::Request::builder()
         .method("POST")
-        .uri(format!("http://127.0.0.1:{grpc_port}/cortex.Ingester/LabelNames"))
+        .uri(format!(
+            "http://127.0.0.1:{grpc_port}/cortex.Ingester/LabelNames"
+        ))
         .header("content-type", "application/grpc")
         .header("te", "trailers")
         .header("grpc-timeout", grpc_timeout)
@@ -920,10 +1034,16 @@ fn twin_process_wave2_canceled_and_timed_out_rpcs() {
             // W2-01: the client gives up (RST_STREAM) after 100ms, 3 times.
             for _ in 0..3 {
                 let mut c = side.ingester();
-                let res =
-                    tokio::time::timeout(Duration::from_millis(100), c.label_names(strong_label_names()))
-                        .await;
-                assert!(res.is_err(), "{} LabelNames must still be waiting", which.name());
+                let res = tokio::time::timeout(
+                    Duration::from_millis(100),
+                    c.label_names(strong_label_names()),
+                )
+                .await;
+                assert!(
+                    res.is_err(),
+                    "{} LabelNames must still be waiting",
+                    which.name()
+                );
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
             let m = side.metrics(&http).await;
@@ -951,7 +1071,11 @@ fn twin_process_wave2_canceled_and_timed_out_rpcs() {
                 "{}: canceled={canceled:?}; server deadline: code={code:?} msg={msg:?} after {elapsed:?}, after={timed_out:?}",
                 which.name()
             );
-            assert!(elapsed >= Duration::from_millis(300), "{}: answered early", which.name());
+            assert!(
+                elapsed >= Duration::from_millis(300),
+                "{}: answered early",
+                which.name()
+            );
 
             // W2-16: the configured wait timeout expires first: DeadlineExceeded, counted by the
             // read circuit breaker.
@@ -973,18 +1097,33 @@ fn twin_process_wave2_canceled_and_timed_out_rpcs() {
                     &[("request_type", "read")],
                 ),
             );
-            eprintln!("{}: configured timeout: {configured} -> {after_configured:?}", which.name());
-            results.push((which, canceled, code, timed_out, configured, after_configured));
+            eprintln!(
+                "{}: configured timeout: {configured} -> {after_configured:?}",
+                which.name()
+            );
+            results.push((
+                which,
+                canceled,
+                code,
+                timed_out,
+                configured,
+                after_configured,
+            ));
             drop(side);
             drop(broker);
         }
 
         let (_, go_canceled, go_code, go_timed_out, go_configured, go_after) = &results[0];
-        let (_, rust_canceled, rust_code, rust_timed_out, rust_configured, rust_after) = &results[1];
+        let (_, rust_canceled, rust_code, rust_timed_out, rust_configured, rust_after) =
+            &results[1];
         // Client cancellation: nothing leaks, every RPC is recorded as Canceled.
         assert_eq!(rust_canceled, go_canceled);
         assert_eq!(rust_canceled.0, Some(0.0));
-        assert_eq!(rust_canceled.1.get("Canceled"), Some(&3.0), "{rust_canceled:?}");
+        assert_eq!(
+            rust_canceled.1.get("Canceled"),
+            Some(&3.0),
+            "{rust_canceled:?}"
+        );
         // Server-side grpc-timeout. Both grpc-go and Rust race the stream reset
         // (RST_STREAM CANCEL, handler context canceled -> recorded as Canceled) against the
         // context deadline (handler returns its DeadlineExceeded error first -> recorded as
@@ -999,23 +1138,24 @@ fn twin_process_wave2_canceled_and_timed_out_rpcs() {
             }
             d
         };
-        let is_valid_deadline = |code: &Code,
-                                 before_counts: &BTreeMap<String, f64>,
-                                 after: &(Option<f64>, BTreeMap<String, f64>, Option<f64>)| {
-            let reset = *code == Code::Cancelled
-                && delta(&after.1, before_counts)
-                    == BTreeMap::from([("Canceled".to_string(), 1.0)])
-                && after.2 == Some(0.0);
-            // When grpc-go's 300ms server-side grpc-timeout fires concurrently with the handler
-            // observing context.DeadlineExceeded, the handler records Unknown + 1 read CB timeout
-            // while http2_server.go concurrently sends RST_STREAM(CANCEL), so hyper sees an HTTP/2
-            // stream-reset Err which strong_label_names_server_deadline maps to Code::Cancelled.
-            let deadline = (*code == Code::DeadlineExceeded || *code == Code::Cancelled)
-                && delta(&after.1, before_counts)
-                    == BTreeMap::from([("Unknown".to_string(), 1.0)])
-                && after.2 == Some(1.0);
-            reset || deadline
-        };
+        let is_valid_deadline =
+            |code: &Code,
+             before_counts: &BTreeMap<String, f64>,
+             after: &(Option<f64>, BTreeMap<String, f64>, Option<f64>)| {
+                let reset = *code == Code::Cancelled
+                    && delta(&after.1, before_counts)
+                        == BTreeMap::from([("Canceled".to_string(), 1.0)])
+                    && after.2 == Some(0.0);
+                // When grpc-go's 300ms server-side grpc-timeout fires concurrently with the handler
+                // observing context.DeadlineExceeded, the handler records Unknown + 1 read CB timeout
+                // while http2_server.go concurrently sends RST_STREAM(CANCEL), so hyper sees an HTTP/2
+                // stream-reset Err which strong_label_names_server_deadline maps to Code::Cancelled.
+                let deadline = (*code == Code::DeadlineExceeded || *code == Code::Cancelled)
+                    && delta(&after.1, before_counts)
+                        == BTreeMap::from([("Unknown".to_string(), 1.0)])
+                    && after.2 == Some(1.0);
+                reset || deadline
+            };
         assert!(
             is_valid_deadline(go_code, &go_canceled.1, go_timed_out),
             "unexpected Go outcome: {go_code:?} {go_timed_out:?}"
@@ -1030,8 +1170,14 @@ fn twin_process_wave2_canceled_and_timed_out_rpcs() {
         // Configured wait timeout: DeadlineExceeded (labelled Unknown like dskit does for the
         // wrapped context error) and one read circuit breaker timeout, in both.
         assert_eq!(rust_configured, go_configured);
-        assert!(rust_configured.starts_with("DeadlineExceeded|"), "{rust_configured}");
-        for (name, after, before) in [("go", go_after, go_timed_out), ("rust", rust_after, rust_timed_out)] {
+        assert!(
+            rust_configured.starts_with("DeadlineExceeded|"),
+            "{rust_configured}"
+        );
+        for (name, after, before) in [
+            ("go", go_after, go_timed_out),
+            ("rust", rust_after, rust_timed_out),
+        ] {
             assert_eq!(after.0, Some(0.0), "{name}");
             assert_eq!(
                 delta(&after.1, &before.1),

@@ -1006,7 +1006,13 @@ async fn run_quorum_ring_scenario(
         if seed_ml.is_none() {
             seed_ml = Some(ml);
         }
-        let mut p = start_mimir(which, &format!("{label}-{id}"), &dir.join("run"), &yaml, &[]);
+        let mut p = start_mimir(
+            which,
+            &format!("{label}-{id}"),
+            &dir.join("run"),
+            &yaml,
+            &[],
+        );
         wait_ready(client, &mut p, http, Duration::from_secs(45)).await;
         ing_procs.push((id, http, p));
     }
@@ -1309,7 +1315,10 @@ fn w5_02_go_distributor_classic_grpc_push_rf3_quorum_and_errors() {
             assert_eq!(res.write_3_of_3.0, 200, "{name} 3/3 write");
             assert_eq!(res.read_3_of_3, go_ref.read_3_of_3, "{name} 3/3 read");
             assert_eq!(res.write_2_of_3.0, 200, "{name} 2/3 quorum write");
-            assert_eq!(res.read_2_of_3, go_ref.read_2_of_3, "{name} 2/3 quorum read");
+            assert_eq!(
+                res.read_2_of_3, go_ref.read_2_of_3,
+                "{name} 2/3 quorum read"
+            );
 
             assert_eq!(
                 res.too_old_status, 400,
@@ -1321,7 +1330,8 @@ fn w5_02_go_distributor_classic_grpc_push_rf3_quorum_and_errors() {
                 "{name} too-old status vs Go"
             );
             assert!(
-                res.too_old_body.contains("err-mimir-sample-timestamp-too-old"),
+                res.too_old_body
+                    .contains("err-mimir-sample-timestamp-too-old"),
                 "{name} too-old error code missing: {}",
                 res.too_old_body
             );
@@ -1336,7 +1346,8 @@ fn w5_02_go_distributor_classic_grpc_push_rf3_quorum_and_errors() {
                 "{name} series_limit status vs Go"
             );
             assert!(
-                res.series_limit_body.contains("err-mimir-max-series-per-user")
+                res.series_limit_body
+                    .contains("err-mimir-max-series-per-user")
                     || res.series_limit_body.contains("per-user series limit"),
                 "{name} series_limit body unexpected (go={}): {}",
                 go_ref.series_limit_body,

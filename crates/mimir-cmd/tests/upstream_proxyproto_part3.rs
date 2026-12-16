@@ -63,14 +63,30 @@ fn net_pipe() -> (PipeConn, PipeConn) {
         b_cv: Condvar::new(),
     });
     (
-        PipeConn { inner: Arc::clone(&inner), is_a: true, read_deadline: None, write_deadline: None, closed: false },
-        PipeConn { inner, is_a: false, read_deadline: None, write_deadline: None, closed: false },
+        PipeConn {
+            inner: Arc::clone(&inner),
+            is_a: true,
+            read_deadline: None,
+            write_deadline: None,
+            closed: false,
+        },
+        PipeConn {
+            inner,
+            is_a: false,
+            read_deadline: None,
+            write_deadline: None,
+            closed: false,
+        },
     )
 }
 
 impl Read for PipeConn {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let (mtx, cv) = if self.is_a { (&self.inner.b_to_a, &self.inner.b_cv) } else { (&self.inner.a_to_b, &self.inner.a_cv) };
+        let (mtx, cv) = if self.is_a {
+            (&self.inner.b_to_a, &self.inner.b_cv)
+        } else {
+            (&self.inner.a_to_b, &self.inner.a_cv)
+        };
         let mut guard = mtx.lock().unwrap();
         loop {
             if !guard.buf.is_empty() {
@@ -101,24 +117,46 @@ impl Read for PipeConn {
 
 impl Write for PipeConn {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.closed { return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed pipe")); }
-        let (mtx, cv) = if self.is_a { (&self.inner.a_to_b, &self.inner.a_cv) } else { (&self.inner.b_to_a, &self.inner.b_cv) };
+        if self.closed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed pipe"));
+        }
+        let (mtx, cv) = if self.is_a {
+            (&self.inner.a_to_b, &self.inner.a_cv)
+        } else {
+            (&self.inner.b_to_a, &self.inner.b_cv)
+        };
         let mut guard = mtx.lock().unwrap();
-        if guard.closed { return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed pipe")); }
+        if guard.closed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed pipe"));
+        }
         guard.buf.extend(buf);
         cv.notify_all();
         Ok(buf.len())
     }
-    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl StreamConn for PipeConn {
-    fn local_addr(&self) -> io::Result<ProxyAddr> { Ok(ProxyAddr::other("pipe", "pipe")) }
-    fn remote_addr(&self) -> io::Result<ProxyAddr> { Ok(ProxyAddr::other("pipe", "pipe")) }
+    fn local_addr(&self) -> io::Result<ProxyAddr> {
+        Ok(ProxyAddr::other("pipe", "pipe"))
+    }
+    fn remote_addr(&self) -> io::Result<ProxyAddr> {
+        Ok(ProxyAddr::other("pipe", "pipe"))
+    }
     fn close(&mut self) -> io::Result<()> {
         self.closed = true;
-        { let mut g = self.inner.a_to_b.lock().unwrap(); g.closed = true; self.inner.a_cv.notify_all(); }
-        { let mut g = self.inner.b_to_a.lock().unwrap(); g.closed = true; self.inner.b_cv.notify_all(); }
+        {
+            let mut g = self.inner.a_to_b.lock().unwrap();
+            g.closed = true;
+            self.inner.a_cv.notify_all();
+        }
+        {
+            let mut g = self.inner.b_to_a.lock().unwrap();
+            g.closed = true;
+            self.inner.b_cv.notify_all();
+        }
         Ok(())
     }
     fn set_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
@@ -126,17 +164,25 @@ impl StreamConn for PipeConn {
         self.set_write_deadline(t)
     }
     fn set_read_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
-        if self.closed { return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed")); }
+        if self.closed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"));
+        }
         self.read_deadline = t;
         Ok(())
     }
     fn set_write_deadline(&mut self, t: Option<SystemTime>) -> io::Result<()> {
-        if self.closed { return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed")); }
+        if self.closed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"));
+        }
         self.write_deadline = t;
         Ok(())
     }
-    fn as_any(&self) -> &dyn Any { self }
-    fn as_any_mut(&mut self) -> &mut dyn Any { self }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 struct DeadlineFailConn {
@@ -145,17 +191,31 @@ struct DeadlineFailConn {
     fail_on_set: usize,
 }
 impl Read for DeadlineFailConn {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> { self.r.read(buf) }
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.r.read(buf)
+    }
 }
 impl Write for DeadlineFailConn {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> { Ok(buf.len()) }
-    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 impl StreamConn for DeadlineFailConn {
-    fn local_addr(&self) -> io::Result<ProxyAddr> { Ok(ProxyAddr::other("dummy", "local")) }
-    fn remote_addr(&self) -> io::Result<ProxyAddr> { Ok(ProxyAddr::other("dummy", "remote")) }
-    fn close(&mut self) -> io::Result<()> { Ok(()) }
-    fn set_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> { Ok(()) }
+    fn local_addr(&self) -> io::Result<ProxyAddr> {
+        Ok(ProxyAddr::other("dummy", "local"))
+    }
+    fn remote_addr(&self) -> io::Result<ProxyAddr> {
+        Ok(ProxyAddr::other("dummy", "remote"))
+    }
+    fn close(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn set_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> {
+        Ok(())
+    }
     fn set_read_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> {
         self.set_calls += 1;
         if self.fail_on_set != 0 && self.set_calls == self.fail_on_set {
@@ -163,16 +223,29 @@ impl StreamConn for DeadlineFailConn {
         }
         Ok(())
     }
-    fn set_write_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> { Ok(()) }
-    fn as_any(&self) -> &dyn Any { self }
-    fn as_any_mut(&mut self) -> &mut dyn Any { self }
+    fn set_write_deadline(&mut self, _: Option<SystemTime>) -> io::Result<()> {
+        Ok(())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 fn use_policy() -> mimir_cmd::server::proxyproto::ConnPolicyFunc {
     Arc::new(|_: &ConnPolicyOptions| Ok(Policy::Use))
 }
 
-fn spawn_tcp_client(addr: SocketAddr, header: Option<Header>, payload: Option<&'static [u8]>, expect_echo: Option<&'static [u8]>, close_after: bool, connect_only: bool) -> thread::JoinHandle<()> {
+fn spawn_tcp_client(
+    addr: SocketAddr,
+    header: Option<Header>,
+    payload: Option<&'static [u8]>,
+    expect_echo: Option<&'static [u8]>,
+    close_after: bool,
+    connect_only: bool,
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut conn = TcpStream::connect(addr).unwrap();
         if connect_only {
@@ -229,7 +302,12 @@ fn test_required_with_read_header_timeout() {
         let mut conn = pl.accept().unwrap().into_proxy().unwrap();
         let err = conn.read_conn(&mut [0u8; 4]).unwrap_err();
         assert!(err.is_no_proxy_protocol(), "got {err:?}");
-        assert!(start.elapsed() >= timeout, "elapsed {:?} < {:?}", start.elapsed(), timeout);
+        assert!(
+            start.elapsed() >= timeout,
+            "elapsed {:?} < {:?}",
+            start.elapsed(),
+            timeout
+        );
         cli.join().unwrap();
     }
 }
@@ -247,7 +325,8 @@ fn test_use_with_read_header_timeout() {
         let addr = pl.listener.local_addr().unwrap();
         let cli = spawn_tcp_client(addr, None, None, None, false, true);
         let mut conn = pl.accept().unwrap().into_proxy().unwrap();
-        conn.set_deadline(Some(SystemTime::now() + timeout * 2)).unwrap();
+        conn.set_deadline(Some(SystemTime::now() + timeout * 2))
+            .unwrap();
         let err = conn.read_conn(&mut [0u8; 4]).unwrap_err();
         assert!(err.is_timeout(), "expected timeout, got {err:?}");
         assert!(start.elapsed() >= timeout);
@@ -261,7 +340,10 @@ fn test_new_conn_set_read_header_timeout_option() {
     let _g = GLOBAL_RW.read().unwrap();
     let (conn, _peer) = net_pipe();
     let timeout = Duration::from_millis(150);
-    let pc = ProxyConn::new(conn, vec![set_read_header_timeout_nanos(timeout.as_nanos() as i64)]);
+    let pc = ProxyConn::new(
+        conn,
+        vec![set_read_header_timeout_nanos(timeout.as_nanos() as i64)],
+    );
     assert_eq!(pc.read_header_timeout(), timeout);
 }
 
@@ -297,7 +379,11 @@ fn test_new_conn_set_read_header_timeout_zero_disables() {
 fn test_read_header_preserves_header_when_deadline_restore_fails() {
     let _g = GLOBAL_RW.read().unwrap();
     let data = b"PROXY TCP4 10.1.1.1 20.2.2.2 1000 2000\r\nping".to_vec();
-    let inner = DeadlineFailConn { r: Cursor::new(data), set_calls: 0, fail_on_set: 2 };
+    let inner = DeadlineFailConn {
+        r: Cursor::new(data),
+        set_calls: 0,
+        fail_on_set: 2,
+    };
     let mut pc = ProxyConn::new(inner, vec![]);
     let hdr = pc.proxy_header().unwrap().clone();
     assert_eq!(hdr.source_addr.unwrap().to_string(), "10.1.1.1:1000");
@@ -312,7 +398,11 @@ fn test_read_header_preserves_header_when_deadline_restore_fails() {
 fn test_new_conn_default_timeout_bounds_header_detection() {
     let _g = GLOBAL_RW.write().unwrap();
     struct Reset(Duration);
-    impl Drop for Reset { fn drop(&mut self) { set_default_read_header_timeout(self.0); } }
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            set_default_read_header_timeout(self.0);
+        }
+    }
     let _r = Reset(default_read_header_timeout());
     set_default_read_header_timeout(Duration::from_millis(100));
 
@@ -329,7 +419,11 @@ fn test_new_conn_default_timeout_bounds_header_detection() {
 fn test_new_conn_require_policy_timeout_unblocks_read() {
     let _g = GLOBAL_RW.write().unwrap();
     struct Reset(Duration);
-    impl Drop for Reset { fn drop(&mut self) { set_default_read_header_timeout(self.0); } }
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            set_default_read_header_timeout(self.0);
+        }
+    }
     let _r = Reset(default_read_header_timeout());
     set_default_read_header_timeout(Duration::from_millis(100));
 
@@ -346,7 +440,9 @@ fn test_new_conn_require_policy_timeout_unblocks_read() {
 #[test]
 fn test_accept_concurrent_does_not_race_on_read_header_timeout() {
     let _g = GLOBAL_RW.read().unwrap();
-    let pl = Arc::new(ProxyListener::new(TcpListener::bind("127.0.0.1:0").unwrap()));
+    let pl = Arc::new(ProxyListener::new(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+    ));
     let addr = pl.listener.local_addr().unwrap();
     let n = 8;
     let mut handles = Vec::with_capacity(n);
@@ -371,7 +467,9 @@ fn test_with_buffer_size_positive() {
     let (conn, mut peer) = net_pipe();
     let mut pc = ProxyConn::new(conn, vec![with_policy(Policy::Use), with_buffer_size(4096)]);
     assert_eq!(pc.buffer_size(), Some(4096));
-    let t = thread::spawn(move || { let _ = peer.write_all(b"x"); });
+    let t = thread::spawn(move || {
+        let _ = peer.write_all(b"x");
+    });
     let mut buf = [0u8; 1];
     pc.read_exact(&mut buf).unwrap();
     assert_eq!(&buf, b"x");
@@ -386,7 +484,9 @@ fn test_with_buffer_size_zero_or_negative() {
         let (conn, mut peer) = net_pipe();
         let mut pc = ProxyConn::new(conn, vec![with_policy(Policy::Use), with_buffer_size(len)]);
         assert!(pc.buffer_size().is_none());
-        let t = thread::spawn(move || { let _ = peer.write_all(b"y"); });
+        let t = thread::spawn(move || {
+            let _ = peer.write_all(b"y");
+        });
         let mut buf = [0u8; 1];
         pc.read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"y");
@@ -401,7 +501,9 @@ fn test_listener_read_buffer_size_applied() {
     let mut pl = ProxyListener::new(TcpListener::bind("127.0.0.1:0").unwrap());
     pl.read_buffer_size = 4096;
     let addr = pl.listener.local_addr().unwrap();
-    let t = thread::spawn(move || { let _ = TcpStream::connect(addr); });
+    let t = thread::spawn(move || {
+        let _ = TcpStream::connect(addr);
+    });
     let pc = pl.accept().unwrap().into_proxy().unwrap();
     assert_eq!(pc.buffer_size(), Some(4096));
     t.join().unwrap();
@@ -413,7 +515,9 @@ fn test_listener_read_buffer_size_zero_uses_default() {
     let _g = GLOBAL_RW.read().unwrap();
     let pl = ProxyListener::new(TcpListener::bind("127.0.0.1:0").unwrap());
     let addr = pl.listener.local_addr().unwrap();
-    let t = thread::spawn(move || { let _ = TcpStream::connect(addr); });
+    let t = thread::spawn(move || {
+        let _ = TcpStream::connect(addr);
+    });
     let pc = pl.accept().unwrap().into_proxy().unwrap();
     assert!(pc.buffer_size().is_none());
     t.join().unwrap();
@@ -431,12 +535,16 @@ fn test_read_header_timeout_respects_earlier_deadline() {
     let addr = pl.listener.local_addr().unwrap();
     let cli = spawn_tcp_client(addr, None, None, None, false, true);
     let mut conn = pl.accept().unwrap().into_proxy().unwrap();
-    conn.set_read_deadline(Some(SystemTime::now() + user_timeout)).unwrap();
+    conn.set_read_deadline(Some(SystemTime::now() + user_timeout))
+        .unwrap();
     let start = Instant::now();
     let err = conn.read_conn(&mut [0u8; 1]).unwrap_err();
     let elapsed = start.elapsed();
     assert!(err.is_no_proxy_protocol(), "got {err:?}");
-    assert!(elapsed <= user_timeout + Duration::from_millis(120), "elapsed {elapsed:?}");
+    assert!(
+        elapsed <= user_timeout + Duration::from_millis(120),
+        "elapsed {elapsed:?}"
+    );
     cli.join().unwrap();
 }
 
@@ -446,7 +554,9 @@ fn test_deadline_setters_after_header_processed() {
     let _g = GLOBAL_RW.read().unwrap();
     let (conn, mut peer) = net_pipe();
     let mut pc = ProxyConn::new(conn, vec![with_policy(Policy::Use)]);
-    let t = thread::spawn(move || { let _ = peer.write_all(b"x"); });
+    let t = thread::spawn(move || {
+        let _ = peer.write_all(b"x");
+    });
     let mut buf = [0u8; 1];
     pc.read_exact(&mut buf).unwrap();
     let dl = Some(SystemTime::now() + Duration::from_secs(1));
@@ -476,8 +586,10 @@ fn test_read_header_timeout_is_reset() {
         assert_eq!(&recv, b"pong");
     });
     let mut conn = pl.accept().unwrap().into_proxy().unwrap();
-    conn.set_read_deadline(Some(SystemTime::now() + timeout * 4)).unwrap();
-    conn.set_write_deadline(Some(SystemTime::now() + timeout * 4)).unwrap();
+    conn.set_read_deadline(Some(SystemTime::now() + timeout * 4))
+        .unwrap();
+    conn.set_write_deadline(Some(SystemTime::now() + timeout * 4))
+        .unwrap();
     let mut recv = [0u8; 4];
     conn.read_exact(&mut recv).unwrap();
     assert_eq!(&recv, b"ping");
@@ -494,7 +606,9 @@ fn test_accept_does_not_mutate_listener_read_header_timeout() {
     let _g = GLOBAL_RW.read().unwrap();
     let pl = ProxyListener::new(TcpListener::bind("127.0.0.1:0").unwrap());
     let addr = pl.listener.local_addr().unwrap();
-    let cli = thread::spawn(move || { let _ = TcpStream::connect(addr); });
+    let cli = thread::spawn(move || {
+        let _ = TcpStream::connect(addr);
+    });
     let _conn = pl.accept().unwrap();
     assert_eq!(pl.read_header_timeout, ListenerHeaderTimeout::Default);
     cli.join().unwrap();
@@ -505,7 +619,11 @@ fn test_accept_does_not_mutate_listener_read_header_timeout() {
 fn test_read_header_timeout_is_empty() {
     let _g = GLOBAL_RW.write().unwrap();
     struct Reset(Duration);
-    impl Drop for Reset { fn drop(&mut self) { set_default_read_header_timeout(self.0); } }
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            set_default_read_header_timeout(self.0);
+        }
+    }
     let _r = Reset(default_read_header_timeout());
     set_default_read_header_timeout(Duration::from_millis(120));
 
@@ -556,13 +674,23 @@ fn test_parse_ipv4() {
     let pl = ProxyListener::new(TcpListener::bind("127.0.0.1:0").unwrap());
     let addr = pl.listener.local_addr().unwrap();
     let header = test_tcp_v4_header();
-    let cli = spawn_tcp_client(addr, Some(header.clone()), Some(b"ping"), Some(b"pong"), false, false);
+    let cli = spawn_tcp_client(
+        addr,
+        Some(header.clone()),
+        Some(b"ping"),
+        Some(b"pong"),
+        false,
+        false,
+    );
     let mut conn = pl.accept().unwrap().into_proxy().unwrap();
     let mut recv = [0u8; 4];
     conn.read_exact(&mut recv).unwrap();
     assert_eq!(&recv, b"ping");
     conn.write_all(b"pong").unwrap();
-    assert_eq!(conn.remote_addr_or_proxy().unwrap().to_string(), "10.1.1.1:1000");
+    assert_eq!(
+        conn.remote_addr_or_proxy().unwrap().to_string(),
+        "10.1.1.1:1000"
+    );
     assert!(conn.proxy_header().unwrap().equals_to(Some(&header)));
     cli.join().unwrap();
 }
@@ -599,7 +727,10 @@ fn test_parse_unix_stream() {
     conn.read_exact(&mut recv).unwrap();
     assert_eq!(&recv, b"ping");
     conn.write_all(b"pong").unwrap();
-    assert_eq!(conn.remote_addr_or_proxy().unwrap().to_string(), "source.sock");
+    assert_eq!(
+        conn.remote_addr_or_proxy().unwrap().to_string(),
+        "source.sock"
+    );
     assert!(conn.proxy_header().unwrap().equals_to(Some(&header)));
     cli.join().unwrap();
 }
@@ -627,7 +758,10 @@ fn test_parse_unix_datagram_header_over_stream() {
     let mut recv = [0u8; 4];
     conn.read_exact(&mut recv).unwrap();
     assert_eq!(&recv, b"ping");
-    assert_eq!(conn.remote_addr_or_proxy().unwrap().to_string(), "source.sock");
+    assert_eq!(
+        conn.remote_addr_or_proxy().unwrap().to_string(),
+        "source.sock"
+    );
     assert_eq!(conn.local_addr_or_proxy().unwrap().to_string(), "dest.sock");
     assert!(conn.proxy_header().unwrap().equals_to(Some(&header)));
     cli.join().unwrap();
@@ -647,13 +781,23 @@ fn test_parse_ipv6() {
         destination_addr: Some(ProxyAddr::tcp("ffff::ffff".parse().unwrap(), 2000)),
         raw_tlvs: Vec::new(),
     };
-    let cli = spawn_tcp_client(addr, Some(header.clone()), Some(b"ping"), Some(b"pong"), false, false);
+    let cli = spawn_tcp_client(
+        addr,
+        Some(header.clone()),
+        Some(b"ping"),
+        Some(b"pong"),
+        false,
+        false,
+    );
     let mut conn = pl.accept().unwrap().into_proxy().unwrap();
     let mut recv = [0u8; 4];
     conn.read_exact(&mut recv).unwrap();
     assert_eq!(&recv, b"ping");
     conn.write_all(b"pong").unwrap();
-    assert_eq!(conn.remote_addr_or_proxy().unwrap().to_string(), "[ffff::ffff]:1000");
+    assert_eq!(
+        conn.remote_addr_or_proxy().unwrap().to_string(),
+        "[ffff::ffff]:1000"
+    );
     assert!(conn.proxy_header().unwrap().equals_to(Some(&header)));
     cli.join().unwrap();
 }
@@ -722,7 +866,10 @@ fn test_reading_is_refused_when_proxy_header_present_but_not_allowed() {
     let cli = spawn_tcp_client(addr, Some(test_tcp_v4_header()), None, None, false, false);
     let mut conn = pl.accept().unwrap().into_proxy().unwrap();
     let err = conn.read_conn(&mut [0u8; 4]).unwrap_err();
-    assert!(matches!(err, ProxyError::SuperfluousProxyHeader), "got {err:?}");
+    assert!(
+        matches!(err, ProxyError::SuperfluousProxyHeader),
+        "got {err:?}"
+    );
     cli.join().unwrap();
 }
 
@@ -733,7 +880,14 @@ fn test_ignore_policy_ignores_ip_from_proxy_header() {
     let mut pl = ProxyListener::new(TcpListener::bind("127.0.0.1:0").unwrap());
     pl.policy = Some(Arc::new(|_| Ok(Policy::Ignore)));
     let addr = pl.listener.local_addr().unwrap();
-    let cli = spawn_tcp_client(addr, Some(test_tcp_v4_header()), Some(b"ping"), Some(b"pong"), false, false);
+    let cli = spawn_tcp_client(
+        addr,
+        Some(test_tcp_v4_header()),
+        Some(b"ping"),
+        Some(b"pong"),
+        false,
+        false,
+    );
     let mut conn = pl.accept().unwrap().into_proxy().unwrap();
     let mut recv = [0u8; 4];
     conn.read_exact(&mut recv).unwrap();

@@ -5,16 +5,14 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use mimir_distributor::compartments::UserSeries;
 use mimir_distributor::distributor::{
     get_series_and_metadata_tokens, get_tokens_for_metadata, get_tokens_for_series,
     token_for_labels, token_for_metadata, Config, ServiceState,
 };
+use mimir_distributor::distributor_middleware::{stable_hash_for_labels, UsageTracker};
 use mimir_distributor::distributor_ring::{
     query_ingester_partitions_ring_zone_sorter, query_ingesters_ring_zone_sorter, unique_zones,
-};
-use mimir_distributor::compartments::UserSeries;
-use mimir_distributor::distributor_middleware::{
-    stable_hash_for_labels, UsageTracker,
 };
 use mimir_distributor::distributor_test_support::{
     generate_test_histogram, label_adapters, make_timeseries, make_write_request,
@@ -55,10 +53,7 @@ impl UsageTracker for RejectOneTracker {
             .collect())
     }
 
-    fn track_series_multi(
-        &self,
-        _users: &[UserSeries],
-    ) -> Result<Vec<Vec<u64>>, String> {
+    fn track_series_multi(&self, _users: &[UserSeries]) -> Result<Vec<Vec<u64>>, String> {
         Ok(Vec::new())
     }
 
@@ -67,9 +62,7 @@ impl UsageTracker for RejectOneTracker {
     }
 }
 
-fn underlying<T: std::error::Error + 'static>(
-    err: &mimir_common::errors::ErrorWithStatus,
-) -> &T {
+fn underlying<T: std::error::Error + 'static>(err: &mimir_common::errors::ErrorWithStatus) -> &T {
     let mut current: Option<&(dyn std::error::Error + 'static)> = err
         .underlying()
         .map(|err| err as &(dyn std::error::Error + 'static));
@@ -79,7 +72,10 @@ fn underlying<T: std::error::Error + 'static>(
         }
         current = candidate.source();
     }
-    panic!("expected {} in error chain: {err}", std::any::type_name::<T>());
+    panic!(
+        "expected {} in error chain: {err}",
+        std::any::type_name::<T>()
+    );
 }
 
 fn test_time_ms() -> i64 {
@@ -616,20 +612,20 @@ async fn test_skip_label_name_validation_does_not_bypass_other_label_limits() {
         .push_request("user", req)
         .await
         .expect_err("name skip must not bypass count limit");
-    assert!(err.to_string().contains("number of labels exceeds the limit"));
+    assert!(err
+        .to_string()
+        .contains("number of labels exceeds the limit"));
 
-    let mut req = write_request_for_labels(
-        &[("__name__", "foo"), ("bad-label-name!", "x")],
-        1,
-        1,
-    );
+    let mut req = write_request_for_labels(&[("__name__", "foo"), ("bad-label-name!", "x")], 1, 1);
     req.skip_label_validation = true;
     let err = prepared[0]
         .distributor
         .push_request("user", req)
         .await
         .expect_err("name skip must not bypass name length limit");
-    assert!(err.to_string().contains("label name length exceeds the limit"));
+    assert!(err
+        .to_string()
+        .contains("label name length exceeds the limit"));
 
     let mut req = write_request_for_labels(
         &[("__name__", "foo"), ("bad-label!", "value-too-long")],
@@ -655,11 +651,7 @@ async fn test_skip_label_validation_is_independent_from_count_validation() {
         limits,
         ..Default::default()
     });
-    let mut req = write_request_for_labels(
-        &[("__name__", "foo"), ("bad-label!", "x")],
-        1,
-        1,
-    );
+    let mut req = write_request_for_labels(&[("__name__", "foo"), ("bad-label!", "x")], 1, 1);
     req.skip_label_count_validation = true;
     let err = prepared[0]
         .distributor
@@ -1272,14 +1264,19 @@ async fn test_distributor_label_names_and_values_concurrent_with_straggler() {
     let mut failures = Vec::new();
     for h in handles {
         match h.await.expect("join") {
-            Ok(resp) => assert!(resp
-                .items
-                .iter()
-                .any(|item| item.label_name == "__name__" && item.values.contains(&"foo".to_string()))),
+            Ok(resp) => {
+                assert!(resp.items.iter().any(|item| item.label_name == "__name__"
+                    && item.values.contains(&"foo".to_string())))
+            }
             Err(e) => failures.push(e.to_string()),
         }
     }
-    assert!(failures.is_empty(), "{} failures: {:?}", failures.len(), failures.first());
+    assert!(
+        failures.is_empty(),
+        "{} failures: {:?}",
+        failures.len(),
+        failures.first()
+    );
 }
 
 // Upstream: pkg/distributor/distributor_test.go::TestDistributor_LabelValuesCardinality_ExpectedAllIngestersResponsesToBeCompleted
@@ -2371,10 +2368,12 @@ async fn test_partial_validation_rejected_samples_and_soft_flag() {
     });
     let now = test_time_ms();
     let mut req = make_write_request(now, 1, 0, false, false, "partial");
-    req.timeseries[0].samples.push(mimir_proto::cortexpb::Sample {
-        value: 2.0,
-        timestamp_ms: now - 2 * 60 * 60 * 1000,
-    });
+    req.timeseries[0]
+        .samples
+        .push(mimir_proto::cortexpb::Sample {
+            value: 2.0,
+            timestamp_ms: now - 2 * 60 * 60 * 1000,
+        });
     let err = prepared[0]
         .distributor
         .push_request("user", req)
@@ -2424,10 +2423,12 @@ async fn test_validation_rejections_merge_into_soft_ingester_error() {
         .store(true, Ordering::SeqCst);
     let now = test_time_ms();
     let mut req = make_write_request(now, 1, 0, false, false, "merge");
-    req.timeseries[0].samples.push(mimir_proto::cortexpb::Sample {
-        value: 2.0,
-        timestamp_ms: now - 2 * 60 * 60 * 1000,
-    });
+    req.timeseries[0]
+        .samples
+        .push(mimir_proto::cortexpb::Sample {
+            value: 2.0,
+            timestamp_ms: now - 2 * 60 * 60 * 1000,
+        });
     let err = prepared[0]
         .distributor
         .push_request("user", req)
@@ -2541,7 +2542,13 @@ async fn test_active_series_limit_wraps_real_downstream_write() {
     assert_eq!(active.rejected_samples, 1, "active={active:?} err={err}");
     assert_eq!(prepared[0].ingesters[0].series().len(), 1);
     assert_eq!(
-        prepared[0].ingesters[0].series().values().next().unwrap().samples[0].value,
+        prepared[0].ingesters[0]
+            .series()
+            .values()
+            .next()
+            .unwrap()
+            .samples[0]
+            .value,
         req.timeseries[1].samples[0].value
     );
 }
@@ -2559,7 +2566,11 @@ async fn test_partition_query_skips_partitions_outside_tenant_shard() {
     let old_partition_time = now - Duration::from_secs(7200);
     let tenant = "user";
     for partition in 0..8 {
-        desc.add_partition(partition, PartitionState::PartitionActive, old_partition_time);
+        desc.add_partition(
+            partition,
+            PartitionState::PartitionActive,
+            old_partition_time,
+        );
         let owner = format!("ingester-{partition}");
         desc.owners.insert(
             owner,
@@ -2585,10 +2596,7 @@ async fn test_partition_query_skips_partitions_outside_tenant_shard() {
                 id: owner.clone(),
                 addr: owner.clone(),
                 state: InstanceState::Active as i32,
-                timestamp: now
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs() as i64,
+                timestamp: now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64,
                 registered_timestamp: 0,
                 ..Default::default()
             },
@@ -2606,9 +2614,10 @@ async fn test_partition_query_skips_partitions_outside_tenant_shard() {
         Arc::new(mimir_ring::ring::replication_strategy::DefaultReplicationStrategy),
     )
     .expect("instance ring");
-    let static_ring = mimir_distributor::distributor::StaticPartitionRing::from_desc(desc, "ingest")
-        .expect("static partition ring")
-        .with_instance_ring(instance_ring, Duration::from_secs(60));
+    let static_ring =
+        mimir_distributor::distributor::StaticPartitionRing::from_desc(desc, "ingest")
+            .expect("static partition ring")
+            .with_instance_ring(instance_ring, Duration::from_secs(60));
     assert_eq!(
         prepared[0]
             .distributor
@@ -2680,7 +2689,9 @@ async fn test_distributor_fans_out_shared_request_without_per_replica_clones() {
         .collect();
     assert_eq!(shared.len(), 3, "every replica must use push_shared");
     assert!(
-        shared.windows(2).all(|pair| Arc::ptr_eq(&pair[0], &pair[1])),
+        shared
+            .windows(2)
+            .all(|pair| Arc::ptr_eq(&pair[0], &pair[1])),
         "replicas must share one immutable request, not cloned payloads"
     );
 }

@@ -392,7 +392,10 @@ mod tests {
     #[test]
     fn json_indent_matches_go() {
         let v = GoJson::Object(vec![
-            ("a".into(), GoJson::Array(vec![GoJson::int(1), GoJson::int(2)])),
+            (
+                "a".into(),
+                GoJson::Array(vec![GoJson::int(1), GoJson::int(2)]),
+            ),
             ("b".into(), GoJson::Object(vec![])),
             ("c".into(), GoJson::Array(vec![])),
             ("d".into(), GoJson::Null),
@@ -412,20 +415,31 @@ mod tests {
         assert_eq!(format_rfc3339_nano(&t), "2023-11-14T23:43:20.12+01:30");
         assert_eq!(format_date_time_millis(&t), "2023-11-14 23:43:20.120");
         assert_eq!(format_time_millis(&t), "23:43:20.120");
-        assert_eq!(format_go_time_string(&t), "2023-11-14 23:43:20.12 +0130 +0130");
+        assert_eq!(
+            format_go_time_string(&t),
+            "2023-11-14 23:43:20.12 +0130 +0130"
+        );
         assert_eq!(format_rfc3339_nano(&go_zero_time()), "0001-01-01T00:00:00Z");
-        assert_eq!(format_go_time_string(&go_zero_time()), "0001-01-01 00:00:00 +0000 UTC");
+        assert_eq!(
+            format_go_time_string(&go_zero_time()),
+            "0001-01-01 00:00:00 +0000 UTC"
+        );
     }
 
     #[test]
     fn ip_strings_match_go() {
-        let mapped = std::net::Ipv4Addr::new(10, 42, 2, 9).to_ipv6_mapped().octets();
+        let mapped = std::net::Ipv4Addr::new(10, 42, 2, 9)
+            .to_ipv6_mapped()
+            .octets();
         assert_eq!(go_ip_string(&mapped), "10.42.2.9");
         assert_eq!(go_ip_string(&[127, 0, 0, 1]), "127.0.0.1");
         assert_eq!(go_ip_string(&[]), "<nil>");
         assert_eq!(go_ip_string(&[1, 2]), "?0102");
         assert_eq!(go_ip_marshal_text(&[]).unwrap(), "");
-        assert_eq!(go_ip_marshal_text(&[1, 2]).unwrap_err(), "address 0102: invalid IP address");
+        assert_eq!(
+            go_ip_marshal_text(&[1, 2]).unwrap_err(),
+            "address 0102: invalid IP address"
+        );
         assert_eq!(join_host_port("::1", 7946), "[::1]:7946");
         assert_eq!(join_host_port("10.0.0.1", 7946), "10.0.0.1:7946");
     }
@@ -457,7 +471,10 @@ mod tests {
         assert_eq!(go_sharp_v_u32_slice(&[]), "[]uint32(nil)");
         assert_eq!(go_sharp_v_u32_slice(&[1, 255]), "[]uint32{0x1, 0xff}");
         let m: std::collections::HashMap<u64, u64> = [(2, 3), (1, 0)].into_iter().collect();
-        assert_eq!(go_sharp_v_u64_map(&m), "map[uint64]uint64{0x1:0x0, 0x2:0x3}");
+        assert_eq!(
+            go_sharp_v_u64_map(&m),
+            "map[uint64]uint64{0x1:0x0, 0x2:0x3}"
+        );
         assert_eq!(go_sharp_v_str("a\"b"), "\"a\\\"b\"");
     }
 }

@@ -313,12 +313,8 @@ async fn memcached_client_reports_request_timeout() {
     };
     let client = create_memcached_client("audit", config, None, Some(registry.clone())).unwrap();
     let keys = vec!["k1".to_string()];
-    let (hits, err) = bounded(client.get_multi_with_error(
-        &CacheContext::background(),
-        &keys,
-        &[],
-    ))
-    .await;
+    let (hits, err) =
+        bounded(client.get_multi_with_error(&CacheContext::background(), &keys, &[])).await;
     assert!(hits.is_empty());
     assert!(err.is_some());
 
@@ -446,13 +442,10 @@ async fn cancelled_get_multi_drains_under_longer_deadline_and_keeps_socket() {
     let (ctx, handle) = CacheContext::with_cancel();
     let keys = trickle_keys();
     let start = Instant::now();
-    let (res, ()) = tokio::join!(
-        bounded(client.get_multi(&ctx, &keys, &[])),
-        async {
-            server.wait_values_sent(1).await;
-            handle.cancel();
-        }
-    );
+    let (res, ()) = tokio::join!(bounded(client.get_multi(&ctx, &keys, &[])), async {
+        server.wait_values_sent(1).await;
+        handle.cancel();
+    });
     let err = res.expect_err("cancelled get_multi must fail");
     assert!(!err.is_timeout(), "drain timed out: {err:?}");
     assert!(err.to_string().contains("memcache GetMulti"), "{err}");

@@ -27,7 +27,11 @@ pub fn clamp_search_hints_limit(
     hints.limit = clamped.max(0) as usize;
     let mut warn = Annotations::new();
     if clamped > 0 && original != clamped {
-        warn.add(crate::querier::new_max_limit_error(original, clamped, setting_name));
+        warn.add(crate::querier::new_max_limit_error(
+            original,
+            clamped,
+            setting_name,
+        ));
     }
     (hints, warn)
 }
@@ -43,7 +47,9 @@ pub fn fan_out_search(
     for q in queriers {
         match q.as_search_querier() {
             Some(s) => sets.push(call(s)),
-            None => sets.push(new_err_search_result_set("querier does not implement search")),
+            None => sets.push(new_err_search_result_set(
+                "querier does not implement search",
+            )),
         }
     }
     if !clamp_warn.is_empty() {

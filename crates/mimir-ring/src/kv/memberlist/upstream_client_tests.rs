@@ -98,9 +98,21 @@ fn test_kv_config_validate() {
     type Modify = fn(&mut MemberlistConfig);
     let cases: Vec<(&str, Modify, &str)> = vec![
         ("default config is valid", |_| {}, ""),
-        ("empty compression algorithm is valid", |c| c.compression_algorithm = String::new(), ""),
-        ("compression algorithm lzw is valid", |c| c.compression_algorithm = "lzw".into(), ""),
-        ("compression algorithm snappy is valid", |c| c.compression_algorithm = "snappy".into(), ""),
+        (
+            "empty compression algorithm is valid",
+            |c| c.compression_algorithm = String::new(),
+            "",
+        ),
+        (
+            "compression algorithm lzw is valid",
+            |c| c.compression_algorithm = "lzw".into(),
+            "",
+        ),
+        (
+            "compression algorithm snappy is valid",
+            |c| c.compression_algorithm = "snappy".into(),
+            "",
+        ),
         (
             "unsupported compression algorithm is rejected",
             |c| c.compression_algorithm = "gzip".into(),
@@ -163,15 +175,21 @@ async fn test_memberlist_abort_if_fast_join_fails_at_startup() {
         .err()
         .expect("start must fail when no seed node is reachable");
     assert!(
-        err.to_string()
-            .contains("fast-join failed to reach minimum required seed nodes: joined 0, required 1"),
+        err.to_string().contains(
+            "fast-join failed to reach minimum required seed nodes: joined 0, required 1"
+        ),
         "{err}"
     );
 
     // "custom config with 2 min required nodes but only 1 reachable"
-    let seed = MemberlistKv::start(test_cfg("abort-fast-seed"), vec![ring_desc_codec()], "", None)
-        .await
-        .unwrap();
+    let seed = MemberlistKv::start(
+        test_cfg("abort-fast-seed"),
+        vec![ring_desc_codec()],
+        "",
+        None,
+    )
+    .await
+    .unwrap();
     let mut cfg2 = test_cfg("abort-fast-2");
     cfg2.min_join_backoff = GoDuration::from_millis(100);
     cfg2.max_join_backoff = GoDuration::from_millis(100);
@@ -184,8 +202,9 @@ async fn test_memberlist_abort_if_fast_join_fails_at_startup() {
         .err()
         .expect("start must fail when fewer than min nodes are joined");
     assert!(
-        err.to_string()
-            .contains("fast-join failed to reach minimum required seed nodes: joined 1, required 2"),
+        err.to_string().contains(
+            "fast-join failed to reach minimum required seed nodes: joined 1, required 2"
+        ),
         "{err}"
     );
     seed.shutdown().await;
@@ -365,7 +384,10 @@ async fn test_rejoin() {
     // Note: passes on mimir-rs even with rejoin_interval=0 (KV2 learns about the restarted
     // node without a rejoin), so it does not detect the missing rejoin loop; see
     // test_rejoin_with_different_seed_nodes.
-    assert!(ok, "expected 2 members in the cluster after rejoin (rejoin_interval=1s)");
+    assert!(
+        ok,
+        "expected 2 members in the cluster after rejoin (rejoin_interval=1s)"
+    );
 }
 
 // Upstream: github.com/grafana/dskit/kv/memberlist/memberlist_client_test.go::TestRejoinWithDifferentSeedNodes
@@ -386,8 +408,12 @@ async fn test_rejoin_with_different_seed_nodes() {
     cfg2.rejoin_interval = GoDuration::from_secs(1);
     let cfg3 = mk("seed-3", p3);
 
-    let mkv1 = MemberlistKv::start(cfg1, vec![ring_desc_codec()], "", None).await.unwrap();
-    let mkv2 = MemberlistKv::start(cfg2, vec![ring_desc_codec()], "", None).await.unwrap();
+    let mkv1 = MemberlistKv::start(cfg1, vec![ring_desc_codec()], "", None)
+        .await
+        .unwrap();
+    let mkv2 = MemberlistKv::start(cfg2, vec![ring_desc_codec()], "", None)
+        .await
+        .unwrap();
     let k2 = Arc::clone(&mkv2);
     assert!(
         eventually(Duration::from_secs(10), || {
@@ -396,7 +422,9 @@ async fn test_rejoin_with_different_seed_nodes() {
         })
         .await
     );
-    let mkv3 = MemberlistKv::start(cfg3, vec![ring_desc_codec()], "", None).await.unwrap();
+    let mkv3 = MemberlistKv::start(cfg3, vec![ring_desc_codec()], "", None)
+        .await
+        .unwrap();
     let mut ok = true;
     for kv in [&mkv1, &mkv2, &mkv3] {
         let k = Arc::clone(kv);
@@ -409,7 +437,10 @@ async fn test_rejoin_with_different_seed_nodes() {
     for kv in [mkv1, mkv2, mkv3] {
         kv.shutdown().await;
     }
-    assert!(ok, "all three nodes must see 3 members via rejoin_seed_nodes");
+    assert!(
+        ok,
+        "all three nodes must see 3 members via rejoin_seed_nodes"
+    );
 }
 
 // Upstream: github.com/grafana/dskit/kv/memberlist/memberlist_client_test.go::TestMultipleClientsWithMixedLabelsAndExpectFailure
@@ -418,15 +449,27 @@ async fn test_multiple_clients_with_mixed_labels_and_expect_failure() {
     // Simplified to two members: a node with a different cluster label must not be joinable.
     let mut cfg1 = test_cfg("label-1");
     cfg1.cluster_label = String::new();
-    let mkv1 = MemberlistKv::start(cfg1, vec![ring_desc_codec()], "", None).await.unwrap();
+    let mkv1 = MemberlistKv::start(cfg1, vec![ring_desc_codec()], "", None)
+        .await
+        .unwrap();
     let mut cfg2 = test_cfg("label-2");
     cfg2.cluster_label = "label1".to_string();
     cfg2.join_members.0 = vec![format!("127.0.0.1:{}", mkv1.listening_port())];
     cfg2.max_join_retries = 1;
-    let mkv2 = MemberlistKv::start(cfg2, vec![ring_desc_codec()], "", None).await.unwrap();
+    let mkv2 = MemberlistKv::start(cfg2, vec![ring_desc_codec()], "", None)
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(mkv1.members().len(), 1, "expected to see at least 2 members, got 1");
-    assert_eq!(mkv2.members().len(), 1, "expected to see at least 2 members, got 1");
+    assert_eq!(
+        mkv1.members().len(),
+        1,
+        "expected to see at least 2 members, got 1"
+    );
+    assert_eq!(
+        mkv2.members().len(),
+        1,
+        "expected to see at least 2 members, got 1"
+    );
     mkv2.shutdown().await;
     mkv1.shutdown().await;
 }
@@ -445,7 +488,11 @@ async fn test_metrics_registration() {
         .find(|mf| mf.get_name() == "memberlist_client_kv_store_count")
         .map(|mf| mf.get_metric()[0].get_gauge().get_value());
     kv.shutdown().await;
-    assert_eq!(found, Some(1.0), "memberlist_client_kv_store_count must be 1");
+    assert_eq!(
+        found,
+        Some(1.0),
+        "memberlist_client_kv_store_count must be 1"
+    );
 }
 
 /// dskit `metrics.go` metric names exposed by every Go Mimir process (namespace "" in Mimir).
@@ -458,7 +505,11 @@ async fn test_memberlist_client_metric_names_match_dskit() {
         .await
         .unwrap();
     add_ring_member(&kv, "member").await;
-    let names: HashSet<String> = reg.gather().iter().map(|mf| mf.get_name().to_string()).collect();
+    let names: HashSet<String> = reg
+        .gather()
+        .iter()
+        .map(|mf| mf.get_name().to_string())
+        .collect();
     kv.shutdown().await;
     let want = [
         "memberlist_client_cluster_members_count",
@@ -472,8 +523,15 @@ async fn test_memberlist_client_metric_names_match_dskit() {
         "memberlist_client_state_pushes_total",
         "memberlist_client_kv_store_value_tombstones",
     ];
-    let missing: Vec<&str> = want.iter().copied().filter(|n| !names.contains(*n)).collect();
-    assert!(missing.is_empty(), "missing dskit metrics {missing:?}; registered: {names:?}");
+    let missing: Vec<&str> = want
+        .iter()
+        .copied()
+        .filter(|n| !names.contains(*n))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "missing dskit metrics {missing:?}; registered: {names:?}"
+    );
 }
 
 // Upstream: github.com/hashicorp/memberlist/state_test.go::TestMemberList_ProbeNode_Suspect
@@ -483,38 +541,39 @@ async fn test_member_list_probe_node_suspect() {
         probe_interval: Some(Duration::from_millis(200)),
         ..Default::default()
     };
-    let m1 = MemberlistKv::start_with_options(test_cfg("probe-1"), vec![ring_desc_codec()], "", None, opts)
-        .await
-        .unwrap();
+    let m1 = MemberlistKv::start_with_options(
+        test_cfg("probe-1"),
+        vec![ring_desc_codec()],
+        "",
+        None,
+        opts,
+    )
+    .await
+    .unwrap();
     // A peer that was alive and then crashed (kill -9 / OOM / node loss): nothing listens.
     let dead_port = free_port();
     m1.alive_node(
         &Alive {
-        incarnation: 1,
-        node: "crashed".to_string(),
-        addr: vec![127, 0, 0, 1],
-        port: dead_port,
-        meta: None,
-        vsn: vec![
-            PROTOCOL_VERSION_MIN,
-            PROTOCOL_VERSION_MAX,
-            PROTOCOL_VERSION_2_COMPATIBLE,
-            0,
-            0,
-            0,
-        ],
-    },
+            incarnation: 1,
+            node: "crashed".to_string(),
+            addr: vec![127, 0, 0, 1],
+            port: dead_port,
+            meta: None,
+            vsn: vec![
+                PROTOCOL_VERSION_MIN,
+                PROTOCOL_VERSION_MAX,
+                PROTOCOL_VERSION_2_COMPATIBLE,
+                0,
+                0,
+                0,
+            ],
+        },
         None,
         false,
     );
     let node = m1.nodes.read().map.get("crashed").cloned().unwrap();
     m1.probe_node(&node).await;
-    let state = m1
-        .nodes
-        .read()
-        .map
-        .get("crashed")
-        .map(|n| n.state);
+    let state = m1.nodes.read().map.get("crashed").map(|n| n.state);
     m1.shutdown().await;
     assert_eq!(
         state,
@@ -534,7 +593,10 @@ struct DnsProviderMock {
 }
 
 impl crate::dns::DnsProvider for DnsProviderMock {
-    fn resolve<'a>(&'a self, addrs: &'a [String]) -> BoxFuture<'a, Result<(), crate::dns::DnsError>> {
+    fn resolve<'a>(
+        &'a self,
+        addrs: &'a [String],
+    ) -> BoxFuture<'a, Result<(), crate::dns::DnsError>> {
         Box::pin(async move {
             let (resolved, err) = (self.on_resolve)(addrs);
             *self.resolved.lock() = resolved;
@@ -556,7 +618,10 @@ struct DelayedDnsProviderMock {
 }
 
 impl crate::dns::DnsProvider for DelayedDnsProviderMock {
-    fn resolve<'a>(&'a self, addrs: &'a [String]) -> BoxFuture<'a, Result<(), crate::dns::DnsError>> {
+    fn resolve<'a>(
+        &'a self,
+        addrs: &'a [String],
+    ) -> BoxFuture<'a, Result<(), crate::dns::DnsError>> {
         Box::pin(async move {
             let mut d = self.delay.lock();
             if *d == 0 {
@@ -604,9 +669,19 @@ async fn test_memberlist_discover_members_with_retries() {
         };
         opts.discover_members_backoff.min_backoff = Duration::from_millis(1);
         opts.discover_members_backoff.max_backoff = Duration::from_millis(1);
-        let kv = MemberlistKv::new(test_cfg("discover"), vec![ring_desc_codec()], "", None, opts).unwrap();
+        let kv = MemberlistKv::new(
+            test_cfg("discover"),
+            vec![ring_desc_codec()],
+            "",
+            None,
+            opts,
+        )
+        .unwrap();
         let (got, err) = kv
-            .discover_members_with_retries(&ServiceContext::background(), &["dns+memberlist.cluster".to_string()])
+            .discover_members_with_retries(
+                &ServiceContext::background(),
+                &["dns+memberlist.cluster".to_string()],
+            )
             .await;
         if expect_err {
             assert_eq!(err.as_deref(), Some("mocked error"), "{name}");
@@ -666,7 +741,10 @@ async fn test_join_members_with_retry_backoff_late_dns() {
     .await;
     let seen = ring_members(&first);
     for kv in &kvs {
-        assert!(kv.service().failure_case().is_none(), "service reported error");
+        assert!(
+            kv.service().failure_case().is_none(),
+            "service reported error"
+        );
     }
     for kv in kvs {
         kv.shutdown().await;
@@ -728,7 +806,10 @@ async fn cas_error(retry: bool) -> (String, usize) {
 #[tokio::test]
 async fn test_cas_error_no_retry() {
     let (err, calls) = cas_error(false).await;
-    assert_eq!(err, "failed to CAS-update key test: fn returned error: don't worry, be happy");
+    assert_eq!(
+        err,
+        "failed to CAS-update key test: fn returned error: don't worry, be happy"
+    );
     assert_eq!(calls, 1);
 }
 
@@ -736,7 +817,10 @@ async fn test_cas_error_no_retry() {
 #[tokio::test]
 async fn test_cas_error_with_retries() {
     let (err, calls) = cas_error(true).await;
-    assert_eq!(err, "failed to CAS-update key test: fn returned error: don't worry, be happy");
+    assert_eq!(
+        err,
+        "failed to CAS-update key test: fn returned error: don't worry, be happy"
+    );
     assert_eq!(calls, 10);
 }
 
@@ -754,7 +838,10 @@ async fn test_cas_no_change() {
             "ring",
             Box::new(move |cur| {
                 c.fetch_add(1, Ordering::SeqCst);
-                let d = cur.and_then(|v| v.downcast_ref::<Desc>()).cloned().unwrap_or_default();
+                let d = cur
+                    .and_then(|v| v.downcast_ref::<Desc>())
+                    .cloned()
+                    .unwrap_or_default();
                 Ok(CasOutcome::Update(Box::new(d)))
             }),
         )
@@ -776,7 +863,9 @@ async fn test_delete() {
     cfg.gossip_interval = GoDuration::from_millis(100);
     cfg.obsolete_entries_timeout = GoDuration::from_millis(500);
     cfg.cluster_label_verification_disabled = true;
-    let kv = MemberlistKv::start(cfg, vec![ring_desc_codec()], "", Some(&reg)).await.unwrap();
+    let kv = MemberlistKv::start(cfg, vec![ring_desc_codec()], "", Some(&reg))
+        .await
+        .unwrap();
     let client = MemberlistKvClient::new(Arc::clone(&kv), ring_desc_codec()).unwrap();
     assert!(client.get(KEY).await.unwrap().is_none());
     add_ring_member(&kv, "test").await;
@@ -820,7 +909,11 @@ fn test_message_buffer() {
 // Upstream: github.com/grafana/dskit/kv/memberlist/memberlist_client_test.go::TestGenerateRandomSuffix
 #[test]
 fn test_generate_random_suffix() {
-    let (h1, h2, h3) = (generate_random_suffix(), generate_random_suffix(), generate_random_suffix());
+    let (h1, h2, h3) = (
+        generate_random_suffix(),
+        generate_random_suffix(),
+        generate_random_suffix(),
+    );
     assert_ne!(h1, h2);
     assert_ne!(h2, h3);
     assert_eq!(h1.len(), 8);
@@ -836,12 +929,22 @@ async fn test_crashed_member_is_marked_dead_and_reaped() {
     };
     let mut cfg1 = test_cfg("fd-1");
     cfg1.gossip_to_dead_nodes_time = GoDuration::from_secs(1);
-    let m1 = MemberlistKv::start_with_options(cfg1, vec![ring_desc_codec()], "", None, opts()).await.unwrap();
+    let m1 = MemberlistKv::start_with_options(cfg1, vec![ring_desc_codec()], "", None, opts())
+        .await
+        .unwrap();
     let mut cfg2 = test_cfg("fd-2");
     cfg2.join_members.0 = vec![format!("127.0.0.1:{}", m1.listening_port())];
-    let m2 = MemberlistKv::start_with_options(cfg2, vec![ring_desc_codec()], "", None, opts()).await.unwrap();
+    let m2 = MemberlistKv::start_with_options(cfg2, vec![ring_desc_codec()], "", None, opts())
+        .await
+        .unwrap();
     let k = Arc::clone(&m1);
-    assert!(eventually(Duration::from_secs(5), || { let n = k.num_members(); async move { n == 2 } }).await);
+    assert!(
+        eventually(Duration::from_secs(5), || {
+            let n = k.num_members();
+            async move { n == 2 }
+        })
+        .await
+    );
     // Simulate a crash: stop transport and tasks without leaving.
     m2.shutdown_ctx.cancel();
     m2.transport().shutdown_and_wait().await;
@@ -965,8 +1068,8 @@ async fn test_frozen_blackholed_peer_suspect_within_probe_interval_without_stall
         &format!("127.0.0.1:{}", m2.listening_port()),
         super::super::wire::encode_indirect_ping(&ind),
     )
-        .await
-        .unwrap();
+    .await
+    .unwrap();
     tokio::time::timeout(Duration::from_secs(2), nack_rx.recv())
         .await
         .expect("timed out waiting for NackResp from indirect peer")

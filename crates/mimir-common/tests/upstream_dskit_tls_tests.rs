@@ -127,7 +127,9 @@ fn test_get_tls_config_client_certs() {
     };
     let err = c.get_tls_config().unwrap_err().to_string();
     assert!(
-        err.contains("failed to find certificate PEM data in certificate input, but did find a private key"),
+        err.contains(
+            "failed to find certificate PEM data in certificate input, but did find a private key"
+        ),
         "unexpected error: {err}"
     );
 
@@ -156,7 +158,11 @@ fn test_get_tls_config_ca() {
         ..Default::default()
     };
     let tls_cfg = c.get_tls_config().expect("single CA");
-    assert_eq!(tls_cfg.ca_cert_count(), Some(1), "ensure one CA is returned");
+    assert_eq!(
+        tls_cfg.ca_cert_count(),
+        Some(1),
+        "ensure one CA is returned"
+    );
     assert!(!tls_cfg.insecure_skip_verify);
 
     // Two CAs passed.
@@ -167,7 +173,11 @@ fn test_get_tls_config_ca() {
         ..Default::default()
     };
     let tls_cfg = c.get_tls_config().expect("two CAs");
-    assert_eq!(tls_cfg.ca_cert_count(), Some(2), "ensure two CAs are returned");
+    assert_eq!(
+        tls_cfg.ca_cert_count(),
+        Some(2),
+        "ensure two CAs are returned"
+    );
     assert!(!tls_cfg.insecure_skip_verify);
 
     // Expect error on missing CA file.
@@ -346,7 +356,10 @@ fn test_get_tls_config_cipher_suites() {
             ..Default::default()
         };
         assert!(
-            matches!(c.get_tls_config(), Err(TlsConfigError::NotSupportedByRustls(_))),
+            matches!(
+                c.get_tls_config(),
+                Err(TlsConfigError::NotSupportedByRustls(_))
+            ),
             "{legacy} should be rejected as NotSupportedByRustls"
         );
     }

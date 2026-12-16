@@ -485,9 +485,7 @@ fn check_json_content_type_header(headers: &axum::http::HeaderMap) -> Option<Res
         return Some(openapi_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             415,
-            format!(
-                "unsupported media type {media_type:?}, only [application/json] are allowed"
-            ),
+            format!("unsupported media type {media_type:?}, only [application/json] are allowed"),
         ));
     }
     None
@@ -599,10 +597,7 @@ fn accepts_json(headers: &axum::http::HeaderMap) -> bool {
 /// content type is the default offer, so a bodyful request never fails
 /// `Accept`; without a body the offer is `*/*`. This decision is shared by
 /// every v2 route (GET/DELETE included), not only POST.
-fn check_accept_for_body(
-    headers: &axum::http::HeaderMap,
-    has_body: bool,
-) -> Option<Response> {
+fn check_accept_for_body(headers: &axum::http::HeaderMap, has_body: bool) -> Option<Response> {
     if has_body {
         return None;
     }
@@ -663,19 +658,13 @@ async fn peek_request_body(
     let Some(first) = first_chunk else {
         return Ok((
             false,
-            axum::extract::Request::from_parts(
-                parts,
-                axum::body::Body::from_stream(stream),
-            ),
+            axum::extract::Request::from_parts(parts, axum::body::Body::from_stream(stream)),
         ));
     };
     let replay = futures::stream::iter([Ok::<Bytes, axum::Error>(first)]).chain(stream);
     Ok((
         true,
-        axum::extract::Request::from_parts(
-            parts,
-            axum::body::Body::from_stream(replay),
-        ),
+        axum::extract::Request::from_parts(parts, axum::body::Body::from_stream(replay)),
     ))
 }
 
@@ -1065,11 +1054,21 @@ impl<'de> serde::de::DeserializeSeed<'de> for GoStringField<'_> {
             fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<(), E> {
                 Err(E::custom(go_unmarshal_type_err("number", self.1, self.2)))
             }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("array", self.1, self.2)))
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "array", self.1, self.2,
+                )))
             }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("object", self.1, self.2)))
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "object", self.1, self.2,
+                )))
             }
         }
         d.deserialize_any(V(self.target, self.field, self.go_type, self.is_ptr))
@@ -1110,11 +1109,21 @@ impl<'de> serde::de::DeserializeSeed<'de> for GoBoolPtrField<'_> {
             fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<(), E> {
                 Err(E::custom(go_unmarshal_type_err("number", self.1, "bool")))
             }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("array", self.1, "bool")))
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "array", self.1, "bool",
+                )))
             }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("object", self.1, "bool")))
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "object", self.1, "bool",
+                )))
             }
         }
         d.deserialize_any(V(self.target, self.field))
@@ -1130,7 +1139,11 @@ struct GoDateTimeField<'a> {
 impl<'de> serde::de::DeserializeSeed<'de> for GoDateTimeField<'_> {
     type Value = ();
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
-        struct V<'a>(&'a mut Option<chrono::DateTime<chrono::Utc>>, &'static str, bool);
+        struct V<'a>(
+            &'a mut Option<chrono::DateTime<chrono::Utc>>,
+            &'static str,
+            bool,
+        );
         impl<'de> serde::de::Visitor<'de> for V<'_> {
             type Value = ();
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1148,22 +1161,52 @@ impl<'de> serde::de::DeserializeSeed<'de> for GoDateTimeField<'_> {
                 Ok(())
             }
             fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("bool", self.1, "strfmt.DateTime")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "bool",
+                    self.1,
+                    "strfmt.DateTime",
+                )))
             }
             fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("number", self.1, "strfmt.DateTime")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    self.1,
+                    "strfmt.DateTime",
+                )))
             }
             fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("number", self.1, "strfmt.DateTime")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    self.1,
+                    "strfmt.DateTime",
+                )))
             }
             fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("number", self.1, "strfmt.DateTime")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    self.1,
+                    "strfmt.DateTime",
+                )))
             }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("array", self.1, "strfmt.DateTime")))
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "array",
+                    self.1,
+                    "strfmt.DateTime",
+                )))
             }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("object", self.1, "strfmt.DateTime")))
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "object",
+                    self.1,
+                    "strfmt.DateTime",
+                )))
             }
         }
         d.deserialize_any(V(self.target, self.field, self.is_ptr))
@@ -1174,7 +1217,10 @@ struct GoMapStringValue(&'static str);
 
 impl<'de> serde::de::DeserializeSeed<'de> for GoMapStringValue {
     type Value = String;
-    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<String, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        d: D,
+    ) -> std::result::Result<String, D::Error> {
         struct V(&'static str);
         impl<'de> serde::de::Visitor<'de> for V {
             type Value = String;
@@ -1188,7 +1234,10 @@ impl<'de> serde::de::DeserializeSeed<'de> for GoMapStringValue {
             fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<String, E> {
                 Ok(v.to_string())
             }
-            fn visit_string<E: serde::de::Error>(self, v: String) -> std::result::Result<String, E> {
+            fn visit_string<E: serde::de::Error>(
+                self,
+                v: String,
+            ) -> std::result::Result<String, E> {
                 Ok(v)
             }
             fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<String, E> {
@@ -1203,11 +1252,21 @@ impl<'de> serde::de::DeserializeSeed<'de> for GoMapStringValue {
             fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<String, E> {
                 Err(E::custom(go_unmarshal_type_err("number", self.0, "string")))
             }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<String, A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("array", self.0, "string")))
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<String, A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "array", self.0, "string",
+                )))
             }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> std::result::Result<String, A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("object", self.0, "string")))
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<String, A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "object", self.0, "string",
+                )))
             }
         }
         d.deserialize_any(V(self.0))
@@ -1222,7 +1281,10 @@ struct GoLabelSetField<'a> {
 impl<'de> serde::de::DeserializeSeed<'de> for GoLabelSetField<'_> {
     type Value = ();
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> std::result::Result<(), D::Error> {
-        struct V<'a>(&'a mut Option<std::collections::BTreeMap<String, String>>, &'static str);
+        struct V<'a>(
+            &'a mut Option<std::collections::BTreeMap<String, String>>,
+            &'static str,
+        );
         impl<'de> serde::de::Visitor<'de> for V<'_> {
             type Value = ();
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1232,7 +1294,10 @@ impl<'de> serde::de::DeserializeSeed<'de> for GoLabelSetField<'_> {
                 *self.0 = None;
                 Ok(())
             }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<(), A::Error> {
                 let target = self.0.get_or_insert_with(std::collections::BTreeMap::new);
                 while let Some(k) = map.next_key::<String>()? {
                     let v = map.next_value_seed(GoMapStringValue(self.1))?;
@@ -1241,22 +1306,49 @@ impl<'de> serde::de::DeserializeSeed<'de> for GoLabelSetField<'_> {
                 Ok(())
             }
             fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("bool", self.1, "models.LabelSet")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "bool",
+                    self.1,
+                    "models.LabelSet",
+                )))
             }
             fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("number", self.1, "models.LabelSet")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    self.1,
+                    "models.LabelSet",
+                )))
             }
             fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("number", self.1, "models.LabelSet")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    self.1,
+                    "models.LabelSet",
+                )))
             }
             fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("number", self.1, "models.LabelSet")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    self.1,
+                    "models.LabelSet",
+                )))
             }
             fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("string", self.1, "models.LabelSet")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "string",
+                    self.1,
+                    "models.LabelSet",
+                )))
             }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("array", self.1, "models.LabelSet")))
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "array",
+                    self.1,
+                    "models.LabelSet",
+                )))
             }
         }
         d.deserialize_any(V(self.target, self.field))
@@ -1321,23 +1413,65 @@ impl<'de> serde::Deserialize<'de> for WirePostableAlert {
                 }
                 Ok(out)
             }
-            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<WirePostableAlert, E> {
-                Err(E::custom(go_unmarshal_type_err("bool", "", "models.PostableAlert")))
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<WirePostableAlert, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "bool",
+                    "",
+                    "models.PostableAlert",
+                )))
             }
-            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<WirePostableAlert, E> {
-                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableAlert")))
+            fn visit_i64<E: serde::de::Error>(
+                self,
+                _: i64,
+            ) -> std::result::Result<WirePostableAlert, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "",
+                    "models.PostableAlert",
+                )))
             }
-            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<WirePostableAlert, E> {
-                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableAlert")))
+            fn visit_u64<E: serde::de::Error>(
+                self,
+                _: u64,
+            ) -> std::result::Result<WirePostableAlert, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "",
+                    "models.PostableAlert",
+                )))
             }
-            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<WirePostableAlert, E> {
-                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableAlert")))
+            fn visit_f64<E: serde::de::Error>(
+                self,
+                _: f64,
+            ) -> std::result::Result<WirePostableAlert, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "",
+                    "models.PostableAlert",
+                )))
             }
-            fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<WirePostableAlert, E> {
-                Err(E::custom(go_unmarshal_type_err("string", "", "models.PostableAlert")))
+            fn visit_str<E: serde::de::Error>(
+                self,
+                _: &str,
+            ) -> std::result::Result<WirePostableAlert, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "string",
+                    "",
+                    "models.PostableAlert",
+                )))
             }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<WirePostableAlert, A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("array", "", "models.PostableAlert")))
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<WirePostableAlert, A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "array",
+                    "",
+                    "models.PostableAlert",
+                )))
             }
         }
         d.deserialize_any(V)
@@ -1368,23 +1502,65 @@ impl<'de> serde::Deserialize<'de> for WirePostableAlerts {
                 }
                 Ok(WirePostableAlerts(items))
             }
-            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<WirePostableAlerts, E> {
-                Err(E::custom(go_unmarshal_type_err("bool", "", "models.PostableAlerts")))
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<WirePostableAlerts, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "bool",
+                    "",
+                    "models.PostableAlerts",
+                )))
             }
-            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<WirePostableAlerts, E> {
-                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableAlerts")))
+            fn visit_i64<E: serde::de::Error>(
+                self,
+                _: i64,
+            ) -> std::result::Result<WirePostableAlerts, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "",
+                    "models.PostableAlerts",
+                )))
             }
-            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<WirePostableAlerts, E> {
-                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableAlerts")))
+            fn visit_u64<E: serde::de::Error>(
+                self,
+                _: u64,
+            ) -> std::result::Result<WirePostableAlerts, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "",
+                    "models.PostableAlerts",
+                )))
             }
-            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<WirePostableAlerts, E> {
-                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableAlerts")))
+            fn visit_f64<E: serde::de::Error>(
+                self,
+                _: f64,
+            ) -> std::result::Result<WirePostableAlerts, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "",
+                    "models.PostableAlerts",
+                )))
             }
-            fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<WirePostableAlerts, E> {
-                Err(E::custom(go_unmarshal_type_err("string", "", "models.PostableAlerts")))
+            fn visit_str<E: serde::de::Error>(
+                self,
+                _: &str,
+            ) -> std::result::Result<WirePostableAlerts, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "string",
+                    "",
+                    "models.PostableAlerts",
+                )))
             }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> std::result::Result<WirePostableAlerts, A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("object", "", "models.PostableAlerts")))
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<WirePostableAlerts, A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "object",
+                    "",
+                    "models.PostableAlerts",
+                )))
             }
         }
         d.deserialize_any(V)
@@ -1443,23 +1619,56 @@ impl<'de> serde::Deserialize<'de> for WireMatcher {
                 }
                 Ok(out)
             }
-            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<WireMatcher, E> {
-                Err(E::custom(go_unmarshal_type_err("bool", "", "models.Matcher")))
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<WireMatcher, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "bool",
+                    "",
+                    "models.Matcher",
+                )))
             }
             fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<WireMatcher, E> {
-                Err(E::custom(go_unmarshal_type_err("number", "", "models.Matcher")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "",
+                    "models.Matcher",
+                )))
             }
             fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<WireMatcher, E> {
-                Err(E::custom(go_unmarshal_type_err("number", "", "models.Matcher")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "",
+                    "models.Matcher",
+                )))
             }
             fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<WireMatcher, E> {
-                Err(E::custom(go_unmarshal_type_err("number", "", "models.Matcher")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "",
+                    "models.Matcher",
+                )))
             }
-            fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<WireMatcher, E> {
-                Err(E::custom(go_unmarshal_type_err("string", "", "models.Matcher")))
+            fn visit_str<E: serde::de::Error>(
+                self,
+                _: &str,
+            ) -> std::result::Result<WireMatcher, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "string",
+                    "",
+                    "models.Matcher",
+                )))
             }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<WireMatcher, A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("array", "", "models.Matcher")))
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<WireMatcher, A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "array",
+                    "",
+                    "models.Matcher",
+                )))
             }
         }
         d.deserialize_any(V)
@@ -1493,22 +1702,49 @@ impl<'de> serde::de::DeserializeSeed<'de> for GoMatchersField<'_> {
                 Ok(())
             }
             fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("bool", "Silence.matchers", "models.Matchers")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "bool",
+                    "Silence.matchers",
+                    "models.Matchers",
+                )))
             }
             fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("number", "Silence.matchers", "models.Matchers")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "Silence.matchers",
+                    "models.Matchers",
+                )))
             }
             fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("number", "Silence.matchers", "models.Matchers")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "Silence.matchers",
+                    "models.Matchers",
+                )))
             }
             fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("number", "Silence.matchers", "models.Matchers")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "Silence.matchers",
+                    "models.Matchers",
+                )))
             }
             fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<(), E> {
-                Err(E::custom(go_unmarshal_type_err("string", "Silence.matchers", "models.Matchers")))
+                Err(E::custom(go_unmarshal_type_err(
+                    "string",
+                    "Silence.matchers",
+                    "models.Matchers",
+                )))
             }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, _: A) -> std::result::Result<(), A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("object", "Silence.matchers", "models.Matchers")))
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<(), A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "object",
+                    "Silence.matchers",
+                    "models.Matchers",
+                )))
             }
         }
         d.deserialize_any(V(self.0))
@@ -1534,7 +1770,9 @@ impl<'de> serde::Deserialize<'de> for WirePostableSilence {
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("silence object or null")
             }
-            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<WirePostableSilence, E> {
+            fn visit_unit<E: serde::de::Error>(
+                self,
+            ) -> std::result::Result<WirePostableSilence, E> {
                 // Go decodes top-level null into zero PostableSilence, which then fails
                 // required-field validation (comment in body is required, 422/602).
                 Ok(WirePostableSilence::default())
@@ -1591,23 +1829,65 @@ impl<'de> serde::Deserialize<'de> for WirePostableSilence {
                 }
                 Ok(out)
             }
-            fn visit_bool<E: serde::de::Error>(self, _: bool) -> std::result::Result<WirePostableSilence, E> {
-                Err(E::custom(go_unmarshal_type_err("bool", "", "models.PostableSilence")))
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                _: bool,
+            ) -> std::result::Result<WirePostableSilence, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "bool",
+                    "",
+                    "models.PostableSilence",
+                )))
             }
-            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<WirePostableSilence, E> {
-                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableSilence")))
+            fn visit_i64<E: serde::de::Error>(
+                self,
+                _: i64,
+            ) -> std::result::Result<WirePostableSilence, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "",
+                    "models.PostableSilence",
+                )))
             }
-            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<WirePostableSilence, E> {
-                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableSilence")))
+            fn visit_u64<E: serde::de::Error>(
+                self,
+                _: u64,
+            ) -> std::result::Result<WirePostableSilence, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "",
+                    "models.PostableSilence",
+                )))
             }
-            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<WirePostableSilence, E> {
-                Err(E::custom(go_unmarshal_type_err("number", "", "models.PostableSilence")))
+            fn visit_f64<E: serde::de::Error>(
+                self,
+                _: f64,
+            ) -> std::result::Result<WirePostableSilence, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "number",
+                    "",
+                    "models.PostableSilence",
+                )))
             }
-            fn visit_str<E: serde::de::Error>(self, _: &str) -> std::result::Result<WirePostableSilence, E> {
-                Err(E::custom(go_unmarshal_type_err("string", "", "models.PostableSilence")))
+            fn visit_str<E: serde::de::Error>(
+                self,
+                _: &str,
+            ) -> std::result::Result<WirePostableSilence, E> {
+                Err(E::custom(go_unmarshal_type_err(
+                    "string",
+                    "",
+                    "models.PostableSilence",
+                )))
             }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, _: A) -> std::result::Result<WirePostableSilence, A::Error> {
-                Err(serde::de::Error::custom(go_unmarshal_type_err("array", "", "models.PostableSilence")))
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                _: A,
+            ) -> std::result::Result<WirePostableSilence, A::Error> {
+                Err(serde::de::Error::custom(go_unmarshal_type_err(
+                    "array",
+                    "",
+                    "models.PostableSilence",
+                )))
             }
         }
         d.deserialize_any(V)
@@ -1621,9 +1901,7 @@ fn decode_single_json_value<T: for<'de> serde::Deserialize<'de>>(
     body: &[u8],
     param_name: &str,
 ) -> std::result::Result<Option<T>, Box<Response>> {
-    let start = body
-        .iter()
-        .position(|&b| !is_go_json_space(b));
+    let start = body.iter().position(|&b| !is_go_json_space(b));
     let Some(start) = start else {
         return Ok(None);
     };
@@ -2162,7 +2440,10 @@ mod tests {
                 }
                 let mut vis = Vis(String::new());
                 event.record(&mut vis);
-                self.0.lock().unwrap().push((*event.metadata().level(), vis.0));
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((*event.metadata().level(), vis.0));
             }
             fn enter(&self, _: &tracing::span::Id) {}
             fn exit(&self, _: &tracing::span::Id) {}
@@ -2212,7 +2493,11 @@ mod tests {
                     && msg.contains(&format!("path={path}"))
                     && msg.contains(&format!("method={method}"))
             });
-            assert!(found, "expected WARN event with path={path} method={method}, got {:?}", &events[before..]);
+            assert!(
+                found,
+                "expected WARN event with path={path} method={method}, got {:?}",
+                &events[before..]
+            );
         }
     }
 
@@ -2244,7 +2529,11 @@ mod tests {
                 let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
                     .await
                     .unwrap();
-                (status, content_type, String::from_utf8(bytes.to_vec()).unwrap())
+                (
+                    status,
+                    content_type,
+                    String::from_utf8(bytes.to_vec()).unwrap(),
+                )
             }
         };
 
@@ -2312,7 +2601,11 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE, "{uri} oversized text/plain");
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "{uri} oversized text/plain"
+            );
         }
         // F1: Go mime/mediatype.go spacing, duplicate params, and bare-token validation.
         for ct in [
@@ -2325,7 +2618,11 @@ mod tests {
             assert_eq!(st, StatusCode::OK, "expected 200 for {ct:?}, got {raw}");
         }
         let (st, _, raw) = post_raw("/api/v2/alerts", Some("application /json"), "[]").await;
-        assert_eq!(st, StatusCode::BAD_REQUEST, "space before slash must fail: {raw}");
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "space before slash must fail: {raw}"
+        );
         assert_eq!(
             raw,
             r#"{"code":400,"message":"parsing Content-Type header from \"application /json\" failed, because mime: expected slash after first token"}"#
@@ -2336,20 +2633,31 @@ mod tests {
             "[]",
         )
         .await;
-        assert_eq!(st, StatusCode::BAD_REQUEST, "conflicting duplicate param must fail: {raw}");
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "conflicting duplicate param must fail: {raw}"
+        );
         assert_eq!(
             raw,
             r#"{"code":400,"message":"parsing Content-Type header from \"application/json; charset=utf-8; charset=latin1\" failed, because mime: duplicate parameter name"}"#
         );
         let (st, _, raw) = post_raw("/api/v2/alerts", Some("text"), "[]").await;
-        assert_eq!(st, StatusCode::BAD_REQUEST, "bare token has no subtype -> 400: {raw}");
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "bare token has no subtype -> 400: {raw}"
+        );
         assert_eq!(
             raw,
             r#"{"code":400,"message":"parsing Content-Type header from \"text\" failed, because mediatype: malformed: \"text\" has no subtype"}"#
         );
 
         // 3. Empty / JSON-whitespace-only -> 422 code 602; form-feed & truncated -> 400 (F5, F30, F35).
-        for (uri, field) in [("/api/v2/alerts", "alerts"), ("/api/v2/silences", "silence")] {
+        for (uri, field) in [
+            ("/api/v2/alerts", "alerts"),
+            ("/api/v2/silences", "silence"),
+        ] {
             for body in ["", "   \t\r\n "] {
                 let (st, _, raw) = post_raw(uri, Some("application/json"), body).await;
                 assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{uri} {body:?}");
@@ -2402,9 +2710,14 @@ mod tests {
             "https://[fe80::1%25en0]:8080/path",
             "mailto:ops@example.com",
         ] {
-            let body = format!(r#"[{{"labels":{{"alertname":"A"}},"generatorURL":{valid_uri:?}}}]"#);
+            let body =
+                format!(r#"[{{"labels":{{"alertname":"A"}},"generatorURL":{valid_uri:?}}}]"#);
             let (st, _, raw) = post_raw("/api/v2/alerts", Some("application/json"), &body).await;
-            assert_eq!(st, StatusCode::OK, "expected valid URI {valid_uri:?}, got {raw}");
+            assert_eq!(
+                st,
+                StatusCode::OK,
+                "expected valid URI {valid_uri:?}, got {raw}"
+            );
         }
         for bad_uri in [
             "http://bad host/path",
@@ -2414,8 +2727,15 @@ mod tests {
         ] {
             let body = format!(r#"[{{"labels":{{"alertname":"A"}},"generatorURL":{bad_uri:?}}}]"#);
             let (st, _, raw) = post_raw("/api/v2/alerts", Some("application/json"), &body).await;
-            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "expected 422 for {bad_uri:?}, got {raw}");
-            assert!(raw.contains(r#""code":601"#), "expected code 601 for {bad_uri:?}, got {raw}");
+            assert_eq!(
+                st,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "expected 422 for {bad_uri:?}, got {raw}"
+            );
+            assert!(
+                raw.contains(r#""code":601"#),
+                "expected code 601 for {bad_uri:?}, got {raw}"
+            );
         }
 
         // 5. Typed-bind errors -> exact Go 400 parse error bodies on BOTH routes (F30, F31, F40).
@@ -2524,12 +2844,12 @@ mod tests {
         // F35, F36, F37: POST valid silences with omitted isEqual, explicit null isEqual,
         // and explicit false isEqual through the real engine and verify matcher polarity.
         use tower::ServiceExt;
-        let silences = Arc::new(crate::silence::Silences::new(std::time::Duration::from_secs(
-            3600,
-        )));
+        let silences = Arc::new(crate::silence::Silences::new(
+            std::time::Duration::from_secs(3600),
+        ));
         let silencer = Arc::new(crate::silence::Silencer::new(Arc::clone(&silences)));
-        let cfg = crate::config::Config::load("route:\n  receiver: r\nreceivers:\n- name: r\n")
-            .unwrap();
+        let cfg =
+            crate::config::Config::load("route:\n  receiver: r\nreceivers:\n- name: r\n").unwrap();
         let disp = Arc::new(crate::dispatch::Dispatcher::new(
             crate::dispatch::Route::new(cfg.route.as_ref().unwrap()),
             cfg.intervener(),
@@ -2635,7 +2955,9 @@ mod tests {
             ("env".into(), "dev".into()),
             ("region".into(), "us".into()),
         ]);
-        assert!(silencer.mutes(&prod_labels).contains(&id_omitted.silence_id));
+        assert!(silencer
+            .mutes(&prod_labels)
+            .contains(&id_omitted.silence_id));
         assert!(!silencer.mutes(&dev_labels).contains(&id_omitted.silence_id));
         assert!(silencer.mutes(&gold_labels).contains(&id_null.silence_id));
         assert!(!silencer.mutes(&dev_labels).contains(&id_null.silence_id));
@@ -2646,11 +2968,11 @@ mod tests {
     #[tokio::test]
     async fn post_silence_http_error_body_matches_go_validation_order_and_percent_q() {
         use tower::ServiceExt;
-        let silences = Arc::new(crate::silence::Silences::new(std::time::Duration::from_secs(
-            3600,
-        )));
-        let cfg = crate::config::Config::load("route:\n  receiver: r\nreceivers:\n- name: r\n")
-            .unwrap();
+        let silences = Arc::new(crate::silence::Silences::new(
+            std::time::Duration::from_secs(3600),
+        ));
+        let cfg =
+            crate::config::Config::load("route:\n  receiver: r\nreceivers:\n- name: r\n").unwrap();
         let disp = Arc::new(crate::dispatch::Dispatcher::new(
             crate::dispatch::Route::new(cfg.route.as_ref().unwrap()),
             cfg.intervener(),
@@ -2742,13 +3064,19 @@ mod tests {
         }
         #[async_trait::async_trait]
         impl Engine for CaptureEngine {
-            async fn alerts(&self, _: AlertQuery) -> Result<Vec<GettableAlert>> { Ok(vec![]) }
+            async fn alerts(&self, _: AlertQuery) -> Result<Vec<GettableAlert>> {
+                Ok(vec![])
+            }
             async fn post_alerts(&self, alerts: Vec<PostableAlert>) -> Result<()> {
                 self.alerts.lock().unwrap().push(alerts);
                 Ok(())
             }
-            async fn alert_groups(&self, _: AlertQuery) -> Result<Vec<AlertGroup>> { Ok(vec![]) }
-            async fn silences(&self, _: SilenceQuery) -> Result<Vec<GettableSilence>> { Ok(vec![]) }
+            async fn alert_groups(&self, _: AlertQuery) -> Result<Vec<AlertGroup>> {
+                Ok(vec![])
+            }
+            async fn silences(&self, _: SilenceQuery) -> Result<Vec<GettableSilence>> {
+                Ok(vec![])
+            }
             async fn silence(&self, _: String) -> Result<GettableSilence> {
                 Err(ApiError::NotFound("x".into()))
             }
@@ -2756,8 +3084,12 @@ mod tests {
                 self.silences.lock().unwrap().push(silence);
                 Ok("captured".into())
             }
-            async fn delete_silence(&self, _: String) -> Result<()> { Ok(()) }
-            async fn receivers(&self, _: Vec<String>) -> Result<Vec<Receiver>> { Ok(vec![]) }
+            async fn delete_silence(&self, _: String) -> Result<()> {
+                Ok(())
+            }
+            async fn receivers(&self, _: Vec<String>) -> Result<Vec<Receiver>> {
+                Ok(vec![])
+            }
             async fn status(&self) -> Result<AlertmanagerStatus> {
                 E::default().status().await
             }
@@ -2837,7 +3169,10 @@ mod tests {
                 .to_vec(),
         )
         .unwrap();
-        assert_eq!(raw, r#"{"code":602,"message":"comment in body is required"}"#);
+        assert_eq!(
+            raw,
+            r#"{"code":602,"message":"comment in body is required"}"#
+        );
 
         // 4. Case-insensitive silence fields, duplicate field last-wins, trailing value ignored,
         //    and exact captured DateTime instants (date-only + offset).
@@ -2905,7 +3240,10 @@ mod tests {
                     .to_vec(),
             )
             .unwrap();
-            assert!(raw.contains(r#""code":601"#), "expected 601 for {bad}, got {raw}");
+            assert!(
+                raw.contains(r#""code":601"#),
+                "expected 601 for {bad}, got {raw}"
+            );
         }
     }
 
@@ -2992,7 +3330,7 @@ mod tests {
     }
 
     #[tokio::test]
-async fn accept_negotiation_is_shared_across_v2_routes() {
+    async fn accept_negotiation_is_shared_across_v2_routes() {
         use tower::ServiceExt;
         let app = router(Arc::new(E::default()));
         let stream_body = |chunks: Vec<std::result::Result<&'static [u8], std::io::Error>>| {
@@ -3004,8 +3342,14 @@ async fn accept_negotiation_is_shared_across_v2_routes() {
             ("GET", "/api/v2/silences"),
             ("GET", "/api/v2/receivers"),
             ("GET", "/api/v2/status"),
-            ("GET", "/api/v2/silence/00000000-0000-0000-0000-000000000000"),
-            ("DELETE", "/api/v2/silence/00000000-0000-0000-0000-000000000000"),
+            (
+                "GET",
+                "/api/v2/silence/00000000-0000-0000-0000-000000000000",
+            ),
+            (
+                "DELETE",
+                "/api/v2/silence/00000000-0000-0000-0000-000000000000",
+            ),
         ];
 
         // A present but non-UTF8 Accept is not an absent header: every
@@ -3018,7 +3362,8 @@ async fn accept_negotiation_is_shared_across_v2_routes() {
                 .uri(uri)
                 .body(axum::body::Body::empty())
                 .unwrap();
-            req.headers_mut().append(axum::http::header::ACCEPT, non_utf8.clone());
+            req.headers_mut()
+                .append(axum::http::header::ACCEPT, non_utf8.clone());
             let resp = app.clone().oneshot(req).await.unwrap();
             assert_eq!(resp.status(), StatusCode::NOT_ACCEPTABLE, "{method} {uri}");
         }
@@ -3048,7 +3393,10 @@ async fn accept_negotiation_is_shared_across_v2_routes() {
             ("GET", "/api/v2/silences"),
             ("GET", "/api/v2/receivers"),
             ("GET", "/api/v2/status"),
-            ("DELETE", "/api/v2/silence/00000000-0000-0000-0000-000000000000"),
+            (
+                "DELETE",
+                "/api/v2/silence/00000000-0000-0000-0000-000000000000",
+            ),
         ] {
             let resp = app
                 .clone()
@@ -3077,9 +3425,7 @@ async fn accept_negotiation_is_shared_across_v2_routes() {
                         .uri(uri)
                         .header("content-type", "application/json")
                         .header("accept", "text/html")
-                        .body(stream_body(vec![
-                            Ok(br#"[{"labels":{"alertname":"a"}}]"#),
-                        ]))
+                        .body(stream_body(vec![Ok(br#"[{"labels":{"alertname":"a"}}]"#)]))
                         .unwrap(),
                 )
                 .await
@@ -3174,10 +3520,7 @@ async fn accept_negotiation_is_shared_across_v2_routes() {
         }
 
         // Bare "Accept: *" is not "*/*": 406 for bodyless non-POST routes.
-        for (method, uri) in [
-            ("GET", "/api/v2/alerts"),
-            ("DELETE", delete_uri),
-        ] {
+        for (method, uri) in [("GET", "/api/v2/alerts"), ("DELETE", delete_uri)] {
             let resp = app
                 .clone()
                 .oneshot(
@@ -3287,7 +3630,10 @@ async fn accept_negotiation_is_shared_across_v2_routes() {
         for (method, uri) in [
             ("GET", "/api/v2/alerts"),
             ("GET", "/api/v2/silences"),
-            ("DELETE", "/api/v2/silence/00000000-0000-0000-0000-000000000000"),
+            (
+                "DELETE",
+                "/api/v2/silence/00000000-0000-0000-0000-000000000000",
+            ),
         ] {
             let resp = app
                 .clone()
@@ -3301,11 +3647,7 @@ async fn accept_negotiation_is_shared_across_v2_routes() {
                 )
                 .await
                 .unwrap();
-            assert_eq!(
-                resp.status(),
-                StatusCode::NOT_ACCEPTABLE,
-                "{method} {uri}"
-            );
+            assert_eq!(resp.status(), StatusCode::NOT_ACCEPTABLE, "{method} {uri}");
         }
     }
 }

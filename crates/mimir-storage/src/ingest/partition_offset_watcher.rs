@@ -125,14 +125,20 @@ mod tests {
         assert_eq!(w.last_consumed_offset(), -1);
 
         // Negative offset returns immediately.
-        w.wait_for_offset(-1, Duration::from_millis(50)).await.unwrap();
+        w.wait_for_offset(-1, Duration::from_millis(50))
+            .await
+            .unwrap();
 
         // Waiting on offset 5 times out if not notified.
-        let err = w.wait_for_offset(5, Duration::from_millis(30)).await.unwrap_err();
+        let err = w
+            .wait_for_offset(5, Duration::from_millis(30))
+            .await
+            .unwrap_err();
         assert_eq!(err, OffsetWatcherError::Timeout(Duration::from_millis(30)));
 
         let w2 = Arc::clone(&w);
-        let handle = tokio::spawn(async move { w2.wait_for_offset(10, Duration::from_secs(2)).await });
+        let handle =
+            tokio::spawn(async move { w2.wait_for_offset(10, Duration::from_secs(2)).await });
 
         tokio::time::sleep(Duration::from_millis(10)).await;
         w.notify(5);
@@ -144,7 +150,9 @@ mod tests {
         handle.await.unwrap().unwrap();
 
         // Already satisfied returns immediately.
-        w.wait_for_offset(8, Duration::from_millis(1)).await.unwrap();
+        w.wait_for_offset(8, Duration::from_millis(1))
+            .await
+            .unwrap();
 
         // Stop wakes waiters.
         let w3 = Arc::clone(&w);

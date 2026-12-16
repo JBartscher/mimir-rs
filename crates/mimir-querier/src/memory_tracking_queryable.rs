@@ -315,7 +315,6 @@ fn error_series_set(err: impl Into<String>) -> Box<dyn SeriesSet> {
     Box::new(Err(err.into()))
 }
 
-
 struct ScopedDeduplicatorSeriesSet {
     inner: Box<dyn SeriesSet>,
     snapshot: QueryContextSnapshot,
@@ -340,5 +339,3 @@ impl SeriesSet for ScopedDeduplicatorSeriesSet {
         self.inner.warnings()
     }
 }
-
-

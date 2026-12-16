@@ -121,10 +121,10 @@ impl SymbolTable {
         ) {
             hashbrown::hash_table::Entry::Occupied(entry) => Ok(SymbolId(*entry.get())),
             hashbrown::hash_table::Entry::Vacant(entry) => {
-                let offset = u32::try_from(self.data.len())
-                    .map_err(|_| SymbolTableError::ArenaFull)?;
-                let len = u32::try_from(bytes.len())
-                    .map_err(|_| SymbolTableError::SymbolTooLarge)?;
+                let offset =
+                    u32::try_from(self.data.len()).map_err(|_| SymbolTableError::ArenaFull)?;
+                let len =
+                    u32::try_from(bytes.len()).map_err(|_| SymbolTableError::SymbolTooLarge)?;
                 let id = u32::try_from(self.entries.len())
                     .map_err(|_| SymbolTableError::TooManySymbols)?;
 
@@ -150,7 +150,9 @@ impl SymbolTable {
         let bytes = s.as_bytes();
         let hash = xxh3_64(bytes);
         self.table
-            .find(hash, |&id| Self::slice_bytes(&self.data, &self.entries, id) == bytes)
+            .find(hash, |&id| {
+                Self::slice_bytes(&self.data, &self.entries, id) == bytes
+            })
             .map(|&id| SymbolId(id))
     }
 

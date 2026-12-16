@@ -50,7 +50,10 @@ impl ValidationScheme {
             Self::Legacy => {
                 let b = name.as_bytes();
                 let first_ok = b[0] == b'_' || b[0].is_ascii_alphabetic();
-                first_ok && b[1..].iter().all(|&c| c == b'_' || c.is_ascii_alphanumeric())
+                first_ok
+                    && b[1..]
+                        .iter()
+                        .all(|&c| c == b'_' || c.is_ascii_alphanumeric())
             }
             Self::Utf8 => true,
         }
@@ -65,7 +68,10 @@ impl ValidationScheme {
             Self::Legacy => {
                 let b = name.as_bytes();
                 let first_ok = b[0] == b'_' || b[0] == b':' || b[0].is_ascii_alphabetic();
-                first_ok && b[1..].iter().all(|&c| c == b'_' || c == b':' || c.is_ascii_alphanumeric())
+                first_ok
+                    && b[1..]
+                        .iter()
+                        .all(|&c| c == b'_' || c == b':' || c.is_ascii_alphanumeric())
             }
             Self::Utf8 => true,
         }
@@ -194,7 +200,10 @@ unsafe fn iter_stringlabels_unchecked(data: &[u8]) -> LabelsIter<'_> {
 }
 
 #[inline]
-fn try_decode_stringlabel_size(data: &[u8], pos: usize) -> Result<(usize, usize), StringLabelsError> {
+fn try_decode_stringlabel_size(
+    data: &[u8],
+    pos: usize,
+) -> Result<(usize, usize), StringLabelsError> {
     let b = *data.get(pos).ok_or(StringLabelsError::Truncated)?;
     if b == 255 {
         if pos + 4 > data.len() {
@@ -904,12 +913,10 @@ impl Ord for Labels {
                 (None, None) => return Ordering::Equal,
                 (None, Some(_)) => return Ordering::Less,
                 (Some(_), None) => return Ordering::Greater,
-                (Some((an, av)), Some((bn, bv))) => {
-                    match an.cmp(bn).then_with(|| av.cmp(bv)) {
-                        Ordering::Equal => continue,
-                        ord => return ord,
-                    }
-                }
+                (Some((an, av)), Some((bn, bv))) => match an.cmp(bn).then_with(|| av.cmp(bv)) {
+                    Ordering::Equal => continue,
+                    ord => return ord,
+                },
             }
         }
     }
@@ -1262,8 +1269,10 @@ fn stringlabel_size_when_encoded(len: usize) -> usize {
 /// Approximate encoded space required for `n` copies of `(name, value)` (`labels.SizeOfLabels`).
 #[inline]
 pub fn size_of_labels(name: &str, value: &str, n: u64) -> u64 {
-    let per = (name.len() + stringlabel_size_when_encoded(name.len())
-        + value.len() + stringlabel_size_when_encoded(value.len())) as u64;
+    let per = (name.len()
+        + stringlabel_size_when_encoded(name.len())
+        + value.len()
+        + stringlabel_size_when_encoded(value.len())) as u64;
     per * n
 }
 
@@ -1473,7 +1482,11 @@ impl ScratchBuilder {
     pub fn overwrite(&mut self, ls: &mut Labels) {
         self.overwrite_buf.clear();
         for l in &self.add {
-            append_stringlabel_pair(&mut self.overwrite_buf, l.name.as_bytes(), l.value.as_bytes());
+            append_stringlabel_pair(
+                &mut self.overwrite_buf,
+                l.name.as_bytes(),
+                l.value.as_bytes(),
+            );
         }
         *ls = Labels {
             data: Bytes::copy_from_slice(&self.overwrite_buf),
@@ -1522,7 +1535,11 @@ pub fn append_openmetrics_float(dst: &mut Vec<u8>, f: f64) {
         return;
     }
     if f.is_infinite() {
-        dst.extend_from_slice(if f.is_sign_positive() { b"+Inf" } else { b"-Inf" });
+        dst.extend_from_slice(if f.is_sign_positive() {
+            b"+Inf"
+        } else {
+            b"-Inf"
+        });
         return;
     }
     let start = dst.len();
@@ -1674,7 +1691,12 @@ pub mod prom_regexp {
                     if let Some(sub) = self.sub.first() {
                         let need_paren = matches!(
                             sub.op,
-                            SyntaxOp::Concat | SyntaxOp::Alternate | SyntaxOp::Star | SyntaxOp::Plus | SyntaxOp::Quest | SyntaxOp::Repeat
+                            SyntaxOp::Concat
+                                | SyntaxOp::Alternate
+                                | SyntaxOp::Star
+                                | SyntaxOp::Plus
+                                | SyntaxOp::Quest
+                                | SyntaxOp::Repeat
                         ) || (sub.op == SyntaxOp::Literal && sub.runes.len() > 1);
                         if need_paren {
                             out.push_str("(?:");
@@ -2092,7 +2114,10 @@ pub mod prom_regexp {
                     if prev_is_single && !prev.negated && !is_negated(&item) {
                         let mut ranges = syntax_to_ranges(prev);
                         ranges.extend(syntax_to_ranges(&item));
-                        *prev = clean_ranges_to_syntax(ranges, prev.flags & item.flags & FLAG_FOLD_CASE);
+                        *prev = clean_ranges_to_syntax(
+                            ranges,
+                            prev.flags & item.flags & FLAG_FOLD_CASE,
+                        );
                         continue;
                     }
                 }
@@ -2125,7 +2150,13 @@ pub mod prom_regexp {
                     vec![(c, c)]
                 }
             }
-            SyntaxOp::CharClass => re.runes.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect(),
+            SyntaxOp::CharClass => re
+                .runes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| (p[0], p[1]))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -2214,7 +2245,11 @@ pub mod prom_regexp {
             match b[pos] {
                 b'(' => {
                     if pos + 1 < len && b[pos + 1] == b'?' {
-                        if pos + 2 < len && b[pos + 2] == b'P' && pos + 3 < len && b[pos + 3] == b'<' {
+                        if pos + 2 < len
+                            && b[pos + 2] == b'P'
+                            && pos + 3 < len
+                            && b[pos + 3] == b'<'
+                        {
                             let end = pattern[pos + 4..]
                                 .find('>')
                                 .map(|i| pos + 4 + i + 1)
@@ -2261,16 +2296,32 @@ pub mod prom_regexp {
                                 match b[p] {
                                     b'-' => neg = true,
                                     b'i' => {
-                                        if neg { flags &= !FLAG_FOLD_CASE; } else { flags |= FLAG_FOLD_CASE; }
+                                        if neg {
+                                            flags &= !FLAG_FOLD_CASE;
+                                        } else {
+                                            flags |= FLAG_FOLD_CASE;
+                                        }
                                     }
                                     b's' => {
-                                        if neg { flags &= !FLAG_DOT_NL; } else { flags |= FLAG_DOT_NL; }
+                                        if neg {
+                                            flags &= !FLAG_DOT_NL;
+                                        } else {
+                                            flags |= FLAG_DOT_NL;
+                                        }
                                     }
                                     b'm' => {
-                                        if neg { flags &= !FLAG_MULTILINE; } else { flags |= FLAG_MULTILINE; }
+                                        if neg {
+                                            flags &= !FLAG_MULTILINE;
+                                        } else {
+                                            flags |= FLAG_MULTILINE;
+                                        }
                                     }
                                     b'U' => {
-                                        if neg { flags &= !FLAG_NON_GREEDY; } else { flags |= FLAG_NON_GREEDY; }
+                                        if neg {
+                                            flags &= !FLAG_NON_GREEDY;
+                                        } else {
+                                            flags |= FLAG_NON_GREEDY;
+                                        }
                                     }
                                     _ => {}
                                 }
@@ -2394,10 +2445,9 @@ pub mod prom_regexp {
                         pos += 1;
                     }
                     let was_group = std::mem::replace(&mut frame.last_was_group, false);
-                    let sub = frame
-                        .cur
-                        .pop()
-                        .ok_or_else(|| syntax_err(pattern, "missing argument to repetition operator"))?;
+                    let sub = frame.cur.pop().ok_or_else(|| {
+                        syntax_err(pattern, "missing argument to repetition operator")
+                    })?;
                     let sub = if !was_group && sub.op == SyntaxOp::Literal && sub.runes.len() > 1 {
                         let mut head = sub.clone();
                         let last_ch = head
@@ -2430,19 +2480,19 @@ pub mod prom_regexp {
                         let sub = frame.cur.pop().ok_or_else(|| {
                             syntax_err(pattern, "missing argument to repetition operator")
                         })?;
-                        let sub = if !was_group && sub.op == SyntaxOp::Literal && sub.runes.len() > 1 {
-                            let mut head = sub.clone();
-                            let last_ch = head
-                                .runes
-                                .pop()
-                                .ok_or_else(|| syntax_err(pattern, "empty literal repetition"))?;
-                            frame.push_node(head);
-                            let mut tail = SyntaxRegexp::new(SyntaxOp::Literal, sub.flags);
-                            tail.runes.push(last_ch);
-                            tail
-                        } else {
-                            sub
-                        };
+                        let sub =
+                            if !was_group && sub.op == SyntaxOp::Literal && sub.runes.len() > 1 {
+                                let mut head = sub.clone();
+                                let last_ch = head.runes.pop().ok_or_else(|| {
+                                    syntax_err(pattern, "empty literal repetition")
+                                })?;
+                                frame.push_node(head);
+                                let mut tail = SyntaxRegexp::new(SyntaxOp::Literal, sub.flags);
+                                tail.runes.push(last_ch);
+                                tail
+                            } else {
+                                sub
+                            };
                         let mut rep = SyntaxRegexp::new(SyntaxOp::Repeat, flags);
                         rep.min = min;
                         rep.max = max;
@@ -2583,7 +2633,11 @@ pub mod prom_regexp {
         cc
     }
 
-    fn parse_escape_node(s: &str, pos: usize, flags: u16) -> Result<(SyntaxRegexp, usize), MatcherError> {
+    fn parse_escape_node(
+        s: &str,
+        pos: usize,
+        flags: u16,
+    ) -> Result<(SyntaxRegexp, usize), MatcherError> {
         let b = s.as_bytes();
         let next_ch = s
             .get(pos + 1..)
@@ -2608,24 +2662,28 @@ pub mod prom_regexp {
             }
             's' => {
                 let mut cc = SyntaxRegexp::new(SyntaxOp::CharClass, flags);
-                cc.runes.extend_from_slice(&['\t', '\n', '\x0c', '\r', ' ', ' ']);
+                cc.runes
+                    .extend_from_slice(&['\t', '\n', '\x0c', '\r', ' ', ' ']);
                 (cc, next_pos)
             }
             'S' => {
                 let mut cc = SyntaxRegexp::new(SyntaxOp::CharClass, flags);
                 cc.negated = true;
-                cc.runes.extend_from_slice(&['\t', '\n', '\x0c', '\r', ' ', ' ']);
+                cc.runes
+                    .extend_from_slice(&['\t', '\n', '\x0c', '\r', ' ', ' ']);
                 (cc, next_pos)
             }
             'w' => {
                 let mut cc = SyntaxRegexp::new(SyntaxOp::CharClass, flags);
-                cc.runes.extend_from_slice(&['0', '9', 'A', 'Z', '_', '_', 'a', 'z']);
+                cc.runes
+                    .extend_from_slice(&['0', '9', 'A', 'Z', '_', '_', 'a', 'z']);
                 (cc, next_pos)
             }
             'W' => {
                 let mut cc = SyntaxRegexp::new(SyntaxOp::CharClass, flags);
                 cc.negated = true;
-                cc.runes.extend_from_slice(&['0', '9', 'A', 'Z', '_', '_', 'a', 'z']);
+                cc.runes
+                    .extend_from_slice(&['0', '9', 'A', 'Z', '_', '_', 'a', 'z']);
                 (cc, next_pos)
             }
             'n' => lit_char('\n', flags, next_pos),
@@ -2785,7 +2843,11 @@ pub mod prom_regexp {
         },
     }
 
-    fn parse_char_class(s: &str, start: usize, flags: u16) -> Result<(SyntaxRegexp, usize), MatcherError> {
+    fn parse_char_class(
+        s: &str,
+        start: usize,
+        flags: u16,
+    ) -> Result<(SyntaxRegexp, usize), MatcherError> {
         let b = s.as_bytes();
         let mut p = start + 1;
         let mut negated = false;
@@ -3177,10 +3239,9 @@ pub mod prom_regexp {
                     }
                     false
                 }
-                Self::LiteralPrefixSensitive { prefix, right } => {
-                    b.strip_prefix(prefix.as_bytes())
-                        .is_some_and(|rest| right.matches_bytes(rest))
-                }
+                Self::LiteralPrefixSensitive { prefix, right } => b
+                    .strip_prefix(prefix.as_bytes())
+                    .is_some_and(|rest| right.matches_bytes(rest)),
                 Self::LiteralPrefixInsensitive { prefix, right } => {
                     prefix_case_insensitive_match_len_bytes(b, prefix.as_bytes())
                         .is_some_and(|n| right.matches_bytes(&b[n..]))
@@ -3281,8 +3342,14 @@ pub mod prom_regexp {
                     case_sensitive,
                     ..
                 } => {
-                    assert!(*min_prefix_len != 0, "addPrefix called when no prefix length defined");
-                    assert!(prefix.len() >= *min_prefix_len, "addPrefix called with a too short prefix");
+                    assert!(
+                        *min_prefix_len != 0,
+                        "addPrefix called when no prefix length defined"
+                    );
+                    assert!(
+                        prefix.len() >= *min_prefix_len,
+                        "addPrefix called with a too short prefix"
+                    );
                     assert!(
                         *case_sensitive == prefix_case_sensitive,
                         "addPrefix called with a prefix whose case sensitivity is different than the expected one"
@@ -3541,7 +3608,8 @@ pub mod prom_regexp {
         estimated_prefixes: usize,
         min_prefix_len: usize,
     ) -> StringMatcher {
-        if estimated_size < MIN_EQUAL_MULTI_STRING_MATCHER_MAP_THRESHOLD && estimated_prefixes == 0 {
+        if estimated_size < MIN_EQUAL_MULTI_STRING_MATCHER_MAP_THRESHOLD && estimated_prefixes == 0
+        {
             StringMatcher::EqualMultiSlice {
                 values: Vec::with_capacity(estimated_size),
                 lengths_mask: 0,
@@ -3562,7 +3630,20 @@ pub mod prom_regexp {
         !s.bytes().any(|b| {
             matches!(
                 b,
-                b'\\' | b'+' | b'.' | b'*' | b'?' | b'(' | b')' | b'|' | b'[' | b']' | b'{' | b'}' | b'^' | b'$'
+                b'\\'
+                    | b'+'
+                    | b'.'
+                    | b'*'
+                    | b'?'
+                    | b'('
+                    | b')'
+                    | b'|'
+                    | b'['
+                    | b']'
+                    | b'{'
+                    | b'}'
+                    | b'^'
+                    | b'$'
             )
         })
     }
@@ -3613,16 +3694,21 @@ pub mod prom_regexp {
                 return r;
             }
             let cs = &sub.sub;
-            if !is_case_sensitive_literal(&cs[1]) || !is_match_any(&cs[0]) || !is_match_any(&cs[2]) {
+            if !is_case_sensitive_literal(&cs[1]) || !is_match_any(&cs[0]) || !is_match_any(&cs[2])
+            {
                 return r;
             }
             literals.push(cs[1].clone());
         }
         if literals.len() > 1 {
             let mut prefix_any = SyntaxRegexp::new(SyntaxOp::Star, FLAG_DOT_NL);
-            prefix_any.sub.push(SyntaxRegexp::new(SyntaxOp::AnyChar, FLAG_DOT_NL));
+            prefix_any
+                .sub
+                .push(SyntaxRegexp::new(SyntaxOp::AnyChar, FLAG_DOT_NL));
             let mut suffix_any = SyntaxRegexp::new(SyntaxOp::Star, FLAG_DOT_NL);
-            suffix_any.sub.push(SyntaxRegexp::new(SyntaxOp::AnyChar, FLAG_DOT_NL));
+            suffix_any
+                .sub
+                .push(SyntaxRegexp::new(SyntaxOp::AnyChar, FLAG_DOT_NL));
             let mut alts = SyntaxRegexp::new(SyntaxOp::Alternate, FLAG_DOT_NL);
             alts.sub = literals;
             let mut concat = SyntaxRegexp::new(SyntaxOp::Concat, FLAG_DOT_NL);
@@ -4231,10 +4317,7 @@ pub mod prom_regexp {
                     return s == set[0];
                 }
             }
-            if self.prefix.is_empty()
-                && self.suffix.is_empty()
-                && self.contains.is_empty()
-            {
+            if self.prefix.is_empty() && self.suffix.is_empty() && self.contains.is_empty() {
                 if let Some(ref sm) = self.string_matcher {
                     return sm.matches(s);
                 }
@@ -4287,7 +4370,11 @@ pub mod prom_regexp {
                 + self.re_string.capacity()
                 + self.prefix.capacity()
                 + self.suffix.capacity()
-                + self.contains.iter().map(|s| s.capacity() + 24).sum::<usize>()
+                + self
+                    .contains
+                    .iter()
+                    .map(|s| s.capacity() + 24)
+                    .sum::<usize>()
                 + self
                     .set_matches
                     .as_ref()
@@ -4402,8 +4489,11 @@ pub mod prom_regexp {
     static FAST_REGEX_MATCHER_CACHE: OnceLock<Mutex<FastRegexMatcherCache>> = OnceLock::new();
 
     pub fn global_cache() -> &'static Mutex<FastRegexMatcherCache> {
-        FAST_REGEX_MATCHER_CACHE
-            .get_or_init(|| Mutex::new(FastRegexMatcherCache::new(FAST_REGEX_MATCHER_CACHE_MAX_SIZE_BYTES)))
+        FAST_REGEX_MATCHER_CACHE.get_or_init(|| {
+            Mutex::new(FastRegexMatcherCache::new(
+                FAST_REGEX_MATCHER_CACHE_MAX_SIZE_BYTES,
+            ))
+        })
     }
 }
 
@@ -4557,7 +4647,10 @@ pub mod cost {
                 }
             };
             selectivity = selectivity.clamp(0.0, 1.0);
-            if matches!(self.match_type, MatchType::NotEqual | MatchType::RegexNotMatch) {
+            if matches!(
+                self.match_type,
+                MatchType::NotEqual | MatchType::RegexNotMatch
+            ) {
                 selectivity = 1.0 - selectivity;
             }
             selectivity
@@ -4718,7 +4811,9 @@ mod tests {
         // Invalid UTF-8 inside value
         let bad_utf8 = Bytes::from_static(&[1, b'k', 2, 0xff, 0xfe]);
         assert!(Labels::try_from_raw_stringlabels_bytes(bad_utf8.clone()).is_err());
-        assert!(std::panic::catch_unwind(|| Labels::from_raw_stringlabels_bytes(bad_utf8)).is_err());
+        assert!(
+            std::panic::catch_unwind(|| Labels::from_raw_stringlabels_bytes(bad_utf8)).is_err()
+        );
 
         // Truncated length
         let trunc = Bytes::from_static(&[5, b'a', b'b']);

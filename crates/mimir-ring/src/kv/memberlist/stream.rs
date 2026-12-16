@@ -162,7 +162,15 @@ pub(super) async fn read_stream_with_first_byte<R: AsyncRead + Unpin + Send>(
     go_metrics: Option<&GoMetrics>,
     decrypt: Option<&StreamDecryptFn>,
 ) -> Result<(MessageType, Option<Vec<u8>>), StreamReadError> {
-    read_stream_with_first_byte_verified(reader, first_byte, stream_label, go_metrics, decrypt, true).await
+    read_stream_with_first_byte_verified(
+        reader,
+        first_byte,
+        stream_label,
+        go_metrics,
+        decrypt,
+        true,
+    )
+    .await
 }
 
 pub(super) async fn read_stream_with_first_byte_verified<R: AsyncRead + Unpin + Send>(
@@ -225,7 +233,11 @@ pub(super) async fn read_stream_with_first_byte_verified<R: AsyncRead + Unpin + 
             Err(err) => {
                 if let Some(gm) = go_metrics {
                     let labels = [("algo", "unknown")];
-                    gm.incr_counter(&["memberlist", "decompress", "attempts_total"], 1.0, &labels);
+                    gm.incr_counter(
+                        &["memberlist", "decompress", "attempts_total"],
+                        1.0,
+                        &labels,
+                    );
                     gm.incr_counter(&["memberlist", "decompress", "errors_total"], 1.0, &labels);
                 }
                 return Err(StreamReadError::Other(err));
@@ -237,7 +249,11 @@ pub(super) async fn read_stream_with_first_byte_verified<R: AsyncRead + Unpin + 
         };
         let labels = [("algo", algo_label)];
         if let Some(gm) = go_metrics {
-            gm.incr_counter(&["memberlist", "decompress", "attempts_total"], 1.0, &labels);
+            gm.incr_counter(
+                &["memberlist", "decompress", "attempts_total"],
+                1.0,
+                &labels,
+            );
         }
         let decomp = match decompress_buffer(cp.algo, &cp.buf) {
             Ok(d) => d,
@@ -280,8 +296,6 @@ pub(super) async fn read_stream_header_with_metrics<R: AsyncRead + Unpin + Send>
     Ok((msg_type, label, body))
 }
 
-
-
 pub(super) async fn read_push_pull_from_stream<R: AsyncRead + Unpin + Send>(
     reader: &mut R,
 ) -> Result<(bool, Vec<PushNodeState>, bytes::Bytes), String> {
@@ -309,14 +323,18 @@ pub(super) async fn read_push_pull_from_stream<R: AsyncRead + Unpin + Send>(
         let ns = parse_push_node_state_only(&node_bytes)?;
         nodes.push(ns);
     }
-    let user_buf = read_plain_user_state(reader, hdr.user_state_len).await
+    let user_buf = read_plain_user_state(reader, hdr.user_state_len)
+        .await
         .map_err(|e| format!("read user state: {e}"))?;
     Ok((hdr.join, nodes, user_buf))
 }
 
 /// The delegate needs a complete snapshot after the peer and protocol checks. Spool large
 /// transfers without allocating the declared length or applying a partial transfer.
-async fn read_plain_user_state<R: AsyncRead + Unpin + Send>(reader: &mut R, len: usize) -> io::Result<bytes::Bytes> {
+async fn read_plain_user_state<R: AsyncRead + Unpin + Send>(
+    reader: &mut R,
+    len: usize,
+) -> io::Result<bytes::Bytes> {
     const IN_MEMORY_BYTES: usize = 8 << 20;
     if len <= IN_MEMORY_BYTES {
         let mut buf = Vec::new();
@@ -327,14 +345,18 @@ async fn read_plain_user_state<R: AsyncRead + Unpin + Send>(reader: &mut R, len:
     // Bound disk staging across all concurrent transfers, not just individual reads.
     // Charge in MiB and keep the reservation until the delegate releases the snapshot.
     static SPOOL_MIB: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4096);
-    let reservation = u32::try_from(len.div_ceil(1 << 20)).ok()
+    let reservation = u32::try_from(len.div_ceil(1 << 20))
+        .ok()
         .and_then(|n| SPOOL_MIB.try_acquire_many(n).ok())
         .ok_or_else(|| io::Error::other("memberlist snapshot staging budget exhausted"))?;
     let file = tokio::task::spawn_blocking(tempfile::tempfile).await??;
     let mut file = tokio::fs::File::from_std(file);
     let copied = tokio::io::copy(&mut reader.take(len as u64), &mut file).await?;
     if copied != len as u64 {
-        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "short user state"));
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "short user state",
+        ));
     }
     tokio::io::AsyncWriteExt::flush(&mut file).await?;
     let file = file.into_std().await;
@@ -346,9 +368,14 @@ async fn read_plain_user_state<R: AsyncRead + Unpin + Send>(reader: &mut R, len:
         _reservation: tokio::sync::SemaphorePermit<'static>,
     }
     impl AsRef<[u8]> for StagedSnapshot {
-        fn as_ref(&self) -> &[u8] { &self.map }
+        fn as_ref(&self) -> &[u8] {
+            &self.map
+        }
     }
-    Ok(bytes::Bytes::from_owner(StagedSnapshot { map: snapshot, _reservation: reservation }))
+    Ok(bytes::Bytes::from_owner(StagedSnapshot {
+        map: snapshot,
+        _reservation: reservation,
+    }))
 }
 
 pub(super) async fn read_user_msg_from_stream<R: AsyncRead + Unpin + Send>(
@@ -389,7 +416,8 @@ fn parse_push_pull_header_only(bytes: &[u8]) -> Result<PushPullHeader, String> {
             "UserStateLen" => {
                 let raw = read_sync_u64(bytes, &mut pos)?;
                 hdr.user_state_len = isize::try_from(raw)
-                    .map_err(|_| "user state length overflow".to_string())? as usize;
+                    .map_err(|_| "user state length overflow".to_string())?
+                    as usize;
             }
             "Join" => hdr.join = read_sync_bool(bytes, &mut pos)?,
             _ => skip_sync_val(bytes, &mut pos)?,
@@ -712,7 +740,9 @@ pub async fn decrypt_remote_state_for_test<R: AsyncRead + Unpin + Send>(
 pub async fn read_push_pull_from_stream_for_test<R: AsyncRead + Unpin + Send>(
     reader: &mut R,
 ) -> Result<(bool, Vec<PushNodeState>, Vec<u8>), String> {
-    read_push_pull_from_stream(reader).await.map(|(join, nodes, data)| (join, nodes, data.to_vec()))
+    read_push_pull_from_stream(reader)
+        .await
+        .map(|(join, nodes, data)| (join, nodes, data.to_vec()))
 }
 
 #[doc(hidden)]
@@ -735,7 +765,9 @@ pub fn skip_sync_val_for_test(b: &[u8], pos: &mut usize) -> Result<(), String> {
 }
 
 /// Reads a single complete self-delimiting MessagePack item from an async reader into a byte buffer.
-pub(super) async fn read_msgpack_map_bytes<R: AsyncRead + Unpin + Send>(reader: &mut R) -> Result<Vec<u8>, String> {
+pub(super) async fn read_msgpack_map_bytes<R: AsyncRead + Unpin + Send>(
+    reader: &mut R,
+) -> Result<Vec<u8>, String> {
     read_msgpack_map_bytes_with_limit(reader, MAX_PUSH_STATE_BYTES).await
 }
 
@@ -1021,28 +1053,34 @@ mod tests {
         nested32.push(0x00);
         let mut cursor32 = io::Cursor::new(&nested32[..]);
         let mut out32 = Vec::new();
-        let err32 = read_mp_item(&mut cursor32, &mut out32, 0).await.unwrap_err();
+        let err32 = read_mp_item(&mut cursor32, &mut out32, 0)
+            .await
+            .unwrap_err();
         assert_eq!(err32.kind(), io::ErrorKind::InvalidData);
 
         // 0xdd array32 claiming u32::MAX elements is rejected before looping.
         let arr32_bomb = [0xddu8, 0xff, 0xff, 0xff, 0xff];
         let mut cursor_arr = io::Cursor::new(&arr32_bomb[..]);
         let mut out_arr = Vec::new();
-        let err_arr = read_mp_item(&mut cursor_arr, &mut out_arr, 0).await.unwrap_err();
+        let err_arr = read_mp_item(&mut cursor_arr, &mut out_arr, 0)
+            .await
+            .unwrap_err();
         assert_eq!(err_arr.kind(), io::ErrorKind::InvalidData);
     }
 
     #[tokio::test]
     async fn plaintext_push_pull_accepts_large_aggregate_snapshot() {
+        use super::super::wire::{decode_push_pull, encode_push_pull};
         use mimir_proto::memberlistpb::KeyValuePair;
         use prost::Message as _;
-        use super::super::wire::{decode_push_pull, encode_push_pull};
 
         let mut snapshot = Vec::new();
         let value = bytes::Bytes::from(vec![b'v'; 64 * 1024]);
         for i in 0..321 {
             let pair = KeyValuePair {
-                key: format!("ring/{i}"), value: value.clone(), codec: "string".into(),
+                key: format!("ring/{i}"),
+                value: value.clone(),
+                codec: "string".into(),
                 ..Default::default()
             };
             snapshot.extend_from_slice(&(pair.encoded_len() as u32).to_be_bytes());
@@ -1052,7 +1090,9 @@ mod tests {
         let frame = encode_push_pull(&[], &snapshot, true);
         let body = &frame[1..];
         assert_eq!(decode_push_pull(body).unwrap().2, snapshot.as_slice());
-        let (join, nodes, received) = read_push_pull_from_stream(&mut io::Cursor::new(body)).await.unwrap();
+        let (join, nodes, received) = read_push_pull_from_stream(&mut io::Cursor::new(body))
+            .await
+            .unwrap();
         assert!(join && nodes.is_empty());
         assert_eq!(received.as_ref(), snapshot.as_slice());
     }
@@ -1121,4 +1161,3 @@ mod tests {
         );
     }
 }
-

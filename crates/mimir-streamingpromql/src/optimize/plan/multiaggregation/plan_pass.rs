@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mimir_proto::streamingpromqlpb::core::{AggregationOperation, LabelMatcher as LabelMatcherProto};
+use mimir_proto::streamingpromqlpb::core::{
+    AggregationOperation, LabelMatcher as LabelMatcherProto,
+};
 use mimir_proto::streamingpromqlpb::multiaggregation::MultiAggregationInstanceDetails;
 
 use super::planning_nodes::{MultiAggregationGroup, MultiAggregationInstance};
@@ -125,8 +127,11 @@ fn supported_aggregate(
         .as_any()
         .downcast_ref::<AggregateExpression>()
         .is_some_and(|aggregate| {
-            is_supported_aggregation_operation(aggregate.details.op, maximum_supported_query_plan_version)
-                .unwrap_or(false)
+            is_supported_aggregation_operation(
+                aggregate.details.op,
+                maximum_supported_query_plan_version,
+            )
+            .unwrap_or(false)
         })
 }
 

@@ -14,14 +14,14 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::{any, get, post};
 use axum::Router;
-use mimir_alertmanager::alertmanagerpb::{HttpRequest, HttpResponse};
-use mimir_alertmanager::alertspb::{AlertConfigDesc, FullStateDesc};
-use mimir_alertmanager::alertstore::{AlertStore, LocalStore, LocalStoreConfig};
-use mimir_alertmanager::api::ApiResponse;
 use mimir_alertmanager::alertmanager_client::ClientError;
 use mimir_alertmanager::alertmanager_ring::{
     RING_AUTO_FORGET_UNHEALTHY_PERIODS, RING_KEY, RING_NAME_FOR_SERVER, RING_NUM_TOKENS,
 };
+use mimir_alertmanager::alertmanagerpb::{HttpRequest, HttpResponse};
+use mimir_alertmanager::alertspb::{AlertConfigDesc, FullStateDesc};
+use mimir_alertmanager::alertstore::{AlertStore, LocalStore, LocalStoreConfig};
+use mimir_alertmanager::api::ApiResponse;
 use mimir_alertmanager::distributor::{
     Distributor as AmDistributor, RingInstance as DistRingInstance,
     RingInstanceState as DistRingInstanceState,
@@ -30,6 +30,11 @@ use mimir_alertmanager::multitenant::{
     MultitenantAlertmanager, MultitenantAlertmanagerConfig, RingInstance as MtRingInstance,
     RingInstanceState as MtRingInstanceState, ShardingRing,
 };
+use mimir_common::logging::Logger;
+use mimir_common::services::{
+    basic_service, BoxFuture, ManagedBasicService, Service, ServiceContext, ServiceError,
+};
+use mimir_config::MimirConfig;
 use mimir_proto::ringpb::{InstanceDesc, InstanceState};
 use mimir_ring::kv::memberlist::MemberlistKv;
 use mimir_ring::lifecycler::{
@@ -41,13 +46,10 @@ use mimir_ring::ring::replication_set::has_replication_set_changed;
 use mimir_ring::ring::replication_strategy::{
     IgnoreUnhealthyInstancesReplicationStrategy, Operation, REPORTING,
 };
-use mimir_ring::ring::util::{get_instance_addr, get_instance_port, join_host_port, wait_instance_state};
-use mimir_ring::ring::{Ring, RingSettings};
-use mimir_common::logging::Logger;
-use mimir_common::services::{
-    basic_service, BoxFuture, ManagedBasicService, Service, ServiceContext, ServiceError,
+use mimir_ring::ring::util::{
+    get_instance_addr, get_instance_port, join_host_port, wait_instance_state,
 };
-use mimir_config::MimirConfig;
+use mimir_ring::ring::{Ring, RingSettings};
 use mimir_storage::bucket::BucketClient;
 use prometheus::Registry;
 
@@ -110,27 +112,120 @@ fn split_csv(s: &str) -> Vec<String> {
 
 pub(crate) fn alertmanager_config(cfg: &MimirConfig) -> MultitenantAlertmanagerConfig {
     let mut c = MultitenantAlertmanagerConfig::default();
-    c.data_dir = extra_str(cfg, &["alertmanager", "data_dir"], "alertmanager.storage.path", "./data-alertmanager/");
-    c.retention = extra_duration(cfg, &["alertmanager", "retention"], "alertmanager.storage.retention", Duration::from_secs(5 * 24 * 3600));
-    c.external_url = extra_str(cfg, &["alertmanager", "external_url"], "alertmanager.web.external-url", "http://localhost:8080/alertmanager");
-    c.poll_interval = extra_duration(cfg, &["alertmanager", "poll_interval"], "alertmanager.configs.poll-interval", Duration::from_secs(15));
-    c.max_recv_msg_size = extra_i64(cfg, &["alertmanager", "max_recv_msg_size"], "alertmanager.max-recv-msg-size", 100 << 20);
-    c.state_read_timeout = extra_duration(cfg, &["alertmanager", "state_read_timeout"], "alertmanager.storage.state-read-timeout", Duration::from_secs(15));
-    c.fallback_config_file = extra_str(cfg, &["alertmanager", "fallback_config_file"], "alertmanager.configs.fallback", "");
-    c.peer_timeout = extra_duration(cfg, &["alertmanager", "peer_timeout"], "alertmanager.peer-timeout", Duration::from_secs(15));
-    c.enable_api = extra_bool(cfg, &["alertmanager", "enable_api"], "alertmanager.enable-api", true);
-    c.strict_initialization_idle_grace_period = extra_duration(cfg, &["alertmanager", "strict_initialization_idle_grace_period"], "alertmanager.strict-initialization-idle-grace-period", Duration::from_secs(300));
-    c.max_concurrent_get_requests_per_tenant = extra_i64(cfg, &["alertmanager", "max_concurrent_get_requests_per_tenant"], "alertmanager.max-concurrent-get-requests-per-tenant", 0) as isize;
-    c.persist_interval = extra_duration(cfg, &["alertmanager", "persist_interval"], "alertmanager.persist-interval", Duration::from_secs(15 * 60));
-    c.enable_state_cleanup = extra_bool(cfg, &["alertmanager", "enable_state_cleanup"], "alertmanager.enable-state-cleanup", true);
-    c.strict_initialization_enabled = extra_bool(cfg, &["alertmanager", "strict_initialization"], "alertmanager.strict-initialization-enabled", false);
-    c.utf8_strict_mode = extra_bool(cfg, &["alertmanager", "utf8_strict_mode"], "alertmanager.utf8-strict-mode-enabled", false);
-    c.log_parsing_label_matchers = extra_bool(cfg, &["alertmanager", "log_parsing_label_matchers"], "alertmanager.log-parsing-label-matchers", false);
-    c.utf8_migration_logging = extra_bool(cfg, &["alertmanager", "utf8_migration_logging"], "alertmanager.utf8-migration-logging-enabled", false);
-    c.require_explicit_sns_receiver_credentials = extra_bool(cfg, &["alertmanager", "require_explicit_sns_credentials"], "alertmanager.require-explicit-sns-credentials", true);
+    c.data_dir = extra_str(
+        cfg,
+        &["alertmanager", "data_dir"],
+        "alertmanager.storage.path",
+        "./data-alertmanager/",
+    );
+    c.retention = extra_duration(
+        cfg,
+        &["alertmanager", "retention"],
+        "alertmanager.storage.retention",
+        Duration::from_secs(5 * 24 * 3600),
+    );
+    c.external_url = extra_str(
+        cfg,
+        &["alertmanager", "external_url"],
+        "alertmanager.web.external-url",
+        "http://localhost:8080/alertmanager",
+    );
+    c.poll_interval = extra_duration(
+        cfg,
+        &["alertmanager", "poll_interval"],
+        "alertmanager.configs.poll-interval",
+        Duration::from_secs(15),
+    );
+    c.max_recv_msg_size = extra_i64(
+        cfg,
+        &["alertmanager", "max_recv_msg_size"],
+        "alertmanager.max-recv-msg-size",
+        100 << 20,
+    );
+    c.state_read_timeout = extra_duration(
+        cfg,
+        &["alertmanager", "state_read_timeout"],
+        "alertmanager.storage.state-read-timeout",
+        Duration::from_secs(15),
+    );
+    c.fallback_config_file = extra_str(
+        cfg,
+        &["alertmanager", "fallback_config_file"],
+        "alertmanager.configs.fallback",
+        "",
+    );
+    c.peer_timeout = extra_duration(
+        cfg,
+        &["alertmanager", "peer_timeout"],
+        "alertmanager.peer-timeout",
+        Duration::from_secs(15),
+    );
+    c.enable_api = extra_bool(
+        cfg,
+        &["alertmanager", "enable_api"],
+        "alertmanager.enable-api",
+        true,
+    );
+    c.strict_initialization_idle_grace_period = extra_duration(
+        cfg,
+        &["alertmanager", "strict_initialization_idle_grace_period"],
+        "alertmanager.strict-initialization-idle-grace-period",
+        Duration::from_secs(300),
+    );
+    c.max_concurrent_get_requests_per_tenant = extra_i64(
+        cfg,
+        &["alertmanager", "max_concurrent_get_requests_per_tenant"],
+        "alertmanager.max-concurrent-get-requests-per-tenant",
+        0,
+    ) as isize;
+    c.persist_interval = extra_duration(
+        cfg,
+        &["alertmanager", "persist_interval"],
+        "alertmanager.persist-interval",
+        Duration::from_secs(15 * 60),
+    );
+    c.enable_state_cleanup = extra_bool(
+        cfg,
+        &["alertmanager", "enable_state_cleanup"],
+        "alertmanager.enable-state-cleanup",
+        true,
+    );
+    c.strict_initialization_enabled = extra_bool(
+        cfg,
+        &["alertmanager", "strict_initialization"],
+        "alertmanager.strict-initialization-enabled",
+        false,
+    );
+    c.utf8_strict_mode = extra_bool(
+        cfg,
+        &["alertmanager", "utf8_strict_mode"],
+        "alertmanager.utf8-strict-mode-enabled",
+        false,
+    );
+    c.log_parsing_label_matchers = extra_bool(
+        cfg,
+        &["alertmanager", "log_parsing_label_matchers"],
+        "alertmanager.log-parsing-label-matchers",
+        false,
+    );
+    c.utf8_migration_logging = extra_bool(
+        cfg,
+        &["alertmanager", "utf8_migration_logging"],
+        "alertmanager.utf8-migration-logging-enabled",
+        false,
+    );
+    c.require_explicit_sns_receiver_credentials = extra_bool(
+        cfg,
+        &["alertmanager", "require_explicit_sns_credentials"],
+        "alertmanager.require-explicit-sns-credentials",
+        true,
+    );
     c.tenants_exempt_from_config_validation_for_existing_config = extra_csv(
         cfg,
-        &["alertmanager", "tenants_exempt_from_config_validation_for_existing_config"],
+        &[
+            "alertmanager",
+            "tenants_exempt_from_config_validation_for_existing_config",
+        ],
         "alertmanager.tenants-exempt-from-config-validation-for-existing-config",
     );
     c.replication_factor = extra_i64(
@@ -147,7 +242,11 @@ pub(crate) fn alertmanager_config(cfg: &MimirConfig) -> MultitenantAlertmanagerC
     );
     c.instance_zone = extra_str(
         cfg,
-        &["alertmanager", "sharding_ring", "instance_availability_zone"],
+        &[
+            "alertmanager",
+            "sharding_ring",
+            "instance_availability_zone",
+        ],
         "alertmanager.sharding-ring.instance-availability-zone",
         "",
     );
@@ -199,7 +298,10 @@ fn alert_store(
         _ => {
             let bc = alertmanager_bucket_config(cfg)?;
             let bucket = BucketClient::new_client(&bc, "alertmanager", Some(registry))?;
-            Ok(Arc::new(BucketBackedAlertStore { bucket, cfg_provider }))
+            Ok(Arc::new(BucketBackedAlertStore {
+                bucket,
+                cfg_provider,
+            }))
         }
     }
 }
@@ -220,7 +322,9 @@ impl BucketBackedAlertStore {
 
 #[async_trait::async_trait]
 impl AlertStore for BucketBackedAlertStore {
-    async fn list_all_users(&self) -> Result<Vec<String>, mimir_alertmanager::alertstore::AlertStoreError> {
+    async fn list_all_users(
+        &self,
+    ) -> Result<Vec<String>, mimir_alertmanager::alertstore::AlertStoreError> {
         let keys = self
             .bucket
             .list_all("alerts/")
@@ -239,7 +343,8 @@ impl AlertStore for BucketBackedAlertStore {
     async fn get_alert_configs(
         &self,
         user_ids: &[String],
-    ) -> Result<BTreeMap<String, AlertConfigDesc>, mimir_alertmanager::alertstore::AlertStoreError> {
+    ) -> Result<BTreeMap<String, AlertConfigDesc>, mimir_alertmanager::alertstore::AlertStoreError>
+    {
         let mut out = BTreeMap::new();
         for user in user_ids {
             match self.get_alert_config(user).await {
@@ -273,9 +378,9 @@ impl AlertStore for BucketBackedAlertStore {
                         mimir_alertmanager::alertspb::NotFound,
                     )
                 }
-                other => mimir_alertmanager::alertstore::AlertStoreError::ObjectStore(
-                    other.to_string(),
-                ),
+                other => {
+                    mimir_alertmanager::alertstore::AlertStoreError::ObjectStore(other.to_string())
+                }
             })?;
         AlertConfigDesc::decode(data).map_err(|source| {
             mimir_alertmanager::alertstore::AlertStoreError::Decode {
@@ -343,9 +448,9 @@ impl AlertStore for BucketBackedAlertStore {
                         mimir_alertmanager::alertspb::NotFound,
                     )
                 }
-                other => mimir_alertmanager::alertstore::AlertStoreError::ObjectStore(
-                    other.to_string(),
-                ),
+                other => {
+                    mimir_alertmanager::alertstore::AlertStoreError::ObjectStore(other.to_string())
+                }
             })?;
         FullStateDesc::decode(data).map_err(|source| {
             mimir_alertmanager::alertstore::AlertStoreError::Decode {
@@ -380,7 +485,6 @@ impl AlertStore for BucketBackedAlertStore {
         }
     }
 }
-
 
 /// Go `RingOp`: only ACTIVE alertmanagers serve requests.
 const RING_OP: Operation = Operation::new(
@@ -434,16 +538,62 @@ fn sharding_ring_config(cfg: &MimirConfig) -> ShardingRingConfig {
         .and_then(|v| serde_yaml::from_value::<Vec<String>>(v.clone()).ok())
         .unwrap_or_else(mimir_common::netutil::default_instance_interface_names);
     ShardingRingConfig {
-        instance_id: extra_str(cfg, &path("instance_id"), "alertmanager.sharding-ring.instance-id", &mimir_config::ingester::default_hostname()),
-        instance_addr: extra_str(cfg, &path("instance_addr"), "alertmanager.sharding-ring.instance-addr", ""),
-        instance_port: extra_i64(cfg, &path("instance_port"), "alertmanager.sharding-ring.instance-port", 0),
+        instance_id: extra_str(
+            cfg,
+            &path("instance_id"),
+            "alertmanager.sharding-ring.instance-id",
+            &mimir_config::ingester::default_hostname(),
+        ),
+        instance_addr: extra_str(
+            cfg,
+            &path("instance_addr"),
+            "alertmanager.sharding-ring.instance-addr",
+            "",
+        ),
+        instance_port: extra_i64(
+            cfg,
+            &path("instance_port"),
+            "alertmanager.sharding-ring.instance-port",
+            0,
+        ),
         instance_interface_names: interface_names,
-        enable_ipv6: extra_bool(cfg, &path("instance_enable_ipv6"), "alertmanager.sharding-ring.instance-enable-ipv6", false),
-        heartbeat_period: extra_duration(cfg, &path("heartbeat_period"), "alertmanager.sharding-ring.heartbeat-period", Duration::from_secs(15)),
-        heartbeat_timeout: extra_duration(cfg, &path("heartbeat_timeout"), "alertmanager.sharding-ring.heartbeat-timeout", Duration::from_secs(60)),
-        replication_factor: extra_i64(cfg, &path("replication_factor"), "alertmanager.sharding-ring.replication-factor", 3).max(0) as usize,
-        zone_awareness_enabled: extra_bool(cfg, &path("zone_awareness_enabled"), "alertmanager.sharding-ring.zone-awareness-enabled", false),
-        instance_zone: extra_str(cfg, &path("instance_availability_zone"), "alertmanager.sharding-ring.instance-availability-zone", ""),
+        enable_ipv6: extra_bool(
+            cfg,
+            &path("instance_enable_ipv6"),
+            "alertmanager.sharding-ring.instance-enable-ipv6",
+            false,
+        ),
+        heartbeat_period: extra_duration(
+            cfg,
+            &path("heartbeat_period"),
+            "alertmanager.sharding-ring.heartbeat-period",
+            Duration::from_secs(15),
+        ),
+        heartbeat_timeout: extra_duration(
+            cfg,
+            &path("heartbeat_timeout"),
+            "alertmanager.sharding-ring.heartbeat-timeout",
+            Duration::from_secs(60),
+        ),
+        replication_factor: extra_i64(
+            cfg,
+            &path("replication_factor"),
+            "alertmanager.sharding-ring.replication-factor",
+            3,
+        )
+        .max(0) as usize,
+        zone_awareness_enabled: extra_bool(
+            cfg,
+            &path("zone_awareness_enabled"),
+            "alertmanager.sharding-ring.zone-awareness-enabled",
+            false,
+        ),
+        instance_zone: extra_str(
+            cfg,
+            &path("instance_availability_zone"),
+            "alertmanager.sharding-ring.instance-availability-zone",
+            "",
+        ),
     }
 }
 
@@ -539,7 +689,10 @@ impl ShardingRing for AlertmanagerRing {
             MtRingInstanceState::Left => InstanceState::Left,
             _ => InstanceState::Pending,
         };
-        self.lifecycler.change_state(state).await.map_err(|e| e.to_string())
+        self.lifecycler
+            .change_state(state)
+            .await
+            .map_err(|e| e.to_string())
     }
     async fn all_healthy(&self) -> Result<Vec<MtRingInstance>, String> {
         self.ring
@@ -651,11 +804,20 @@ fn client_status_label(err: Option<&tonic::Status>) -> String {
 
 /// Go `status.Error` text as returned by a failed RPC.
 fn rpc_error_text(status: &tonic::Status) -> String {
-    format!("rpc error: code = {:?} desc = {}", status.code(), status.message())
+    format!(
+        "rpc error: code = {:?} desc = {}",
+        status.code(),
+        status.message()
+    )
 }
 
 impl GrpcAlertmanagerClient {
-    fn observe<T>(&self, method: &str, start: std::time::Instant, result: &Result<T, tonic::Status>) {
+    fn observe<T>(
+        &self,
+        method: &str,
+        start: std::time::Instant,
+        result: &Result<T, tonic::Status>,
+    ) {
         self.request_duration
             .with_label_values(&[method, &client_status_label(result.as_ref().err())])
             .observe(start.elapsed().as_secs_f64());
@@ -693,37 +855,49 @@ impl GrpcAlertmanagerClient {
 #[async_trait::async_trait]
 impl mimir_alertmanager::alertmanager_client::AlertmanagerClient for GrpcAlertmanagerClient {
     async fn handle_request(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
-        self.handle_request_httpgrpc(req).await.map_err(|e| e.to_string())
+        self.handle_request_httpgrpc(req)
+            .await
+            .map_err(|e| e.to_string())
     }
 
-    async fn handle_request_httpgrpc(&self, req: &HttpRequest) -> Result<HttpResponse, ClientError> {
+    async fn handle_request_httpgrpc(
+        &self,
+        req: &HttpRequest,
+    ) -> Result<HttpResponse, ClientError> {
         let user = req
             .headers
             .iter()
-            .find(|h| h.key.eq_ignore_ascii_case(mimir_common::tenant::ORG_ID_HEADER_NAME))
+            .find(|h| {
+                h.key
+                    .eq_ignore_ascii_case(mimir_common::tenant::ORG_ID_HEADER_NAME)
+            })
             .and_then(|h| h.values.first().cloned())
             .unwrap_or_default();
-        let request = self.with_org_id(req.clone(), &user).map_err(ClientError::Other)?;
+        let request = self
+            .with_org_id(req.clone(), &user)
+            .map_err(ClientError::Other)?;
         let start = std::time::Instant::now();
         let result = self.client().handle_request(request).await;
         self.observe("/alertmanagerpb.Alertmanager/HandleRequest", start, &result);
         match result {
             Ok(resp) => Ok(resp.into_inner()),
-            Err(status) => Err(match mimir_proto::grpcutilpb::extract_http_response(&status) {
-                Some(resp) => ClientError::Http(HttpResponse {
-                    code: resp.code,
-                    headers: resp
-                        .headers
-                        .into_iter()
-                        .map(|h| mimir_alertmanager::alertmanagerpb::HttpHeader {
-                            key: h.key,
-                            values: h.values,
-                        })
-                        .collect(),
-                    body: resp.body.to_vec(),
-                }),
-                None => ClientError::Other(rpc_error_text(&status)),
-            }),
+            Err(status) => Err(
+                match mimir_proto::grpcutilpb::extract_http_response(&status) {
+                    Some(resp) => ClientError::Http(HttpResponse {
+                        code: resp.code,
+                        headers: resp
+                            .headers
+                            .into_iter()
+                            .map(|h| mimir_alertmanager::alertmanagerpb::HttpHeader {
+                                key: h.key,
+                                values: h.values,
+                            })
+                            .collect(),
+                        body: resp.body.to_vec(),
+                    }),
+                    None => ClientError::Other(rpc_error_text(&status)),
+                },
+            ),
         }
     }
 
@@ -736,7 +910,9 @@ impl mimir_alertmanager::alertmanager_client::AlertmanagerClient for GrpcAlertma
         let start = std::time::Instant::now();
         let result = self.client().update_state(request).await;
         self.observe("/alertmanagerpb.Alertmanager/UpdateState", start, &result);
-        result.map(|r| r.into_inner()).map_err(|s| rpc_error_text(&s))
+        result
+            .map(|r| r.into_inner())
+            .map_err(|s| rpc_error_text(&s))
     }
 
     async fn read_state(
@@ -748,7 +924,9 @@ impl mimir_alertmanager::alertmanager_client::AlertmanagerClient for GrpcAlertma
         let start = std::time::Instant::now();
         let result = self.client().read_state(request).await;
         self.observe("/alertmanagerpb.Alertmanager/ReadState", start, &result);
-        result.map(|r| r.into_inner()).map_err(|s| rpc_error_text(&s))
+        result
+            .map(|r| r.into_inner())
+            .map_err(|s| rpc_error_text(&s))
     }
 
     fn remote_address(&self) -> &str {
@@ -843,7 +1021,12 @@ impl AlertmanagerClientsPool {
     /// dskit `Pool.iteration`: `removeStaleClients` then `cleanUnhealthy`.
     async fn iteration(&self) {
         let discovered = match self.ring.get_all_healthy(REPORTING) {
-            Ok(set) => Some(set.instances.into_iter().map(|i| i.addr).collect::<Vec<_>>()),
+            Ok(set) => Some(
+                set.instances
+                    .into_iter()
+                    .map(|i| i.addr)
+                    .collect::<Vec<_>>(),
+            ),
             Err(mimir_ring::ring::RingError::EmptyRing) => Some(Vec::new()),
             Err(err) => {
                 tracing::error!(%err, "error removing stale clients");
@@ -951,14 +1134,13 @@ pub(crate) fn init(
     am_cfg.validate().map_err(|e| anyhow!("{e}"))?;
     let store = alert_store(cfg, registry, Arc::new(overrides.clone()))?;
     mimir_alertmanager::config::set_utf8_strict_mode(am_cfg.utf8_strict_mode);
-    let fallback = mimir_alertmanager::config::with_utf8_strict_mode(
-        am_cfg.utf8_strict_mode,
-        || MultitenantAlertmanager::compute_fallback_config(&am_cfg.fallback_config_file),
-    )
-    .map_err(|e| anyhow!("{e}"))?;
+    let fallback =
+        mimir_alertmanager::config::with_utf8_strict_mode(am_cfg.utf8_strict_mode, || {
+            MultitenantAlertmanager::compute_fallback_config(&am_cfg.fallback_config_file)
+        })
+        .map_err(|e| anyhow!("{e}"))?;
     let am = Arc::new(
-        MultitenantAlertmanager::new(am_cfg, store, Some(fallback))
-            .map_err(|e| anyhow!("{e}"))?,
+        MultitenantAlertmanager::new(am_cfg, store, Some(fallback)).map_err(|e| anyhow!("{e}"))?,
     );
     am.set_limits(Arc::new(overrides));
     let poll_interval = am.cfg.poll_interval;
@@ -1020,7 +1202,11 @@ pub(crate) fn init(
     .map_err(|e| anyhow!("failed to initialize Alertmanager's ring: {e}"))?;
     let health_check_grace_period = extra_duration(
         cfg,
-        &["alertmanager", "alertmanager_client", "health_check_grace_period"],
+        &[
+            "alertmanager",
+            "alertmanager_client",
+            "health_check_grace_period",
+        ],
         "alertmanager.alertmanager-client.health-check-grace-period",
         Duration::ZERO,
     );
@@ -1281,7 +1467,9 @@ pub(crate) fn index_links(module: &AlertmanagerModule) -> Vec<crate::http::Index
     ]
 }
 
-fn bucket_store_err(e: mimir_storage::bucket::BucketError) -> mimir_alertmanager::alertstore::AlertStoreError {
+fn bucket_store_err(
+    e: mimir_storage::bucket::BucketError,
+) -> mimir_alertmanager::alertstore::AlertStoreError {
     match e {
         mimir_storage::bucket::BucketError::NotFound(_) => {
             mimir_alertmanager::alertstore::AlertStoreError::NotFound(
@@ -1307,7 +1495,8 @@ async fn set_user_config_offthread(
 
 fn api_response(resp: ApiResponse) -> Response {
     let mut out = Response::new(Body::from(resp.body));
-    *out.status_mut() = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    *out.status_mut() =
+        StatusCode::from_u16(resp.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     for (k, v) in resp.headers {
         if let (Ok(name), Ok(value)) = (
             axum::http::HeaderName::from_bytes(k.as_bytes()),
@@ -1420,8 +1609,9 @@ fn router_with_prefix(
                 move |req: Request| {
                     let am = Arc::clone(&am);
                     async move {
-                        let tenant = mimir_common::tenant::extract_org_id_from_http_headers(req.headers())
-                            .ok();
+                        let tenant =
+                            mimir_common::tenant::extract_org_id_from_http_headers(req.headers())
+                                .ok();
                         api_response(am.delete_user_config_api(tenant.as_deref()).await)
                     }
                 }
@@ -1441,8 +1631,9 @@ fn router_with_prefix(
                 move |req: Request| {
                     let am = Arc::clone(&am);
                     async move {
-                        let tenant = mimir_common::tenant::extract_org_id_from_http_headers(req.headers())
-                            .ok();
+                        let tenant =
+                            mimir_common::tenant::extract_org_id_from_http_headers(req.headers())
+                                .ok();
                         api_response(am.get_user_config_api(tenant.as_deref()).await)
                     }
                 }
@@ -1452,8 +1643,9 @@ fn router_with_prefix(
                 move |req: Request| {
                     let am = Arc::clone(&am);
                     async move {
-                        let tenant = mimir_common::tenant::extract_org_id_from_http_headers(req.headers())
-                            .ok();
+                        let tenant =
+                            mimir_common::tenant::extract_org_id_from_http_headers(req.headers())
+                                .ok();
                         let body = axum::body::to_bytes(req.into_body(), usize::MAX)
                             .await
                             .unwrap_or_default();
@@ -1467,8 +1659,9 @@ fn router_with_prefix(
                 move |req: Request| {
                     let am = Arc::clone(&am);
                     async move {
-                        let tenant = mimir_common::tenant::extract_org_id_from_http_headers(req.headers())
-                            .ok();
+                        let tenant =
+                            mimir_common::tenant::extract_org_id_from_http_headers(req.headers())
+                                .ok();
                         api_response(am.delete_user_config_api(tenant.as_deref()).await)
                     }
                 }
@@ -1523,7 +1716,9 @@ async fn alertmanager_proxy(
         headers: parts.headers.clone(),
         body,
     };
-    let resp = distributor.distribute_request(tenant.as_deref(), request).await;
+    let resp = distributor
+        .distribute_request(tenant.as_deref(), request)
+        .await;
     let mut out = Response::new(Body::from(resp.body));
     *out.status_mut() = resp.status;
     *out.headers_mut() = resp.headers;
@@ -1605,7 +1800,9 @@ mod tests {
     fn cfg_from_args(args: &[&str]) -> MimirConfig {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         let outcome = crate::cli::parse_cli_for_run("mimir", &args);
-        outcome.config.unwrap_or_else(|| panic!("{}", outcome.stderr))
+        outcome
+            .config
+            .unwrap_or_else(|| panic!("{}", outcome.stderr))
     }
 
     #[test]
@@ -1738,7 +1935,10 @@ mod tests {
             alertmanager_http_prefix(&MimirConfig::default()).unwrap(),
             "/alertmanager"
         );
-        assert_eq!(alertmanager_http_prefix(&cfg_with_prefix("/am/")).unwrap(), "/am");
+        assert_eq!(
+            alertmanager_http_prefix(&cfg_with_prefix("/am/")).unwrap(),
+            "/am"
+        );
         assert!(alertmanager_http_prefix(&cfg_with_prefix("/")).is_err());
     }
 
@@ -1890,7 +2090,8 @@ mod tests {
             ],
             "",
         );
-        let (settings, cluster_label) = alertmanager_client_settings(&cfg).expect("client settings");
+        let (settings, cluster_label) =
+            alertmanager_client_settings(&cfg).expect("client settings");
         assert!(settings.tls_enabled);
         assert_eq!(settings.tls_ca_path, ca_cert.to_string_lossy());
         assert_eq!(settings.tls_server_name, "localhost");
@@ -1937,8 +2138,7 @@ mod tests {
             > {
                 Ok(tonic::Response::new(
                     mimir_alertmanager::alertmanagerpb::ReadStateResponse {
-                        status: mimir_alertmanager::alertmanagerpb::ReadStateStatus::ReadOk
-                            as i32,
+                        status: mimir_alertmanager::alertmanagerpb::ReadStateStatus::ReadOk as i32,
                         error: String::new(),
                         state: None,
                     },
@@ -2057,7 +2257,11 @@ mod tests {
             }
         }
         fn s3_sse_kms_key_id(&self, user_id: &str) -> String {
-            if user_id == "user-a" { "kms-key-123".to_string() } else { String::new() }
+            if user_id == "user-a" {
+                "kms-key-123".to_string()
+            } else {
+                String::new()
+            }
         }
         fn s3_sse_kms_encryption_context(&self, user_id: &str) -> String {
             if user_id == "user-a" {
@@ -2070,10 +2274,15 @@ mod tests {
 
     type PutRequest = (String, BTreeMap<String, String>);
 
-    async fn spawn_mock_s3() -> (String, Arc<parking_lot::Mutex<Vec<PutRequest>>>, tokio::task::JoinHandle<()>) {
+    async fn spawn_mock_s3() -> (
+        String,
+        Arc<parking_lot::Mutex<Vec<PutRequest>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let puts: Arc<parking_lot::Mutex<Vec<PutRequest>>> = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let puts: Arc<parking_lot::Mutex<Vec<PutRequest>>> =
+            Arc::new(parking_lot::Mutex::new(Vec::new()));
         let recorded = Arc::clone(&puts);
         let app = Router::new().fallback(any(move |req: Request| {
             let recorded = Arc::clone(&recorded);
@@ -2169,20 +2378,32 @@ mod tests {
             assert!(for_a ^ for_b, "{line}");
             if for_a {
                 seen += 1;
-                assert_eq!(headers.get("x-amz-server-side-encryption").map(String::as_str), Some("aws:kms"), "{line}");
                 assert_eq!(
-                    headers.get("x-amz-server-side-encryption-aws-kms-key-id").map(String::as_str),
+                    headers
+                        .get("x-amz-server-side-encryption")
+                        .map(String::as_str),
+                    Some("aws:kms"),
+                    "{line}"
+                );
+                assert_eq!(
+                    headers
+                        .get("x-amz-server-side-encryption-aws-kms-key-id")
+                        .map(String::as_str),
                     Some("kms-key-123"),
                     "{line}"
                 );
                 assert_eq!(
-                    headers.get("x-amz-server-side-encryption-context").map(String::as_str),
+                    headers
+                        .get("x-amz-server-side-encryption-context")
+                        .map(String::as_str),
                     Some(expected_context),
                     "{line}"
                 );
             } else {
                 assert!(
-                    !headers.keys().any(|k| k.starts_with("x-amz-server-side-encryption")),
+                    !headers
+                        .keys()
+                        .any(|k| k.starts_with("x-amz-server-side-encryption")),
                     "{line}: {headers:?}"
                 );
             }
@@ -2229,7 +2450,7 @@ mod tests {
 receivers:
   - name: default
 "
-                    .to_string(),
+                .to_string(),
                 templates: Vec::new(),
             },
         );
@@ -2299,7 +2520,10 @@ receivers:
         hmap.append("x-custom-multi", "beta".parse().unwrap());
         hmap.append("content-type", "application/json".parse().unwrap());
         let grouped = mimir_alertmanager::multitenant::response_headers_to_httpgrpc(&hmap);
-        let multi: Vec<_> = grouped.iter().filter(|h| h.key == "X-Custom-Multi").collect();
+        let multi: Vec<_> = grouped
+            .iter()
+            .filter(|h| h.key == "X-Custom-Multi")
+            .collect();
         assert_eq!(multi.len(), 1);
         assert_eq!(multi[0].values, vec!["alpha", "beta"]);
         assert!(!grouped.iter().any(|h| h.key == "x-custom-multi"));

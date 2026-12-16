@@ -7,14 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use mimir_common::services::{
-    start_and_await_running, stop_and_await_terminated, ServiceContext,
-};
+use mimir_common::services::{start_and_await_running, stop_and_await_terminated, ServiceContext};
 use mimir_proto::ringpb::{Desc, InstanceDesc, InstanceState};
 use mimir_ring::kv::inmemory::InMemoryKv;
 use mimir_ring::kv::{CasOutcome, KvClient};
 use mimir_ring::lifecycler::{Lifecycler, LifecyclerConfig, NoopFlushTransferer};
-use mimir_ring::ring::model::{ring_desc_codec, system_time_to_unix_secs, DescExt, InstanceDescExt};
+use mimir_ring::ring::model::{
+    ring_desc_codec, system_time_to_unix_secs, DescExt, InstanceDescExt,
+};
 use mimir_ring::token_gen::{
     RandomTokenGenerator, SpreadMinimizingTokenGenerator, TokenGenError, TokenGenerator,
     OPTIMAL_TOKENS_PER_INSTANCE,
@@ -50,12 +50,21 @@ fn test_lifecycler_config(id: &str) -> LifecyclerConfig {
     }
 }
 
-async fn get_instance_from_store(store: &dyn KvClient, key: &str, id: &str) -> Option<InstanceDesc> {
+async fn get_instance_from_store(
+    store: &dyn KvClient,
+    key: &str,
+    id: &str,
+) -> Option<InstanceDesc> {
     let out = store.get(key).await.unwrap()?;
     out.downcast_ref::<Desc>()?.ingesters.get(id).cloned()
 }
 
-fn gather_metric_with_label(reg: &Registry, name: &str, label_name: &str, label_val: &str) -> Option<f64> {
+fn gather_metric_with_label(
+    reg: &Registry,
+    name: &str,
+    label_name: &str,
+    label_val: &str,
+) -> Option<f64> {
     for mf in reg.gather() {
         if mf.get_name() == name {
             for m in mf.get_metric() {
@@ -93,7 +102,13 @@ where
     }
 }
 
-async fn wait_ring_instance<F>(timeout: Duration, store: &dyn KvClient, key: &str, id: &str, mut check: F) -> bool
+async fn wait_ring_instance<F>(
+    timeout: Duration,
+    store: &dyn KvClient,
+    key: &str,
+    id: &str,
+    mut check: F,
+) -> bool
 where
     F: FnMut(&InstanceDesc) -> bool,
 {
@@ -118,7 +133,8 @@ struct SpreadMinimizingTokenGeneratorWithDelay {
 
 impl TokenGenerator for SpreadMinimizingTokenGeneratorWithDelay {
     fn generate_tokens(&self, requested_tokens_count: usize, all_taken_tokens: &[u32]) -> Vec<u32> {
-        self.inner.generate_tokens(requested_tokens_count, all_taken_tokens)
+        self.inner
+            .generate_tokens(requested_tokens_count, all_taken_tokens)
     }
 
     fn can_join(&self, instances: &HashMap<String, InstanceDesc>) -> Result<(), TokenGenError> {
@@ -218,11 +234,13 @@ async fn test_lifecycler_healthy_instances_count() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l = lc1.clone();
-        async move { l.healthy_instances_count() == 1 }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l = lc1.clone();
+            async move { l.healthy_instances_count() == 1 }
+        })
+        .await
+    );
 
     let mut cfg2 = test_lifecycler_config("ing2");
     cfg2.heartbeat_period = Duration::from_millis(100);
@@ -242,16 +260,20 @@ async fn test_lifecycler_healthy_instances_count() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l = lc2.clone();
-        async move { l.healthy_instances_count() == 2 }
-    })
-    .await);
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l = lc1.clone();
-        async move { l.healthy_instances_count() == 2 }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l = lc2.clone();
+            async move { l.healthy_instances_count() == 2 }
+        })
+        .await
+    );
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l = lc1.clone();
+            async move { l.healthy_instances_count() == 2 }
+        })
+        .await
+    );
 
     stop_and_await_terminated(ServiceContext::background(), svc2.as_ref())
         .await
@@ -288,11 +310,13 @@ async fn test_lifecycler_healthy_instances_in_zone_count() {
     start_and_await_running(ServiceContext::background(), svc1.as_ref())
         .await
         .unwrap();
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l = lc1.clone();
-        async move { l.healthy_instances_in_zone_count() == 1 }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l = lc1.clone();
+            async move { l.healthy_instances_in_zone_count() == 1 }
+        })
+        .await
+    );
 
     let lc2 = make_lc("ing2", "zone-a");
     assert_eq!(0, lc2.healthy_instances_in_zone_count());
@@ -300,16 +324,20 @@ async fn test_lifecycler_healthy_instances_in_zone_count() {
     start_and_await_running(ServiceContext::background(), svc2.as_ref())
         .await
         .unwrap();
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l = lc2.clone();
-        async move { l.healthy_instances_in_zone_count() == 2 }
-    })
-    .await);
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l = lc1.clone();
-        async move { l.healthy_instances_in_zone_count() == 2 }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l = lc2.clone();
+            async move { l.healthy_instances_in_zone_count() == 2 }
+        })
+        .await
+    );
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l = lc1.clone();
+            async move { l.healthy_instances_in_zone_count() == 2 }
+        })
+        .await
+    );
 
     let lc3 = make_lc("ing3", "zone-b");
     assert_eq!(0, lc3.healthy_instances_in_zone_count());
@@ -317,21 +345,27 @@ async fn test_lifecycler_healthy_instances_in_zone_count() {
     start_and_await_running(ServiceContext::background(), svc3.as_ref())
         .await
         .unwrap();
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l = lc3.clone();
-        async move { l.healthy_instances_in_zone_count() == 1 }
-    })
-    .await);
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l = lc1.clone();
-        async move { l.healthy_instances_in_zone_count() == 2 }
-    })
-    .await);
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l = lc2.clone();
-        async move { l.healthy_instances_in_zone_count() == 2 }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l = lc3.clone();
+            async move { l.healthy_instances_in_zone_count() == 1 }
+        })
+        .await
+    );
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l = lc1.clone();
+            async move { l.healthy_instances_in_zone_count() == 2 }
+        })
+        .await
+    );
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l = lc2.clone();
+            async move { l.healthy_instances_in_zone_count() == 2 }
+        })
+        .await
+    );
 
     for s in [svc3, svc2, svc1] {
         stop_and_await_terminated(ServiceContext::background(), s.as_ref())
@@ -386,16 +420,20 @@ async fn test_lifecycler_instances_in_zone_count() {
             .unwrap();
         svcs.push(svc);
 
-        assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-            let l = lc.clone();
-            async move { l.healthy_instances_count() == expected_healthy_total }
-        })
-        .await);
-        assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-            let l = lc.clone();
-            async move { l.healthy_instances_in_zone_count() == exp_healthy_in_zone }
-        })
-        .await);
+        assert!(
+            poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                let l = lc.clone();
+                async move { l.healthy_instances_count() == expected_healthy_total }
+            })
+            .await
+        );
+        assert!(
+            poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                let l = lc.clone();
+                async move { l.healthy_instances_in_zone_count() == exp_healthy_in_zone }
+            })
+            .await
+        );
 
         assert_eq!(exp_in_zone, lc.instances_in_zone_count());
         assert_eq!(exp_total, lc.instances_count());
@@ -440,11 +478,13 @@ async fn test_lifecycler_zones_count() {
             .unwrap();
         svcs.push(svc);
 
-        assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-            let l = lc.clone();
-            async move { l.healthy_instances_count() == idx + 1 }
-        })
-        .await);
+        assert!(
+            poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                let l = lc.clone();
+                async move { l.healthy_instances_count() == idx + 1 }
+            })
+            .await
+        );
         assert_eq!(exp_zones, lc.zones_count());
     }
 
@@ -488,11 +528,13 @@ async fn test_lifecycler_zones() {
                 .await
                 .unwrap();
             svcs.push(svc);
-            assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-                let l = lc.clone();
-                async move { l.healthy_instances_count() == idx + 1 }
-            })
-            .await);
+            assert!(
+                poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                    let l = lc.clone();
+                    async move { l.healthy_instances_count() == idx + 1 }
+                })
+                .await
+            );
             assert_eq!(exp, lc.zones());
         }
         for s in svcs {
@@ -531,32 +573,38 @@ async fn test_lifecycler_zones() {
                 .await
                 .unwrap();
         }
-        assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-            let l = lc1.clone();
-            async move { l.healthy_instances_count() == 3 }
-        })
-        .await);
+        assert!(
+            poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                let l = lc1.clone();
+                async move { l.healthy_instances_count() == 3 }
+            })
+            .await
+        );
         assert_eq!(vec!["zone-a", "zone-b", "zone-c"], lc1.zones());
         assert_eq!(3, lc1.zones_count());
 
         stop_and_await_terminated(ServiceContext::background(), s2.as_ref())
             .await
             .unwrap();
-        assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-            let l = lc1.clone();
-            async move { l.zones() == vec!["zone-a", "zone-c"] }
-        })
-        .await);
+        assert!(
+            poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                let l = lc1.clone();
+                async move { l.zones() == vec!["zone-a", "zone-c"] }
+            })
+            .await
+        );
         assert_eq!(2, lc1.zones_count());
 
         stop_and_await_terminated(ServiceContext::background(), s3.as_ref())
             .await
             .unwrap();
-        assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-            let l = lc1.clone();
-            async move { l.zones() == vec!["zone-a"] }
-        })
-        .await);
+        assert!(
+            poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                let l = lc1.clone();
+                async move { l.zones() == vec!["zone-a"] }
+            })
+            .await
+        );
         assert_eq!(1, lc1.zones_count());
 
         stop_and_await_terminated(ServiceContext::background(), s1.as_ref())
@@ -593,31 +641,37 @@ async fn test_lifecycler_zones() {
                 .await
                 .unwrap();
         }
-        assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-            let l = lc1.clone();
-            async move { l.healthy_instances_count() == 3 }
-        })
-        .await);
+        assert!(
+            poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                let l = lc1.clone();
+                async move { l.healthy_instances_count() == 3 }
+            })
+            .await
+        );
         assert_eq!(vec!["zone-a", "zone-b"], lc1.zones());
 
         stop_and_await_terminated(ServiceContext::background(), s2.as_ref())
             .await
             .unwrap();
-        assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-            let l = lc1.clone();
-            async move { l.healthy_instances_count() == 2 }
-        })
-        .await);
+        assert!(
+            poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                let l = lc1.clone();
+                async move { l.healthy_instances_count() == 2 }
+            })
+            .await
+        );
         assert_eq!(vec!["zone-a", "zone-b"], lc1.zones());
 
         stop_and_await_terminated(ServiceContext::background(), s1.as_ref())
             .await
             .unwrap();
-        assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-            let l = lc3.clone();
-            async move { l.zones() == vec!["zone-b"] }
-        })
-        .await);
+        assert!(
+            poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                let l = lc3.clone();
+                async move { l.zones() == vec!["zone-b"] }
+            })
+            .await
+        );
         assert_eq!(1, lc3.zones_count());
 
         stop_and_await_terminated(ServiceContext::background(), s3.as_ref())
@@ -648,11 +702,13 @@ async fn test_lifecycler_zones() {
         start_and_await_running(ServiceContext::background(), s1.as_ref())
             .await
             .unwrap();
-        assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-            let l = lc1.clone();
-            async move { l.healthy_instances_count() == 1 }
-        })
-        .await);
+        assert!(
+            poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                let l = lc1.clone();
+                async move { l.healthy_instances_count() == 1 }
+            })
+            .await
+        );
         assert_eq!(vec!["zone-a"], lc1.zones());
 
         let lc2 = mk("instance-2", "zone-b");
@@ -660,21 +716,25 @@ async fn test_lifecycler_zones() {
         start_and_await_running(ServiceContext::background(), s2.as_ref())
             .await
             .unwrap();
-        assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-            let l = lc1.clone();
-            async move { l.healthy_instances_count() == 2 }
-        })
-        .await);
+        assert!(
+            poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                let l = lc1.clone();
+                async move { l.healthy_instances_count() == 2 }
+            })
+            .await
+        );
         assert_eq!(vec!["zone-a", "zone-b"], lc1.zones());
 
         stop_and_await_terminated(ServiceContext::background(), s1.as_ref())
             .await
             .unwrap();
-        assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-            let l = lc2.clone();
-            async move { l.zones() == vec!["zone-b"] }
-        })
-        .await);
+        assert!(
+            poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                let l = lc2.clone();
+                async move { l.zones() == vec!["zone-b"] }
+            })
+            .await
+        );
         assert_eq!(1, lc2.zones_count());
 
         let lc3 = mk("instance-3", "zone-a");
@@ -682,11 +742,13 @@ async fn test_lifecycler_zones() {
         start_and_await_running(ServiceContext::background(), s3.as_ref())
             .await
             .unwrap();
-        assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-            let l = lc2.clone();
-            async move { l.healthy_instances_count() == 2 }
-        })
-        .await);
+        assert!(
+            poll(Duration::from_secs(1), Duration::from_millis(20), || {
+                let l = lc2.clone();
+                async move { l.healthy_instances_count() == 2 }
+            })
+            .await
+        );
         assert_eq!(vec!["zone-a", "zone-b"], lc2.zones());
 
         stop_and_await_terminated(ServiceContext::background(), s2.as_ref())
@@ -709,11 +771,13 @@ async fn test_lifecycler_nil_flush_transferer() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l = lc.clone();
-        async move { l.healthy_instances_count() == 1 }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l = lc.clone();
+            async move { l.healthy_instances_count() == 1 }
+        })
+        .await
+    );
 
     stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
         .await
@@ -741,11 +805,13 @@ async fn test_lifecycler_two_rings_with_different_keys_on_the_same_kv_store() {
     start_and_await_running(ServiceContext::background(), svc1.as_ref())
         .await
         .unwrap();
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l = lc1.clone();
-        async move { l.healthy_instances_count() == 1 }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l = lc1.clone();
+            async move { l.healthy_instances_count() == 1 }
+        })
+        .await
+    );
 
     let lc2 = Lifecycler::with_store(
         test_lifecycler_config("instance-2"),
@@ -760,11 +826,13 @@ async fn test_lifecycler_two_rings_with_different_keys_on_the_same_kv_store() {
     start_and_await_running(ServiceContext::background(), svc2.as_ref())
         .await
         .unwrap();
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l = lc2.clone();
-        async move { l.healthy_instances_count() == 1 }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l = lc2.clone();
+            async move { l.healthy_instances_count() == 1 }
+        })
+        .await
+    );
 
     stop_and_await_terminated(ServiceContext::background(), svc2.as_ref())
         .await
@@ -885,12 +953,14 @@ async fn test_lifecycler_change_read_only_state() {
         gather_metric_with_label(&reg, "lifecycler_read_only", "name", "ingester")
     );
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l1 = lc1.clone();
-        let l2 = lc2.clone();
-        async move { l1.healthy_instances_count() == 2 && l2.healthy_instances_count() == 2 }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l1 = lc1.clone();
+            let l2 = lc2.clone();
+            async move { l1.healthy_instances_count() == 2 && l2.healthy_instances_count() == 2 }
+        })
+        .await
+    );
 
     let (ro, ts) = lc1.get_read_only_state();
     assert!(!ro);
@@ -948,22 +1018,26 @@ async fn test_lifecycler_starting_with_read_only_instance_in_ring() {
         .unwrap();
 
     lc1.change_read_only_state(true).await.unwrap();
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l1 = lc1.clone();
-        async move { l1.healthy_instances_count() == 1 && l1.read_only_instances_count() == 1 }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l1 = lc1.clone();
+            async move { l1.healthy_instances_count() == 1 && l1.read_only_instances_count() == 1 }
+        })
+        .await
+    );
 
     let lc2 = make_lc("ing2");
     let svc2 = lc2.clone().into_service();
     start_and_await_running(ServiceContext::background(), svc2.as_ref())
         .await
         .unwrap();
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l2 = lc2.clone();
-        async move { l2.healthy_instances_count() == 2 && l2.read_only_instances_count() == 1 }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l2 = lc2.clone();
+            async move { l2.healthy_instances_count() == 2 && l2.read_only_instances_count() == 1 }
+        })
+        .await
+    );
 
     stop_and_await_terminated(ServiceContext::background(), svc2.as_ref())
         .await
@@ -1021,16 +1095,20 @@ async fn test_lifecycler_decreasing_tokens_leaving_instance_in_the_ring() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let kv = Arc::clone(&kv);
-        async move {
-            let Some(d) = get_instance_from_store(kv.as_ref(), RING_KEY, "ing1").await else {
-                return false;
-            };
-            d.id == "ing1" && d.instance_state() == InstanceState::Active && d.tokens.len() == NUM_TOKENS
-        }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let kv = Arc::clone(&kv);
+            async move {
+                let Some(d) = get_instance_from_store(kv.as_ref(), RING_KEY, "ing1").await else {
+                    return false;
+                };
+                d.id == "ing1"
+                    && d.instance_state() == InstanceState::Active
+                    && d.tokens.len() == NUM_TOKENS
+            }
+        })
+        .await
+    );
 
     let ing_desc = get_instance_from_store(kv.as_ref(), RING_KEY, "ing1")
         .await
@@ -1053,22 +1131,48 @@ async fn test_lifecycler_decreasing_tokens_leaving_instance_in_the_ring() {
 async fn test_check_ready_no_ring_in_kv_store() {
     struct MockEmptyKv;
     impl KvClient for MockEmptyKv {
-        fn list(&self, _prefix: &str) -> mimir_ring::kv::BoxFuture<'_, Result<Vec<String>, mimir_ring::kv::KvError>> {
+        fn list(
+            &self,
+            _prefix: &str,
+        ) -> mimir_ring::kv::BoxFuture<'_, Result<Vec<String>, mimir_ring::kv::KvError>> {
             Box::pin(async { Ok(Vec::new()) })
         }
-        fn get(&self, _key: &str) -> mimir_ring::kv::BoxFuture<'_, Result<Option<Box<dyn std::any::Any + Send + Sync>>, mimir_ring::kv::KvError>> {
+        fn get(
+            &self,
+            _key: &str,
+        ) -> mimir_ring::kv::BoxFuture<
+            '_,
+            Result<Option<Box<dyn std::any::Any + Send + Sync>>, mimir_ring::kv::KvError>,
+        > {
             Box::pin(async { Ok(None) })
         }
-        fn delete(&self, _key: &str) -> mimir_ring::kv::BoxFuture<'_, Result<(), mimir_ring::kv::KvError>> {
+        fn delete(
+            &self,
+            _key: &str,
+        ) -> mimir_ring::kv::BoxFuture<'_, Result<(), mimir_ring::kv::KvError>> {
             Box::pin(async { Ok(()) })
         }
-        fn cas(&self, _key: &str, _f: mimir_ring::kv::CasFn) -> mimir_ring::kv::BoxFuture<'_, Result<(), mimir_ring::kv::KvError>> {
+        fn cas(
+            &self,
+            _key: &str,
+            _f: mimir_ring::kv::CasFn,
+        ) -> mimir_ring::kv::BoxFuture<'_, Result<(), mimir_ring::kv::KvError>> {
             Box::pin(async { Ok(()) })
         }
-        fn watch_key(&self, _key: &str, ctx: ServiceContext, _f: mimir_ring::kv::WatchKeyFn) -> mimir_ring::kv::BoxFuture<'_, ()> {
+        fn watch_key(
+            &self,
+            _key: &str,
+            ctx: ServiceContext,
+            _f: mimir_ring::kv::WatchKeyFn,
+        ) -> mimir_ring::kv::BoxFuture<'_, ()> {
             Box::pin(async move { ctx.canceled().await })
         }
-        fn watch_prefix(&self, _prefix: &str, ctx: ServiceContext, _f: mimir_ring::kv::WatchPrefixFn) -> mimir_ring::kv::BoxFuture<'_, ()> {
+        fn watch_prefix(
+            &self,
+            _prefix: &str,
+            ctx: ServiceContext,
+            _f: mimir_ring::kv::WatchPrefixFn,
+        ) -> mimir_ring::kv::BoxFuture<'_, ()> {
             Box::pin(async move { ctx.canceled().await })
         }
     }
@@ -1094,7 +1198,10 @@ async fn test_check_ready_no_ring_in_kv_store() {
     lc.set_tokens(vec![1]);
 
     let err = lc.check_ready().await.unwrap_err();
-    assert!(err.contains("no ring returned from the KV store"), "got: {err}");
+    assert!(
+        err.contains("no ring returned from the KV store"),
+        "got: {err}"
+    );
 
     stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
         .await
@@ -1128,14 +1235,18 @@ async fn test_check_ready_min_ready_duration() {
             .unwrap();
 
         let start_time = Instant::now();
-        assert!(wait_ring_instance(
-            Duration::from_secs(3),
-            kv.as_ref(),
-            RING_KEY,
-            "instance-1",
-            |inst| inst.is_ready(SystemTime::now(), cfg.heartbeat_timeout).is_ok()
-        )
-        .await);
+        assert!(
+            wait_ring_instance(
+                Duration::from_secs(3),
+                kv.as_ref(),
+                RING_KEY,
+                "instance-1",
+                |inst| inst
+                    .is_ready(SystemTime::now(), cfg.heartbeat_timeout)
+                    .is_ok()
+            )
+            .await
+        );
 
         if expected_min_delay.is_zero() {
             lc.check_ready().await.unwrap();
@@ -1213,8 +1324,26 @@ async fn test_check_ready_check_ring_health() {
             .unwrap();
 
         let start_time = Instant::now();
-        assert!(wait_ring_instance(Duration::from_secs(3), kv.as_ref(), RING_KEY, "instance-1", |_| true).await);
-        assert!(wait_ring_instance(Duration::from_secs(3), kv.as_ref(), RING_KEY, "instance-2", |_| true).await);
+        assert!(
+            wait_ring_instance(
+                Duration::from_secs(3),
+                kv.as_ref(),
+                RING_KEY,
+                "instance-1",
+                |_| true
+            )
+            .await
+        );
+        assert!(
+            wait_ring_instance(
+                Duration::from_secs(3),
+                kv.as_ref(),
+                RING_KEY,
+                "instance-2",
+                |_| true
+            )
+            .await
+        );
 
         let ready = poll(Duration::from_secs(5), Duration::from_millis(20), || {
             let l = l1.clone();
@@ -1292,11 +1421,13 @@ async fn test_restart_ingester_no_unregister_long_heartbeat() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let l = lc.clone();
-        async move { l.check_ready().await.is_ok() }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let l = lc.clone();
+            async move { l.check_ready().await.is_ok() }
+        })
+        .await
+    );
 
     assert_eq!(InstanceState::Active, lc.get_state());
     assert_eq!(orig_tokens, lc.get_tokens());
@@ -1312,7 +1443,10 @@ async fn test_restart_ingester_no_unregister_long_heartbeat() {
     assert_eq!(InstanceState::Active, inst.instance_state());
     assert_eq!("1.1.1.1:111", inst.addr);
     assert_eq!("new", inst.zone);
-    assert_eq!(system_time_to_unix_secs(registered_at), inst.registered_timestamp);
+    assert_eq!(
+        system_time_to_unix_secs(registered_at),
+        inst.registered_timestamp
+    );
 
     stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
         .await
@@ -1327,7 +1461,11 @@ async fn test_tokens_on_disk() {
 
     let mut cfg = test_lifecycler_config("ing1");
     cfg.num_tokens = 512;
-    cfg.tokens_file_path = token_dir.path().join("tokens").to_string_lossy().to_string();
+    cfg.tokens_file_path = token_dir
+        .path()
+        .join("tokens")
+        .to_string_lossy()
+        .to_string();
 
     let l1 = Lifecycler::with_store(
         cfg.clone(),
@@ -1343,22 +1481,24 @@ async fn test_tokens_on_disk() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let kv = Arc::clone(&kv);
-        async move {
-            let Some(v) = kv.get(RING_KEY).await.unwrap() else {
-                return false;
-            };
-            let Some(desc) = v.downcast_ref::<Desc>() else {
-                return false;
-            };
-            desc.ingesters.len() == 1
-                && desc.ingesters.get("ing1").is_some_and(|i| {
-                    i.instance_state() == InstanceState::Active && i.tokens.len() == 512
-                })
-        }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let kv = Arc::clone(&kv);
+            async move {
+                let Some(v) = kv.get(RING_KEY).await.unwrap() else {
+                    return false;
+                };
+                let Some(desc) = v.downcast_ref::<Desc>() else {
+                    return false;
+                };
+                desc.ingesters.len() == 1
+                    && desc.ingesters.get("ing1").is_some_and(|i| {
+                        i.instance_state() == InstanceState::Active && i.tokens.len() == 512
+                    })
+            }
+        })
+        .await
+    );
     let mut exp_tokens = get_instance_from_store(kv.as_ref(), RING_KEY, "ing1")
         .await
         .unwrap()
@@ -1383,22 +1523,24 @@ async fn test_tokens_on_disk() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let kv = Arc::clone(&kv);
-        async move {
-            let Some(v) = kv.get(RING_KEY).await.unwrap() else {
-                return false;
-            };
-            let Some(desc) = v.downcast_ref::<Desc>() else {
-                return false;
-            };
-            desc.ingesters.len() == 1
-                && desc.ingesters.get("ing2").is_some_and(|i| {
-                    i.instance_state() == InstanceState::Active && i.tokens.len() == 512
-                })
-        }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let kv = Arc::clone(&kv);
+            async move {
+                let Some(v) = kv.get(RING_KEY).await.unwrap() else {
+                    return false;
+                };
+                let Some(desc) = v.downcast_ref::<Desc>() else {
+                    return false;
+                };
+                desc.ingesters.len() == 1
+                    && desc.ingesters.get("ing2").is_some_and(|i| {
+                        i.instance_state() == InstanceState::Active && i.tokens.len() == 512
+                    })
+            }
+        })
+        .await
+    );
     let mut act_tokens = get_instance_from_store(kv.as_ref(), RING_KEY, "ing2")
         .await
         .unwrap()
@@ -1421,7 +1563,11 @@ async fn test_delete_persisted_tokens_on_shutdown() {
 
     let mut cfg = test_lifecycler_config("ing1");
     cfg.num_tokens = 512;
-    cfg.tokens_file_path = token_dir.path().join("tokens").to_string_lossy().to_string();
+    cfg.tokens_file_path = token_dir
+        .path()
+        .join("tokens")
+        .to_string_lossy()
+        .to_string();
 
     let l1 = Lifecycler::with_store(
         cfg.clone(),
@@ -1437,22 +1583,24 @@ async fn test_delete_persisted_tokens_on_shutdown() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let kv = Arc::clone(&kv);
-        async move {
-            let Some(v) = kv.get(RING_KEY).await.unwrap() else {
-                return false;
-            };
-            let Some(desc) = v.downcast_ref::<Desc>() else {
-                return false;
-            };
-            desc.ingesters.len() == 1
-                && desc.ingesters.get("ing1").is_some_and(|i| {
-                    i.instance_state() == InstanceState::Active && i.tokens.len() == 512
-                })
-        }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let kv = Arc::clone(&kv);
+            async move {
+                let Some(v) = kv.get(RING_KEY).await.unwrap() else {
+                    return false;
+                };
+                let Some(desc) = v.downcast_ref::<Desc>() else {
+                    return false;
+                };
+                desc.ingesters.len() == 1
+                    && desc.ingesters.get("ing1").is_some_and(|i| {
+                        i.instance_state() == InstanceState::Active && i.tokens.len() == 512
+                    })
+            }
+        })
+        .await
+    );
 
     l1.set_clear_tokens_on_shutdown(true);
     stop_and_await_terminated(ServiceContext::background(), s1.as_ref())
@@ -1509,23 +1657,28 @@ async fn test_join_in_leaving_state() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let kv = Arc::clone(&kv);
-        async move {
-            let Some(v) = kv.get(RING_KEY).await.unwrap() else {
-                return false;
-            };
-            let Some(desc) = v.downcast_ref::<Desc>() else {
-                return false;
-            };
-            desc.ingesters.len() == 2
-                && desc.ingesters.get("ing1").is_some_and(|i| {
-                    i.instance_state() == InstanceState::Active && i.tokens.len() == 2
-                })
-                && desc.ingesters.get("ing2").is_some_and(|i| i.tokens.len() == 2)
-        }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let kv = Arc::clone(&kv);
+            async move {
+                let Some(v) = kv.get(RING_KEY).await.unwrap() else {
+                    return false;
+                };
+                let Some(desc) = v.downcast_ref::<Desc>() else {
+                    return false;
+                };
+                desc.ingesters.len() == 2
+                    && desc.ingesters.get("ing1").is_some_and(|i| {
+                        i.instance_state() == InstanceState::Active && i.tokens.len() == 2
+                    })
+                    && desc
+                        .ingesters
+                        .get("ing2")
+                        .is_some_and(|i| i.tokens.len() == 2)
+            }
+        })
+        .await
+    );
 
     stop_and_await_terminated(ServiceContext::background(), s1.as_ref())
         .await
@@ -1584,27 +1737,30 @@ async fn test_join_in_joining_state() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let kv = Arc::clone(&kv);
-        async move {
-            let Some(v) = kv.get(RING_KEY).await.unwrap() else {
-                return false;
-            };
-            let Some(desc) = v.downcast_ref::<Desc>() else {
-                return false;
-            };
-            desc.ingesters.len() == 2
-                && desc.ingesters.get("ing1").is_some_and(|i| {
-                    i.instance_state() == InstanceState::Active
-                        && i.tokens.len() == 2
-                        && i.registered_timestamp == ing1_reg
-                })
-                && desc.ingesters.get("ing2").is_some_and(|i| {
-                    i.tokens.len() == 2 && i.registered_timestamp == ing2_reg
-                })
-        }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let kv = Arc::clone(&kv);
+            async move {
+                let Some(v) = kv.get(RING_KEY).await.unwrap() else {
+                    return false;
+                };
+                let Some(desc) = v.downcast_ref::<Desc>() else {
+                    return false;
+                };
+                desc.ingesters.len() == 2
+                    && desc.ingesters.get("ing1").is_some_and(|i| {
+                        i.instance_state() == InstanceState::Active
+                            && i.tokens.len() == 2
+                            && i.registered_timestamp == ing1_reg
+                    })
+                    && desc
+                        .ingesters
+                        .get("ing2")
+                        .is_some_and(|i| i.tokens.len() == 2 && i.registered_timestamp == ing2_reg)
+            }
+        })
+        .await
+    );
 
     stop_and_await_terminated(ServiceContext::background(), s1.as_ref())
         .await
@@ -1897,22 +2053,27 @@ async fn test_restore_of_zone_when_overwritten() {
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(20), || {
-        let kv = Arc::clone(&kv);
-        let z = expected_zone.clone();
-        async move {
-            let Some(v) = kv.get(RING_KEY).await.unwrap() else {
-                return false;
-            };
-            let Some(desc) = v.downcast_ref::<Desc>() else {
-                return false;
-            };
-            desc.ingesters.len() == 2
-                && desc.ingesters.get("ing1").is_some_and(|i| i.zone == z)
-                && desc.ingesters.get("ing2").is_some_and(|i| i.zone.is_empty())
-        }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(20), || {
+            let kv = Arc::clone(&kv);
+            let z = expected_zone.clone();
+            async move {
+                let Some(v) = kv.get(RING_KEY).await.unwrap() else {
+                    return false;
+                };
+                let Some(desc) = v.downcast_ref::<Desc>() else {
+                    return false;
+                };
+                desc.ingesters.len() == 2
+                    && desc.ingesters.get("ing1").is_some_and(|i| i.zone == z)
+                    && desc
+                        .ingesters
+                        .get("ing2")
+                        .is_some_and(|i| i.zone.is_empty())
+            }
+        })
+        .await
+    );
 
     stop_and_await_terminated(ServiceContext::background(), s1.as_ref())
         .await

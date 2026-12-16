@@ -60,7 +60,11 @@ fn test_produce_request_null_batch_encoding() {
         assert_eq!(decoded.topic_data.len(), 1);
         assert_eq!(decoded.topic_data[0].partition_data.len(), 2);
         for p in &decoded.topic_data[0].partition_data {
-            assert!(p.records.is_none(), "v{version} partition {} records not null", p.index);
+            assert!(
+                p.records.is_none(),
+                "v{version} partition {} records not null",
+                p.index
+            );
         }
     }
 }
@@ -115,7 +119,9 @@ async fn test_client_produce() {
                     value: Bytes::from(vec![b'x'; val_len]),
                     ..Default::default()
                 };
-                let res = p.produce_sync(&ProduceContext::background(), vec![rec]).await;
+                let res = p
+                    .produce_sync(&ProduceContext::background(), vec![rec])
+                    .await;
                 match first_produce_err(&res) {
                     None => {
                         write_ok.fetch_add(1, Ordering::Relaxed);
@@ -253,7 +259,8 @@ async fn test_issue_produce_sync_manual_partition_negative_does_not_panic() {
         .await
         .unwrap_err();
     assert!(
-        err.to_string().contains("invalid record partitioning choice"),
+        err.to_string()
+            .contains("invalid record partitioning choice"),
         "unexpected error: {err}"
     );
     wc.close();
@@ -308,8 +315,14 @@ async fn test_issue_831() {
 #[test]
 fn test_promised_rec_append_to() {
     let mut headers = IndexMap::new();
-    headers.insert(StrBytes::from_static_str("header key 1"), Some(Bytes::from_static(b"header value 1")));
-    headers.insert(StrBytes::from_static_str("header key 2"), Some(Bytes::from_static(b"header value 2")));
+    headers.insert(
+        StrBytes::from_static_str("header key 1"),
+        Some(Bytes::from_static(b"header value 1")),
+    );
+    headers.insert(
+        StrBytes::from_static_str("header key 2"),
+        Some(Bytes::from_static(b"header value 2")),
+    );
     let krec0 = Record {
         transactional: false,
         control: false,
@@ -342,7 +355,10 @@ fn test_promised_rec_append_to() {
     RecordBatchEncoder::encode_with_custom_compression(
         &mut kbuf0,
         [&krec0],
-        &RecordEncodeOptions { version: 2, compression: Compression::None },
+        &RecordEncodeOptions {
+            version: 2,
+            compression: Compression::None,
+        },
         None::<fn(&mut BytesMut, &mut BytesMut, Compression) -> anyhow::Result<()>>,
     )
     .unwrap();
@@ -379,8 +395,14 @@ fn test_promised_rec_append_to() {
 #[test]
 fn test_rec_batch_append_to() {
     let mut h1 = IndexMap::new();
-    h1.insert(StrBytes::from_static_str("header key 1"), Some(Bytes::from_static(b"header value 1")));
-    h1.insert(StrBytes::from_static_str("header key 2"), Some(Bytes::from_static(b"header value 2")));
+    h1.insert(
+        StrBytes::from_static_str("header key 1"),
+        Some(Bytes::from_static(b"header value 1")),
+    );
+    h1.insert(
+        StrBytes::from_static_str("header key 2"),
+        Some(Bytes::from_static(b"header value 2")),
+    );
 
     let recs = [
         Record {
@@ -509,10 +531,7 @@ fn test_message_set_append_to() {
             append_legacy_message_set(
                 &mut raw,
                 magic,
-                &[
-                    (b"key 1", b"value 1", 22),
-                    (b"key 2", b"value 2", 24),
-                ],
+                &[(b"key 1", b"value 1", 22), (b"key 2", b"value 2", 24)],
                 gzip,
             );
             let (recs, next, _) =
@@ -560,7 +579,8 @@ async fn test_client_produce_large_messages() {
             .unwrap_err();
         assert!(err.is_message_too_large(), "got {err:?}");
         assert!(
-            err.to_string().contains(&format!("uncompressed_bytes={record_size}")),
+            err.to_string()
+                .contains(&format!("uncompressed_bytes={record_size}")),
             "got: {err}"
         );
         wc.close();
@@ -722,7 +742,10 @@ fn test_audit_full_promise_ring_bound_and_convergence() {
 
     let wait_start = std::time::Instant::now();
     while !via_goroutine.load(Ordering::SeqCst) || !bounded.is_empty() {
-        assert!(wait_start.elapsed() < Duration::from_secs(5), "ring never drained");
+        assert!(
+            wait_start.elapsed() < Duration::from_secs(5),
+            "ring never drained"
+        );
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -764,7 +787,9 @@ fn test_audit_flush_not_starved_by_promise_chain() {
 
     let (lock, cv) = &*mid_drain;
     let guard = lock.lock().unwrap();
-    let (guard, timeout) = cv.wait_timeout_while(guard, Duration::from_secs(5), |&mut ok| !ok).unwrap();
+    let (guard, timeout) = cv
+        .wait_timeout_while(guard, Duration::from_secs(5), |&mut ok| !ok)
+        .unwrap();
     drop(guard);
     assert!(!timeout.timed_out(), "expected mid-drain broadcast");
     assert!(stop_chain.load(Ordering::SeqCst));
@@ -779,7 +804,12 @@ fn test_audit_flush_not_starved_by_promise_chain() {
 fn test_audit_purge_vs_produce_unknown_topic_no_orphan() {
     let reg = Arc::new(ProducerTopicsRegistry::default());
     let (tx1, rx1) = std::sync::mpsc::channel::<String>();
-    reg.produce_unknown("U", Box::new(move |e| { let _ = tx1.send(e.to_string()); }));
+    reg.produce_unknown(
+        "U",
+        Box::new(move |e| {
+            let _ = tx1.send(e.to_string());
+        }),
+    );
 
     // Hold sink_rec_bufs_mu while purging.
     let sink_guard = reg.sink_rec_bufs_mu.lock().unwrap();
@@ -790,12 +820,20 @@ fn test_audit_purge_vs_produce_unknown_topic_no_orphan() {
         tx_purge.send(()).unwrap();
     });
 
-    assert_eq!(rx1.recv_timeout(Duration::from_secs(3)).unwrap(), "errPurged");
+    assert_eq!(
+        rx1.recv_timeout(Duration::from_secs(3)).unwrap(),
+        "errPurged"
+    );
 
     let (tx2, rx2) = std::sync::mpsc::channel::<String>();
     let reg_u2 = Arc::clone(&reg);
     let u2_h = std::thread::spawn(move || {
-        reg_u2.produce_unknown("U", Box::new(move |e| { let _ = tx2.send(e.to_string()); }));
+        reg_u2.produce_unknown(
+            "U",
+            Box::new(move |e| {
+                let _ = tx2.send(e.to_string());
+            }),
+        );
     });
     std::thread::sleep(Duration::from_millis(40));
     drop(sink_guard);
@@ -806,7 +844,10 @@ fn test_audit_purge_vs_produce_unknown_topic_no_orphan() {
     // Invariant: if unknown_topics has "U", topics_mu MUST also contain "U".
     let has_unk = reg.unknown_topics_mu.lock().unwrap().contains_key("U");
     let has_topic = reg.topics_mu.lock().unwrap().contains("U");
-    assert!(has_unk && has_topic, "unknown_topics={has_unk} topics={has_topic}");
+    assert!(
+        has_unk && has_topic,
+        "unknown_topics={has_unk} topics={has_topic}"
+    );
     drop(rx2);
 }
 
@@ -839,7 +880,10 @@ async fn test_audit_failed_record_sentinels() {
     );
     let (rec, res) = rx.await.unwrap();
     assert!(res.is_err());
-    assert_eq!(rec.offset, -1, "failed record must carry -1 sentinel offset");
+    assert_eq!(
+        rec.offset, -1,
+        "failed record must carry -1 sentinel offset"
+    );
     wc.close();
     cluster.close();
 }
@@ -881,7 +925,11 @@ fn test_audit_txn_recheck_rewind_unmarks_added_to_txn() {
     let sink = Sink::new(11, true);
     let r_new = RecBuf::new("t", 0);
     let r_old = RecBuf::new("t", 1);
-    r_old.lock().unwrap().added_to_txn.store(true, Ordering::SeqCst);
+    r_old
+        .lock()
+        .unwrap()
+        .added_to_txn
+        .store(true, Ordering::SeqCst);
     r_new.lock().unwrap().buffer_one();
     r_old.lock().unwrap().buffer_one();
     sink.add_rec_buf(Arc::clone(&r_new));
@@ -936,7 +984,10 @@ fn test_undo_staged_batches_with_inflight() {
         let mut rb = r.lock().unwrap();
         Sink::finish_batch(&mut rb);
         Sink::finish_batch(&mut rb);
-        assert_eq!((rb.batch_drain_idx, rb.inflight, rb.batches.len()), (0, 0, 1));
+        assert_eq!(
+            (rb.batch_drain_idx, rb.inflight, rb.batches.len()),
+            (0, 0, 1)
+        );
     }
 
     let (req_c2, _) = sink.create_req(5, 0);
@@ -998,7 +1049,10 @@ async fn test_txn_etl() {
     let cluster = FakeKafkaCluster::start(3, "txn-src").await;
     let cfg = create_test_kafka_config(&cluster.addr, "txn-src");
     let client = mimir_storage::ingest::KafkaClient::from_config(&cfg).unwrap();
-    client.create_topics(&["txn-mid", "txn-dst"], 3, 1).await.unwrap();
+    client
+        .create_topics(&["txn-mid", "txn-dst"], 3, 1)
+        .await
+        .unwrap();
     let wc = KafkaWriterClient::new(
         &cfg,
         4,
@@ -1023,7 +1077,9 @@ async fn test_txn_etl() {
             ..Default::default()
         });
     }
-    let res = producer.produce_sync(&ProduceContext::background(), recs).await;
+    let res = producer
+        .produce_sync(&ProduceContext::background(), recs)
+        .await;
     assert!(first_produce_err(&res).is_none());
 
     // Stage 2: ETL consumer reads from txn-src, produces to txn-mid, commits offsets.
@@ -1046,7 +1102,9 @@ async fn test_txn_etl() {
                 ..Default::default()
             });
         }
-        let fres = producer.produce_sync(&ProduceContext::background(), forward).await;
+        let fres = producer
+            .produce_sync(&ProduceContext::background(), forward)
+            .await;
         assert!(first_produce_err(&fres).is_none());
         client
             .commit_offset("txn-etl-g1", "txn-src", p, fetched.next_fetch_offset)
@@ -1058,7 +1116,10 @@ async fn test_txn_etl() {
     // Stage 3: verify committed offsets and downstream completeness on txn-mid.
     let mut seen_mid = HashSet::new();
     for p in 0..3 {
-        let off = client.fetch_committed_offset("txn-etl-g1", "txn-src", p).await.unwrap();
+        let off = client
+            .fetch_committed_offset("txn-etl-g1", "txn-src", p)
+            .await
+            .unwrap();
         assert_eq!(off, Some((N / 3) as i64));
         let fetched = client
             .fetch("txn-mid", p, 0, Duration::from_millis(100), 1, 1024 * 1024)

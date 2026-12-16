@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use mimir_proto::client::streaming::MemoryConsumptionTracker;
 use mimir_proto::cortexpb;
-use mimir_proto::streamingpromqlpb::rangevectorsplitting::{RateIntermediate, RateIntermediateList};
+use mimir_proto::streamingpromqlpb::rangevectorsplitting::{
+    RateIntermediate, RateIntermediateList,
+};
 use mimir_tsdb::chunkenc::{CounterResetHint, FloatHistogram};
 use prost::Message;
 
@@ -79,7 +81,10 @@ fn rate_generate(
         return Ok((rate_generate_float(f_head, f_tail, f_count), true));
     }
     if h_count > 0 {
-        return Ok((rate_generate_histogram(h_head, h_tail, h_count, emit)?, true));
+        return Ok((
+            rate_generate_histogram(h_head, h_tail, h_count, emit)?,
+            true,
+        ));
     }
     Ok((RateIntermediate::default(), false))
 }
@@ -313,7 +318,9 @@ fn rate_combine_histogram(
     let mut last_point_t = first_piece.last_histogram_timestamp;
     let mut last_point_h = hist(&first_piece.last_histogram).unwrap_or_default();
 
-    let add = |total: &mut Option<FloatHistogram>, h: FloatHistogram| -> Result<(), mimir_tsdb::chunkenc::HistogramValidationError> {
+    let add = |total: &mut Option<FloatHistogram>,
+               h: FloatHistogram|
+     -> Result<(), mimir_tsdb::chunkenc::HistogramValidationError> {
         match total {
             None => *total = Some(h),
             Some(total) => {

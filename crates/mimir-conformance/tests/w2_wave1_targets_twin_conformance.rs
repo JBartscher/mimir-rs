@@ -211,12 +211,7 @@ async fn ingester_user_stats(port: u16, tenant: &str) -> (f64, u64) {
         .unwrap();
     let mut client = IngesterClient::new(channel);
     let resp = client
-        .user_stats(with_tenant(
-            tenant,
-            UserStatsRequest {
-                count_method: 0,
-            },
-        ))
+        .user_stats(with_tenant(tenant, UserStatsRequest { count_method: 0 }))
         .await
         .unwrap()
         .into_inner();
@@ -239,11 +234,17 @@ async fn wait_for_series(port: u16, tenant: &str, want: u64) -> (f64, u64) {
 }
 
 fn assert_ready_same(go: &Proc, rust: &Proc, go_body: &str, rust_body: &str) {
-    assert_eq!(go_body, rust_body, "ready body differs:
+    assert_eq!(
+        go_body,
+        rust_body,
+        "ready body differs:
 GO:
 {}
 RUST:
-{}", go.log(), rust.log());
+{}",
+        go.log(),
+        rust.log()
+    );
 }
 
 async fn boot(which: Impl, name: &str, dir: &Path, yaml: &str) -> (Proc, reqwest::Client) {
@@ -254,12 +255,21 @@ async fn boot(which: Impl, name: &str, dir: &Path, yaml: &str) -> (Proc, reqwest
 
 async fn stop(mut proc: Proc) {
     proc.sigterm();
-    let status = proc
-        .wait_exit(Duration::from_secs(30))
-        .unwrap_or_else(|| panic!("{} did not stop:
-{}", proc.name, proc.log()));
-    assert!(status.success(), "{} exit {status}:
-{}", proc.name, proc.log());
+    let status = proc.wait_exit(Duration::from_secs(30)).unwrap_or_else(|| {
+        panic!(
+            "{} did not stop:
+{}",
+            proc.name,
+            proc.log()
+        )
+    });
+    assert!(
+        status.success(),
+        "{} exit {status}:
+{}",
+        proc.name,
+        proc.log()
+    );
 }
 
 #[test]
@@ -277,7 +287,8 @@ fn w2_overrides_exporter_twin() {
     enabled: true
     kvstore:
       store: inmemory
-", base("overrides-exporter", &p)
+",
+                base("overrides-exporter", &p)
             );
             let (mut proc, client) = boot(which, "overrides-exporter", &dir, &yaml).await;
             wait_ready(&client, &mut proc, p.http, Duration::from_secs(30)).await;
@@ -289,7 +300,11 @@ fn w2_overrides_exporter_twin() {
             let (code, metrics) = get(&client, p.http, "/metrics").await;
             assert_eq!(code, 200);
             let selected = metric_lines(&metrics, &["cortex_overrides", "cortex_limits"]);
-            assert!(!selected.is_empty(), "{} missing override metrics", which.name());
+            assert!(
+                !selected.is_empty(),
+                "{} missing override metrics",
+                which.name()
+            );
             procs.push((proc, ready, selected));
         }
         assert_ready_same(&procs[0].0, &procs[1].0, &procs[0].1, &procs[1].1);
@@ -348,11 +363,16 @@ fn w2_usage_tracker_twin() {
   snapshots_metadata_reader:
     address: {}
     topic: {}
-", base("usage-tracker", &p),
-                events_broker.broker_addr(), events_broker.topic(),
-                events_broker.broker_addr(), events_broker.topic(),
-                snapshots_broker.broker_addr(), snapshots_broker.topic(),
-                snapshots_broker.broker_addr(), snapshots_broker.topic(),
+",
+                base("usage-tracker", &p),
+                events_broker.broker_addr(),
+                events_broker.topic(),
+                events_broker.broker_addr(),
+                events_broker.topic(),
+                snapshots_broker.broker_addr(),
+                snapshots_broker.topic(),
+                snapshots_broker.broker_addr(),
+                snapshots_broker.topic(),
             );
             brokers.push((events_broker, snapshots_broker));
             let (mut proc, client) = boot(which, "usage-tracker", &dir, &yaml).await;
@@ -360,7 +380,11 @@ fn w2_usage_tracker_twin() {
             let (code, body) = get(&client, p.http, "/ready").await;
             assert_eq!(code, 200, "{} ready: {body}", which.name());
             let mut pages = Vec::new();
-            for path in ["/usage-tracker/partitions", "/usage-tracker/instance-ring", "/usage-tracker/partition-ring"] {
+            for path in [
+                "/usage-tracker/partitions",
+                "/usage-tracker/instance-ring",
+                "/usage-tracker/partition-ring",
+            ] {
                 let (code, body) = {
                     let (code, _, body) = http_get(&client, p.http, path, true).await.unwrap();
                     (code, body)
@@ -375,20 +399,28 @@ fn w2_usage_tracker_twin() {
                 .unwrap();
             let mut grpc = UsageTrackerClient::new(channel);
             let track = grpc
-                .track_series_batch(with_tenant("tenant-a", TrackSeriesBatchRequest {
-                    partitions: vec![mimir_usagetracker::usagetrackerpb::TrackSeriesBatchPartition {
-                        partition: 0,
-                        users: vec![TrackSeriesBatchUser {
-                            user_id: "tenant-a".into(),
-                            series_hashes: vec![1, 2, 3],
-                        }],
-                    }],
-                }))
+                .track_series_batch(with_tenant(
+                    "tenant-a",
+                    TrackSeriesBatchRequest {
+                        partitions: vec![
+                            mimir_usagetracker::usagetrackerpb::TrackSeriesBatchPartition {
+                                partition: 0,
+                                users: vec![TrackSeriesBatchUser {
+                                    user_id: "tenant-a".into(),
+                                    series_hashes: vec![1, 2, 3],
+                                }],
+                            },
+                        ],
+                    },
+                ))
                 .await
                 .unwrap()
                 .into_inner();
             let close = grpc
-                .get_users_close_to_limit(with_tenant("tenant-a", GetUsersCloseToLimitRequest { partition: 0 }))
+                .get_users_close_to_limit(with_tenant(
+                    "tenant-a",
+                    GetUsersCloseToLimitRequest { partition: 0 },
+                ))
                 .await
                 .unwrap()
                 .into_inner();
@@ -402,8 +434,14 @@ fn w2_usage_tracker_twin() {
             }
         }
         assert_eq!(procs[0].1, procs[1].1, "usage tracker pages differ");
-        assert_eq!(procs[0].2, procs[1].2, "TrackSeriesBatch rejection count differs");
-        assert_eq!(procs[0].3, procs[1].3, "GetUsersCloseToLimit partition differs");
+        assert_eq!(
+            procs[0].2, procs[1].2,
+            "TrackSeriesBatch rejection count differs"
+        );
+        assert_eq!(
+            procs[0].3, procs[1].3,
+            "GetUsersCloseToLimit partition differs"
+        );
         for (proc, ..) in procs {
             stop(proc).await;
         }
@@ -571,9 +609,16 @@ fn w2_block_builder_scheduler_twin() {
             assert_eq!(code, 200);
             let selected = metric_lines(
                 &metrics,
-                &["cortex_blockbuilder_scheduler_", "cortex_blockbuilder_scheduler_outstanding_jobs"],
+                &[
+                    "cortex_blockbuilder_scheduler_",
+                    "cortex_blockbuilder_scheduler_outstanding_jobs",
+                ],
             );
-            assert!(!selected.is_empty(), "{} missing scheduler metrics", which.name());
+            assert!(
+                !selected.is_empty(),
+                "{} missing scheduler metrics",
+                which.name()
+            );
             let channel = Channel::from_shared(format!("http://127.0.0.1:{}", p.grpc))
                 .unwrap()
                 .connect()
@@ -593,7 +638,14 @@ fn w2_block_builder_scheduler_twin() {
                     complete: true,
                 })
                 .await;
-            procs.push((proc, ready, services, selected, assign.err().map(|e| e.code()), update.err().map(|e| e.code())));
+            procs.push((
+                proc,
+                ready,
+                services,
+                selected,
+                assign.err().map(|e| e.code()),
+                update.err().map(|e| e.code()),
+            ));
         }
         assert_ready_same(&procs[0].0, &procs[1].0, &procs[0].1, &procs[1].1);
         assert_eq!(procs[0].2, procs[1].2, "services page differs");
@@ -644,7 +696,11 @@ fn w2_continuous_test_twin() {
                     "mimir_continuous_test_queries_total",
                 ],
             );
-            assert!(!selected.is_empty(), "{} missing continuous-test metrics", which.name());
+            assert!(
+                !selected.is_empty(),
+                "{} missing continuous-test metrics",
+                which.name()
+            );
             procs.push((proc, ready, services, selected));
         }
         assert_ready_same(&procs[0].0, &procs[1].0, &procs[0].1, &procs[1].1);

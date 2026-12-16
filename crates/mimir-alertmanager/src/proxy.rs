@@ -11,8 +11,15 @@ use url::Url;
 enum Matcher {
     All,
     Cidr(IpAddr, u8),
-    Ip { ip: IpAddr, port: String },
-    Domain { host: String, port: String, match_host: bool },
+    Ip {
+        ip: IpAddr,
+        port: String,
+    },
+    Domain {
+        host: String,
+        port: String,
+        match_host: bool,
+    },
 }
 
 impl Matcher {
@@ -23,7 +30,11 @@ impl Matcher {
             Self::Ip { ip: m, port: p } => {
                 ip.is_some_and(|ip| &ip == m) && (p.is_empty() || p == port)
             }
-            Self::Domain { host: h, port: p, match_host } => {
+            Self::Domain {
+                host: h,
+                port: p,
+                match_host,
+            } => {
                 ip.is_none()
                     && (host.ends_with(h.as_str()) || (*match_host && host == &h[1..]))
                     && (p.is_empty() || p == port)
@@ -127,7 +138,9 @@ impl NoProxy {
             if host.is_empty() {
                 continue;
             }
-            let host = host.strip_prefix("*.").map_or(host.clone(), |h| format!(".{h}"));
+            let host = host
+                .strip_prefix("*.")
+                .map_or(host.clone(), |h| format!(".{h}"));
             let (host, match_host) = if host.starts_with('.') {
                 (host, false)
             } else {
@@ -229,7 +242,9 @@ impl ProxySelector {
         };
         let proxy = Url::parse(proxy_url).map_err(|e| format!("invalid proxy_url: {e}"))?;
         if !matches!(proxy.scheme(), "http" | "https") || !proxy.has_host() {
-            return Err(format!("invalid proxy_url: unsupported proxy {proxy_url:?}"));
+            return Err(format!(
+                "invalid proxy_url: unsupported proxy {proxy_url:?}"
+            ));
         }
         if no_proxy.is_empty() {
             return Ok(Self {
@@ -291,8 +306,14 @@ mod tests {
     #[test]
     fn explicit_proxy_without_no_proxy_is_used_for_everything() {
         let s = ProxySelector::new(Some("http://proxy:3128"), "", false).unwrap();
-        assert_eq!(pick(&s, "http://127.0.0.1:9/").as_deref(), Some("http://proxy:3128/"));
-        assert_eq!(pick(&s, "https://example.com/").as_deref(), Some("http://proxy:3128/"));
+        assert_eq!(
+            pick(&s, "http://127.0.0.1:9/").as_deref(),
+            Some("http://proxy:3128/")
+        );
+        assert_eq!(
+            pick(&s, "https://example.com/").as_deref(),
+            Some("http://proxy:3128/")
+        );
     }
 
     #[test]
@@ -340,8 +361,14 @@ mod tests {
             vars.get(name).map(|v| v.to_string())
         })
         .unwrap();
-        assert_eq!(pick(&s, "http://example.com/").as_deref(), Some("http://plain:3128/"));
-        assert_eq!(pick(&s, "https://example.com/").as_deref(), Some("https://secure:3129/"));
+        assert_eq!(
+            pick(&s, "http://example.com/").as_deref(),
+            Some("http://plain:3128/")
+        );
+        assert_eq!(
+            pick(&s, "https://example.com/").as_deref(),
+            Some("https://secure:3129/")
+        );
         assert_eq!(pick(&s, "http://127.0.0.1:1234/"), None);
         assert_eq!(pick(&s, "ftp://example.com/"), None);
     }

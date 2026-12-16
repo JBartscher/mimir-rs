@@ -1,15 +1,15 @@
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
 use mimir_tsdb::compact::encode_iterable_chunks;
 use mimir_tsdb::head::{Head, HeadError, SeriesLifecycleCallback};
 use mimir_tsdb::wlog::last_checkpoint;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use mimir_tsdb::block::{BlockMetaCompaction, BlockStats};
 use mimir_tsdb::chunkenc::{
@@ -82,12 +82,24 @@ pub fn gen_test_hist(i: i64) -> Histogram {
         count: (12 + i * 9).max(0) as u64,
         sum: 18.4 * ((i + 1) as f64),
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         negative_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![i + 1, 1, -1, 0],
         negative_buckets: vec![i + 1, 1, -1, 0],
@@ -104,8 +116,14 @@ pub fn gen_test_custom_buckets_hist(i: i64) -> Histogram {
         count: (5 + i * 4).max(0) as u64,
         sum: 18.4 * ((i + 1) as f64),
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         negative_spans: vec![],
         positive_buckets: vec![i + 1, 1, -1, 0],
@@ -129,15 +147,37 @@ pub fn gen_test_fhist(i: i64) -> FloatHistogram {
         count: (12 + i * 9) as f64,
         sum: 18.4 * ((i + 1) as f64),
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         negative_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
-        positive_buckets: vec![(i + 1) as f64, (i + 2) as f64, (i + 1) as f64, (i + 1) as f64],
-        negative_buckets: vec![(i + 1) as f64, (i + 2) as f64, (i + 1) as f64, (i + 1) as f64],
+        positive_buckets: vec![
+            (i + 1) as f64,
+            (i + 2) as f64,
+            (i + 1) as f64,
+            (i + 1) as f64,
+        ],
+        negative_buckets: vec![
+            (i + 1) as f64,
+            (i + 2) as f64,
+            (i + 1) as f64,
+            (i + 1) as f64,
+        ],
         custom_values: vec![],
     }
 }
@@ -151,11 +191,22 @@ pub fn gen_test_custom_buckets_fhist(i: i64) -> FloatHistogram {
         count: (5 + i * 4) as f64,
         sum: 18.4 * ((i + 1) as f64),
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         negative_spans: vec![],
-        positive_buckets: vec![(i + 1) as f64, (i + 2) as f64, (i + 1) as f64, (i + 1) as f64],
+        positive_buckets: vec![
+            (i + 1) as f64,
+            (i + 2) as f64,
+            (i + 1) as f64,
+            (i + 1) as f64,
+        ],
         negative_buckets: vec![],
         custom_values: vec![0.0, 1.0, 2.0, 3.0, 4.0],
     }
@@ -183,7 +234,11 @@ pub fn make_sample_kind(kind: SampleKind, ts: i64, value: i64) -> DecodedSample 
             SampleValue::FloatHistogram(Box::new(gen_test_gauge_fhist(value)))
         }
     };
-    DecodedSample { st: 0, t: ts, value: v }
+    DecodedSample {
+        st: 0,
+        t: ts,
+        value: v,
+    }
 }
 
 pub fn append_kind_v2(
@@ -197,7 +252,9 @@ pub fn append_kind_v2(
     let sample = make_sample_kind(kind, ts, value);
     let r = match &sample.value {
         SampleValue::Float(f) => app.append_float(series_ref, pairs, ts, *f)?,
-        SampleValue::Histogram(h) => app.append_histogram(series_ref, pairs, 0, ts, (**h).clone())?,
+        SampleValue::Histogram(h) => {
+            app.append_histogram(series_ref, pairs, 0, ts, (**h).clone())?
+        }
         SampleValue::FloatHistogram(fh) => {
             app.append_float_histogram(series_ref, pairs, 0, ts, (**fh).clone())?
         }
@@ -353,7 +410,11 @@ pub fn compare_samples(
                 } else if afh_cmp.counter_reset_hint == CounterResetHint::UnknownCounterReset {
                     efh_cmp.counter_reset_hint = CounterResetHint::UnknownCounterReset;
                 }
-                assert_eq!(efh_cmp, afh_cmp, "fhist mismatch for {name}[{i}] at t={}", e.t);
+                assert_eq!(
+                    efh_cmp, afh_cmp,
+                    "fhist mismatch for {name}[{i}] at t={}",
+                    e.t
+                );
             }
             _ => panic!("sample type mismatch for {name}[{i}]: {e:?} vs {a:?}"),
         }
@@ -380,7 +441,13 @@ pub fn compare_series(
     }
 }
 
-pub fn create_xor_block(dir: &Path, num_series: usize, num_samples: usize, mint: i64, maxt: i64) -> PathBuf {
+pub fn create_xor_block(
+    dir: &Path,
+    num_series: usize,
+    num_samples: usize,
+    mint: i64,
+    maxt: i64,
+) -> PathBuf {
     let mut series = Vec::with_capacity(num_series);
     let step = if num_samples > 1 && maxt > mint + 1 {
         ((maxt - 1 - mint) / (num_samples as i64 - 1)).max(1)
@@ -576,7 +643,13 @@ pub fn write_single_series_block(
     dir.join(meta.ulid.to_string())
 }
 
-pub fn query_head_range(db: &Tsdb, mint: i64, maxt: i64, matchers: &[LabelMatcher], raw_nans: bool) -> BTreeMap<String, Vec<DecodedSample>> {
+pub fn query_head_range(
+    db: &Tsdb,
+    mint: i64,
+    maxt: i64,
+    matchers: &[LabelMatcher],
+    raw_nans: bool,
+) -> BTreeMap<String, Vec<DecodedSample>> {
     let q = mimir_tsdb::querier::TsdbQuerier::new(Some(db.head()), Vec::new(), mint, maxt);
     let res = q.select(true, matchers).unwrap();
     let mut out = BTreeMap::new();
@@ -602,12 +675,15 @@ pub struct CountLifecycleCb {
     pub deleted: AtomicI64,
 }
 impl SeriesLifecycleCallback for CountLifecycleCb {
-    fn pre_creation(&self, _pairs: &[(&str, &str)]) -> Result<(), HeadError> { Ok(()) }
+    fn pre_creation(&self, _pairs: &[(&str, &str)]) -> Result<(), HeadError> {
+        Ok(())
+    }
     fn post_creation(&self, _ref_id: u64, _labels: &Labels) {
         self.created.fetch_add(1, Ordering::Relaxed);
     }
     fn post_deletion(&self, deleted: &[(u64, Labels)]) {
-        self.deleted.fetch_add(deleted.len() as i64, Ordering::Relaxed);
+        self.deleted
+            .fetch_add(deleted.len() as i64, Ordering::Relaxed);
     }
 }
 
@@ -625,18 +701,24 @@ pub fn force_checkpoint_at(head: &Head, mint: i64) {
 
 pub fn checkpoint_has_series_ref(head: &Head, target_ref: u64) -> bool {
     let wal_dir = head.dir().join("wal");
-    let (cp_dir, _) = last_checkpoint(&wal_dir).unwrap().expect("checkpoint must exist");
-    read_all_wal_records(&cp_dir).into_iter().any(|rec| match rec {
-        DecodedRecord::Series(series) => series.iter().any(|s| s.ref_id == target_ref),
-        _ => false,
-    })
+    let (cp_dir, _) = last_checkpoint(&wal_dir)
+        .unwrap()
+        .expect("checkpoint must exist");
+    read_all_wal_records(&cp_dir)
+        .into_iter()
+        .any(|rec| match rec {
+            DecodedRecord::Series(series) => series.iter().any(|s| s.ref_id == target_ref),
+            _ => false,
+        })
 }
 
 pub fn assert_sample_vals(got: &[DecodedSample], want: &[(i64, f64)]) {
     assert_eq!(got.len(), want.len());
     for (g, &(wt, wv)) in got.iter().zip(want) {
         assert_eq!(g.t, wt);
-        let SampleValue::Float(gf) = g.value else { panic!("expected float") };
+        let SampleValue::Float(gf) = g.value else {
+            panic!("expected float")
+        };
         if is_stale_nan(wv) {
             assert!(is_stale_nan(gf));
         } else {
@@ -665,9 +747,17 @@ pub fn make_hist_block_series(
                 } else {
                     SampleValue::Histogram(Box::new(gen_test_hist(m)))
                 };
-                samples.push(DecodedSample { st: 0, t: ts, value: v });
+                samples.push(DecodedSample {
+                    st: 0,
+                    t: ts,
+                    value: v,
+                });
             } else if include_float {
-                samples.push(DecodedSample { st: 0, t: ts, value: SampleValue::Float(m as f64) });
+                samples.push(DecodedSample {
+                    st: 0,
+                    t: ts,
+                    value: SampleValue::Float(m as f64),
+                });
             }
             m += step_m;
         }
@@ -686,13 +776,21 @@ pub fn run_selected_mutation_race(erase_evidence_by_cleanup: bool) {
     let dir = tempfile::tempdir().unwrap();
     let db = open_db_range(dir.path(), 1000);
     let mut app = db.appender();
-    let sel_ref = app.append_float(None, &[("name", "selected")], 100, 1.0).unwrap();
-    let filler_ref = app.append_float(None, &[("name", "filler")], 700, 1.0).unwrap();
+    let sel_ref = app
+        .append_float(None, &[("name", "selected")], 100, 1.0)
+        .unwrap();
+    let filler_ref = app
+        .append_float(None, &[("name", "filler")], 700, 1.0)
+        .unwrap();
     app.commit().unwrap();
 
     let mut pending = db.appender();
-    pending.append_float(Some(sel_ref), &[("name", "selected")], 400, 2.0).unwrap();
-    pending.append_float(Some(filler_ref), &[("name", "filler")], 700, 1.0).unwrap();
+    pending
+        .append_float(Some(sel_ref), &[("name", "selected")], 400, 2.0)
+        .unwrap();
+    pending
+        .append_float(Some(filler_ref), &[("name", "filler")], 700, 1.0)
+        .unwrap();
 
     let pause = db.head().pause_series_commit_for_test(filler_ref);
     let (hook_tx, hook_rx) = mpsc::channel();
@@ -720,7 +818,9 @@ pub fn run_selected_mutation_race(erase_evidence_by_cleanup: bool) {
         h_commit.join().unwrap().unwrap();
         if erase_evidence_by_cleanup {
             let mut cleanup = db.appender();
-            cleanup.append_float(Some(sel_ref), &[("name", "selected")], 400, 2.0).unwrap();
+            cleanup
+                .append_float(Some(sel_ref), &[("name", "selected")], 400, 2.0)
+                .unwrap();
             cleanup.commit().unwrap();
             assert_eq!(db.head().series_txs_len_for_test(sel_ref), Some(0));
         }
@@ -734,7 +834,9 @@ pub fn run_selected_mutation_race(erase_evidence_by_cleanup: bool) {
 }
 
 pub fn lcg_next(s: &mut u64) -> u64 {
-    *s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    *s = s
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
     *s >> 16
 }
 
@@ -748,7 +850,11 @@ pub fn xor_block(dir: &Path, mint: i64, maxt: i64, n_series: usize, n_samples: u
             if smpls.last().is_some_and(|x: &DecodedSample| x.t == t) {
                 continue;
             }
-            smpls.push(DecodedSample { st: 0, t, value: SampleValue::Float((i + j) as f64) });
+            smpls.push(DecodedSample {
+                st: 0,
+                t,
+                value: SampleValue::Float((i + j) as f64),
+            });
         }
         let s_id = i.to_string();
         series.push(CompactionSeries {
@@ -757,7 +863,16 @@ pub fn xor_block(dir: &Path, mint: i64, maxt: i64, n_series: usize, n_samples: u
             tombstones: Vec::new(),
         });
     }
-    write_block_from_series(dir, mint, maxt, series, BlockMetaCompaction::default(), false, 0).unwrap();
+    write_block_from_series(
+        dir,
+        mint,
+        maxt,
+        series,
+        BlockMetaCompaction::default(),
+        false,
+        0,
+    )
+    .unwrap();
 }
 
 pub fn set_crh(mut s: DecodedSample, hint: CounterResetHint) -> DecodedSample {
@@ -769,7 +884,12 @@ pub fn set_crh(mut s: DecodedSample, hint: CounterResetHint) -> DecodedSample {
     s
 }
 
-pub fn count_chunk_samples_for_series(db: &Tsdb, mint: i64, maxt: i64, matchers: &[LabelMatcher]) -> usize {
+pub fn count_chunk_samples_for_series(
+    db: &Tsdb,
+    mint: i64,
+    maxt: i64,
+    matchers: &[LabelMatcher],
+) -> usize {
     let res = db.chunk_querier(mint, maxt).select(true, matchers).unwrap();
     let mut total = 0usize;
     for s in res {
@@ -786,13 +906,56 @@ pub fn run_ooo_querier_cases(kind: SampleKind, use_chunk_querier: bool, force_re
     let min_ms = |m: i64| m * 60_000;
     type OooCase<'a> = (i64, i64, i64, &'a [(i64, i64, bool, i64)]);
     let cases: &[OooCase<'_>] = &[
-        (30, min_ms(0), min_ms(200), &[(100, 200, false, 1), (0, 99, false, 1)]),
-        (30, min_ms(20), min_ms(180), &[(100, 200, false, 1), (0, 99, false, 1)]),
-        (30, min_ms(0), min_ms(200), &[(100, 200, false, 1), (0, 99, false, 2), (1, 99, true, 2)]),
-        (30, min_ms(0), min_ms(200), &[(100, 200, false, 2), (171, 180, false, 2)]),
-        (30, min_ms(0), min_ms(200), &[(100, 200, false, 2), (101, 110, false, 2)]),
-        (5, min_ms(0), min_ms(200), &[(100, 200, false, 2), (101, 109, false, 2), (191, 193, false, 2)]),
-        (30, min_ms(0), min_ms(200), &[(100, 200, false, 2), (101, 159, false, 2), (191, 193, false, 2)]),
+        (
+            30,
+            min_ms(0),
+            min_ms(200),
+            &[(100, 200, false, 1), (0, 99, false, 1)],
+        ),
+        (
+            30,
+            min_ms(20),
+            min_ms(180),
+            &[(100, 200, false, 1), (0, 99, false, 1)],
+        ),
+        (
+            30,
+            min_ms(0),
+            min_ms(200),
+            &[(100, 200, false, 1), (0, 99, false, 2), (1, 99, true, 2)],
+        ),
+        (
+            30,
+            min_ms(0),
+            min_ms(200),
+            &[(100, 200, false, 2), (171, 180, false, 2)],
+        ),
+        (
+            30,
+            min_ms(0),
+            min_ms(200),
+            &[(100, 200, false, 2), (101, 110, false, 2)],
+        ),
+        (
+            5,
+            min_ms(0),
+            min_ms(200),
+            &[
+                (100, 200, false, 2),
+                (101, 109, false, 2),
+                (191, 193, false, 2),
+            ],
+        ),
+        (
+            30,
+            min_ms(0),
+            min_ms(200),
+            &[
+                (100, 200, false, 2),
+                (101, 159, false, 2),
+                (191, 193, false, 2),
+            ],
+        ),
     ];
     for &(ooo_cap, qmin, qmax, batches) in cases {
         let dir = tempfile::tempdir().unwrap();
@@ -812,9 +975,17 @@ pub fn run_ooo_querier_cases(kind: SampleKind, use_chunk_querier: bool, force_re
                     smpl = set_crh(smpl, CounterResetHint::CounterReset);
                 }
                 match &smpl.value {
-                    SampleValue::Float(f) => { app.append_float(None, &[("foo", "bar1")], ts, *f).unwrap(); }
-                    SampleValue::Histogram(h) => { app.append_histogram(None, &[("foo", "bar1")], 0, ts, (**h).clone()).unwrap(); }
-                    SampleValue::FloatHistogram(fh) => { app.append_float_histogram(None, &[("foo", "bar1")], 0, ts, (**fh).clone()).unwrap(); }
+                    SampleValue::Float(f) => {
+                        app.append_float(None, &[("foo", "bar1")], ts, *f).unwrap();
+                    }
+                    SampleValue::Histogram(h) => {
+                        app.append_histogram(None, &[("foo", "bar1")], 0, ts, (**h).clone())
+                            .unwrap();
+                    }
+                    SampleValue::FloatHistogram(fh) => {
+                        app.append_float_histogram(None, &[("foo", "bar1")], 0, ts, (**fh).clone())
+                            .unwrap();
+                    }
                 }
                 if ts >= qmin && ts <= qmax {
                     exp.push(smpl);
@@ -833,14 +1004,20 @@ pub fn run_ooo_querier_cases(kind: SampleKind, use_chunk_querier: bool, force_re
                 assert!(c[0].t <= qmax && c.last().unwrap().t >= qmin);
                 for s in c {
                     assert!(s.t >= c[0].t && s.t <= c.last().unwrap().t);
-                    if s.t >= qmin && s.t <= qmax { flat.push(s.clone()); }
+                    if s.t >= qmin && s.t <= qmax {
+                        flat.push(s.clone());
+                    }
                 }
             }
             let mut flat_map = BTreeMap::new();
             flat_map.insert(r#"{foo="bar1"}"#.to_string(), flat);
             compare_series(&exp_map, &flat_map, true);
         } else {
-            compare_series(&exp_map, &query_db(&db, qmin, qmax, &[match_eq("foo", "bar1")]), true);
+            compare_series(
+                &exp_map,
+                &query_db(&db, qmin, qmax, &[match_eq("foo", "bar1")]),
+                true,
+            );
         }
         db.close().unwrap();
     }
@@ -857,17 +1034,23 @@ pub fn run_ooo_compaction_race_v2(mode: u8) {
     let mut ts = interval;
     for _ in 1..10 {
         let mut app = db.appender();
-        app.append_float(None, &[("__name__", "test_metric")], ts, ts as f64).unwrap();
+        app.append_float(None, &[("__name__", "test_metric")], ts, ts as f64)
+            .unwrap();
         app.commit().unwrap();
         ts += interval;
     }
     let mut app = db.appender();
-    app.append_float(None, &[("__name__", "test_metric")], 0, ts as f64).unwrap();
+    app.append_float(None, &[("__name__", "test_metric")], 0, ts as f64)
+        .unwrap();
     app.commit().unwrap();
 
     let cq_before = db.chunk_querier(0, i64::MAX);
     let prepared_or_res = if mode == 1 {
-        Some(cq_before.select(true, &[match_eq("__name__", "test_metric")]).unwrap())
+        Some(
+            cq_before
+                .select(true, &[match_eq("__name__", "test_metric")])
+                .unwrap(),
+        )
     } else {
         None
     };
@@ -882,17 +1065,28 @@ pub fn run_ooo_compaction_race_v2(mode: u8) {
         res
     });
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !done.load(Ordering::Acquire) && db.last_garbage_collected_mmap_ref_for_test() == 0 && Instant::now() < deadline {
+    while !done.load(Ordering::Acquire)
+        && db.last_garbage_collected_mmap_ref_for_test() == 0
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(!done.load(Ordering::Acquire));
 
     let cq_after = db.chunk_querier(0, i64::MAX);
     let n_before: usize = if let Some(res) = prepared_or_res {
-        res.iter().flat_map(|s| &s.chunks).map(|c| c.chunk.as_ref().unwrap().num_samples()).sum()
+        res.iter()
+            .flat_map(|s| &s.chunks)
+            .map(|c| c.chunk.as_ref().unwrap().num_samples())
+            .sum()
     } else {
-        let res = cq_before.select(true, &[match_eq("__name__", "test_metric")]).unwrap();
-        res.iter().flat_map(|s| &s.chunks).map(|c| c.chunk.as_ref().unwrap().num_samples()).sum()
+        let res = cq_before
+            .select(true, &[match_eq("__name__", "test_metric")])
+            .unwrap();
+        res.iter()
+            .flat_map(|s| &s.chunks)
+            .map(|c| c.chunk.as_ref().unwrap().num_samples())
+            .sum()
     };
     assert_eq!(n_before, 10);
     assert!(!done.load(Ordering::Acquire));
@@ -901,29 +1095,43 @@ pub fn run_ooo_compaction_race_v2(mode: u8) {
 
     h.join().unwrap().unwrap();
     assert!(metric_val(&reg, "prometheus_tsdb_head_chunks_removed_total", &[]) >= 1.0);
-    assert_eq!(count_chunk_samples_for_series(&db, 0, i64::MAX, &[match_eq("__name__", "test_metric")]), 10);
+    assert_eq!(
+        count_chunk_samples_for_series(&db, 0, i64::MAX, &[match_eq("__name__", "test_metric")]),
+        10
+    );
     drop(cq_after);
     db.close().unwrap();
 }
 
 pub fn run_ooo_runtime_config_test(kind: SampleKind) {
     let min_ms = |m: i64| m * 60_000;
-    let cfg = |w_min: i64| TsdbRuntimeConfig { ooo_time_window_ms: Some(w_min * 60_000), ..Default::default() };
+    let cfg = |w_min: i64| TsdbRuntimeConfig {
+        ooo_time_window_ms: Some(w_min * 60_000),
+        ..Default::default()
+    };
     {
         let dir = tempfile::tempdir().unwrap();
         let mut opts = TsdbOptions::default();
         opts.head.ooo_time_window_ms = min_ms(30);
         let db = Tsdb::open(dir.path(), opts).unwrap();
         let mut app = db.appender();
-        for m in 300..=310 { append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap(); }
-        for m in 281..=290 { append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap(); }
+        for m in 300..=310 {
+            append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap();
+        }
+        for m in 281..=290 {
+            append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap();
+        }
         app.commit().unwrap();
         let mut app = db.appender();
-        assert!(append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(251), 251).is_err());
+        assert!(
+            append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(251), 251).is_err()
+        );
         app.rollback().unwrap();
         db.apply_config(&cfg(60)).unwrap();
         let mut app = db.appender();
-        for m in 251..=260 { append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap(); }
+        for m in 251..=260 {
+            append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap();
+        }
         app.commit().unwrap();
         db.compact_ooo_head().unwrap();
         assert!(!db.blocks().is_empty());
@@ -935,13 +1143,17 @@ pub fn run_ooo_runtime_config_test(kind: SampleKind) {
         opts.head.ooo_time_window_ms = 0;
         let db = Tsdb::open(dir.path(), opts).unwrap();
         let mut app = db.appender();
-        for m in 300..=310 { append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap(); }
+        for m in 300..=310 {
+            append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap();
+        }
         app.commit().unwrap();
         assert!(!db.head().has_wbl());
         db.apply_config(&cfg(60)).unwrap();
         assert!(db.head().has_wbl());
         let mut app = db.appender();
-        for m in 251..=260 { append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap(); }
+        for m in 251..=260 {
+            append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap();
+        }
         app.commit().unwrap();
         db.compact_ooo_head().unwrap();
         assert!(!db.blocks().is_empty());
@@ -953,12 +1165,18 @@ pub fn run_ooo_runtime_config_test(kind: SampleKind) {
         opts.head.ooo_time_window_ms = min_ms(60);
         let db = Tsdb::open(dir.path(), opts).unwrap();
         let mut app = db.appender();
-        for m in 300..=310 { append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap(); }
-        for m in 251..=260 { append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap(); }
+        for m in 300..=310 {
+            append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap();
+        }
+        for m in 251..=260 {
+            append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(m), m).unwrap();
+        }
         app.commit().unwrap();
         db.apply_config(&cfg(0)).unwrap();
         let mut app = db.appender();
-        assert!(append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(290), 290).is_err());
+        assert!(
+            append_kind_v2(&mut app, None, kind, &[("foo", "bar1")], min_ms(290), 290).is_err()
+        );
         app.rollback().unwrap();
         db.compact_ooo_head().unwrap();
         assert!(!db.blocks().is_empty());
@@ -971,26 +1189,59 @@ pub fn run_histogram_append_and_query_test(float_hist: bool) {
     let dir = tempfile::tempdir().unwrap();
     let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
     let mut h = Histogram {
-        count: 15, zero_count: 4, zero_threshold: 0.001, sum: 35.5, schema: 1,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }, HistogramSpan { offset: 2, length: 2 }],
+        count: 15,
+        zero_count: 4,
+        zero_threshold: 0.001,
+        sum: 35.5,
+        schema: 1,
+        positive_spans: vec![
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 2,
+            },
+        ],
         positive_buckets: vec![1, 1, -1, 0],
-        negative_spans: vec![HistogramSpan { offset: 0, length: 1 }, HistogramSpan { offset: 1, length: 2 }],
+        negative_spans: vec![
+            HistogramSpan {
+                offset: 0,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
+        ],
         negative_buckets: vec![1, 2, -1],
         ..Histogram::default()
     };
     let mut exp1 = Vec::new();
-    let add_h = |pairs: &[(&str, &str)], m: i64, cur_h: &Histogram, exp: &mut Vec<DecodedSample>| {
-        let mut app = db.appender();
-        if float_hist {
-            let fh = cur_h.to_float();
-            app.append_float_histogram(None, pairs, 0, min_ms(m), fh.clone()).unwrap();
-            exp.push(DecodedSample { st: 0, t: min_ms(m), value: SampleValue::FloatHistogram(Box::new(fh)) });
-        } else {
-            app.append_histogram(None, pairs, 0, min_ms(m), cur_h.clone()).unwrap();
-            exp.push(DecodedSample { st: 0, t: min_ms(m), value: SampleValue::Histogram(Box::new(cur_h.clone())) });
-        }
-        app.commit().unwrap();
-    };
+    let add_h =
+        |pairs: &[(&str, &str)], m: i64, cur_h: &Histogram, exp: &mut Vec<DecodedSample>| {
+            let mut app = db.appender();
+            if float_hist {
+                let fh = cur_h.to_float();
+                app.append_float_histogram(None, pairs, 0, min_ms(m), fh.clone())
+                    .unwrap();
+                exp.push(DecodedSample {
+                    st: 0,
+                    t: min_ms(m),
+                    value: SampleValue::FloatHistogram(Box::new(fh)),
+                });
+            } else {
+                app.append_histogram(None, pairs, 0, min_ms(m), cur_h.clone())
+                    .unwrap();
+                exp.push(DecodedSample {
+                    st: 0,
+                    t: min_ms(m),
+                    value: SampleValue::Histogram(Box::new(cur_h.clone())),
+                });
+            }
+            app.commit().unwrap();
+        };
     add_h(&[("foo", "bar1")], 100, &h, &mut exp1);
     h.positive_buckets[0] += 1;
     h.negative_buckets[0] += 2;
@@ -1008,17 +1259,27 @@ pub fn run_histogram_append_and_query_test(float_hist: bool) {
     h.positive_spans[1].offset -= 1;
     h.positive_buckets.insert(2, 0);
     h.count += 3;
-    for m in 105..=109 { add_h(&[("foo", "bar1")], m, &h, &mut exp1); }
+    for m in 105..=109 {
+        add_h(&[("foo", "bar1")], m, &h, &mut exp1);
+    }
     for idx in [exp1.len() - 7, exp1.len() - 6] {
         let is_6 = idx == exp1.len() - 6;
         match &mut exp1[idx].value {
             SampleValue::Histogram(eh) => {
                 eh.positive_spans = h.positive_spans.clone();
-                eh.positive_buckets = if is_6 { vec![2, 1, -3, 2, 0, 1] } else { vec![2, 1, -3, 2, 0, -2] };
+                eh.positive_buckets = if is_6 {
+                    vec![2, 1, -3, 2, 0, 1]
+                } else {
+                    vec![2, 1, -3, 2, 0, -2]
+                };
             }
             SampleValue::FloatHistogram(efh) => {
                 efh.positive_spans = h.positive_spans.clone();
-                efh.positive_buckets = if is_6 { vec![2.0, 3.0, 0.0, 2.0, 2.0, 3.0] } else { vec![2.0, 3.0, 0.0, 2.0, 2.0, 0.0] };
+                efh.positive_buckets = if is_6 {
+                    vec![2.0, 3.0, 0.0, 2.0, 2.0, 3.0]
+                } else {
+                    vec![2.0, 3.0, 0.0, 2.0, 2.0, 0.0]
+                };
             }
             _ => {}
         }
@@ -1029,16 +1290,34 @@ pub fn run_histogram_append_and_query_test(float_hist: bool) {
     add_h(&[("foo", "bar1")], 110, &h, &mut exp1);
     let mut exp_map = BTreeMap::new();
     exp_map.insert(r#"{foo="bar1"}"#.into(), exp1.clone());
-    compare_series(&exp_map, &query_db(&db, i64::MIN, i64::MAX, &[match_eq("foo", "bar1")]), true);
+    compare_series(
+        &exp_map,
+        &query_db(&db, i64::MIN, i64::MAX, &[match_eq("foo", "bar1")]),
+        true,
+    );
 
     let mut exp2 = Vec::new();
     let mut app = db.appender();
-    for m in 100..=102 { app.append_float(None, &[("foo", "bar2")], min_ms(m), m as f64).unwrap(); exp2.push(DecodedSample { st: 0, t: min_ms(m), value: SampleValue::Float(m as f64) }); }
+    for m in 100..=102 {
+        app.append_float(None, &[("foo", "bar2")], min_ms(m), m as f64)
+            .unwrap();
+        exp2.push(DecodedSample {
+            st: 0,
+            t: min_ms(m),
+            value: SampleValue::Float(m as f64),
+        });
+    }
     app.commit().unwrap();
-    for m in 103..=105 { add_h(&[("foo", "bar2")], m, &h, &mut exp2); }
+    for m in 103..=105 {
+        add_h(&[("foo", "bar2")], m, &h, &mut exp2);
+    }
     let mut exp_all = BTreeMap::new();
     exp_all.insert(r#"{foo="bar1"}"#.into(), exp1);
     exp_all.insert(r#"{foo="bar2"}"#.into(), exp2);
-    compare_series(&exp_all, &query_db(&db, i64::MIN, i64::MAX, &[match_re("foo", "bar.*")]), true);
+    compare_series(
+        &exp_all,
+        &query_db(&db, i64::MIN, i64::MAX, &[match_re("foo", "bar.*")]),
+        true,
+    );
     db.close().unwrap();
 }

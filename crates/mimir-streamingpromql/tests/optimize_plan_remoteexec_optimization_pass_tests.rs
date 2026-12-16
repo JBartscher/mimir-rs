@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use mimir_streamingpromql::engine::QueryPlanner;
 use mimir_streamingpromql::optimize::plan::commonsubexpressionelimination::planning_nodes::Duplicate;
-use mimir_streamingpromql::optimize::plan::remoteexec::{OptimizationPass, RemoteExecutionConsumer};
+use mimir_streamingpromql::optimize::plan::remoteexec::{
+    OptimizationPass, RemoteExecutionConsumer,
+};
 use mimir_streamingpromql::planning::core::{EvaluationRoot, MatrixSelector};
 use mimir_streamingpromql::planning::graph::{NodeRef, PlanGraph};
 use mimir_streamingpromql::planning::{
@@ -33,7 +35,8 @@ fn planner_without_optimization_passes() -> QueryPlanner {
         ..EngineOptions::default()
     };
     let mut planner = QueryPlanner::new(opts);
-    planner.set_query_plan_version_provider(Arc::new(StaticQueryPlanVersionProvider(QUERY_PLAN_V10)));
+    planner
+        .set_query_plan_version_provider(Arc::new(StaticQueryPlanVersionProvider(QUERY_PLAN_V10)));
     planner
 }
 
@@ -65,7 +68,9 @@ fn find_evaluation_root(graph: &PlanGraph, node: NodeRef) -> Option<NodeRef> {
 
 fn count_matrix_selectors(node: &dyn Node) -> usize {
     usize::from(node.as_any().is::<MatrixSelector>())
-        + children_iter(node).map(count_matrix_selectors).sum::<usize>()
+        + children_iter(node)
+            .map(count_matrix_selectors)
+            .sum::<usize>()
 }
 
 // Upstream: pkg/streamingpromql/optimize/plan/remoteexec/optimization_pass_test.go::TestOptimizationPass_UsesAdjustedRangeForEvaluationRoots
@@ -131,7 +136,10 @@ fn optimization_pass_uses_adjusted_range_for_evaluation_roots() {
         .downcast_ref::<RemoteExecutionConsumer>()
         .expect("Duplicate's inner node is a RemoteExecutionConsumer");
     let group_ref = graph.child(consumer_ref, 0);
-    assert_eq!(consumer.group().unwrap().graph_id(), graph.node(group_ref).graph_id());
+    assert_eq!(
+        consumer.group().unwrap().graph_id(),
+        graph.node(group_ref).graph_id()
+    );
     let evaluated = graph.child(group_ref, consumer.node_index() as usize);
     let evaluated_node = graph.node(evaluated);
     assert!(evaluated_node.as_any().is::<MatrixSelector>());

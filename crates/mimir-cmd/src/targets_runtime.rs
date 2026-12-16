@@ -17,8 +17,8 @@ use prometheus::Registry;
 
 use crate::modules::ModuleStates;
 use crate::targets::{
-    self, extra_bool, extra_duration, extra_i64, extra_str, module_failure_listener,
-    start_service, stop_service, timer_service, VaultModule,
+    self, extra_bool, extra_duration, extra_i64, extra_str, module_failure_listener, start_service,
+    stop_service, timer_service, VaultModule,
 };
 use crate::targets_alertmanager::{self, AlertmanagerGrpc, AlertmanagerModule};
 use crate::targets_blockbuilder::{self, BlockBuilderModule, BlockBuilderSchedulerModule};
@@ -207,7 +207,10 @@ fn build_usage_tracker(
     cfg: &MimirConfig,
     wc: &WaveConfig<'_>,
     with_tracker: bool,
-) -> Result<(UsageTrackerModule, Arc<mimir_ring::partition_ring::PartitionRingEditor>)> {
+) -> Result<(
+    UsageTrackerModule,
+    Arc<mimir_ring::partition_ring::PartitionRingEditor>,
+)> {
     let ut_cfg = targets_usage_tracker::build_config_checked(cfg)?;
     if with_tracker {
         ut_cfg.validate_for_usage_tracker()
@@ -268,7 +271,12 @@ fn build_usage_tracker(
 /// `DistributorService` (distributor, querier, ruler) depends on the two usage-tracker ring
 /// clients. All of them are no-ops unless `-usage-tracker.enabled` is set.
 fn usage_tracker_wiring(cfg: &MimirConfig) -> (bool, bool) {
-    if !extra_bool(cfg, &["usage_tracker", "enabled"], "usage-tracker.enabled", false) {
+    if !extra_bool(
+        cfg,
+        &["usage_tracker", "enabled"],
+        "usage-tracker.enabled",
+        false,
+    ) {
         return (false, false);
     }
     let targeted = cfg.is_module_explicitly_targeted("usage-tracker");
@@ -452,22 +460,25 @@ pub(crate) async fn build(wc: WaveConfig<'_>) -> Result<WaveTargets> {
 
     let mut internal_ruler_querier = None;
     if targets_ruler::ruler_needs_store_queryable(cfg) && !cfg.is_querier_enabled() {
-        internal_ruler_querier = Some(targets_querier::init(
-            cfg,
-            wc.overrides.clone(),
-            wc.memberlist.clone(),
-            wc.runtime_config.clone(),
-            distributor
-                .as_ref()
-                .map(|d| Arc::clone(&d.distributor)),
-            store_gateway.as_ref().map(|sg| Arc::clone(&sg.gateway.ring)),
-            Arc::clone(&logger),
-            registry,
-            wc.grpc_port,
-            false,
-            None,
-            &engine_registries,
-        )?.0);
+        internal_ruler_querier = Some(
+            targets_querier::init(
+                cfg,
+                wc.overrides.clone(),
+                wc.memberlist.clone(),
+                wc.runtime_config.clone(),
+                distributor.as_ref().map(|d| Arc::clone(&d.distributor)),
+                store_gateway
+                    .as_ref()
+                    .map(|sg| Arc::clone(&sg.gateway.ring)),
+                Arc::clone(&logger),
+                registry,
+                wc.grpc_port,
+                false,
+                None,
+                &engine_registries,
+            )?
+            .0,
+        );
     }
 
     let querier = if cfg.is_querier_enabled() {
@@ -476,10 +487,10 @@ pub(crate) async fn build(wc: WaveConfig<'_>) -> Result<WaveTargets> {
             wc.overrides.clone(),
             wc.memberlist.clone(),
             wc.runtime_config.clone(),
-            distributor
+            distributor.as_ref().map(|d| Arc::clone(&d.distributor)),
+            store_gateway
                 .as_ref()
-                .map(|d| Arc::clone(&d.distributor)),
-            store_gateway.as_ref().map(|sg| Arc::clone(&sg.gateway.ring)),
+                .map(|sg| Arc::clone(&sg.gateway.ring)),
             Arc::clone(&logger),
             registry,
             wc.grpc_port,
@@ -512,15 +523,15 @@ pub(crate) async fn build(wc: WaveConfig<'_>) -> Result<WaveTargets> {
         };
         let queryable = ruler_plane.as_ref().map(|q| Arc::clone(&q.queryable));
         let classic = ruler_plane.as_ref().map(|q| Arc::clone(&q.classic_engine));
-        let streaming = ruler_plane.as_ref().map(|q| Arc::clone(&q.streaming_engine));
+        let streaming = ruler_plane
+            .as_ref()
+            .map(|q| Arc::clone(&q.streaming_engine));
         let mut r = targets_ruler::init(
             cfg,
             wc.overrides.clone(),
             wc.memberlist.clone(),
             wc.runtime_config.clone(),
-            distributor
-                .as_ref()
-                .map(|d| Arc::clone(&d.distributor)),
+            distributor.as_ref().map(|d| Arc::clone(&d.distributor)),
             queryable,
             classic,
             streaming,
@@ -583,8 +594,16 @@ pub(crate) fn register_modules(targets: &WaveTargets, modules: &Arc<ModuleStates
         add(modules, "continuous-test", m.service.clone());
     }
     if let Some(m) = &targets.usage_tracker {
-        add(modules, "usage-tracker-instance-ring", m.instance_ring_service.clone());
-        add(modules, "usage-tracker-partition-ring", m.partition_ring_service.clone());
+        add(
+            modules,
+            "usage-tracker-instance-ring",
+            m.instance_ring_service.clone(),
+        );
+        add(
+            modules,
+            "usage-tracker-partition-ring",
+            m.partition_ring_service.clone(),
+        );
         if let Some(service) = &m.service {
             add(modules, "usage-tracker", Arc::clone(service));
         }
@@ -824,7 +843,10 @@ pub(crate) fn router(targets: &WaveTargets, ingester_http_serves_ring: bool) -> 
 /// `BuildInfoHandler`; gorilla/mux serves the first registration. Give it a single owner.
 fn ruler_serves_buildinfo(targets: &WaveTargets) -> bool {
     targets.query_frontend.is_none()
-        && !targets.querier.as_ref().is_some_and(|q| q.register_query_api)
+        && !targets
+            .querier
+            .as_ref()
+            .is_some_and(|q| q.register_query_api)
 }
 
 /// Index page link groups added by the `Register*` calls of the modules that run
@@ -840,31 +862,62 @@ pub(crate) fn index_links(
     };
     let mut out = Vec::new();
     if let Some(m) = &targets.alertmanager {
-        out.push((DEFAULT_WEIGHT, "Alertmanager", targets_alertmanager::index_links(m)));
+        out.push((
+            DEFAULT_WEIGHT,
+            "Alertmanager",
+            targets_alertmanager::index_links(m),
+        ));
     }
     if let Some(m) = targets.distributor.as_ref().filter(|m| m.can_join_ring) {
-        out.push((DEFAULT_WEIGHT, "Distributor", targets_distributor::index_links(m)));
+        out.push((
+            DEFAULT_WEIGHT,
+            "Distributor",
+            targets_distributor::index_links(m),
+        ));
     }
     if let Some(m) = &targets.overrides_exporter {
-        out.push((DEFAULT_WEIGHT, "Overrides-exporter", targets_overrides::index_links(m)));
+        out.push((
+            DEFAULT_WEIGHT,
+            "Overrides-exporter",
+            targets_overrides::index_links(m),
+        ));
     }
     if let Some(m) = &targets.usage_tracker {
-        out.push((DEFAULT_WEIGHT, "Usage-tracker", targets_usage_tracker::index_links(m)));
+        out.push((
+            DEFAULT_WEIGHT,
+            "Usage-tracker",
+            targets_usage_tracker::index_links(m),
+        ));
     }
     if let Some(m) = &targets.store_gateway {
-        out.push((DEFAULT_WEIGHT, "Store-gateway", targets_storegateway::index_links(m)));
+        out.push((
+            DEFAULT_WEIGHT,
+            "Store-gateway",
+            targets_storegateway::index_links(m),
+        ));
     }
     if let Some(m) = &targets.compactor {
-        out.push((DEFAULT_WEIGHT, "Compactor", targets_compactor::index_links(m)));
+        out.push((
+            DEFAULT_WEIGHT,
+            "Compactor",
+            targets_compactor::index_links(m),
+        ));
     }
     if let Some(m) = &targets.query_scheduler {
-        out.push((DEFAULT_WEIGHT, "Query-scheduler", targets_scheduler::index_links(m)));
+        out.push((
+            DEFAULT_WEIGHT,
+            "Query-scheduler",
+            targets_scheduler::index_links(m),
+        ));
     }
     if targets.ruler.is_some() {
         out.push((
             DEFAULT_WEIGHT,
             "Ruler",
-            vec![link("Ring status", "/ruler/ring"), link("Ruler tenants", "/ruler/tenants")],
+            vec![
+                link("Ring status", "/ruler/ring"),
+                link("Ruler tenants", "/ruler/tenants"),
+            ],
         ));
     }
     // mimir.go: the querier ring page is registered from the QuerierRing (query-frontend) or the
@@ -875,7 +928,11 @@ pub(crate) fn index_links(
             .as_ref()
             .is_some_and(|q| q.ring.is_some() && q.register_querier_ring);
     if querier_ring {
-        out.push((DEFAULT_WEIGHT, "Querier", vec![link("Ring status", "/querier/ring")]));
+        out.push((
+            DEFAULT_WEIGHT,
+            "Querier",
+            vec![link("Ring status", "/querier/ring")],
+        ));
     }
     out
 }
@@ -889,11 +946,12 @@ impl mimir_alertmanager::alertmanagerpb::alertmanager_server::Alertmanager
     async fn handle_request(
         &self,
         request: tonic::Request<mimir_alertmanager::alertmanagerpb::HttpRequest>,
-    ) -> Result<
-        tonic::Response<mimir_alertmanager::alertmanagerpb::HttpResponse>,
-        tonic::Status,
-    > {
-        self.0.handle_request_grpc(request).await.map(tonic::Response::new)
+    ) -> Result<tonic::Response<mimir_alertmanager::alertmanagerpb::HttpResponse>, tonic::Status>
+    {
+        self.0
+            .handle_request_grpc(request)
+            .await
+            .map(tonic::Response::new)
     }
     async fn update_state(
         &self,
@@ -907,10 +965,8 @@ impl mimir_alertmanager::alertmanagerpb::alertmanager_server::Alertmanager
     async fn read_state(
         &self,
         request: tonic::Request<mimir_alertmanager::alertmanagerpb::ReadStateRequest>,
-    ) -> Result<
-        tonic::Response<mimir_alertmanager::alertmanagerpb::ReadStateResponse>,
-        tonic::Status,
-    > {
+    ) -> Result<tonic::Response<mimir_alertmanager::alertmanagerpb::ReadStateResponse>, tonic::Status>
+    {
         self.0.read_state_grpc(request).map(tonic::Response::new)
     }
 }
@@ -925,12 +981,16 @@ pub(crate) fn add_grpc_services(
     // enforces -server.grpc-max-{recv,send}-msg-size-bytes via GrpcCompressionEchoService.
     if let Some(m) = &targets.distributor {
         if let Some(svc) = targets_distributor::grpc_service(m) {
-            routes = routes.add_service(
-                mimir_distributor::distributorpb::DistributorServer::new(svc),
-            );
+            routes = routes.add_service(mimir_distributor::distributorpb::DistributorServer::new(
+                svc,
+            ));
         }
     }
-    if let Some(svc) = targets.usage_tracker.as_ref().and_then(targets_usage_tracker::grpc_service) {
+    if let Some(svc) = targets
+        .usage_tracker
+        .as_ref()
+        .and_then(targets_usage_tracker::grpc_service)
+    {
         routes = routes.add_service(
             mimir_usagetracker::usagetrackerpb::usage_tracker_server::UsageTrackerServer::new(svc),
         );
@@ -1014,11 +1074,26 @@ mod tests {
     // the tracker itself runs only on the usage-tracker target.
     #[test]
     fn usage_tracker_runs_only_when_targeted() {
-        assert_eq!(usage_tracker_wiring(&with(&["distributor"], false)), (false, false));
-        assert_eq!(usage_tracker_wiring(&with(&["distributor"], true)), (true, false));
-        assert_eq!(usage_tracker_wiring(&with(&["querier"], true)), (true, false));
-        assert_eq!(usage_tracker_wiring(&with(&["store-gateway"], true)), (false, false));
-        assert_eq!(usage_tracker_wiring(&with(&["usage-tracker"], true)), (true, true));
+        assert_eq!(
+            usage_tracker_wiring(&with(&["distributor"], false)),
+            (false, false)
+        );
+        assert_eq!(
+            usage_tracker_wiring(&with(&["distributor"], true)),
+            (true, false)
+        );
+        assert_eq!(
+            usage_tracker_wiring(&with(&["querier"], true)),
+            (true, false)
+        );
+        assert_eq!(
+            usage_tracker_wiring(&with(&["store-gateway"], true)),
+            (false, false)
+        );
+        assert_eq!(
+            usage_tracker_wiring(&with(&["usage-tracker"], true)),
+            (true, true)
+        );
         assert_eq!(usage_tracker_wiring(&with(&["all"], true)), (true, false));
     }
 
@@ -1201,10 +1276,14 @@ querier:
             async fn push(
                 &self,
                 request: tonic::Request<mimir_proto::cortexpb::WriteRequest>,
-            ) -> std::result::Result<tonic::Response<mimir_proto::cortexpb::WriteResponse>, tonic::Status>
-            {
+            ) -> std::result::Result<
+                tonic::Response<mimir_proto::cortexpb::WriteResponse>,
+                tonic::Status,
+            > {
                 assert!(!request.get_ref().timeseries.is_empty());
-                Ok(tonic::Response::new(mimir_proto::cortexpb::WriteResponse {}))
+                Ok(tonic::Response::new(
+                    mimir_proto::cortexpb::WriteResponse {},
+                ))
             }
         }
 
@@ -1213,7 +1292,9 @@ querier:
         impl mimir_usagetracker::usagetrackerpb::usage_tracker_server::UsageTracker for LargeUt {
             async fn track_series_batch(
                 &self,
-                request: tonic::Request<mimir_usagetracker::usagetrackerpb::TrackSeriesBatchRequest>,
+                request: tonic::Request<
+                    mimir_usagetracker::usagetrackerpb::TrackSeriesBatchRequest,
+                >,
             ) -> std::result::Result<
                 tonic::Response<mimir_usagetracker::usagetrackerpb::TrackSeriesBatchResponse>,
                 tonic::Status,
@@ -1272,13 +1353,15 @@ querier:
 
         // > 4 MiB TrackSeriesBatchRequest (~5 MiB payload).
         let big_ut = mimir_usagetracker::usagetrackerpb::TrackSeriesBatchRequest {
-            partitions: vec![mimir_usagetracker::usagetrackerpb::TrackSeriesBatchPartition {
-                partition: 0,
-                users: vec![mimir_usagetracker::usagetrackerpb::TrackSeriesBatchUser {
-                    user_id: "u".repeat(5 << 20),
-                    series_hashes: Vec::new(),
-                }],
-            }],
+            partitions: vec![
+                mimir_usagetracker::usagetrackerpb::TrackSeriesBatchPartition {
+                    partition: 0,
+                    users: vec![mimir_usagetracker::usagetrackerpb::TrackSeriesBatchUser {
+                        user_id: "u".repeat(5 << 20),
+                        series_hashes: Vec::new(),
+                    }],
+                },
+            ],
         }
         .encode_to_vec();
         assert!(big_ut.len() > (4 << 20));
@@ -1321,7 +1404,12 @@ querier:
             16 << 20,
         );
         assert_eq!(
-            send(large_limit.clone(), "/distributor.Distributor/Push", &big_write).await,
+            send(
+                large_limit.clone(),
+                "/distributor.Distributor/Push",
+                &big_write
+            )
+            .await,
             "0"
         );
         assert_eq!(
@@ -1334,13 +1422,15 @@ querier:
             "0"
         );
 
-        let small_limit = crate::grpc::GrpcCompressionEchoService::new_with_limits(
-            routes,
-            4 << 20,
-            4 << 20,
-        );
+        let small_limit =
+            crate::grpc::GrpcCompressionEchoService::new_with_limits(routes, 4 << 20, 4 << 20);
         assert_eq!(
-            send(small_limit.clone(), "/distributor.Distributor/Push", &big_write).await,
+            send(
+                small_limit.clone(),
+                "/distributor.Distributor/Push",
+                &big_write
+            )
+            .await,
             "8"
         );
         assert_eq!(

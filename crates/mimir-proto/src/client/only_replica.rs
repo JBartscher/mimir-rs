@@ -46,7 +46,9 @@ pub struct OnlyReplicaMarker(pub bool);
 /// Client interceptor (works for both unary and streaming tonic requests) that injects
 /// `__only_replica__: "true"` into outgoing gRPC metadata when `available_replicas == Some(1)`.
 #[allow(clippy::result_large_err)]
-pub fn only_replica_client_interceptor<T>(mut req: tonic::Request<T>) -> Result<tonic::Request<T>, tonic::Status> {
+pub fn only_replica_client_interceptor<T>(
+    mut req: tonic::Request<T>,
+) -> Result<tonic::Request<T>, tonic::Status> {
     if get_available_replicas() == Some(1) {
         req.metadata_mut()
             .insert(ONLY_REPLICA_GRPC_MD_KEY, MetadataValue::from_static("true"));
@@ -64,7 +66,9 @@ pub fn is_only_replica_in_metadata(md: &MetadataMap) -> bool {
 /// Server interceptor (works for both unary and streaming tonic requests) that extracts
 /// `__only_replica__` from incoming metadata and attaches `OnlyReplicaMarker(true)` to extensions.
 #[allow(clippy::result_large_err)]
-pub fn only_replica_server_interceptor<T>(mut req: tonic::Request<T>) -> Result<tonic::Request<T>, tonic::Status> {
+pub fn only_replica_server_interceptor<T>(
+    mut req: tonic::Request<T>,
+) -> Result<tonic::Request<T>, tonic::Status> {
     if is_only_replica_in_metadata(req.metadata()) {
         req.extensions_mut().insert(OnlyReplicaMarker(true));
     }

@@ -72,8 +72,14 @@ fn sq_01_tsdb_label_discovery_bypasses_postings_cache_and_eligibility_applies() 
             })
             .unwrap_or(0.0)
     };
-    assert_eq!(metric_val("head_postings_for_matchers_cache_requests_total", None), 0.0);
-    assert_eq!(metric_val("block_postings_for_matchers_cache_requests_total", None), 0.0);
+    assert_eq!(
+        metric_val("head_postings_for_matchers_cache_requests_total", None),
+        0.0
+    );
+    assert_eq!(
+        metric_val("block_postings_for_matchers_cache_requests_total", None),
+        0.0
+    );
 
     // Unsharded Select (concurrent=false, force=false) skips cache & sees new series immediately!
     let cq = db.chunk_querier(i64::MIN, i64::MAX);
@@ -99,8 +105,14 @@ fn sq_01_tsdb_label_discovery_bypasses_postings_cache_and_eligibility_applies() 
     let cq_sharded = db.chunk_querier(i64::MIN, i64::MAX).with_concurrent(true);
     assert_eq!(cq_sharded.select(true, &m).unwrap().len(), 3);
     assert_eq!(cq_sharded.select(true, &m).unwrap().len(), 3);
-    assert_eq!(metric_val("head_postings_for_matchers_cache_hits_total", None), 1.0);
-    assert_eq!(metric_val("block_postings_for_matchers_cache_hits_total", None), 1.0);
+    assert_eq!(
+        metric_val("head_postings_for_matchers_cache_hits_total", None),
+        1.0
+    );
+    assert_eq!(
+        metric_val("block_postings_for_matchers_cache_hits_total", None),
+        1.0
+    );
 
     db.close().unwrap();
 }
@@ -131,10 +143,20 @@ fn sq_05_tsdb_05_lazy_stream_snapshots_head_chunks_under_concurrent_cuts_and_ooo
         let mut app = db.appender();
         for s in 0..4usize {
             let sv = format!("{s}");
-            app.append_float(None, &[("__name__", "snap_m"), ("s", sv.as_str())], 10_000, 1.0)
-                .unwrap();
-            app.append_float(None, &[("__name__", "snap_m"), ("s", sv.as_str())], 10_500, 2.0)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "snap_m"), ("s", sv.as_str())],
+                10_000,
+                1.0,
+            )
+            .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "snap_m"), ("s", sv.as_str())],
+                10_500,
+                2.0,
+            )
+            .unwrap();
         }
         app.commit().unwrap();
     }
@@ -306,9 +328,8 @@ fn tsdb_06_tsdb_open_applies_chunk_end_time_variance_before_wal_replay() {
     // Write WAL with variance=0.0 so computed chunk_end_time is 25_000 for all series
     // (sample at 24_000 does not cut on initial write).
     {
-        let db =
-            Tsdb::open_with_reload_interval(dir.path(), opts_no_var.clone(), Duration::ZERO)
-                .unwrap();
+        let db = Tsdb::open_with_reload_interval(dir.path(), opts_no_var.clone(), Duration::ZERO)
+            .unwrap();
         assert_eq!(db.head().chunk_end_time_variance(), 0.0);
         let mut app = db.appender();
         for s in 0..20usize {
@@ -373,13 +394,34 @@ fn wll_01_closed_tsdb_querier_all_methods_return_closed_err() {
     let q = db.querier(i64::MIN, i64::MAX);
     let m = [LabelMatcher::new(MatchType::Equal, "__name__", "wll01").unwrap()];
     assert!(matches!(q.select(true, &m), Err(QuerierError::Closed)));
-    assert!(matches!(q.select_chunks(true, &m), Err(QuerierError::Closed)));
-    assert!(matches!(q.select_raw_labels(true, &m), Err(QuerierError::Closed)));
+    assert!(matches!(
+        q.select_chunks(true, &m),
+        Err(QuerierError::Closed)
+    ));
+    assert!(matches!(
+        q.select_raw_labels(true, &m),
+        Err(QuerierError::Closed)
+    ));
     assert!(matches!(q.label_names(&m), Err(QuerierError::Closed)));
-    assert!(matches!(q.label_values("job", None, &m), Err(QuerierError::Closed)));
-    assert!(matches!(q.label_names_and_values(&m), Err(QuerierError::Closed)));
-    assert!(matches!(q.label_values_cardinality("job", &m), Err(QuerierError::Closed)));
+    assert!(matches!(
+        q.label_values("job", None, &m),
+        Err(QuerierError::Closed)
+    ));
+    assert!(matches!(
+        q.label_names_and_values(&m),
+        Err(QuerierError::Closed)
+    ));
+    assert!(matches!(
+        q.label_values_cardinality("job", &m),
+        Err(QuerierError::Closed)
+    ));
     assert!(matches!(q.series_count(), Err(QuerierError::Closed)));
-    assert!(matches!(q.search_label_names(&SearchHints::default(), &m), Err(QuerierError::Closed)));
-    assert!(matches!(q.search_label_values("job", &SearchHints::default(), &m), Err(QuerierError::Closed)));
+    assert!(matches!(
+        q.search_label_names(&SearchHints::default(), &m),
+        Err(QuerierError::Closed)
+    ));
+    assert!(matches!(
+        q.search_label_values("job", &SearchHints::default(), &m),
+        Err(QuerierError::Closed)
+    ));
 }

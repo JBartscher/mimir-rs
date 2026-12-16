@@ -44,7 +44,11 @@ pub fn usage(path: &str) -> String {
 
 /// `--help-long` (LongHelpTemplate) for the selected command path.
 pub fn help_long(path: &str) -> String {
-    fill_now(&format!("{}{}", texts(path).help_long_prefix, DATA.commands_long))
+    fill_now(&format!(
+        "{}{}",
+        texts(path).help_long_prefix,
+        DATA.commands_long
+    ))
 }
 
 /// `--help-man` (ManPageTemplate).

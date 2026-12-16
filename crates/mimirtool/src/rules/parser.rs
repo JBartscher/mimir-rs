@@ -23,7 +23,11 @@ pub fn parse_files(
     backend: &str,
     files: &[String],
 ) -> Result<BTreeMap<String, RuleNamespace>, String> {
-    parse_files_with_logger(backend, files, &crate::log::Logger::new("info").unwrap_or_default())
+    parse_files_with_logger(
+        backend,
+        files,
+        &crate::log::Logger::new("info").unwrap_or_default(),
+    )
 }
 
 pub fn parse_files_with_logger(

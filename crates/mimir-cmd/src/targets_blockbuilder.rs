@@ -33,9 +33,7 @@ pub(crate) struct BlockBuilderSchedulerModule {
     pub service: Arc<dyn Service>,
 }
 
-pub(crate) fn builder_config(
-    cfg: &MimirConfig,
-) -> Result<BlockBuilderConfig> {
+pub(crate) fn builder_config(cfg: &MimirConfig) -> Result<BlockBuilderConfig> {
     let mut c = BlockBuilderConfig::default();
     c.instance_id = extra_str(
         cfg,
@@ -96,9 +94,8 @@ pub(crate) fn builder_config(
         "block_builder",
         &["scheduler_config", "grpc_client_config"],
     )?;
-    c.scheduler_config.grpc_client_config = serde_yaml::from_value(grpc).map_err(|e| {
-        anyhow!("invalid block_builder.scheduler_config.grpc_client_config: {e}")
-    })?;
+    c.scheduler_config.grpc_client_config = serde_yaml::from_value(grpc)
+        .map_err(|e| anyhow!("invalid block_builder.scheduler_config.grpc_client_config: {e}"))?;
     c.kafka = cfg.ingest_storage.kafka.clone();
     c.blocks_storage = cfg.blocks_storage.clone();
     c.compartments = mimir_blockbuilder::config::CompartmentsConfig {
@@ -110,13 +107,12 @@ pub(crate) fn builder_config(
             num_compartments: cfg.compartments.write.num_compartments,
         },
     };
-    c.validate().map_err(|e| anyhow!("block-builder init: {e}"))?;
+    c.validate()
+        .map_err(|e| anyhow!("block-builder init: {e}"))?;
     Ok(c)
 }
 
-pub(crate) fn scheduler_config(
-    cfg: &MimirConfig,
-) -> Result<BlockBuilderSchedulerConfig> {
+pub(crate) fn scheduler_config(cfg: &MimirConfig) -> Result<BlockBuilderSchedulerConfig> {
     let mut c = BlockBuilderSchedulerConfig::default();
     c.consumer_group = extra_str(
         cfg,
@@ -236,10 +232,7 @@ pub(crate) fn init_scheduler(
     let scheduler = BlockBuilderScheduler::new(scfg, logger, Some(registry))
         .map_err(|e| anyhow!("block-builder-scheduler init: {e}"))?;
     let service = scheduler.service();
-    Ok(BlockBuilderSchedulerModule {
-        scheduler,
-        service,
-    })
+    Ok(BlockBuilderSchedulerModule { scheduler, service })
 }
 
 pub(crate) async fn start_builder(
@@ -257,7 +250,11 @@ pub(crate) async fn start_builder(
         Arc::new(move || svc.state())
     });
     start_service(logger, "block-builder", &module.service).await?;
-    module_failure_listener(&module.service, "block-builder".to_string(), module_failed_tx);
+    module_failure_listener(
+        &module.service,
+        "block-builder".to_string(),
+        module_failed_tx,
+    );
     Ok(())
 }
 
@@ -389,7 +386,7 @@ pub(crate) fn grpc_scheduler_proto(
     module: &BlockBuilderSchedulerModule,
 ) -> mimir_proto::blockbuilderschedulerpb::block_builder_scheduler_server::BlockBuilderSchedulerServer<
     BlockBuilderSchedulerProtoAdapter,
-> {
+>{
     mimir_proto::blockbuilderschedulerpb::block_builder_scheduler_server::BlockBuilderSchedulerServer::from_arc(
         Arc::new(BlockBuilderSchedulerProtoAdapter {
             scheduler: Arc::clone(&module.scheduler),
@@ -418,8 +415,7 @@ mod tests {
         BlockBuilderSchedulerProtoAdapter { scheduler }
     }
 
-    fn assign_request(
-    ) -> tonic::Request<mimir_proto::blockbuilderschedulerpb::AssignJobRequest> {
+    fn assign_request() -> tonic::Request<mimir_proto::blockbuilderschedulerpb::AssignJobRequest> {
         tonic::Request::new(mimir_proto::blockbuilderschedulerpb::AssignJobRequest {
             worker_id: "w0".into(),
         })
@@ -437,12 +433,13 @@ mod tests {
 
         *adapter.scheduler.observation_state.lock() =
             mimir_blockbuilder::scheduler::ObservationState::Complete;
-        *adapter.scheduler.jobs.lock() = Some(Arc::new(mimir_blockbuilder::scheduler::JobQueue::new(
-            std::time::Duration::from_secs(3600),
-            Arc::new(mimir_blockbuilder::scheduler::NoOpJobCreationPolicy),
-            2,
-            mimir_blockbuilder::scheduler::new_scheduler_metrics(None, false, 1),
-        )));
+        *adapter.scheduler.jobs.lock() =
+            Some(Arc::new(mimir_blockbuilder::scheduler::JobQueue::new(
+                std::time::Duration::from_secs(3600),
+                Arc::new(mimir_blockbuilder::scheduler::NoOpJobCreationPolicy),
+                2,
+                mimir_blockbuilder::scheduler::new_scheduler_metrics(None, false, 1),
+            )));
         let status = adapter.assign_job(assign_request()).await.unwrap_err();
         assert_eq!(status.code(), tonic::Code::Unknown);
         assert_eq!(status.message(), "no job available");

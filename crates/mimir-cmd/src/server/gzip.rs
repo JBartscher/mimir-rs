@@ -98,7 +98,8 @@ fn request_acceptance(headers: &HeaderMap) -> (bool, bool) {
     let wildcard = codings.get("*");
     let rejects_identity = identity == Some(&0.0) || (identity.is_none() && wildcard == Some(&0.0));
     let gzip = codings.get("gzip");
-    let accepts_gzip = gzip.is_some_and(|q| *q > 0.0) || (gzip.is_none() && wildcard.is_some_and(|q| *q > 0.0));
+    let accepts_gzip =
+        gzip.is_some_and(|q| *q > 0.0) || (gzip.is_none() && wildcard.is_some_and(|q| *q > 0.0));
     (accepts_gzip, rejects_identity)
 }
 
@@ -213,19 +214,23 @@ pub async fn gzip_handler(State(cfg): State<GzipConfig>, req: Request, next: Nex
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     // Nothing written, or below the minimum size without a known larger length: plain.
-    if data.is_empty() || (data.len() < DEFAULT_MIN_SIZE && content_length == 0 && !rejects_identity) {
+    if data.is_empty()
+        || (data.len() < DEFAULT_MIN_SIZE && content_length == 0 && !rejects_identity)
+    {
         return Response::from_parts(parts, Body::from(data));
     }
 
-    let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 4 + 64), cfg.compression());
+    let mut enc =
+        flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 4 + 64), cfg.compression());
     let gz = match enc.write_all(&data).and_then(|()| enc.finish()) {
         Ok(gz) => gz,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     if !parts.headers.contains_key(header::CONTENT_TYPE) {
-        parts
-            .headers
-            .insert(header::CONTENT_TYPE, HeaderValue::from_static(detect_content_type(&data)));
+        parts.headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(detect_content_type(&data)),
+        );
     }
     parts
         .headers
@@ -273,8 +278,14 @@ mod tests {
 
     #[test]
     fn sniffing() {
-        assert_eq!(detect_content_type(b"  <html><body>"), "text/html; charset=utf-8");
-        assert_eq!(detect_content_type(b"{\"a\":1}"), "text/plain; charset=utf-8");
+        assert_eq!(
+            detect_content_type(b"  <html><body>"),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(
+            detect_content_type(b"{\"a\":1}"),
+            "text/plain; charset=utf-8"
+        );
         assert_eq!(detect_content_type(b"\x00\x01"), "application/octet-stream");
     }
 
@@ -301,7 +312,10 @@ mod tests {
                     }
                 }),
             )
-            .route("/no-vary", get(|| async move { Response::new(Body::from("ok")) }))
+            .route(
+                "/no-vary",
+                get(|| async move { Response::new(Body::from("ok")) }),
+            )
             .route_layer(axum::middleware::from_fn_with_state(
                 GzipConfig {
                     level: -1,
@@ -317,7 +331,10 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.headers().get(header::CONTENT_ENCODING).unwrap(), "gzip");
+        assert_eq!(
+            resp.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
         let vary_vals: Vec<&str> = resp
             .headers()
             .get_all(header::VARY)

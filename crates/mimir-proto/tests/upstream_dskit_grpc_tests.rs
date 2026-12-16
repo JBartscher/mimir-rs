@@ -13,9 +13,8 @@ use mimir_proto::grpcclient::{
 use mimir_proto::grpcutil::{
     append_message_size_to_outgoing_context, compose_tap_handles, error_to_status,
     error_to_status_code, is_canceled, status, with_service_states, with_shutdown_requested,
-    ContextCanceledError, HealthCheck, RawRpcStatusError, ServiceHealthState,
-    ServiceStatesSummary, ServingStatus, Sizer, TapContext, TapHandle, TapInfo,
-    METADATA_MESSAGE_SIZE,
+    ContextCanceledError, HealthCheck, RawRpcStatusError, ServiceHealthState, ServiceStatesSummary,
+    ServingStatus, Sizer, TapContext, TapHandle, TapInfo, METADATA_MESSAGE_SIZE,
 };
 use mimir_proto::grpcutilpb::{
     extract_grpcutil_error_details, google_rpc, ErrorCause, ErrorDetails,
@@ -103,7 +102,10 @@ fn test_health_check_check_service_manager() {
         ),
         (
             "all services are terminated",
-            vec![ServiceHealthState::Terminated, ServiceHealthState::Terminated],
+            vec![
+                ServiceHealthState::Terminated,
+                ServiceHealthState::Terminated,
+            ],
             ServingStatus::NotServing,
         ),
     ];
@@ -244,7 +246,10 @@ fn test_error_to_status_code() {
         msg: "wrapped",
         source: Box::new(PlainError(MSG_ERR)),
     };
-    assert_eq!(error_to_status_code(Some(&wrapped_rand)), Code::Unknown as i32);
+    assert_eq!(
+        error_to_status_code(Some(&wrapped_rand)),
+        Code::Unknown as i32
+    );
 
     let grpc_internal = tonic::Status::internal(MSG_ERR);
     assert_eq!(
@@ -315,10 +320,7 @@ fn test_status() {
     assert_eq!(stat.message(), "bad data");
     let decoded = google_rpc::Status::decode(stat.details()).unwrap();
     assert_eq!(decoded.details.len(), 2);
-    assert_eq!(
-        extract_grpcutil_error_details(&stat),
-        Some(d1)
-    );
+    assert_eq!(extract_grpcutil_error_details(&stat), Some(d1));
     let d2_decoded = ErrorDetails::decode(decoded.details[1].value.as_slice()).unwrap();
     assert_eq!(d2_decoded, d2);
 
@@ -339,7 +341,9 @@ fn test_status() {
 #[test]
 fn test_is_canceled() {
     assert!(is_canceled(Some(&ContextCanceledError)));
-    assert!(is_canceled(Some(&tonic::Status::cancelled("context canceled"))));
+    assert!(is_canceled(Some(&tonic::Status::cancelled(
+        "context canceled"
+    ))));
 
     let wrapped_canceled = WrappedError {
         msg: "wrapped",

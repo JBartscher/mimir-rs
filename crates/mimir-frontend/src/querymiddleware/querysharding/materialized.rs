@@ -363,7 +363,11 @@ mod fast {
         }
         let key = selector_key(&entries[0].0);
         let aggregate = match strip_paren(expr) {
-            Expr::VectorSelector(vs) if plain_selector(vs) && selector_key(&vs.label_matchers) == key => None,
+            Expr::VectorSelector(vs)
+                if plain_selector(vs) && selector_key(&vs.label_matchers) == key =>
+            {
+                None
+            }
             Expr::Aggregate(agg)
                 if agg.param.is_none()
                     && matches!(
@@ -526,10 +530,11 @@ mod fast {
             let mut found = None;
             let mut cursor = heads.get(&hash).copied();
             while let Some(i) = cursor {
-                let same = groups[i]
-                    .labels
-                    .iter()
-                    .eq(group_labels(&stream.labels, grouping, without));
+                let same =
+                    groups[i]
+                        .labels
+                        .iter()
+                        .eq(group_labels(&stream.labels, grouping, without));
                 if same {
                     found = Some(i);
                     break;
@@ -560,7 +565,9 @@ mod fast {
 
     fn aggregate_group(op: ItemType, group: Group) -> SampleStream {
         let Group {
-            labels, mut members, ..
+            labels,
+            mut members,
+            ..
         } = group;
         if members.len() == 1 {
             let mut samples = std::mem::take(&mut members[0].samples);
@@ -641,15 +648,30 @@ mod tests {
             ),
             stream(
                 &[("__name__", "foo"), ("cluster", "a"), ("pod", "p2")],
-                &[(0, 0.5), (15_000, f64::NAN), (30_000, -0.0), (45_000, STALE), (60_000, 2.25)],
+                &[
+                    (0, 0.5),
+                    (15_000, f64::NAN),
+                    (30_000, -0.0),
+                    (45_000, STALE),
+                    (60_000, 2.25),
+                ],
             ),
             stream(
                 &[("__name__", "foo"), ("cluster", "b"), ("pod", "p3")],
-                &[(0, -0.0), (7_000, 100.0), (30_000, f64::INFINITY), (60_000, f64::NEG_INFINITY)],
+                &[
+                    (0, -0.0),
+                    (7_000, 100.0),
+                    (30_000, f64::INFINITY),
+                    (60_000, f64::NEG_INFINITY),
+                ],
             ),
             stream(
                 &[("__name__", "foo"), ("cluster", "b"), ("pod", "p4")],
-                &[(30_000, f64::NEG_INFINITY), (45_000, 1e308), (60_000, 1e308)],
+                &[
+                    (30_000, f64::NEG_INFINITY),
+                    (45_000, 1e308),
+                    (60_000, 1e308),
+                ],
             ),
             stream(
                 &[("__name__", "foo"), ("cluster", "c"), ("pod", "p5")],
@@ -658,7 +680,13 @@ mod tests {
             stream(&[("__name__", "foo"), ("cluster", "d"), ("pod", "p6")], &[]),
             stream(
                 &[("__name__", "foo"), ("pod", "p7")],
-                &[(0, 0.1), (15_000, 0.2), (30_000, 0.3), (45_000, 0.4), (60_000, 0.7)],
+                &[
+                    (0, 0.1),
+                    (15_000, 0.2),
+                    (30_000, 0.3),
+                    (45_000, 0.4),
+                    (60_000, 0.7),
+                ],
             ),
             stream(
                 &[("__name__", "foo"), ("cluster", "e"), ("pod", "p8")],
@@ -804,7 +832,12 @@ mod tests {
 
     #[test]
     fn fast_path_matches_engine_for_empty_and_single_streams() {
-        for query in ["foo", "sum(foo)", "sum by (cluster) (foo)", "max without (pod) (foo)"] {
+        for query in [
+            "foo",
+            "sum(foo)",
+            "sum by (cluster) (foo)",
+            "max without (pod) (foo)",
+        ] {
             check(query, Vec::new(), true);
             check(query, vec![dataset().remove(5)], true);
             check(query, vec![dataset().remove(0)], true);
@@ -900,7 +933,8 @@ mod tests {
         for req in requests(&sharded) {
             let sharded_req = req.with_expr(sharded.clone()).expect("with_expr");
             let entries = vec![(matchers.clone(), streams.clone())];
-            let expected = normalize(evaluate_with_engine(&sharded_req, entries.clone()).expect("engine"));
+            let expected =
+                normalize(evaluate_with_engine(&sharded_req, entries.clone()).expect("engine"));
             match fast::try_evaluate(&req, &sharded, entries) {
                 fast::Outcome::Done(response) => {
                     done += 1;
@@ -947,9 +981,7 @@ mod tests {
     fn fast_path_enforces_engine_sample_limit() {
         let dense = |n: usize| -> Vec<SampleStream> {
             (0..n)
-                .map(|i| {
-                    stream(&[("__name__", "foo"), ("i", &i.to_string())], &[(0, 1.0)])
-                })
+                .map(|i| stream(&[("__name__", "foo"), ("i", &i.to_string())], &[(0, 1.0)]))
                 .collect()
         };
         let run = |query: &str, streams: Vec<SampleStream>, fast_path: bool| {

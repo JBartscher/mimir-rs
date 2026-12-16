@@ -324,7 +324,9 @@ impl RulePusher for RecordingPusher {
             return Err(error);
         }
         let count = write.samples.len() as u64;
-        self.tenant_writes.lock().push((tenant.to_string(), write.clone()));
+        self.tenant_writes
+            .lock()
+            .push((tenant.to_string(), write.clone()));
         self.writes.lock().push(write);
         Ok(RuleWriteResponse {
             accepted_samples: count,

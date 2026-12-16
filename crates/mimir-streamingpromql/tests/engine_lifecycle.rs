@@ -244,7 +244,10 @@ impl mimir_streamingpromql::query::QueryPostProcessor for RecordingPostProcessor
         _ctx: Option<&mimir_streamingpromql::planning::QueryContext>,
         original_expression: &str,
     ) -> Result<(), String> {
-        self.calls.lock().unwrap().push(original_expression.to_string());
+        self.calls
+            .lock()
+            .unwrap()
+            .push(original_expression.to_string());
         if self.fail {
             return Err("cache unavailable".into());
         }
@@ -267,24 +270,37 @@ fn test_query_post_processors() {
         Engine::new(opts, QueryLimits::default()).unwrap()
     };
 
-    let ok = Arc::new(RecordingPostProcessor { calls: Default::default(), fail: false });
+    let ok = Arc::new(RecordingPostProcessor {
+        calls: Default::default(),
+        fail: false,
+    });
     let engine = engine_with(ok.clone());
     let mut query = engine
         .new_instant_query(Arc::clone(&storage), "sum(some_metric)", 60_000)
         .unwrap();
     let result = query.exec();
     assert!(result.error.is_none(), "{result:?}");
-    assert_eq!(*ok.calls.lock().unwrap(), vec!["sum(some_metric)".to_string()]);
+    assert_eq!(
+        *ok.calls.lock().unwrap(),
+        vec!["sum(some_metric)".to_string()]
+    );
     query.close();
 
     let mut query = engine
         .new_instant_query(Arc::new(CancelOnSelect), "sum(some_metric)", 60_000)
         .unwrap();
     assert!(query.exec().error.is_some());
-    assert_eq!(ok.calls.lock().unwrap().len(), 1, "not invoked for failed queries");
+    assert_eq!(
+        ok.calls.lock().unwrap().len(),
+        1,
+        "not invoked for failed queries"
+    );
     query.close();
 
-    let failing = Arc::new(RecordingPostProcessor { calls: Default::default(), fail: true });
+    let failing = Arc::new(RecordingPostProcessor {
+        calls: Default::default(),
+        fail: true,
+    });
     let engine = engine_with(failing.clone());
     let mut query = engine
         .new_instant_query(storage, "sum(some_metric)", 60_000)

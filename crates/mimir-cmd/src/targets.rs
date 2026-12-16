@@ -30,7 +30,9 @@ pub(crate) fn service_state_fn(svc: &Arc<ManagedBasicService>) -> StateFn {
 /// `-querier.default-evaluation-interval` (pkg/querier/engine/config.go): the querier engine
 /// options `engine.NewPromQLEngineOptions` creates every MQE engine and planner with (querier,
 /// ruler and query-frontend).
-pub(crate) fn mimir_query_engine_config(cfg: &MimirConfig) -> mimir_frontend::MimirQueryEngineConfig {
+pub(crate) fn mimir_query_engine_config(
+    cfg: &MimirConfig,
+) -> mimir_frontend::MimirQueryEngineConfig {
     let defaults = mimir_frontend::MimirQueryEngineConfig::default();
     let flag = |yaml: &str, flag: &str, default: bool| {
         extra_bool(
@@ -41,7 +43,12 @@ pub(crate) fn mimir_query_engine_config(cfg: &MimirConfig) -> mimir_frontend::Mi
         )
     };
     fn ce(yaml: &str) -> [&str; 4] {
-        ["querier", "mimir_query_engine", "cardinality_estimation", yaml]
+        [
+            "querier",
+            "mimir_query_engine",
+            "cardinality_estimation",
+            yaml,
+        ]
     }
     let ce_flag = |flag: &str| format!("querier.mimir-query-engine.cardinality-estimation.{flag}");
     let ce_defaults = &defaults.cardinality_estimation;
@@ -99,7 +106,12 @@ pub(crate) fn mimir_query_engine_config(cfg: &MimirConfig) -> mimir_frontend::Mi
             defaults.default_evaluation_interval,
         ),
         cardinality_estimation: mimir_frontend::CardinalityEstimationFlags {
-            bucket_size: extra_duration(cfg, &ce("bucket_size"), &ce_flag("bucket-size"), ce_defaults.bucket_size),
+            bucket_size: extra_duration(
+                cfg,
+                &ce("bucket_size"),
+                &ce_flag("bucket-size"),
+                ce_defaults.bucket_size,
+            ),
             ttl: extra_duration(cfg, &ce("ttl"), &ce_flag("ttl"), ce_defaults.ttl),
             max_buckets_read_per_selector: extra_i64(
                 cfg,
@@ -128,7 +140,12 @@ fn range_vector_splitting_options(
     cfg: &MimirConfig,
 ) -> mimir_streamingpromql::expression::RangeVectorSplittingOptions {
     fn path(key: &str) -> [&str; 4] {
-        ["querier", "mimir_query_engine", "range_vector_splitting", key]
+        [
+            "querier",
+            "mimir_query_engine",
+            "range_vector_splitting",
+            key,
+        ]
     }
     let flag = |name: &str| format!("querier.mimir-query-engine.range-vector-splitting.{name}");
     let defaults = mimir_streamingpromql::expression::RangeVectorSplittingOptions::default();
@@ -164,7 +181,8 @@ pub(crate) fn apply_mimir_query_engine_config(
     opts.enable_propagate_matchers = mqe.enable_propagate_matchers;
     opts.enable_reduce_matchers = mqe.enable_reduce_matchers;
     opts.enable_multi_aggregation = mqe.enable_multi_aggregation;
-    opts.enable_remove_statically_empty_expressions = mqe.enable_remove_statically_empty_expressions;
+    opts.enable_remove_statically_empty_expressions =
+        mqe.enable_remove_statically_empty_expressions;
     let interval_ms = mqe.default_evaluation_interval.as_millis() as i64;
     *opts = std::mem::take(opts).with_no_step_subquery_interval_fn(move |_| interval_ms);
     Ok(())
@@ -222,7 +240,12 @@ pub(crate) fn extra_bool(cfg: &MimirConfig, path: &[&str], flag: &str, default: 
         .unwrap_or(default)
 }
 
-pub(crate) fn extra_duration(cfg: &MimirConfig, path: &[&str], flag: &str, default: Duration) -> Duration {
+pub(crate) fn extra_duration(
+    cfg: &MimirConfig,
+    path: &[&str],
+    flag: &str,
+    default: Duration,
+) -> Duration {
     if let Some(v) = cfg.extra_cli_flag_value(flag) {
         if let Ok(d) = mimir_config::parse_go_duration(v) {
             return Duration::from_nanos(d.max(0) as u64);
@@ -233,7 +256,9 @@ pub(crate) fn extra_duration(cfg: &MimirConfig, path: &[&str], flag: &str, defau
             .map(|d| Duration::from_nanos(d.max(0) as u64))
             .unwrap_or(default),
         // Mirrors `GoDuration` deserialization: a bare YAML number is only valid as 0.
-        Some(serde_yaml::Value::Number(n)) if n.as_i64() == Some(0) || n.as_u64() == Some(0) || n.as_f64() == Some(0.0) => {
+        Some(serde_yaml::Value::Number(n))
+            if n.as_i64() == Some(0) || n.as_u64() == Some(0) || n.as_f64() == Some(0.0) =>
+        {
             Duration::ZERO
         }
         _ => default,
@@ -276,11 +301,7 @@ fn module_key(name: &str) -> String {
     name.to_string()
 }
 
-pub(crate) fn add_module(
-    modules: &Arc<ModuleStates>,
-    name: &str,
-    svc: &Arc<ManagedBasicService>,
-) {
+pub(crate) fn add_module(modules: &Arc<ModuleStates>, name: &str, svc: &Arc<ManagedBasicService>) {
     modules.add(&module_key(name), service_state_fn(svc));
 }
 
@@ -289,7 +310,10 @@ pub(crate) fn log_starting(logger: &dyn Logger, module: &str) {
 }
 
 pub(crate) fn log_stopped(logger: &dyn Logger, module: &str) {
-    logger.log(LogLevel::Info, &[("msg", "module stopped"), ("module", module)]);
+    logger.log(
+        LogLevel::Info,
+        &[("msg", "module stopped"), ("module", module)],
+    );
 }
 
 pub(crate) async fn start_service(
@@ -307,11 +331,7 @@ pub(crate) async fn start_service(
     Ok(())
 }
 
-pub(crate) async fn stop_service(
-    logger: &dyn Logger,
-    module: &str,
-    svc: &Arc<dyn Service>,
-) {
+pub(crate) async fn stop_service(logger: &dyn Logger, module: &str, svc: &Arc<dyn Service>) {
     let failed = svc.state() == State::Failed;
     let _ = stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await;
     if failed {
@@ -469,10 +489,21 @@ mod extra_duration_tests {
     #[test]
     fn extra_duration_accepts_bare_zero_number() {
         let mut cfg = MimirConfig::default();
-        cfg.load_config_from_bytes(b"compactor:\n  deletion_delay: 0\n", false).unwrap();
-        let d = extra_duration(&cfg, &["compactor", "deletion_delay"], "x.unset", Duration::from_secs(7));
+        cfg.load_config_from_bytes(b"compactor:\n  deletion_delay: 0\n", false)
+            .unwrap();
+        let d = extra_duration(
+            &cfg,
+            &["compactor", "deletion_delay"],
+            "x.unset",
+            Duration::from_secs(7),
+        );
         assert_eq!(d, Duration::ZERO);
-        let d = extra_duration(&cfg, &["compactor", "missing"], "x.unset", Duration::from_secs(7));
+        let d = extra_duration(
+            &cfg,
+            &["compactor", "missing"],
+            "x.unset",
+            Duration::from_secs(7),
+        );
         assert_eq!(d, Duration::from_secs(7));
     }
 }

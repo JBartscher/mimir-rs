@@ -9,7 +9,8 @@ use crate::kingpin::Context;
 pub fn run(ctx: &Context, _env: &EnvVarNames) -> Result<()> {
     match ctx.command.as_slice() {
         [_, command] if command == "format" => {
-            let parser = crate::util::create_promql_parser(ctx.bool("enable-experimental-functions"));
+            let parser =
+                crate::util::create_promql_parser(ctx.bool("enable-experimental-functions"));
             let query = ctx.arg("query");
             let (expr, result) = parser.parse_expr(query);
             result.map_err(anyhow::Error::msg)?;

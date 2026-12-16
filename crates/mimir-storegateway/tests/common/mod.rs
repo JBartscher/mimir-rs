@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mimir_proto::storepb::series_response::Result as SeriesResult;
-use mimir_proto::storepb::{chunk::Encoding as ProtoEncoding, label_matcher, LabelMatcher, SeriesRequest, SeriesResponse};
+use mimir_proto::storepb::{
+    chunk::Encoding as ProtoEncoding, label_matcher, LabelMatcher, SeriesRequest, SeriesResponse,
+};
 use mimir_storage::shipper::{BlockMeta as ShipperBlockMeta, SourceType};
 use mimir_storage::tsdb_blocks::bucketindex::{write_index, Updater};
 use mimir_storage::BucketClient;
@@ -14,7 +16,7 @@ use mimir_storegateway::bucket::{BucketBlock, BucketStore, ObjectBucketReader};
 use mimir_storegateway::bucket_index_reader::IndexBytesHeaderReader;
 use mimir_tsdb::block::BlockMetaCompaction;
 use mimir_tsdb::chunkenc::{
-    CounterResetHint, Encoding, EncodedChunk, FloatHistogram, Histogram, HistogramSpan,
+    CounterResetHint, EncodedChunk, Encoding, FloatHistogram, Histogram, HistogramSpan,
 };
 use mimir_tsdb::compact::{
     decode_chunk_samples, encode_samples_into_chunks, write_block_from_series, CompactionSeries,
@@ -38,7 +40,11 @@ pub fn labels_of(name: &str, i: usize) -> Labels {
 pub fn float_samples(range: std::ops::Range<i64>, step: i64, offset: f64) -> Vec<DecodedSample> {
     range
         .step_by(step as usize)
-        .map(|t| DecodedSample { st: 0, t, value: SampleValue::Float(t as f64 + offset) })
+        .map(|t| DecodedSample {
+            st: 0,
+            t,
+            value: SampleValue::Float(t as f64 + offset),
+        })
         .collect()
 }
 
@@ -60,18 +66,34 @@ pub fn histogram_samples(range: std::ops::Range<i64>, step: i64) -> Vec<DecodedS
                     CounterResetHint::NotCounterReset
                 },
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 2 },
-                    HistogramSpan { offset: 1, length: 2 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 2,
+                    },
+                    HistogramSpan {
+                        offset: 1,
+                        length: 2,
+                    },
                 ],
                 positive_buckets: vec![i + 1, 1, -1, 0],
                 negative_spans: vec![
-                    HistogramSpan { offset: 0, length: 2 },
-                    HistogramSpan { offset: 1, length: 2 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 2,
+                    },
+                    HistogramSpan {
+                        offset: 1,
+                        length: 2,
+                    },
                 ],
                 negative_buckets: vec![i + 1, 1, -1, 0],
                 ..Default::default()
             };
-            DecodedSample { st: 0, t, value: SampleValue::Histogram(Box::new(h)) }
+            DecodedSample {
+                st: 0,
+                t,
+                value: SampleValue::Histogram(Box::new(h)),
+            }
         })
         .collect()
 }
@@ -94,18 +116,44 @@ pub fn float_histogram_samples(range: std::ops::Range<i64>, step: i64) -> Vec<De
                     CounterResetHint::NotCounterReset
                 },
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 2 },
-                    HistogramSpan { offset: 1, length: 2 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 2,
+                    },
+                    HistogramSpan {
+                        offset: 1,
+                        length: 2,
+                    },
                 ],
-                positive_buckets: vec![(i + 1) as f64, (i + 2) as f64, (i + 1) as f64, (i + 1) as f64],
+                positive_buckets: vec![
+                    (i + 1) as f64,
+                    (i + 2) as f64,
+                    (i + 1) as f64,
+                    (i + 1) as f64,
+                ],
                 negative_spans: vec![
-                    HistogramSpan { offset: 0, length: 2 },
-                    HistogramSpan { offset: 1, length: 2 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 2,
+                    },
+                    HistogramSpan {
+                        offset: 1,
+                        length: 2,
+                    },
                 ],
-                negative_buckets: vec![(i + 1) as f64, (i + 2) as f64, (i + 1) as f64, (i + 1) as f64],
+                negative_buckets: vec![
+                    (i + 1) as f64,
+                    (i + 2) as f64,
+                    (i + 1) as f64,
+                    (i + 1) as f64,
+                ],
                 ..Default::default()
             };
-            DecodedSample { st: 0, t, value: SampleValue::FloatHistogram(Box::new(fh)) }
+            DecodedSample {
+                st: 0,
+                t,
+                value: SampleValue::FloatHistogram(Box::new(fh)),
+            }
         })
         .collect()
 }
@@ -142,17 +190,29 @@ pub fn stage_block(
         mint,
         maxt,
         series,
-        BlockMetaCompaction { level: 1, ..Default::default() },
+        BlockMetaCompaction {
+            level: 1,
+            ..Default::default()
+        },
         false,
         segment_size,
     )
     .unwrap()
     .unwrap();
-    StagedBlock { id: meta.ulid, dir: stage.join(meta.ulid.to_string()), mint, maxt }
+    StagedBlock {
+        id: meta.ulid,
+        dir: stage.join(meta.ulid.to_string()),
+        mint,
+        maxt,
+    }
 }
 
 pub fn run<F: std::future::Future>(f: F) -> F::Output {
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(f)
 }
 
 /// Uploads the blocks of every tenant to `bucket` and publishes each tenant's bucket index.
@@ -168,8 +228,10 @@ pub fn upload_blocks(bucket: &BucketClient, tenants: &[(&str, &[&StagedBlock])])
                     .await
                     .unwrap();
             }
-            let (idx, partials) =
-                Updater::new(&user_bucket, "", 1, 1).update_index(None).await.unwrap();
+            let (idx, partials) = Updater::new(&user_bucket, "", 1, 1)
+                .update_index(None)
+                .await
+                .unwrap();
             assert!(partials.is_empty());
             assert!(idx.blocks.len() >= blocks.len());
             write_index(&user_bucket, "", &idx).await.unwrap();
@@ -185,7 +247,11 @@ pub fn bucket_with_tenants(tenants: &[(&str, &[&StagedBlock])]) -> BucketClient 
 
 /// A bucket store whose blocks are served straight from memory, without any sync.
 pub fn store_from_staged(user: &str, blocks: &[&StagedBlock]) -> BucketStore {
-    store_from_staged_with_cache(user, blocks, mimir_storegateway::bucket::new_noop_index_cache())
+    store_from_staged_with_cache(
+        user,
+        blocks,
+        mimir_storegateway::bucket::new_noop_index_cache(),
+    )
 }
 
 pub fn store_from_staged_with_cache(
@@ -201,7 +267,10 @@ pub fn store_from_staged_with_cache(
         for entry in std::fs::read_dir(block.dir.join("chunks")).unwrap() {
             let entry = entry.unwrap();
             let name = entry.file_name().to_string_lossy().into_owned();
-            objects.insert(format!("{}/chunks/{name}", block.id), std::fs::read(entry.path()).unwrap());
+            objects.insert(
+                format!("{}/chunks/{name}", block.id),
+                std::fs::read(entry.path()).unwrap(),
+            );
             segments.push(name);
         }
         segments.sort();
@@ -243,7 +312,13 @@ pub fn eq_matcher(name: &str, value: &str) -> LabelMatcher {
     }
 }
 
-pub fn series_request(name: &str, mint: i64, maxt: i64, skip_chunks: bool, batch: u64) -> SeriesRequest {
+pub fn series_request(
+    name: &str,
+    mint: i64,
+    maxt: i64,
+    skip_chunks: bool,
+    batch: u64,
+) -> SeriesRequest {
     SeriesRequest {
         min_time: mint,
         max_time: maxt,
@@ -283,18 +358,24 @@ pub fn decode_series(responses: &[SeriesResponse]) -> Vec<SeriesOut> {
         match response.result.as_ref().expect("empty Series frame") {
             SeriesResult::StreamingSeries(batch) => {
                 assert!(!end_seen, "series frame after the end-of-series marker");
-                out.extend(batch.series.iter().map(|s| SeriesOut {
-                    labels: s.labels.iter().map(|l| (l.name.clone(), l.value.clone())).collect(),
-                    chunks: Vec::new(),
+                out.extend(batch.series.iter().map(|s| {
+                    SeriesOut {
+                        labels: s
+                            .labels
+                            .iter()
+                            .map(|l| (l.name.clone(), l.value.clone()))
+                            .collect(),
+                        chunks: Vec::new(),
+                    }
                 }));
                 end_seen = batch.is_end_of_series_stream;
             }
             SeriesResult::StreamingChunks(batch) => {
                 assert!(end_seen, "chunks frame before the end-of-series marker");
                 for entry in &batch.series {
-                    let series = out
-                        .get_mut(entry.series_index as usize)
-                        .unwrap_or_else(|| panic!("chunks for unknown series index {}", entry.series_index));
+                    let series = out.get_mut(entry.series_index as usize).unwrap_or_else(|| {
+                        panic!("chunks for unknown series index {}", entry.series_index)
+                    });
                     for chunk in &entry.chunks {
                         let encoding = match ProtoEncoding::try_from(chunk.raw.r#type).unwrap() {
                             ProtoEncoding::Chunk_XOR => Encoding::Xor,
@@ -302,7 +383,8 @@ pub fn decode_series(responses: &[SeriesResponse]) -> Vec<SeriesOut> {
                             ProtoEncoding::Chunk_FloatHistogram => Encoding::FloatHistogram,
                             other => panic!("unexpected chunk encoding {other:?}"),
                         };
-                        let encoded = EncodedChunk::from_bytes(encoding, chunk.raw.data.to_vec()).unwrap();
+                        let encoded =
+                            EncodedChunk::from_bytes(encoding, chunk.raw.data.to_vec()).unwrap();
                         series.chunks.push(ChunkOut {
                             encoding,
                             min_time: chunk.min_time,
@@ -322,9 +404,12 @@ pub fn queried_blocks(responses: &[SeriesResponse]) -> Vec<String> {
     responses
         .iter()
         .filter_map(|r| match &r.result {
-            Some(SeriesResult::ResponseHints(h)) => {
-                Some(h.queried_blocks.iter().map(|b| b.id.clone()).collect::<Vec<_>>())
-            }
+            Some(SeriesResult::ResponseHints(h)) => Some(
+                h.queried_blocks
+                    .iter()
+                    .map(|b| b.id.clone())
+                    .collect::<Vec<_>>(),
+            ),
             _ => None,
         })
         .flatten()

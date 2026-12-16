@@ -41,14 +41,16 @@ use mimir_conformance::oracle::{
     VerifyTsdbDirResponse, WriteRequestJson, WriteTsdbFixtureRequest, WriteTsdbFixtureResponse,
 };
 use mimir_conformance::twin::{free_tcp_ports, start_mimir, Impl, Proc};
+use mimir_proto::ingesterpb::ingester_client::IngesterClient;
 use mimir_proto::ringpb::{Desc, InstanceDesc, InstanceState};
 use mimir_proto::zerocopy::{
     decode_rw2_stream, DecodeOptions, Rw2ResolvedScratch, WriteRequestScratch,
 };
 use mimir_proto::{cortexpb, ingesterpb};
-use mimir_proto::ingesterpb::ingester_client::IngesterClient;
 use mimir_ring::prost::Message as _;
-use mimir_ring::ring::replication_strategy::{DefaultReplicationStrategy, READ, WRITE, WRITE_NO_EXTEND};
+use mimir_ring::ring::replication_strategy::{
+    DefaultReplicationStrategy, READ, WRITE, WRITE_NO_EXTEND,
+};
 use mimir_ring::ring::{Ring, RingSettings};
 use mimir_tsdb::chunkenc::histogram_model::{CounterResetHint, Histogram, HistogramSpan};
 use mimir_tsdb::chunkenc::{
@@ -156,10 +158,17 @@ async fn wait_ready(http: &reqwest::Client, p: &mut Proc, port: u16, timeout: Du
     let dl = std::time::Instant::now() + timeout;
     loop {
         if let Some(st) = p.try_wait() {
-            panic!("process exited early ({st:?}):
-{}", p.log());
+            panic!(
+                "process exited early ({st:?}):
+{}",
+                p.log()
+            );
         }
-        if let Ok(r) = http.get(format!("http://127.0.0.1:{port}/ready")).send().await {
+        if let Ok(r) = http
+            .get(format!("http://127.0.0.1:{port}/ready"))
+            .send()
+            .await
+        {
             if r.status() == 200 {
                 return;
             }
@@ -234,10 +243,7 @@ async fn run_query_stream(
         matchers,
         streaming_chunks_batch_size: 1000,
     };
-    let mut stream = client
-        .query_stream(with_org(org, req))
-        .await?
-        .into_inner();
+    let mut stream = client.query_stream(with_org(org, req)).await?.into_inner();
     let mut series: Vec<DecodedQuerySeries> = Vec::new();
     while let Some(msg) = stream.next().await {
         let msg = msg?;
@@ -265,7 +271,12 @@ async fn run_query_stream(
                 let enc = wire_enc_to_tsdb(ch.encoding);
                 let ec = EncodedChunk::from_bytes(enc, ch.data.to_vec()).expect("from_bytes");
                 let decoded = decode_chunk_samples(&ec).expect("decode wire chunk");
-                target.chunk_spans.push((ch.start_timestamp_ms, ch.end_timestamp_ms, ch.encoding, decoded.len()));
+                target.chunk_spans.push((
+                    ch.start_timestamp_ms,
+                    ch.end_timestamp_ms,
+                    ch.encoding,
+                    decoded.len(),
+                ));
                 for ds in decoded {
                     let nv = match ds.value {
                         SampleValue::Float(v) => NormVal::Float(v.to_bits()),
@@ -275,7 +286,11 @@ async fn run_query_stream(
                             sum_bits: h.sum.to_bits(),
                             zero_bits: h.zero_count,
                             is_float: false,
-                            pos_spans: h.positive_spans.iter().map(|s| (s.offset, s.length)).collect(),
+                            pos_spans: h
+                                .positive_spans
+                                .iter()
+                                .map(|s| (s.offset, s.length))
+                                .collect(),
                             pos_len: h.positive_buckets.len(),
                         },
                         SampleValue::FloatHistogram(h) => NormVal::Hist {
@@ -284,7 +299,11 @@ async fn run_query_stream(
                             sum_bits: h.sum.to_bits(),
                             zero_bits: h.zero_count.to_bits(),
                             is_float: true,
-                            pos_spans: h.positive_spans.iter().map(|s| (s.offset, s.length)).collect(),
+                            pos_spans: h
+                                .positive_spans
+                                .iter()
+                                .map(|s| (s.offset, s.length))
+                                .collect(),
                             pos_len: h.positive_buckets.len(),
                         },
                     };
@@ -391,8 +410,13 @@ fn w41_twin_sharded_query_stream_head_and_multi_blocks_parity() {
                         sum: 10.5 + blk as f64,
                         schema: 1,
                         zero_threshold: 0.001,
-                        zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(2 + blk as u64)),
-                        positive_spans: vec![cortexpb::BucketSpan { offset: 0, length: 3 }],
+                        zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(
+                            2 + blk as u64,
+                        )),
+                        positive_spans: vec![cortexpb::BucketSpan {
+                            offset: 0,
+                            length: 3,
+                        }],
                         positive_deltas: vec![5, 1, -2],
                         timestamp: ts0,
                         ..Default::default()
@@ -403,8 +427,13 @@ fn w41_twin_sharded_query_stream_head_and_multi_blocks_parity() {
                         sum: 18.25 + blk as f64,
                         schema: 1,
                         zero_threshold: 0.001,
-                        zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(3 + blk as u64)),
-                        positive_spans: vec![cortexpb::BucketSpan { offset: 0, length: 3 }],
+                        zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(
+                            3 + blk as u64,
+                        )),
+                        positive_spans: vec![cortexpb::BucketSpan {
+                            offset: 0,
+                            length: 3,
+                        }],
                         positive_deltas: vec![7, 2, -3],
                         timestamp: ts0 + 30_000,
                         ..Default::default()
@@ -423,8 +452,13 @@ fn w41_twin_sharded_query_stream_head_and_multi_blocks_parity() {
                             sum: 44.0 + blk as f64,
                             schema: 1,
                             zero_threshold: 0.001,
-                            zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountFloat(1.5 + blk as f64)),
-                            positive_spans: vec![cortexpb::BucketSpan { offset: 0, length: 2 }],
+                            zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountFloat(
+                                1.5 + blk as f64,
+                            )),
+                            positive_spans: vec![cortexpb::BucketSpan {
+                                offset: 0,
+                                length: 2,
+                            }],
                             positive_counts: vec![5.0, 6.0],
                             timestamp: ts0,
                             ..Default::default()
@@ -437,7 +471,10 @@ fn w41_twin_sharded_query_stream_head_and_multi_blocks_parity() {
                             sum: 15.0 + blk as f64,
                             schema: -53,
                             custom_values: vec![0.1, 1.0, 5.0],
-                            positive_spans: vec![cortexpb::BucketSpan { offset: 0, length: 3 }],
+                            positive_spans: vec![cortexpb::BucketSpan {
+                                offset: 0,
+                                length: 3,
+                            }],
                             positive_deltas: vec![b0, 1, 0],
                             timestamp: ts0,
                             ..Default::default()
@@ -452,8 +489,14 @@ fn w41_twin_sharded_query_stream_head_and_multi_blocks_parity() {
                     ts_list.push(cortexpb::TimeSeries {
                         labels,
                         samples: vec![
-                            cortexpb::Sample { value: (i as f64) + (blk as f64) * 10.0, timestamp_ms: ts0 },
-                            cortexpb::Sample { value: (i as f64) + (blk as f64) * 10.0 + 1.5, timestamp_ms: ts0 + 30_000 },
+                            cortexpb::Sample {
+                                value: (i as f64) + (blk as f64) * 10.0,
+                                timestamp_ms: ts0,
+                            },
+                            cortexpb::Sample {
+                                value: (i as f64) + (blk as f64) * 10.0 + 1.5,
+                                timestamp_ms: ts0 + 30_000,
+                            },
                         ],
                         ..Default::default()
                     });
@@ -485,14 +528,30 @@ fn w41_twin_sharded_query_stream_head_and_multi_blocks_parity() {
             source: cortexpb::write_request::SourceEnum::Api as i32,
             ..Default::default()
         };
-        gc.push(with_org("tenant-w41", ooo_wr.clone())).await.unwrap();
+        gc.push(with_org("tenant-w41", ooo_wr.clone()))
+            .await
+            .unwrap();
         rc.push(with_org("tenant-w41", ooo_wr)).await.unwrap();
 
         // Wait until BOTH Go and Rust compact at least 2 blocks onto disk!
         let dl = std::time::Instant::now() + Duration::from_secs(30);
         loop {
-            let gm = http.get(format!("http://127.0.0.1:{}/metrics", hports[0])).send().await.unwrap().text().await.unwrap();
-            let rm = http.get(format!("http://127.0.0.1:{}/metrics", hports[1])).send().await.unwrap().text().await.unwrap();
+            let gm = http
+                .get(format!("http://127.0.0.1:{}/metrics", hports[0]))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            let rm = http
+                .get(format!("http://127.0.0.1:{}/metrics", hports[1]))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
             let g_blks = extract_metric_sum(&gm, "cortex_ingester_tsdb_blocks_loaded");
             let r_blks = extract_metric_sum(&rm, "cortex_ingester_tsdb_blocks_loaded");
             if g_blks >= 3.0 && r_blks >= 3.0 {
@@ -525,36 +584,67 @@ fn w41_twin_sharded_query_stream_head_and_multi_blocks_parity() {
             source: cortexpb::write_request::SourceEnum::Api as i32,
             ..Default::default()
         };
-        gc.push(with_org("tenant-w41", ooo_live_wr.clone())).await.unwrap();
+        gc.push(with_org("tenant-w41", ooo_live_wr.clone()))
+            .await
+            .unwrap();
         rc.push(with_org("tenant-w41", ooo_live_wr)).await.unwrap();
 
         let q_start = t_blk0;
         let q_end = t_blk0 + 4 * block_ms;
 
         // 1a. Unsharded QueryStream across Head + compacted blocks: exact parity!
-        let g_all = run_query_stream(&mut gc, "tenant-w41", q_start, q_end, vec![eq_matcher("__name__", "w41_sharded_metric")])
-            .await
-            .unwrap();
-        let r_all = run_query_stream(&mut rc, "tenant-w41", q_start, q_end, vec![eq_matcher("__name__", "w41_sharded_metric")])
-            .await
-            .unwrap();
+        let g_all = run_query_stream(
+            &mut gc,
+            "tenant-w41",
+            q_start,
+            q_end,
+            vec![eq_matcher("__name__", "w41_sharded_metric")],
+        )
+        .await
+        .unwrap();
+        let r_all = run_query_stream(
+            &mut rc,
+            "tenant-w41",
+            q_start,
+            q_end,
+            vec![eq_matcher("__name__", "w41_sharded_metric")],
+        )
+        .await
+        .unwrap();
         assert_eq!(g_all.len(), 160);
         assert_eq!(r_all.len(), 160);
         let mut saw_compacted_ooo = false;
         let mut saw_live_head_ooo = false;
         for (idx, (rs, gs)) in r_all.iter().zip(g_all.iter()).enumerate() {
-            assert_eq!(rs, gs, "unsharded QueryStream mismatch at series {idx} ({:?})", rs.labels);
+            assert_eq!(
+                rs, gs,
+                "unsharded QueryStream mismatch at series {idx} ({:?})",
+                rs.labels
+            );
             if rs.labels.iter().any(|(k, v)| k == "pod" && v == "pod-002") {
-                assert_eq!(rs.chunk_count, 5, "pod-002 must have 5 chunks (2 blocks + 1 compacted OOO block + 2 Head)");
+                assert_eq!(
+                    rs.chunk_count, 5,
+                    "pod-002 must have 5 chunks (2 blocks + 1 compacted OOO block + 2 Head)"
+                );
                 saw_compacted_ooo = true;
             }
             if rs.labels.iter().any(|(k, v)| k == "pod" && v == "pod-006") {
-                assert_eq!(rs.chunk_count, 4, "pod-006 must have 4 chunks (2 blocks + 2 Head with live OOO merged)");
-                assert_eq!(rs.chunk_spans.last().unwrap().3, 3, "pod-006 Head chunk must merge live OOO sample (3 samples)");
+                assert_eq!(
+                    rs.chunk_count, 4,
+                    "pod-006 must have 4 chunks (2 blocks + 2 Head with live OOO merged)"
+                );
+                assert_eq!(
+                    rs.chunk_spans.last().unwrap().3,
+                    3,
+                    "pod-006 Head chunk must merge live OOO sample (3 samples)"
+                );
                 saw_live_head_ooo = true;
             }
         }
-        assert!(saw_compacted_ooo && saw_live_head_ooo, "must observe both compacted and live-Head OOO series");
+        assert!(
+            saw_compacted_ooo && saw_live_head_ooo,
+            "must observe both compacted and live-Head OOO series"
+        );
 
         // 1b. Concurrent 16-way sharded QueryStream (hits PostingsForMatchersCache ShardHashSlot
         //     singleflight + lazy O(1) IndexReader direct offsets + 3-pass Phase 2 batching!):
@@ -569,10 +659,14 @@ fn w41_twin_sharded_query_stream_head_and_multi_blocks_parity() {
             ];
             let ms2 = ms.clone();
             g_futs.push(tokio::spawn(async move {
-                run_query_stream(&mut gc_c, "tenant-w41", q_start, q_end, ms).await.unwrap()
+                run_query_stream(&mut gc_c, "tenant-w41", q_start, q_end, ms)
+                    .await
+                    .unwrap()
             }));
             r_futs.push(tokio::spawn(async move {
-                run_query_stream(&mut rc_c, "tenant-w41", q_start, q_end, ms2).await.unwrap()
+                run_query_stream(&mut rc_c, "tenant-w41", q_start, q_end, ms2)
+                    .await
+                    .unwrap()
             }));
         }
         let mut total_sharded_series = 0usize;
@@ -580,13 +674,17 @@ fn w41_twin_sharded_query_stream_head_and_multi_blocks_parity() {
             let gs = gf.await.unwrap();
             let rs = rf.await.unwrap();
             assert_eq!(
-                rs, gs,
+                rs,
+                gs,
                 "sharded QueryStream mismatch on shard {}_of_16",
                 s + 1
             );
             total_sharded_series += rs.len();
         }
-        assert_eq!(total_sharded_series, 160, "union of 16 shards must cover all 160 series exactly once");
+        assert_eq!(
+            total_sharded_series, 160,
+            "union of 16 shards must cover all 160 series exactly once"
+        );
 
         // 1c. Invalid __query_shard__ error parity vs Go!
         for bad_shard in ["0_of_16", "17_of_16", "1_of_0", "not_a_shard", "+1_of_16"] {
@@ -600,23 +698,54 @@ fn w41_twin_sharded_query_stream_head_and_multi_blocks_parity() {
             let re = run_query_stream(&mut rc, "tenant-w41", q_start, q_end, ms)
                 .await
                 .expect_err("Rust must reject invalid shard");
-            assert_eq!(re.code(), ge.code(), "gRPC status code mismatch for shard={bad_shard}: rust={re:?} go={ge:?}");
+            assert_eq!(
+                re.code(),
+                ge.code(),
+                "gRPC status code mismatch for shard={bad_shard}: rust={re:?} go={ge:?}"
+            );
         }
 
         // 1d. Verify PostingsForMatchersCache actually hit on BOTH Go and Rust during 16-way sharded queries!
-        let gm_after = http.get(format!("http://127.0.0.1:{}/metrics", hports[0])).send().await.unwrap().text().await.unwrap();
-        let rm_after = http.get(format!("http://127.0.0.1:{}/metrics", hports[1])).send().await.unwrap().text().await.unwrap();
-        let g_hits = extract_metric_sum(&gm_after, "cortex_ingester_tsdb_block_postings_for_matchers_cache_hits_total");
-        let r_hits = extract_metric_sum(&rm_after, "cortex_ingester_tsdb_block_postings_for_matchers_cache_hits_total");
-        assert!(g_hits > 0.0 && r_hits > 0.0, "expected block postings cache hits on both (go={g_hits}, rust={r_hits})");
+        let gm_after = http
+            .get(format!("http://127.0.0.1:{}/metrics", hports[0]))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let rm_after = http
+            .get(format!("http://127.0.0.1:{}/metrics", hports[1]))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let g_hits = extract_metric_sum(
+            &gm_after,
+            "cortex_ingester_tsdb_block_postings_for_matchers_cache_hits_total",
+        );
+        let r_hits = extract_metric_sum(
+            &rm_after,
+            "cortex_ingester_tsdb_block_postings_for_matchers_cache_hits_total",
+        );
+        assert!(
+            g_hits > 0.0 && r_hits > 0.0,
+            "expected block postings cache hits on both (go={g_hits}, rust={r_hits})"
+        );
 
         drop(gc);
         drop(rc);
         for mut p in procs {
             p.sigterm();
             let st = p.wait_exit(Duration::from_secs(20)).expect("exit");
-            assert!(st.success(), "exit={st:?}:
-{}", p.log());
+            assert!(
+                st.success(),
+                "exit={st:?}:
+{}",
+                p.log()
+            );
         }
     });
 }
@@ -655,7 +784,14 @@ fn w41_twin_label_names_and_values_dense_sparse_and_metadata_parity() {
         let mut ts_list = Vec::with_capacity(400);
         for i in 0..400usize {
             let mut labels = vec![
-                cortexpb::LabelPair::from_static("__name__", if i < 300 { "dense_metric" } else { "sparse_metric" }),
+                cortexpb::LabelPair::from_static(
+                    "__name__",
+                    if i < 300 {
+                        "dense_metric"
+                    } else {
+                        "sparse_metric"
+                    },
+                ),
                 lp("env", if i % 2 == 0 { "prod" } else { "staging" }),
                 lp("service", format!("svc-{}", i % 25)),
                 lp("pod", format!("pod-{i:04}")),
@@ -697,11 +833,11 @@ fn w41_twin_label_names_and_values_dense_sparse_and_metadata_parity() {
 
         let matcher_sets: Vec<Vec<ingesterpb::LabelMatcher>> = vec![
             vec![],
-            vec![eq_matcher("env", "prod")],                       // dense (200/400)
-            vec![eq_matcher("__name__", "dense_metric")],          // very dense (300/400)
-            vec![eq_matcher("rare_label", "needle")],              // ultra-sparse (1/400)
+            vec![eq_matcher("env", "prod")], // dense (200/400)
+            vec![eq_matcher("__name__", "dense_metric")], // very dense (300/400)
+            vec![eq_matcher("rare_label", "needle")], // ultra-sparse (1/400)
             vec![eq_matcher("service", "svc-7"), eq_matcher("env", "staging")],
-            vec![eq_matcher("service", "does-not-exist")],         // empty match
+            vec![eq_matcher("service", "does-not-exist")], // empty match
         ];
 
         for ms in &matcher_sets {
@@ -723,27 +859,50 @@ fn w41_twin_label_names_and_values_dense_sparse_and_metadata_parity() {
             let mut g_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
             while let Some(msg) = g_stream.next().await {
                 for item in msg.unwrap().items {
-                    g_map.entry(item.label_name).or_default().extend(item.values);
+                    g_map
+                        .entry(item.label_name)
+                        .or_default()
+                        .extend(item.values);
                 }
             }
             let mut r_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
             while let Some(msg) = r_stream.next().await {
                 for item in msg.unwrap().items {
-                    r_map.entry(item.label_name).or_default().extend(item.values);
+                    r_map
+                        .entry(item.label_name)
+                        .or_default()
+                        .extend(item.values);
                 }
             }
-            for v in g_map.values_mut() { v.sort(); }
-            for v in r_map.values_mut() { v.sort(); }
+            for v in g_map.values_mut() {
+                v.sort();
+            }
+            for v in r_map.values_mut() {
+                v.sort();
+            }
             assert_eq!(r_map, g_map, "LabelNamesAndValues mismatch for {ms:?}");
 
             // Streaming LabelValuesCardinality
             let card_req = ingesterpb::LabelValuesCardinalityRequest {
-                label_names: vec!["env".into(), "service".into(), "rare_label".into(), "missing".into()],
+                label_names: vec![
+                    "env".into(),
+                    "service".into(),
+                    "rare_label".into(),
+                    "missing".into(),
+                ],
                 matchers: ms.clone(),
                 count_method: ingesterpb::CountMethod::Active as i32,
             };
-            let mut g_cstream = gc.label_values_cardinality(with_org("tenant-lbl", card_req.clone())).await.unwrap().into_inner();
-            let mut r_cstream = rc.label_values_cardinality(with_org("tenant-lbl", card_req)).await.unwrap().into_inner();
+            let mut g_cstream = gc
+                .label_values_cardinality(with_org("tenant-lbl", card_req.clone()))
+                .await
+                .unwrap()
+                .into_inner();
+            let mut r_cstream = rc
+                .label_values_cardinality(with_org("tenant-lbl", card_req))
+                .await
+                .unwrap()
+                .into_inner();
             let mut g_card: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
             while let Some(msg) = g_cstream.next().await {
                 for item in msg.unwrap().items {
@@ -766,8 +925,32 @@ fn w41_twin_label_names_and_values_dense_sparse_and_metadata_parity() {
         }
 
         // MetricsMetadata parity
-        let g_meta = gc.metrics_metadata(with_org("tenant-lbl", ingesterpb::MetricsMetadataRequest { limit: 0, limit_per_metric: 0, metric: "".into(), metric_names: Vec::new() })).await.unwrap().into_inner();
-        let r_meta = rc.metrics_metadata(with_org("tenant-lbl", ingesterpb::MetricsMetadataRequest { limit: 0, limit_per_metric: 0, metric: "".into(), metric_names: Vec::new() })).await.unwrap().into_inner();
+        let g_meta = gc
+            .metrics_metadata(with_org(
+                "tenant-lbl",
+                ingesterpb::MetricsMetadataRequest {
+                    limit: 0,
+                    limit_per_metric: 0,
+                    metric: "".into(),
+                    metric_names: Vec::new(),
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        let r_meta = rc
+            .metrics_metadata(with_org(
+                "tenant-lbl",
+                ingesterpb::MetricsMetadataRequest {
+                    limit: 0,
+                    limit_per_metric: 0,
+                    metric: "".into(),
+                    metric_names: Vec::new(),
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner();
         let mut gm_sorted = g_meta.metadata;
         let mut rm_sorted = r_meta.metadata;
         gm_sorted.sort_by(|a, b| a.metric_family_name.cmp(&b.metric_family_name));
@@ -779,8 +962,12 @@ fn w41_twin_label_names_and_values_dense_sparse_and_metadata_parity() {
         for mut p in procs {
             p.sigterm();
             let st = p.wait_exit(Duration::from_secs(20)).expect("exit");
-            assert!(st.success(), "exit={st:?}:
-{}", p.log());
+            assert!(
+                st.success(),
+                "exit={st:?}:
+{}",
+                p.log()
+            );
         }
     });
 }
@@ -814,8 +1001,15 @@ fn w41_cross_engine_compaction_index_chunks_head_and_wal_checkpoint_parity() {
                     ("big", long_val.as_str()),
                     ("pod", pod.as_str()),
                 ];
-                app.append_float(None, &pairs, ts, (blk * 1000 + i as i64) as f64).unwrap();
-                app.append_float(None, &pairs, ts + 15_000, (blk * 1000 + i as i64) as f64 + 0.5).unwrap();
+                app.append_float(None, &pairs, ts, (blk * 1000 + i as i64) as f64)
+                    .unwrap();
+                app.append_float(
+                    None,
+                    &pairs,
+                    ts + 15_000,
+                    (blk * 1000 + i as i64) as f64 + 0.5,
+                )
+                .unwrap();
             } else if i == 1 {
                 let pairs = [
                     ("__name__", "w41_xeng"),
@@ -823,7 +1017,8 @@ fn w41_cross_engine_compaction_index_chunks_head_and_wal_checkpoint_parity() {
                     ("pod", pod.as_str()),
                     ("utf8", "日本語-αβγ"),
                 ];
-                app.append_float(None, &pairs, ts, (blk * 1000 + i as i64) as f64).unwrap();
+                app.append_float(None, &pairs, ts, (blk * 1000 + i as i64) as f64)
+                    .unwrap();
             } else if i % 5 == 0 {
                 let pairs = [
                     ("__name__", "w41_xeng_hist"),
@@ -837,7 +1032,10 @@ fn w41_cross_engine_compaction_index_chunks_head_and_wal_checkpoint_parity() {
                     zero_count: 3 + blk as u64,
                     count: 21 + blk as u64,
                     sum: 12.5 + blk as f64,
-                    positive_spans: vec![HistogramSpan { offset: 0, length: 3 }],
+                    positive_spans: vec![HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    }],
                     positive_buckets: vec![5, 2, -1],
                     negative_spans: Vec::new(),
                     negative_buckets: Vec::new(),
@@ -850,16 +1048,28 @@ fn w41_cross_engine_compaction_index_chunks_head_and_wal_checkpoint_parity() {
                     ("app", app_v.as_str()),
                     ("pod", pod.as_str()),
                 ];
-                app.append_float(None, &pairs, ts, (blk * 1000 + i as i64) as f64).unwrap();
-                app.append_float(None, &pairs, ts + 15_000, (blk * 1000 + i as i64) as f64 + 0.25).unwrap();
+                app.append_float(None, &pairs, ts, (blk * 1000 + i as i64) as f64)
+                    .unwrap();
+                app.append_float(
+                    None,
+                    &pairs,
+                    ts + 15_000,
+                    (blk * 1000 + i as i64) as f64 + 0.25,
+                )
+                .unwrap();
             }
         }
         app.commit().unwrap();
         if blk < 2 {
-            db.compact_head_range(blk * block_ms, (blk + 1) * block_ms).unwrap();
+            db.compact_head_range(blk * block_ms, (blk + 1) * block_ms)
+                .unwrap();
         }
     }
-    assert_eq!(db.blocks().len(), 2, "expected 2 compacted ULID blocks written by Rust");
+    assert_eq!(
+        db.blocks().len(),
+        2,
+        "expected 2 compacted ULID blocks written by Rust"
+    );
     db.close().unwrap();
 
     // Ask real Go prometheus/tsdb to open, replay WAL + chunks_head + both compacted blocks, and validate CRC32C/symbols/postings!
@@ -870,9 +1080,15 @@ fn w41_cross_engine_compaction_index_chunks_head_and_wal_checkpoint_parity() {
             read_only: false,
         },
     )
-    .expect("Go prometheus/tsdb must cleanly open & validate Rust-compacted blocks + WAL + chunks_head");
+    .expect(
+        "Go prometheus/tsdb must cleanly open & validate Rust-compacted blocks + WAL + chunks_head",
+    );
     assert_eq!(go_verify.block_ulids.len(), 2);
-    assert_eq!(go_verify.series.len(), 120, "Go must see all 120 series intact");
+    assert_eq!(
+        go_verify.series.len(),
+        120,
+        "Go must see all 120 series intact"
+    );
 
     // Direction B: Go writes a multi-series compacted ULID block -> Rust opens, runs lazy O(1)
     // IndexReader::series_stable_hash & 16-way sharded QueryStream, verifying exact parity!
@@ -880,19 +1096,39 @@ fn w41_cross_engine_compaction_index_chunks_head_and_wal_checkpoint_parity() {
     let mut fixture_series = Vec::new();
     for i in 0..80usize {
         let mut labels = vec![
-            LabelJson { name: "__name__".into(), value: "go_written_metric".into() },
-            LabelJson { name: "app".into(), value: format!("a-{}", i % 4) },
-            LabelJson { name: "pod".into(), value: format!("p-{i:03}") },
+            LabelJson {
+                name: "__name__".into(),
+                value: "go_written_metric".into(),
+            },
+            LabelJson {
+                name: "app".into(),
+                value: format!("a-{}", i % 4),
+            },
+            LabelJson {
+                name: "pod".into(),
+                value: format!("p-{i:03}"),
+            },
         ];
         if i == 0 {
-            labels.push(LabelJson { name: "big".into(), value: long_val.clone() });
+            labels.push(LabelJson {
+                name: "big".into(),
+                value: long_val.clone(),
+            });
         }
         labels.sort_by(|a, b| a.name.cmp(&b.name));
         fixture_series.push(TsdbSeriesFixtureJson {
             labels,
             samples: vec![
-                ChunkSampleJson { st: 0, t: 1_000_000, v: i as f64 },
-                ChunkSampleJson { st: 0, t: 1_015_000, v: (i as f64) + 1.25 },
+                ChunkSampleJson {
+                    st: 0,
+                    t: 1_000_000,
+                    v: i as f64,
+                },
+                ChunkSampleJson {
+                    st: 0,
+                    t: 1_015_000,
+                    v: (i as f64) + 1.25,
+                },
             ],
             histograms: Vec::new(),
             exemplars: Vec::new(),
@@ -962,32 +1198,62 @@ fn w41_rw2_single_pass_decode_and_schema_cache_vs_go_oracle() {
     for i in 0..30usize {
         let mut labels = if i < 10 {
             vec![
-                LabelJson { name: "__name__".into(), value: "rw2_same_schema".into() },
-                LabelJson { name: "app".into(), value: format!("app-{}", i % 3) },
-                LabelJson { name: "pod".into(), value: format!("pod-{i:02}") },
+                LabelJson {
+                    name: "__name__".into(),
+                    value: "rw2_same_schema".into(),
+                },
+                LabelJson {
+                    name: "app".into(),
+                    value: format!("app-{}", i % 3),
+                },
+                LabelJson {
+                    name: "pod".into(),
+                    value: format!("pod-{i:02}"),
+                },
             ]
         } else if i < 20 {
             // Wide 20-label schema switch (> 16 labels!)
-            let mut l = vec![LabelJson { name: "__name__".into(), value: "rw2_wide".into() }];
+            let mut l = vec![LabelJson {
+                name: "__name__".into(),
+                value: "rw2_wide".into(),
+            }];
             for k in 0..19 {
-                l.push(LabelJson { name: format!("k{k:02}"), value: format!("v-{i}-{k}") });
+                l.push(LabelJson {
+                    name: format!("k{k:02}"),
+                    value: format!("v-{i}-{k}"),
+                });
             }
             l
         } else {
             // Schema with empty label value
             vec![
-                LabelJson { name: "__name__".into(), value: "rw2_empty_val".into() },
-                LabelJson { name: "empty_k".into(), value: "".into() },
-                LabelJson { name: "pod".into(), value: format!("ep-{i}") },
+                LabelJson {
+                    name: "__name__".into(),
+                    value: "rw2_empty_val".into(),
+                },
+                LabelJson {
+                    name: "empty_k".into(),
+                    value: "".into(),
+                },
+                LabelJson {
+                    name: "pod".into(),
+                    value: format!("ep-{i}"),
+                },
             ]
         };
         labels.sort_by(|a, b| a.name.cmp(&b.name));
         timeseries.push(TimeSeriesJson {
             labels,
-            samples: vec![SampleJson { timestamp_ms: 1_700_000_000_000 + (i as i64) * 1000, value: (i as f64) * 1.5 }],
+            samples: vec![SampleJson {
+                timestamp_ms: 1_700_000_000_000 + (i as i64) * 1000,
+                value: (i as f64) * 1.5,
+            }],
             exemplars: if i % 5 == 0 {
                 vec![ExemplarJson {
-                    labels: vec![LabelJson { name: "trace_id".into(), value: format!("tr-{i}") }],
+                    labels: vec![LabelJson {
+                        name: "trace_id".into(),
+                        value: format!("tr-{i}"),
+                    }],
                     value: 0.42,
                     timestamp_ms: 1_700_000_000_000 + (i as i64) * 1000,
                 }]
@@ -1051,9 +1317,10 @@ fn w41_rw2_single_pass_decode_and_schema_cache_vs_go_oracle() {
             |s| {
                 assert!(!s.bad_utf8);
                 assert!(s.labels_sorted_unique);
-                let pairs: Vec<(String, String)> = mimir_tsdb::labels::iter_stringlabels(s.raw_encoded_labels)
-                    .map(|(k, v)| (k.to_string(), v.to_string()))
-                    .collect();
+                let pairs: Vec<(String, String)> =
+                    mimir_tsdb::labels::iter_stringlabels(s.raw_encoded_labels)
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect();
                 rust_raw.push((pairs, s.samples_range.clone(), s.created_timestamp));
             },
         )
@@ -1061,12 +1328,19 @@ fn w41_rw2_single_pass_decode_and_schema_cache_vs_go_oracle() {
         let rust_series: Vec<MaterializedSeries> = rust_raw
             .into_iter()
             .map(|(pairs, r, ct)| {
-                let samps = samp_arena[r].iter().map(|smp| (smp.timestamp_ms, smp.value)).collect();
+                let samps = samp_arena[r]
+                    .iter()
+                    .map(|smp| (smp.timestamp_ms, smp.value))
+                    .collect();
                 (pairs, samps, ct)
             })
             .collect();
 
-        assert_eq!(rust_series.len(), go_dec.timeseries.len(), "series count mismatch for mode={mode}");
+        assert_eq!(
+            rust_series.len(),
+            go_dec.timeseries.len(),
+            "series count mismatch for mode={mode}"
+        );
         for (idx, (r, g)) in rust_series.iter().zip(go_dec.timeseries.iter()).enumerate() {
             let g_pairs: Vec<(String, String)> = g
                 .labels
@@ -1080,7 +1354,10 @@ fn w41_rw2_single_pass_decode_and_schema_cache_vs_go_oracle() {
                 .collect();
             assert_eq!(r.0, g_pairs, "labels mismatch at series {idx} mode={mode}");
             assert_eq!(r.1, g_samps, "samples mismatch at series {idx} mode={mode}");
-            assert_eq!(r.2, g.created_timestamp, "created_timestamp mismatch at series {idx} mode={mode}");
+            assert_eq!(
+                r.2, g.created_timestamp,
+                "created_timestamp mismatch at series {idx} mode={mode}"
+            );
         }
     }
 
@@ -1105,15 +1382,27 @@ fn w41_rw2_single_pass_decode_and_schema_cache_vs_go_oracle() {
     };
     let malformed_cases: &[(&str, Vec<u8>)] = &[
         // Odd number of packed labels_refs: [1, 2, 1]
-        ("odd_packed_labels_refs", make_rw2_with_ts(&[0x0a, 0x03, 0x01, 0x02, 0x01])),
+        (
+            "odd_packed_labels_refs",
+            make_rw2_with_ts(&[0x0a, 0x03, 0x01, 0x02, 0x01]),
+        ),
         // Out-of-bounds symbol ref in packed labels_refs: [1, 99]
         ("oob_symbol_ref", make_rw2_with_ts(&[0x0a, 0x02, 0x01, 99])),
         // Truncated varint inside packed labels_refs
-        ("truncated_varint_in_packed_refs", make_rw2_with_ts(&[0x0a, 0x02, 0x01, 0x80])),
+        (
+            "truncated_varint_in_packed_refs",
+            make_rw2_with_ts(&[0x0a, 0x02, 0x01, 0x80]),
+        ),
         // Out-of-bounds symbol ref in field 1 followed by invalid wire type in field 2 (tests field-1 precedence)
-        ("oob_ref_then_bad_field2", make_rw2_with_ts(&[0x0a, 0x02, 0x01, 99, 0x17])),
+        (
+            "oob_ref_then_bad_field2",
+            make_rw2_with_ts(&[0x0a, 0x02, 0x01, 99, 0x17]),
+        ),
         // Truncated length-delimited field 1
-        ("truncated_packed_len", make_rw2_with_ts(&[0x0a, 0x05, 0x01, 0x02])),
+        (
+            "truncated_packed_len",
+            make_rw2_with_ts(&[0x0a, 0x05, 0x01, 0x02]),
+        ),
     ];
     for (name, bad_wire) in malformed_cases {
         let go_res: Result<WriteRequestJson, _> = invoke_oracle(
@@ -1138,8 +1427,14 @@ fn w41_rw2_single_pass_decode_and_schema_cache_vs_go_oracle() {
             &mut meta_out,
             |_| {},
         );
-        assert!(go_res.is_err(), "expected Go mimirpb to reject malformed RW2 case {name}");
-        assert!(rust_res.is_err(), "expected Rust decode_rw2_stream to reject malformed RW2 case {name}");
+        assert!(
+            go_res.is_err(),
+            "expected Go mimirpb to reject malformed RW2 case {name}"
+        );
+        assert!(
+            rust_res.is_err(),
+            "expected Rust decode_rw2_stream to reject malformed RW2 case {name}"
+        );
     }
 }
 
@@ -1154,7 +1449,10 @@ fn w41_ring_preindexed_token_table_and_cached_subring_vs_go_oracle() {
         let id = format!("ing-{i:02}");
         let zone = format!("zone-{}", ['a', 'b', 'c'][(i % 3) as usize]);
         let tokens: Vec<u32> = (0u32..16u32)
-            .map(|k| i.wrapping_mul(2654435761).wrapping_add(k.wrapping_mul(40503)))
+            .map(|k| {
+                i.wrapping_mul(2654435761)
+                    .wrapping_add(k.wrapping_mul(40503))
+            })
             .collect();
         ingesters.insert(
             id.clone(),
@@ -1172,7 +1470,9 @@ fn w41_ring_preindexed_token_table_and_cached_subring_vs_go_oracle() {
             },
         );
     }
-    let desc1 = Desc { ingesters: ingesters.clone() };
+    let desc1 = Desc {
+        ingesters: ingesters.clone(),
+    };
     let ring = Ring::new_for_testing(
         RingSettings {
             replication_factor: 3,
@@ -1226,7 +1526,10 @@ fn w41_ring_preindexed_token_table_and_cached_subring_vs_go_oracle() {
                 (Ok(rs), None) => {
                     let r_ids: Vec<String> = rs.instances.iter().map(|i| i.id.clone()).collect();
                     assert_eq!(r_ids, go_res.instance_ids, "op={op_name} tok={tok}");
-                    assert_eq!(rs.max_errors as i32, go_res.max_errors, "max_errors op={op_name} tok={tok}");
+                    assert_eq!(
+                        rs.max_errors as i32, go_res.max_errors,
+                        "max_errors op={op_name} tok={tok}"
+                    );
                     assert_eq!(
                         rs.max_unavailable_zones as i32, go_res.max_unavailable_zones,
                         "max_unavail_zones op={op_name} tok={tok}"
@@ -1243,9 +1546,18 @@ fn w41_ring_preindexed_token_table_and_cached_subring_vs_go_oracle() {
     let sub2_all = sub2.get_all_healthy_at(WRITE, now_st);
     if let Ok(rs) = sub2_all {
         for inst in &rs.instances {
-            assert_ne!(inst.id, "ing-00", "expired ing-00 must not appear healthy in cached subring");
-            assert_ne!(inst.id, "ing-04", "LEAVING ing-04 must not appear healthy for WRITE in cached subring");
-            assert_ne!(inst.id, "ing-08", "JOINING ing-08 must not appear healthy for WRITE in cached subring");
+            assert_ne!(
+                inst.id, "ing-00",
+                "expired ing-00 must not appear healthy in cached subring"
+            );
+            assert_ne!(
+                inst.id, "ing-04",
+                "LEAVING ing-04 must not appear healthy for WRITE in cached subring"
+            );
+            assert_ne!(
+                inst.id, "ing-08",
+                "JOINING ing-08 must not appear healthy for WRITE in cached subring"
+            );
         }
     }
 }
@@ -1269,8 +1581,14 @@ fn w41_twin_kafka_all_codecs_multibatch_and_staggered_ingest_parity() {
                 for s in 0..count {
                     ts_list.push(TimeSeriesJson {
                         labels: vec![
-                            LabelJson { name: "__name__".into(), value: format!("kafka_{codec}_metric") },
-                            LabelJson { name: "pod".into(), value: format!("p-{t_idx}-{s:03}") },
+                            LabelJson {
+                                name: "__name__".into(),
+                                value: format!("kafka_{codec}_metric"),
+                            },
+                            LabelJson {
+                                name: "pod".into(),
+                                value: format!("p-{t_idx}-{s:03}"),
+                            },
                         ],
                         samples: vec![SampleJson {
                             timestamp_ms: base_ts + ((c_idx * 10 + s) as i64) * 100,
@@ -1344,10 +1662,26 @@ fn w41_twin_kafka_all_codecs_multibatch_and_staggered_ingest_parity() {
         // Wait for BOTH Go and Rust to consume & commit all records
         let dl = std::time::Instant::now() + Duration::from_secs(30);
         loop {
-            let gm = http.get(format!("http://127.0.0.1:{}/metrics", hports[0])).send().await.unwrap().text().await.unwrap();
-            let rm = http.get(format!("http://127.0.0.1:{}/metrics", hports[1])).send().await.unwrap().text().await.unwrap();
-            let g_off = extract_metric_sum(&gm, "cortex_ingest_storage_reader_last_consumed_offset");
-            let r_off = extract_metric_sum(&rm, "cortex_ingest_storage_reader_last_consumed_offset");
+            let gm = http
+                .get(format!("http://127.0.0.1:{}/metrics", hports[0]))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            let rm = http
+                .get(format!("http://127.0.0.1:{}/metrics", hports[1]))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            let g_off =
+                extract_metric_sum(&gm, "cortex_ingest_storage_reader_last_consumed_offset");
+            let r_off =
+                extract_metric_sum(&rm, "cortex_ingest_storage_reader_last_consumed_offset");
             if g_off >= expected_end_offset as f64 && r_off >= expected_end_offset as f64 {
                 break;
             }
@@ -1365,9 +1699,15 @@ fn w41_twin_kafka_all_codecs_multibatch_and_staggered_ingest_parity() {
             let org = format!("tenant-{t_idx}");
             for codec in codecs {
                 let m = vec![eq_matcher("__name__", &format!("kafka_{codec}_metric"))];
-                let gs = run_query_stream(&mut gc, &org, base_ts - 60_000, base_ts + 600_000, m.clone())
-                    .await
-                    .unwrap();
+                let gs = run_query_stream(
+                    &mut gc,
+                    &org,
+                    base_ts - 60_000,
+                    base_ts + 600_000,
+                    m.clone(),
+                )
+                .await
+                .unwrap();
                 let rs = run_query_stream(&mut rc, &org, base_ts - 60_000, base_ts + 600_000, m)
                     .await
                     .unwrap();
@@ -1381,8 +1721,12 @@ fn w41_twin_kafka_all_codecs_multibatch_and_staggered_ingest_parity() {
         for mut p in procs {
             p.sigterm();
             let st = p.wait_exit(Duration::from_secs(20)).expect("exit");
-            assert!(st.success(), "exit={st:?}:
-{}", p.log());
+            assert!(
+                st.success(),
+                "exit={st:?}:
+{}",
+                p.log()
+            );
         }
         drop(kfake);
     });
@@ -1407,7 +1751,10 @@ fn w41_all_four_histogram_chunk_encoders_bit_exact_vs_go_oracle() {
                 zero_count: 2,
                 count: 20, // 2 + (5 + 7 + 6)
                 sum: 10.5,
-                positive_spans: vec![HistogramSpan { offset: 0, length: 3 }],
+                positive_spans: vec![HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                }],
                 positive_buckets: vec![5, 2, -1],
                 negative_spans: Vec::new(),
                 negative_buckets: Vec::new(),
@@ -1424,7 +1771,10 @@ fn w41_all_four_histogram_chunk_encoders_bit_exact_vs_go_oracle() {
                 zero_count: 4,
                 count: 32, // 4 + (8 + 11 + 9)
                 sum: 21.75,
-                positive_spans: vec![HistogramSpan { offset: 0, length: 3 }],
+                positive_spans: vec![HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                }],
                 positive_buckets: vec![8, 3, -2],
                 negative_spans: Vec::new(),
                 negative_buckets: Vec::new(),
@@ -1442,8 +1792,14 @@ fn w41_all_four_histogram_chunk_encoders_bit_exact_vs_go_oracle() {
                 count: 66, // 5 + (9 + 12 + 11 + 15 + 14)
                 sum: 35.0,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 3 },
-                    HistogramSpan { offset: 2, length: 2 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    },
+                    HistogramSpan {
+                        offset: 2,
+                        length: 2,
+                    },
                 ],
                 positive_buckets: vec![9, 3, -1, 4, -1],
                 negative_spans: Vec::new(),
@@ -1462,10 +1818,18 @@ fn w41_all_four_histogram_chunk_encoders_bit_exact_vs_go_oracle() {
     let mut go_int_hists = Vec::new();
     for &(st, t, ref h) in &int_samples {
         let out = h_chunk.append_with_state(&mut h_state, 0, t, h).unwrap();
-        assert!(matches!(out, mimir_tsdb::chunkenc::histogram::AppendHistogramOutcome::Appended { .. }));
+        assert!(matches!(
+            out,
+            mimir_tsdb::chunkenc::histogram::AppendHistogramOutcome::Appended { .. }
+        ));
 
-        let out_st = hst_chunk.append_with_state(&mut hst_state, st, t, h).unwrap();
-        assert!(matches!(out_st, mimir_tsdb::chunkenc::histogram_st::AppendHistogramStOutcome::Appended { .. }));
+        let out_st = hst_chunk
+            .append_with_state(&mut hst_state, st, t, h)
+            .unwrap();
+        assert!(matches!(
+            out_st,
+            mimir_tsdb::chunkenc::histogram_st::AppendHistogramStOutcome::Appended { .. }
+        ));
         go_int_hists.push(HistogramJson {
             timestamp_ms: t,
             schema: h.schema,
@@ -1478,7 +1842,10 @@ fn w41_all_four_histogram_chunk_encoders_bit_exact_vs_go_oracle() {
             positive_spans: h
                 .positive_spans
                 .iter()
-                .map(|s| SpanJson { offset: s.offset, length: s.length })
+                .map(|s| SpanJson {
+                    offset: s.offset,
+                    length: s.length,
+                })
                 .collect(),
             positive_deltas: h.positive_buckets.clone(),
             ..Default::default()
@@ -1495,10 +1862,19 @@ fn w41_all_four_histogram_chunk_encoders_bit_exact_vs_go_oracle() {
     .expect("Go must decode Rust HistogramChunk");
     assert_eq!(go_dec_h.num_samples, 3);
     assert_eq!(go_dec_h.histograms.len(), 3);
-    for (idx, (g, (_, t, r))) in go_dec_h.histograms.iter().zip(int_samples.iter()).enumerate() {
+    for (idx, (g, (_, t, r))) in go_dec_h
+        .histograms
+        .iter()
+        .zip(int_samples.iter())
+        .enumerate()
+    {
         assert_eq!(g.timestamp_ms, *t, "int hist ts mismatch at {idx}");
         assert_eq!(g.count, r.count, "int hist count mismatch at {idx}");
-        assert_eq!(g.sum.to_bits(), r.sum.to_bits(), "int hist sum mismatch at {idx}");
+        assert_eq!(
+            g.sum.to_bits(),
+            r.sum.to_bits(),
+            "int hist sum mismatch at {idx}"
+        );
     }
 
     // Identical-span chunk (first 2 samples -> PR #62 a==b fast path): verify BIT-FOR-BIT byte parity with Go!
@@ -1506,7 +1882,10 @@ fn w41_all_four_histogram_chunk_encoders_bit_exact_vs_go_oracle() {
     let mut same_state = None;
     for &(_, t, ref h) in &int_samples[..2] {
         let out = h_same.append_with_state(&mut same_state, 0, t, h).unwrap();
-        assert!(matches!(out, mimir_tsdb::chunkenc::histogram::AppendHistogramOutcome::Appended { recoded: false }));
+        assert!(matches!(
+            out,
+            mimir_tsdb::chunkenc::histogram::AppendHistogramOutcome::Appended { recoded: false }
+        ));
     }
     let go_enc_h: ChunkResponse = invoke_oracle(
         "encode-chunk",
@@ -1518,14 +1897,21 @@ fn w41_all_four_histogram_chunk_encoders_bit_exact_vs_go_oracle() {
     )
     .unwrap();
     let go_bytes = B64.decode(&go_enc_h.bytes_b64).unwrap();
-    assert_eq!(h_same.as_bytes(), go_bytes.as_slice(), "identical-span HistogramChunk bytes must match Go bit-for-bit");
-    let rust_dec_go = decode_chunk_samples(&EncodedChunk::from_bytes(Encoding::Histogram, go_bytes).unwrap()).unwrap();
+    assert_eq!(
+        h_same.as_bytes(),
+        go_bytes.as_slice(),
+        "identical-span HistogramChunk bytes must match Go bit-for-bit"
+    );
+    let rust_dec_go =
+        decode_chunk_samples(&EncodedChunk::from_bytes(Encoding::Histogram, go_bytes).unwrap())
+            .unwrap();
     assert_eq!(rust_dec_go.len(), 2);
 
     // Verify HistogramStChunk decodes cleanly via Rust & matches all 3 samples
-    let rust_dec_hst =
-        decode_chunk_samples(&EncodedChunk::from_bytes(Encoding::HistogramSt, hst_chunk.as_bytes().to_vec()).unwrap())
-            .unwrap();
+    let rust_dec_hst = decode_chunk_samples(
+        &EncodedChunk::from_bytes(Encoding::HistogramSt, hst_chunk.as_bytes().to_vec()).unwrap(),
+    )
+    .unwrap();
     assert_eq!(rust_dec_hst.len(), 3);
 
     // 7b. FloatHistogramChunk (encoding 6) & FloatHistogramStChunk (encoding 9)
@@ -1540,7 +1926,10 @@ fn w41_all_four_histogram_chunk_encoders_bit_exact_vs_go_oracle() {
                 zero_count: 1.5,
                 count: 12.5,
                 sum: 40.0,
-                positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+                positive_spans: vec![HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                }],
                 positive_buckets: vec![5.0, 6.0],
                 negative_spans: Vec::new(),
                 negative_buckets: Vec::new(),
@@ -1557,7 +1946,10 @@ fn w41_all_four_histogram_chunk_encoders_bit_exact_vs_go_oracle() {
                 zero_count: 2.5,
                 count: 24.5,
                 sum: 81.25,
-                positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+                positive_spans: vec![HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                }],
                 positive_buckets: vec![10.0, 12.0],
                 negative_spans: Vec::new(),
                 negative_buckets: Vec::new(),
@@ -1575,8 +1967,14 @@ fn w41_all_four_histogram_chunk_encoders_bit_exact_vs_go_oracle() {
                 count: 35.0,
                 sum: 112.5,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 2 },
-                    HistogramSpan { offset: 1, length: 2 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 2,
+                    },
+                    HistogramSpan {
+                        offset: 1,
+                        length: 2,
+                    },
                 ],
                 positive_buckets: vec![12.0, 14.0, 3.0, 3.0],
                 negative_spans: Vec::new(),
@@ -1591,10 +1989,18 @@ fn w41_all_four_histogram_chunk_encoders_bit_exact_vs_go_oracle() {
     let mut fhst_state = None;
     for &(st, t, ref fh) in &float_samples {
         let out = fh_chunk.append_with_state(&mut fh_state, 0, t, fh).unwrap();
-        assert!(matches!(out, mimir_tsdb::chunkenc::float_histogram::AppendFloatHistogramOutcome::Appended { .. }));
+        assert!(matches!(
+            out,
+            mimir_tsdb::chunkenc::float_histogram::AppendFloatHistogramOutcome::Appended { .. }
+        ));
 
-        let out_st = fhst_chunk.append_with_state(&mut fhst_state, st, t, fh).unwrap();
-        assert!(matches!(out_st, mimir_tsdb::chunkenc::float_histogram_st::AppendFloatHistogramStOutcome::Appended { .. }));
+        let out_st = fhst_chunk
+            .append_with_state(&mut fhst_state, st, t, fh)
+            .unwrap();
+        assert!(matches!(
+            out_st,
+            mimir_tsdb::chunkenc::float_histogram_st::AppendFloatHistogramStOutcome::Appended { .. }
+        ));
     }
     let go_dec_fh: ChunkResponse = invoke_oracle(
         "decode-chunk",
@@ -1605,15 +2011,28 @@ fn w41_all_four_histogram_chunk_encoders_bit_exact_vs_go_oracle() {
     )
     .expect("Go must decode Rust FloatHistogramChunk");
     assert_eq!(go_dec_fh.num_samples, 3);
-    for (idx, (g, (_, t, r))) in go_dec_fh.histograms.iter().zip(float_samples.iter()).enumerate() {
+    for (idx, (g, (_, t, r))) in go_dec_fh
+        .histograms
+        .iter()
+        .zip(float_samples.iter())
+        .enumerate()
+    {
         assert_eq!(g.timestamp_ms, *t, "float hist ts mismatch at {idx}");
-        assert_eq!(g.count_float.to_bits(), r.count.to_bits(), "float hist count mismatch at {idx}");
-        assert_eq!(g.sum.to_bits(), r.sum.to_bits(), "float hist sum mismatch at {idx}");
+        assert_eq!(
+            g.count_float.to_bits(),
+            r.count.to_bits(),
+            "float hist count mismatch at {idx}"
+        );
+        assert_eq!(
+            g.sum.to_bits(),
+            r.sum.to_bits(),
+            "float hist sum mismatch at {idx}"
+        );
     }
-    let rust_dec_fhst = decode_chunk_samples(&EncodedChunk::from_bytes(
-        Encoding::FloatHistogramSt,
-        fhst_chunk.as_bytes().to_vec(),
-    ).unwrap())
+    let rust_dec_fhst = decode_chunk_samples(
+        &EncodedChunk::from_bytes(Encoding::FloatHistogramSt, fhst_chunk.as_bytes().to_vec())
+            .unwrap(),
+    )
     .unwrap();
     assert_eq!(rust_dec_fhst.len(), 3);
 }
@@ -1646,12 +2065,20 @@ fn w41_concurrent_block_delete_and_backpressure_query_stream_safety() {
                 ("pod", pod.as_str()),
             ];
             let ts = blk * block_ms + 10_000;
-            app.append_float(None, &pairs, ts, (blk * 100 + i as i64) as f64).unwrap();
-            app.append_float(None, &pairs, ts + 20_000, (blk * 100 + i as i64) as f64 + 0.5).unwrap();
+            app.append_float(None, &pairs, ts, (blk * 100 + i as i64) as f64)
+                .unwrap();
+            app.append_float(
+                None,
+                &pairs,
+                ts + 20_000,
+                (blk * 100 + i as i64) as f64 + 0.5,
+            )
+            .unwrap();
         }
         app.commit().unwrap();
         if blk < 2 {
-            db.compact_head_range(blk * block_ms, (blk + 1) * block_ms).unwrap();
+            db.compact_head_range(blk * block_ms, (blk + 1) * block_ms)
+                .unwrap();
         }
     }
     assert_eq!(db.blocks().len(), 2);
@@ -1662,12 +2089,26 @@ fn w41_concurrent_block_delete_and_backpressure_query_stream_safety() {
     let cq_guard = db.chunk_querier(0, 4 * block_ms);
     let prep0 = cq_guard.prepare_select(&matchers).unwrap();
     assert!(matches!(
-        cq_guard.stream_prepared_chunks_lazy_with_shard(prep0, &matchers, true, Some((0, 0)), None, |_| Ok(true)),
+        cq_guard.stream_prepared_chunks_lazy_with_shard(
+            prep0,
+            &matchers,
+            true,
+            Some((0, 0)),
+            None,
+            |_| Ok(true)
+        ),
         Err(QuerierError::InvalidShard { idx: 0, count: 0 })
     ));
     let prep1 = cq_guard.prepare_select(&matchers).unwrap();
     assert!(matches!(
-        cq_guard.stream_prepared_chunks_lazy_with_shard(prep1, &matchers, true, Some((4, 4)), None, |_| Ok(true)),
+        cq_guard.stream_prepared_chunks_lazy_with_shard(
+            prep1,
+            &matchers,
+            true,
+            Some((4, 4)),
+            None,
+            |_| Ok(true)
+        ),
         Err(QuerierError::InvalidShard { idx: 4, count: 4 })
     ));
 
@@ -1699,7 +2140,12 @@ fn w41_concurrent_block_delete_and_backpressure_query_stream_safety() {
             app.commit().unwrap();
             ts += 10_000;
             if iter == 8 {
-                db_w.delete(0, 4 * block_ms, &[LabelMatcher::new(MatchType::Equal, "grp", "even").unwrap()]).unwrap();
+                db_w.delete(
+                    0,
+                    4 * block_ms,
+                    &[LabelMatcher::new(MatchType::Equal, "grp", "even").unwrap()],
+                )
+                .unwrap();
                 del_w.store(true, Ordering::Release);
             }
             if stop_w.load(Ordering::Acquire) {
@@ -1786,20 +2232,33 @@ fn w41_concurrent_block_delete_and_backpressure_query_stream_safety() {
             Ok(true)
         })
         .unwrap();
-    assert_eq!(final_series, 48, "exactly 48 odd series must remain across Head + Blocks");
-    assert!(final_chunks >= 48 * 3, "odd series must retain all 3 windows of chunks");
+    assert_eq!(
+        final_series, 48,
+        "exactly 48 odd series must remain across Head + Blocks"
+    );
+    assert!(
+        final_chunks >= 48 * 3,
+        "odd series must retain all 3 windows of chunks"
+    );
     let cq_blocks = db.unordered_chunk_querier(0, 2 * block_ms - 1);
     let prep_blocks = cq_blocks.prepare_select(&matchers).unwrap();
     let mut blk_odd = 0usize;
     cq_blocks
         .stream_prepared_chunks_lazy_with_shard(prep_blocks, &matchers, true, None, None, |ev| {
             if let LazyStreamEvent::Series(labels, _) = ev {
-                assert_eq!(labels.get("grp"), "odd", "deleted 'even' series leaked from compacted blocks!");
+                assert_eq!(
+                    labels.get("grp"),
+                    "odd",
+                    "deleted 'even' series leaked from compacted blocks!"
+                );
                 blk_odd += 1;
             }
             Ok(true)
         })
         .unwrap();
-    assert_eq!(blk_odd, 48, "all 48 odd series must remain intact in compacted blocks");
+    assert_eq!(
+        blk_odd, 48,
+        "all 48 odd series must remain intact in compacted blocks"
+    );
     db.close().unwrap();
 }

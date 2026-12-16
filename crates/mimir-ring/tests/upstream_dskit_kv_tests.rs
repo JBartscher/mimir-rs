@@ -21,9 +21,7 @@ use mimir_ring::kv::etcd_mock::{
 };
 use mimir_ring::kv::inmemory::InMemoryKv;
 use mimir_ring::kv::mock::MockKv;
-use mimir_ring::kv::multi::{
-    MultiConfigProvider, MultiKv, MultiRuntimeConfig, NamedKvClient,
-};
+use mimir_ring::kv::multi::{MultiConfigProvider, MultiKv, MultiRuntimeConfig, NamedKvClient};
 use mimir_ring::kv::{
     build_kv_client, get_typed, CasOutcome, Codec, KvClient, KvError, StringCodec,
 };
@@ -196,11 +194,7 @@ fn make_fixtures() -> Vec<(&'static str, Arc<dyn KvClient>, FixtureGuard)> {
     let consul_client: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(Arc::new(StringCodec)));
     let (etcd_client, etcd_mock) = EtcdKv::new_in_memory_client(Arc::new(StringCodec));
     vec![
-        (
-            "consul",
-            consul_client,
-            FixtureGuard { _mock_etcd: None },
-        ),
+        ("consul", consul_client, FixtureGuard { _mock_etcd: None }),
         (
             "etcd",
             Arc::new(etcd_client),
@@ -480,9 +474,13 @@ async fn test_list() {
 #[test]
 fn test_multi_runtime_config_with_various_enabled_values() {
     let cases = [
-        ("nil", "multi_kv_config:
+        (
+            "nil",
+            "multi_kv_config:
   primary: test
-", None),
+",
+            None,
+        ),
         (
             "true",
             "multi_kv_config:
@@ -696,28 +694,123 @@ fn test_mock_kv_eval_cmp() {
     );
 
     let tests = [
-        ("value equal", CmpOp::Equal, CmpTarget::Value(b"m".to_vec()), true),
-        ("value not equal", CmpOp::Equal, CmpTarget::Value(b"n".to_vec()), false),
-        ("create revision equal", CmpOp::Equal, CmpTarget::CreateRevision(1), true),
-        ("create revision not equal", CmpOp::Equal, CmpTarget::CreateRevision(2), false),
+        (
+            "value equal",
+            CmpOp::Equal,
+            CmpTarget::Value(b"m".to_vec()),
+            true,
+        ),
+        (
+            "value not equal",
+            CmpOp::Equal,
+            CmpTarget::Value(b"n".to_vec()),
+            false,
+        ),
+        (
+            "create revision equal",
+            CmpOp::Equal,
+            CmpTarget::CreateRevision(1),
+            true,
+        ),
+        (
+            "create revision not equal",
+            CmpOp::Equal,
+            CmpTarget::CreateRevision(2),
+            false,
+        ),
         ("lease equal", CmpOp::Equal, CmpTarget::Lease(2), true),
         ("lease not equal", CmpOp::Equal, CmpTarget::Lease(3), false),
         ("version equal", CmpOp::Equal, CmpTarget::Version(3), true),
-        ("version not equal", CmpOp::Equal, CmpTarget::Version(4), false),
-        ("mod revision equal", CmpOp::Equal, CmpTarget::ModRevision(4), true),
-        ("mod revision not equal", CmpOp::Equal, CmpTarget::ModRevision(5), false),
-        ("value unequal true", CmpOp::NotEqual, CmpTarget::Value(b"a".to_vec()), true),
-        ("value unequal false", CmpOp::NotEqual, CmpTarget::Value(b"m".to_vec()), false),
-        ("value greater true", CmpOp::Greater, CmpTarget::Value(b"a".to_vec()), true),
-        ("value greater false", CmpOp::Greater, CmpTarget::Value(b"z".to_vec()), false),
-        ("value less true", CmpOp::Less, CmpTarget::Value(b"z".to_vec()), true),
-        ("value less false", CmpOp::Less, CmpTarget::Value(b"a".to_vec()), false),
-        ("version unequal true", CmpOp::NotEqual, CmpTarget::Version(2), true),
-        ("version unequal false", CmpOp::NotEqual, CmpTarget::Version(3), false),
-        ("version greater true", CmpOp::Greater, CmpTarget::Version(2), true),
-        ("version greater false", CmpOp::Greater, CmpTarget::Version(4), false),
-        ("version less true", CmpOp::Less, CmpTarget::Version(4), true),
-        ("version less false", CmpOp::Less, CmpTarget::Version(2), false),
+        (
+            "version not equal",
+            CmpOp::Equal,
+            CmpTarget::Version(4),
+            false,
+        ),
+        (
+            "mod revision equal",
+            CmpOp::Equal,
+            CmpTarget::ModRevision(4),
+            true,
+        ),
+        (
+            "mod revision not equal",
+            CmpOp::Equal,
+            CmpTarget::ModRevision(5),
+            false,
+        ),
+        (
+            "value unequal true",
+            CmpOp::NotEqual,
+            CmpTarget::Value(b"a".to_vec()),
+            true,
+        ),
+        (
+            "value unequal false",
+            CmpOp::NotEqual,
+            CmpTarget::Value(b"m".to_vec()),
+            false,
+        ),
+        (
+            "value greater true",
+            CmpOp::Greater,
+            CmpTarget::Value(b"a".to_vec()),
+            true,
+        ),
+        (
+            "value greater false",
+            CmpOp::Greater,
+            CmpTarget::Value(b"z".to_vec()),
+            false,
+        ),
+        (
+            "value less true",
+            CmpOp::Less,
+            CmpTarget::Value(b"z".to_vec()),
+            true,
+        ),
+        (
+            "value less false",
+            CmpOp::Less,
+            CmpTarget::Value(b"a".to_vec()),
+            false,
+        ),
+        (
+            "version unequal true",
+            CmpOp::NotEqual,
+            CmpTarget::Version(2),
+            true,
+        ),
+        (
+            "version unequal false",
+            CmpOp::NotEqual,
+            CmpTarget::Version(3),
+            false,
+        ),
+        (
+            "version greater true",
+            CmpOp::Greater,
+            CmpTarget::Version(2),
+            true,
+        ),
+        (
+            "version greater false",
+            CmpOp::Greater,
+            CmpTarget::Version(4),
+            false,
+        ),
+        (
+            "version less true",
+            CmpOp::Less,
+            CmpTarget::Version(4),
+            true,
+        ),
+        (
+            "version less false",
+            CmpOp::Less,
+            CmpTarget::Version(2),
+            false,
+        ),
     ];
 
     for (name, op, target, want) in tests {

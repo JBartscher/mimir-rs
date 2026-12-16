@@ -7,8 +7,8 @@ use mimir_conformance::oracle::{
     EncodeChunkRequest, ExemplarJson, HashSeriesRequest, HashSeriesResponse, HistogramJson,
     LabelJson, SpanJson, TsdbSeriesFixtureJson, WriteTsdbFixtureRequest, WriteTsdbFixtureResponse,
 };
-use mimir_tsdb::chunkenc::histogram::AppendHistogramOutcome;
 use mimir_tsdb::chunkenc::float_histogram::AppendFloatHistogramOutcome;
+use mimir_tsdb::chunkenc::histogram::AppendHistogramOutcome;
 use mimir_tsdb::chunkenc::{
     stale_nan, CounterResetHint, EncodedChunk, Encoding, FloatHistogram, FloatHistogramChunk,
     Histogram, HistogramChunk, HistogramSpan, OooChunk, XorChunk, CUSTOM_BUCKETS_SCHEMA,
@@ -187,7 +187,11 @@ fn assert_xor_parity(name: &str, samples: &[ChunkSampleJson]) {
         },
     )
     .unwrap_or_else(|e| panic!("{name}: go decode failed: {e}"));
-    assert_eq!(go_decoded.num_samples, samples.len(), "{name}: sample count");
+    assert_eq!(
+        go_decoded.num_samples,
+        samples.len(),
+        "{name}: sample count"
+    );
     assert_eq!(go_decoded.samples, samples, "{name}: go decoded samples");
 
     // Go -> Rust decode AND bit-for-bit byte parity
@@ -305,7 +309,11 @@ fn xor_chunk_conformance_bit_for_bit() {
         .iter()
         .enumerate()
         .map(|(i, s)| ChunkSampleJson {
-            st: if i < 20 { 1_699_999_000_000 } else { 1_700_000_000_000 + (i as i64 / 30) * 500 },
+            st: if i < 20 {
+                1_699_999_000_000
+            } else {
+                1_700_000_000_000 + (i as i64 / 30) * 500
+            },
             t: s.t,
             v: s.v,
         })
@@ -333,15 +341,51 @@ fn xor_chunk_conformance_bit_for_bit() {
         "Xor2AppendState must match Go encode-chunk bit-for-bit"
     );
     let irregular: Vec<ChunkSampleJson> = vec![
-        ChunkSampleJson { st: 0, t: 10_000, v: 1.0 },
-        ChunkSampleJson { st: 0, t: 20_000, v: 1.0 },          // tDelta = 10000
-        ChunkSampleJson { st: 0, t: 30_000, v: 2.0 },          // dod = 0
-        ChunkSampleJson { st: 0, t: 48_192, v: -3.5 },         // dod = +8192 (max 14-bit)
-        ChunkSampleJson { st: 0, t: 58_193, v: 1e-12 },        // dod = -8191 (min 14-bit)
-        ChunkSampleJson { st: 0, t: 120_000, v: 1e100 },       // 17-bit dod
-        ChunkSampleJson { st: 0, t: 450_000, v: -1e-100 },     // 20-bit dod
-        ChunkSampleJson { st: 0, t: 5_000_000, v: 0.0 },       // 64-bit dod
-        ChunkSampleJson { st: 0, t: 5_000_000, v: 0.0 },       // duplicate ts, dod != 0
+        ChunkSampleJson {
+            st: 0,
+            t: 10_000,
+            v: 1.0,
+        },
+        ChunkSampleJson {
+            st: 0,
+            t: 20_000,
+            v: 1.0,
+        }, // tDelta = 10000
+        ChunkSampleJson {
+            st: 0,
+            t: 30_000,
+            v: 2.0,
+        }, // dod = 0
+        ChunkSampleJson {
+            st: 0,
+            t: 48_192,
+            v: -3.5,
+        }, // dod = +8192 (max 14-bit)
+        ChunkSampleJson {
+            st: 0,
+            t: 58_193,
+            v: 1e-12,
+        }, // dod = -8191 (min 14-bit)
+        ChunkSampleJson {
+            st: 0,
+            t: 120_000,
+            v: 1e100,
+        }, // 17-bit dod
+        ChunkSampleJson {
+            st: 0,
+            t: 450_000,
+            v: -1e-100,
+        }, // 20-bit dod
+        ChunkSampleJson {
+            st: 0,
+            t: 5_000_000,
+            v: 0.0,
+        }, // 64-bit dod
+        ChunkSampleJson {
+            st: 0,
+            t: 5_000_000,
+            v: 0.0,
+        }, // duplicate ts, dod != 0
     ];
     assert_xor_parity("irregular_dod_buckets", &irregular);
 
@@ -482,8 +526,16 @@ fn assert_histogram_parity(name: &str, hists: &[HistogramJson], check_go_encode:
         }
         got
     };
-    assert_eq!(decoded_rust.len(), go_decoded.histograms.len(), "{name}: decoded len");
-    for (i, (r, g)) in decoded_rust.iter().zip(go_decoded.histograms.iter()).enumerate() {
+    assert_eq!(
+        decoded_rust.len(),
+        go_decoded.histograms.len(),
+        "{name}: decoded len"
+    );
+    for (i, (r, g)) in decoded_rust
+        .iter()
+        .zip(go_decoded.histograms.iter())
+        .enumerate()
+    {
         if is_float {
             assert!(
                 to_rust_float_hist(r).prom_equals(&to_rust_float_hist(g)),
@@ -993,9 +1045,7 @@ fn real_go_tsdb_wal_and_chunks_head_cross_read() {
         assert!(!meta.is_ooo);
         assert_eq!(meta.encoding, Encoding::Xor);
 
-        let decoded_chunk = hc_reader
-            .chunk(meta.chunk_ref)
-            .expect("read Go mmap chunk");
+        let decoded_chunk = hc_reader.chunk(meta.chunk_ref).expect("read Go mmap chunk");
         let EncodedChunk::Xor(xc) = decoded_chunk else {
             panic!("expected XOR chunk in chunks_head");
         };
@@ -1071,7 +1121,9 @@ fn real_go_ooo_wbl_and_ooo_chunk_conformance() {
     for s in ooo_samples {
         assert!(ooo.insert_float(s.st, s.t, s.v));
     }
-    let cut = ooo.to_encoded_chunks(i64::MIN, i64::MAX, false, false).unwrap();
+    let cut = ooo
+        .to_encoded_chunks(i64::MIN, i64::MAX, false, false)
+        .unwrap();
     assert_eq!(cut.len(), 1);
     let EncodedChunk::Xor(xc) = &cut[0].chunk else {
         panic!("expected XOR chunk from OooChunk");
@@ -1224,10 +1276,7 @@ fn rust_wal_read_by_real_go_tsdb() {
     assert_eq!(verify.series[1].histograms.len(), 1);
     assert_eq!(verify.series[2].samples.len(), 2);
     assert_eq!(verify.series[2].exemplars.len(), 1);
-    assert_eq!(
-        verify.series[2].exemplars[0].labels[0].value,
-        "rust2go"
-    );
+    assert_eq!(verify.series[2].exemplars[0].labels[0].value, "rust2go");
 }
 
 #[derive(serde::Serialize)]
@@ -1248,8 +1297,8 @@ struct RegexMatcherErrorsResponse {
 #[test]
 fn regex_matcher_errors_match_go_regexp_syntax() {
     const ALPHABET: &[&str] = &[
-        "(", ")", "[", "]", "{", "}", "*", "+", "?", "|", "\\", "a", "1", ",", "-", "^", ":",
-        "P", "<", ">", "x", "p", "Q", "E", "0", "=", "}", "é",
+        "(", ")", "[", "]", "{", "}", "*", "+", "?", "|", "\\", "a", "1", ",", "-", "^", ":", "P",
+        "<", ">", "x", "p", "Q", "E", "0", "=", "}", "é",
     ];
     let mut patterns: Vec<String> = vec![String::new()];
     let mut frontier = vec![String::new()];
@@ -1264,35 +1313,102 @@ fn regex_matcher_errors_match_go_regexp_syntax() {
         frontier = next;
     }
     let tokens: &[&str] = &[
-        "(", ")", "(?:", "(?i)", "(?P<n>", "(?<n>", "[", "]", "[^", "[:alpha:]", "[:foo:]", "{2}",
-        "{1,}", "{2,1}", "{1001}", "{500}", "{3}", "*", "+?", "?", "|", "\\d", "\\pL", "\\p{Greek}",
-        "\\p{Foo}", "\\x{41}", "\\x4", "\\Q", "\\E", "\\b", "\\z", "\\C", "a", "z-a", "a-z", "-",
-        ".", "^", "$", "é",
+        "(",
+        ")",
+        "(?:",
+        "(?i)",
+        "(?P<n>",
+        "(?<n>",
+        "[",
+        "]",
+        "[^",
+        "[:alpha:]",
+        "[:foo:]",
+        "{2}",
+        "{1,}",
+        "{2,1}",
+        "{1001}",
+        "{500}",
+        "{3}",
+        "*",
+        "+?",
+        "?",
+        "|",
+        "\\d",
+        "\\pL",
+        "\\p{Greek}",
+        "\\p{Foo}",
+        "\\x{41}",
+        "\\x4",
+        "\\Q",
+        "\\E",
+        "\\b",
+        "\\z",
+        "\\C",
+        "a",
+        "z-a",
+        "a-z",
+        "-",
+        ".",
+        "^",
+        "$",
+        "é",
     ];
     let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
     for _ in 0..20_000 {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let n = 2 + (seed >> 60) as usize % 6;
         let mut s = String::new();
         let mut x = seed;
         for _ in 0..n {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             s.push_str(tokens[(x >> 33) as usize % tokens.len()]);
         }
         patterns.push(s);
     }
     for p in [
-        "(a{2}){500}", "(a{500}){3}", "((a{2}){2}){251}", "a{100000000}", "(?P=n)", "(?i-)",
-        "(?--i)", "\\x{110000}", "[\\b]", "a{,2}", "x{1001", "[]a]", "[-a]", "[a-]", "\\p{^Greek}",
-        "\\p{lower_case_letter}", "(?U)a+", "a\\Qb*\\E+", "\\Qab", "[[:^word:]\\d-z]",
-        "\\p{Letter}", "\\p{Old_Italic}", "\\p{greek}", "\\pl", "\\p{LC}", "\\p{Lc}", "(?<n>a)",
+        "(a{2}){500}",
+        "(a{500}){3}",
+        "((a{2}){2}){251}",
+        "a{100000000}",
+        "(?P=n)",
+        "(?i-)",
+        "(?--i)",
+        "\\x{110000}",
+        "[\\b]",
+        "a{,2}",
+        "x{1001",
+        "[]a]",
+        "[-a]",
+        "[a-]",
+        "\\p{^Greek}",
+        "\\p{lower_case_letter}",
+        "(?U)a+",
+        "a\\Qb*\\E+",
+        "\\Qab",
+        "[[:^word:]\\d-z]",
+        "\\p{Letter}",
+        "\\p{Old_Italic}",
+        "\\p{greek}",
+        "\\pl",
+        "\\p{LC}",
+        "\\p{Lc}",
+        "(?<n>a)",
     ] {
         patterns.push(p.to_string());
     }
 
-    let resp: RegexMatcherErrorsResponse =
-        invoke_oracle("regex-matcher-errors", &RegexMatcherErrorsRequest { patterns: &patterns })
-            .expect("go-oracle regex-matcher-errors");
+    let resp: RegexMatcherErrorsResponse = invoke_oracle(
+        "regex-matcher-errors",
+        &RegexMatcherErrorsRequest {
+            patterns: &patterns,
+        },
+    )
+    .expect("go-oracle regex-matcher-errors");
     assert_eq!(resp.errors.len(), patterns.len());
 
     let mut mismatches = Vec::new();
@@ -1314,19 +1430,32 @@ fn regex_matcher_errors_match_go_regexp_syntax() {
             }
         }
     }
-    assert!(go_errors > 1000, "corpus must exercise Go errors ({go_errors})");
+    assert!(
+        go_errors > 1000,
+        "corpus must exercise Go errors ({go_errors})"
+    );
     assert!(
         mismatches.is_empty(),
         "{} of {} Go-rejected patterns differ:\n{}",
         mismatches.len(),
         go_errors,
-        mismatches.iter().take(60).cloned().collect::<Vec<_>>().join("\n")
+        mismatches
+            .iter()
+            .take(60)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
     );
     assert!(
         rust_only_rejects.is_empty(),
         "{} Go-valid patterns rejected by the Rust regex engine:\n{}",
         rust_only_rejects.len(),
-        rust_only_rejects.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
+        rust_only_rejects
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
     );
 }
 
@@ -1371,7 +1500,11 @@ fn regex_check_limits_gate_matches_go_regexp_syntax() {
         format!("x(?:{}){{1000}}y{{4}}", a(3400)),
         format!("x(?:{}){{1000}}(y*)(z+)(w?)", a(3400)),
         format!("x(?:{}){{1000}}y{{1000}}", a(3400)),
-        format!("(?:{}){{1000}}(?:{}){{1000}}.*", "ab".repeat(900), "cd".repeat(900)),
+        format!(
+            "(?:{}){{1000}}(?:{}){{1000}}.*",
+            "ab".repeat(900),
+            "cd".repeat(900)
+        ),
         "a{1000}b{1000}c{1000}d{1000}.*".to_string(),
         "[a-z0-9]{1000}[a-z0-9]{1000}[a-z0-9]{1000}[a-z0-9]{1000}".to_string(),
         "(?:[0-9]{1,3}\\.){3}[0-9]{1,3}".to_string(),
@@ -1397,9 +1530,13 @@ fn regex_check_limits_gate_matches_go_regexp_syntax() {
         format!("{}.*", "\\w".repeat(100_000)),
     ];
 
-    let resp: RegexMatcherErrorsResponse =
-        invoke_oracle("regex-matcher-errors", &RegexMatcherErrorsRequest { patterns: &patterns })
-            .expect("go-oracle regex-matcher-errors");
+    let resp: RegexMatcherErrorsResponse = invoke_oracle(
+        "regex-matcher-errors",
+        &RegexMatcherErrorsRequest {
+            patterns: &patterns,
+        },
+    )
+    .expect("go-oracle regex-matcher-errors");
     assert_eq!(resp.errors.len(), patterns.len());
 
     let head = |s: &str| s.chars().take(70).collect::<String>();

@@ -345,7 +345,12 @@ impl RateLimiter {
         self.get_tenant_limiter(now, tenant_id).allow_n(now, n)
     }
 
-    pub fn reserve_n(&self, now: Instant, tenant_id: &str, n: usize) -> (Arc<TokenBucket>, Reservation) {
+    pub fn reserve_n(
+        &self,
+        now: Instant,
+        tenant_id: &str,
+        n: usize,
+    ) -> (Arc<TokenBucket>, Reservation) {
         let lim = self.get_tenant_limiter(now, tenant_id);
         let res = lim.reserve_n(now, n);
         (lim, res)
@@ -518,7 +523,9 @@ pub struct InflightPermit<'a> {
 
 impl Drop for InflightPermit<'_> {
     fn drop(&mut self) {
-        self.limiter.inflight_requests.fetch_sub(1, Ordering::AcqRel);
+        self.limiter
+            .inflight_requests
+            .fetch_sub(1, Ordering::AcqRel);
         if self.bytes > 0 {
             self.limiter
                 .inflight_bytes
@@ -624,16 +631,16 @@ impl ReactiveLimiterConfig {
             return Err("max_limit_factor must be >= 1".to_string());
         }
         if self.recent_window_min_duration > self.recent_window_max_duration {
-            return Err("recent_window_min_duration must be <= recent_window_max_duration".to_string());
+            return Err(
+                "recent_window_min_duration must be <= recent_window_max_duration".to_string(),
+            );
         }
         if self.initial_rejection_factor != 0.0 || self.max_rejection_factor != 0.0 {
             if self.initial_rejection_factor < 1.0 || self.max_rejection_factor < 1.0 {
                 return Err("rejection factors must be >= 1".to_string());
             }
             if self.initial_rejection_factor > self.max_rejection_factor {
-                return Err(
-                    "initial_rejection_factor must be <= max_rejection_factor".to_string(),
-                );
+                return Err("initial_rejection_factor must be <= max_rejection_factor".to_string());
             }
         }
         Ok(())
@@ -674,8 +681,8 @@ impl Ewma {
             self.sum += new_value;
             self.value = self.sum / self.count as f64;
         } else {
-            self.value = self.value * (1.0 - self.smoothing_factor)
-                + new_value * self.smoothing_factor;
+            self.value =
+                self.value * (1.0 - self.smoothing_factor) + new_value * self.smoothing_factor;
         }
         self.value
     }
@@ -990,7 +997,10 @@ impl DynamicSemaphore {
     }
 
     fn release_locked(st: &mut DynamicSemaphoreState) {
-        assert!(st.used > 0, "DynamicSemaphore: release without matching acquire");
+        assert!(
+            st.used > 0,
+            "DynamicSemaphore: release without matching acquire"
+        );
         st.used -= 1;
         while st.used < st.size {
             if let Some(w) = st.waiters.pop_front() {
@@ -1101,8 +1111,7 @@ pub struct ReactiveLimiter {
 impl ReactiveLimiter {
     pub fn new(cfg: ReactiveLimiterConfig) -> Result<Arc<Self>, String> {
         cfg.validate()?;
-        let queueing_enabled =
-            cfg.initial_rejection_factor > 0.0 && cfg.max_rejection_factor > 0.0;
+        let queueing_enabled = cfg.initial_rejection_factor > 0.0 && cfg.max_rejection_factor > 0.0;
         let initial = cfg.initial_limit;
         Ok(Arc::new(Self {
             semaphore: DynamicSemaphore::new(initial),
@@ -1140,8 +1149,8 @@ impl ReactiveLimiter {
             if queued >= max_queue {
                 return false;
             }
-            let rate = (queued - rejection_threshold) as f64
-                / (max_queue - rejection_threshold) as f64;
+            let rate =
+                (queued - rejection_threshold) as f64 / (max_queue - rejection_threshold) as f64;
             if rate >= 1.0 || rate >= rand::thread_rng().gen::<f64>() {
                 return false;
             }
@@ -1231,7 +1240,8 @@ impl ReactiveLimiter {
             inner.recent_rtt.add(rtt, inflight);
         }
 
-        if now > inner.next_update_time && inner.recent_rtt.size >= self.cfg.recent_window_min_samples
+        if now > inner.next_update_time
+            && inner.recent_rtt.size >= self.cfg.recent_window_min_samples
         {
             let quantile = inner.recent_rtt.quantile(self.cfg.recent_quantile);
             let filtered_rtt = inner.median_filter.add(quantile);
@@ -1241,7 +1251,9 @@ impl ReactiveLimiter {
             let new_limit = self.update_limit(&mut inner, smoothed_rtt, max_inflight);
             let min_rtt = inner.recent_rtt.min_rtt;
             inner.recent_rtt.reset();
-            let min_window_time = min_rtt.saturating_mul(2).max(self.cfg.recent_window_min_duration);
+            let min_window_time = min_rtt
+                .saturating_mul(2)
+                .max(self.cfg.recent_window_min_duration);
             inner.next_update_time = now + min_window_time.min(self.cfg.recent_window_max_duration);
             self.semaphore.set_size(new_limit as usize);
         }
@@ -1313,8 +1325,8 @@ impl ReactiveLimiter {
     fn compute_max_limit(&self, inflight: usize) -> f64 {
         let mut effective_factor = self.cfg.max_limit_factor;
         if self.cfg.max_limit_factor_decay > 0.0 && inflight > 0 {
-            effective_factor =
-                self.cfg.max_limit_factor - (self.cfg.max_limit_factor_decay * (inflight as f64).log10());
+            effective_factor = self.cfg.max_limit_factor
+                - (self.cfg.max_limit_factor_decay * (inflight as f64).log10());
             effective_factor = effective_factor.max(self.cfg.min_limit_factor);
         }
         inflight as f64 * effective_factor
@@ -1485,7 +1497,11 @@ mod tests {
                 p.record_with_rtt(now, Duration::from_millis(1));
             }
         }
-        assert!(rl.limit() > 10, "expected limit to grow, got {}", rl.limit());
+        assert!(
+            rl.limit() > 10,
+            "expected limit to grow, got {}",
+            rl.limit()
+        );
     }
 
     #[tokio::test]

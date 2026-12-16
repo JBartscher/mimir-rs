@@ -24,16 +24,13 @@ use kafka_protocol::messages::offset_commit_response::{
 use kafka_protocol::messages::offset_fetch_response::{
     OffsetFetchResponsePartition, OffsetFetchResponseTopic,
 };
-use kafka_protocol::messages::produce_response::{
-    PartitionProduceResponse, TopicProduceResponse,
-};
+use kafka_protocol::messages::produce_response::{PartitionProduceResponse, TopicProduceResponse};
 use kafka_protocol::messages::{
     ApiKey, ApiVersionsRequest, ApiVersionsResponse, BrokerId, CreateTopicsRequest,
     CreateTopicsResponse, FetchRequest, FetchResponse, FindCoordinatorRequest,
     FindCoordinatorResponse, ListOffsetsRequest, ListOffsetsResponse, MetadataRequest,
     MetadataResponse, OffsetCommitRequest, OffsetCommitResponse, OffsetFetchRequest,
-    OffsetFetchResponse, ProduceRequest, ProduceResponse, RequestHeader, ResponseHeader,
-    TopicName,
+    OffsetFetchResponse, ProduceRequest, ProduceResponse, RequestHeader, ResponseHeader, TopicName,
 };
 use kafka_protocol::protocol::{Decodable, Encodable, HeaderVersion, StrBytes};
 use kafka_protocol::records::{
@@ -82,7 +79,9 @@ pub type FetchHook = Arc<
         + Sync,
 >;
 pub type ListOffsetsHook = Arc<
-    dyn Fn(ListOffsetsRequest) -> Pin<Box<dyn Future<Output = HookAction<ListOffsetsResponse>> + Send>>
+    dyn Fn(
+            ListOffsetsRequest,
+        ) -> Pin<Box<dyn Future<Output = HookAction<ListOffsetsResponse>> + Send>>
         + Send
         + Sync,
 >;
@@ -218,7 +217,8 @@ impl FakeKafkaCluster {
             match api_key {
                 ApiKey::ApiVersions => {
                     let _ = ApiVersionsRequest::decode(&mut buf, api_ver);
-                    let resp = encode_resp(api_key, api_ver, corr_id, &build_api_versions_response());
+                    let resp =
+                        encode_resp(api_key, api_ver, corr_id, &build_api_versions_response());
                     if resp_tx.send(resp).await.is_err() {
                         break;
                     }

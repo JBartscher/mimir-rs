@@ -1183,11 +1183,9 @@ fn test_blocks_store_querier_multi_selector_starts_each_stream_reader_once() {
             StoreReply::Clients(vec![(Arc::clone(&client), vec![vec![block1]])]),
             StoreReply::Clients(vec![(Arc::clone(&client), vec![vec![block1]])]),
         ]));
-    let finder: Arc<dyn mimir_querier::blocks_store_queryable::BlocksFinder> =
-        Arc::new(support::MockFinder::new(Ok((
-            Blocks(vec![support::block(1)]),
-            Some(support::meta()),
-        ))));
+    let finder: Arc<dyn mimir_querier::blocks_store_queryable::BlocksFinder> = Arc::new(
+        support::MockFinder::new(Ok((Blocks(vec![support::block(1)]), Some(support::meta())))),
+    );
     let registry = Registry::new();
     let mut querier = support::querier_with_compartments(
         vec![finder],
@@ -1337,11 +1335,9 @@ fn test_blocks_store_querier_limit_rejection_exits_reader_thread_promptly() {
             client,
             vec![vec![block1]],
         )])]));
-    let finder: Arc<dyn mimir_querier::blocks_store_queryable::BlocksFinder> =
-        Arc::new(support::MockFinder::new(Ok((
-            Blocks(vec![support::block(1)]),
-            Some(support::meta()),
-        ))));
+    let finder: Arc<dyn mimir_querier::blocks_store_queryable::BlocksFinder> = Arc::new(
+        support::MockFinder::new(Ok((Blocks(vec![support::block(1)]), Some(support::meta())))),
+    );
     let registry = Registry::new();
     let querier = support::querier_with_compartments(
         vec![finder],

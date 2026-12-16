@@ -115,7 +115,10 @@ impl PartitionOffsetClient {
         }
     }
 
-    pub fn from_config(cfg: &KafkaConfig, registry: Option<&Registry>) -> Result<Self, KafkaClientError> {
+    pub fn from_config(
+        cfg: &KafkaConfig,
+        registry: Option<&Registry>,
+    ) -> Result<Self, KafkaClientError> {
         let client = Arc::new(KafkaClient::from_config(cfg)?);
         Ok(Self::with_config(client, cfg, registry))
     }

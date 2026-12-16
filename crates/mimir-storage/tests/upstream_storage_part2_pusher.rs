@@ -30,9 +30,7 @@ where
     F: Fn(String, cortexpb::WriteRequest) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<(), PusherError>> + Send + 'static,
 {
-    fn notify_pre_commit(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+    fn notify_pre_commit(&self) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -73,13 +71,14 @@ fn make_fetched_records(records: Vec<(u32, &str, Vec<u8>)>) -> Vec<FetchedRecord
 #[tokio::test]
 async fn test_pusher_consumer() {
     const TENANT_ID: &str = "t1";
-    let write_reqs: Vec<cortexpb::WriteRequest> = ["series_1", "series_3", "series_4", "series_5", "series_6"]
-        .iter()
-        .map(|name| cortexpb::WriteRequest {
-            timeseries: vec![mock_timeseries(name)],
-            ..Default::default()
-        })
-        .collect();
+    let write_reqs: Vec<cortexpb::WriteRequest> =
+        ["series_1", "series_3", "series_4", "series_5", "series_6"]
+            .iter()
+            .map(|name| cortexpb::WriteRequest {
+                timeseries: vec![mock_timeseries(name)],
+                ..Default::default()
+            })
+            .collect();
     let wr_bytes: Vec<Vec<u8>> = write_reqs
         .iter()
         .map(|wr| {
@@ -206,8 +205,16 @@ async fn test_pusher_consumer() {
                 (1, TENANT_ID, wr_bytes[2].clone()),
             ],
             responses: vec![
-                Err(PusherError::ingester(ErrorCause::BadData, "InvalidArgument", "ingester test error").with_grpc_status_prefix()),
-                Err(PusherError::ingester(ErrorCause::BadData, "Unknown", "ingester test error").with_grpc_status_prefix()),
+                Err(PusherError::ingester(
+                    ErrorCause::BadData,
+                    "InvalidArgument",
+                    "ingester test error",
+                )
+                .with_grpc_status_prefix()),
+                Err(
+                    PusherError::ingester(ErrorCause::BadData, "Unknown", "ingester test error")
+                        .with_grpc_status_prefix(),
+                ),
                 Ok(()),
             ],
             expected_wrs: write_reqs[0..3].to_vec(),
@@ -227,8 +234,18 @@ async fn test_pusher_consumer() {
                 (1, TENANT_ID, wr_bytes[4].clone()),
             ],
             responses: vec![
-                Err(PusherError::ingester(ErrorCause::BadData, "InvalidArgument", "ingester test error").with_grpc_status_prefix()),
-                Err(PusherError::ingester(ErrorCause::TsdbUnavailable, "Unavailable", "ingester internal error").with_grpc_status_prefix()),
+                Err(PusherError::ingester(
+                    ErrorCause::BadData,
+                    "InvalidArgument",
+                    "ingester test error",
+                )
+                .with_grpc_status_prefix()),
+                Err(PusherError::ingester(
+                    ErrorCause::TsdbUnavailable,
+                    "Unavailable",
+                    "ingester internal error",
+                )
+                .with_grpc_status_prefix()),
             ],
             expected_wrs: write_reqs[0..2].to_vec(),
             exp_err: Some("ingester internal error"),
@@ -268,14 +285,30 @@ async fn test_pusher_consumer() {
             None => assert!(res.is_ok(), "case {} failed: {:?}", tc.name, res),
             Some(sub) => {
                 let err = res.unwrap_err();
-                assert!(err.contains(sub), "case {} err {:?} missing {}", tc.name, err, sub);
+                assert!(
+                    err.contains(sub),
+                    "case {} err {:?} missing {}",
+                    tc.name,
+                    err,
+                    sub
+                );
             }
         }
 
         let logs = log_sink.lock().clone();
-        assert_eq!(logs.len(), tc.expected_log_substrings.len(), "case {} logs: {:?}", tc.name, logs);
+        assert_eq!(
+            logs.len(),
+            tc.expected_log_substrings.len(),
+            "case {} logs: {:?}",
+            tc.name,
+            logs
+        );
         for (line, sub) in logs.iter().zip(tc.expected_log_substrings.iter()) {
-            assert!(line.contains(sub), "case {} line {line:?} missing {sub:?}", tc.name);
+            assert!(
+                line.contains(sub),
+                "case {} line {line:?} missing {sub:?}",
+                tc.name
+            );
         }
     }
 }
@@ -285,7 +318,13 @@ async fn test_pusher_consumer() {
 fn test_push_error_handler_is_server_error() {
     let plain_error = PusherError::server("plain");
     let cases = vec![
-        ("nil sampler, plain error", None, plain_error.clone(), true, ""),
+        (
+            "nil sampler, plain error",
+            None,
+            plain_error.clone(),
+            true,
+            "",
+        ),
         (
             "nil sampler, sampled error",
             None,
@@ -375,7 +414,10 @@ async fn test_pusher_consumer_consume_should_log_errors_honoring_optional_loggin
     // 2. sampled 1/100 -> logs with "(sampled 1/100)"
     let err2 = ErrorSampler::new(100).wrap_error(err1.clone());
     let logs2 = run_case(err2).await;
-    assert!(logs2.contains(&format!("{} (sampled 1/100)", err1)), "{logs2}");
+    assert!(
+        logs2.contains(&format!("{} (sampled 1/100)", err1)),
+        "{logs2}"
+    );
 
     // 3. DoNotLog -> empty logs
     let err3 = err1.with_do_not_log();
@@ -447,8 +489,11 @@ async fn test_pusher_consumer_consume_should_not_leak_goroutines_on_server_error
                 }));
 
                 let reg = Registry::new();
-                let consumer =
-                    PusherConsumer::new(pusher, cfg.clone(), PusherConsumerMetrics::new(Some(&reg)));
+                let consumer = PusherConsumer::new(
+                    pusher,
+                    cfg.clone(),
+                    PusherConsumerMetrics::new(Some(&reg)),
+                );
                 let err = consumer.consume(fetched.clone()).await.unwrap_err();
                 assert!(
                     err.contains("consuming record") && err.contains("mocked server error"),
@@ -482,8 +527,14 @@ async fn test_parallel_storage_shards_shard_write_request() {
             shard_count: 1,
             batch_size: 2,
             requests: vec![
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_1_1")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_2_1")], ..Default::default() },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_1_1")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_2_1")],
+                    ..Default::default()
+                },
             ],
             expected_errs: Some(vec![false, false]),
             expected_errs_count: None,
@@ -500,10 +551,22 @@ async fn test_parallel_storage_shards_shard_write_request() {
             shard_count: 2,
             batch_size: 2,
             requests: vec![
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_1_2")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_2_2")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_3_2")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_4_2")], ..Default::default() },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_1_2")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_2_2")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_3_2")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_4_2")],
+                    ..Default::default()
+                },
             ],
             expected_errs: Some(vec![false, false, false, false]),
             expected_errs_count: None,
@@ -525,9 +588,10 @@ async fn test_parallel_storage_shards_shard_write_request() {
             name: "push to single shard and underfill capacity",
             shard_count: 1,
             batch_size: 2,
-            requests: vec![
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_1_3")], ..Default::default() },
-            ],
+            requests: vec![cortexpb::WriteRequest {
+                timeseries: vec![mock_timeseries("series_1_3")],
+                ..Default::default()
+            }],
             expected_errs: Some(vec![false]),
             expected_errs_count: None,
             expected_upstream_pushes: vec![cortexpb::WriteRequest {
@@ -543,9 +607,18 @@ async fn test_parallel_storage_shards_shard_write_request() {
             shard_count: 1,
             batch_size: 2,
             requests: vec![
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_1_4")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_2_4")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_3_4")], ..Default::default() },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_1_4")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_2_4")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_3_4")],
+                    ..Default::default()
+                },
             ],
             expected_errs: Some(vec![false, false, false]),
             expected_errs_count: None,
@@ -596,8 +669,14 @@ async fn test_parallel_storage_shards_shard_write_request() {
             shard_count: 1,
             batch_size: 2,
             requests: vec![
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_1_7")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_2_7")], ..Default::default() },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_1_7")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_2_7")],
+                    ..Default::default()
+                },
             ],
             expected_errs: Some(vec![false, false]),
             expected_errs_count: None,
@@ -614,22 +693,58 @@ async fn test_parallel_storage_shards_shard_write_request() {
             shard_count: 1,
             batch_size: 2,
             requests: vec![
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_1_8")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_2_8")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_3_8")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_3_8")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_3_8")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_3_8")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_3_8")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_3_8")], ..Default::default() },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_1_8")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_2_8")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_3_8")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_3_8")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_3_8")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_3_8")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_3_8")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_3_8")],
+                    ..Default::default()
+                },
             ],
             expected_errs: None,
             expected_errs_count: Some(1),
             expected_upstream_pushes: vec![
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_1_8"), mock_timeseries("series_2_8")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_3_8"), mock_timeseries("series_3_8")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_3_8"), mock_timeseries("series_3_8")], ..Default::default() },
-                cortexpb::WriteRequest { timeseries: vec![mock_timeseries("series_3_8"), mock_timeseries("series_3_8")], ..Default::default() },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_1_8"), mock_timeseries("series_2_8")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_3_8"), mock_timeseries("series_3_8")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_3_8"), mock_timeseries("series_3_8")],
+                    ..Default::default()
+                },
+                cortexpb::WriteRequest {
+                    timeseries: vec![mock_timeseries("series_3_8"), mock_timeseries("series_3_8")],
+                    ..Default::default()
+                },
             ],
             upstream_push_errs: vec![Some("assert error"), None, None, None],
             expected_close_err: None,
@@ -795,7 +910,12 @@ async fn test_parallel_storage_shards_shard_write_request() {
             assert_eq!(close_errs.len(), 1, "case {}", tc.name);
             assert!(close_errs[0].to_string().contains(exp_ce));
         } else {
-            assert!(close_errs.is_empty(), "case {} close_errs: {:?}", tc.name, close_errs);
+            assert!(
+                close_errs.is_empty(),
+                "case {} close_errs: {:?}",
+                tc.name,
+                close_errs
+            );
         }
 
         if tc.verify_unordered_series_order {
@@ -813,7 +933,12 @@ async fn test_parallel_storage_shards_shard_write_request() {
                 assert_eq!(by_series.get(s).unwrap(), &vec![1, 2, 3, 4]);
             }
         } else {
-            assert_eq!(seen_pushes.lock().len(), expected_pushes.len(), "case {}", tc.name);
+            assert_eq!(
+                seen_pushes.lock().len(),
+                expected_pushes.len(),
+                "case {}",
+                tc.name
+            );
             let err_cnt = push_errs.iter().filter(|e| e.is_some()).count();
             assert_eq!(
                 get_counter_value(&reg, "cortex_ingest_storage_reader_requests_total", &[]),
@@ -880,10 +1005,26 @@ async fn test_parallel_storage_pusher() {
                 ),
             ],
             vec![
-                ("tenant1", cortexpb::write_request::SourceEnum::Api as i32, 1),
-                ("tenant1", cortexpb::write_request::SourceEnum::Rule as i32, 1),
-                ("tenant2", cortexpb::write_request::SourceEnum::Api as i32, 1),
-                ("tenant2", cortexpb::write_request::SourceEnum::Rule as i32, 1),
+                (
+                    "tenant1",
+                    cortexpb::write_request::SourceEnum::Api as i32,
+                    1,
+                ),
+                (
+                    "tenant1",
+                    cortexpb::write_request::SourceEnum::Rule as i32,
+                    1,
+                ),
+                (
+                    "tenant2",
+                    cortexpb::write_request::SourceEnum::Api as i32,
+                    1,
+                ),
+                (
+                    "tenant2",
+                    cortexpb::write_request::SourceEnum::Rule as i32,
+                    1,
+                ),
             ],
         ),
         (
@@ -930,9 +1071,21 @@ async fn test_parallel_storage_pusher() {
                 ),
             ],
             vec![
-                ("tenant1", cortexpb::write_request::SourceEnum::Api as i32, 1),
-                ("tenant1", cortexpb::write_request::SourceEnum::Rule as i32, 1),
-                ("tenant2", cortexpb::write_request::SourceEnum::Api as i32, 1),
+                (
+                    "tenant1",
+                    cortexpb::write_request::SourceEnum::Api as i32,
+                    1,
+                ),
+                (
+                    "tenant1",
+                    cortexpb::write_request::SourceEnum::Rule as i32,
+                    1,
+                ),
+                (
+                    "tenant2",
+                    cortexpb::write_request::SourceEnum::Api as i32,
+                    1,
+                ),
             ],
         ),
     ];
@@ -955,17 +1108,8 @@ async fn test_parallel_storage_pusher() {
         let reg = Registry::new();
         let metrics = StoragePusherMetrics::new(Some(&reg));
         let eh = Arc::new(PushErrorHandler::new(metrics.clone(), None, None));
-        let mut psp = ParallelStoragePusher::new(
-            metrics,
-            pusher,
-            samples_per_tenant,
-            eh,
-            1,
-            1,
-            5,
-            500,
-            80,
-        );
+        let mut psp =
+            ParallelStoragePusher::new(metrics, pusher, samples_per_tenant, eh, 1, 1, 5, 500, 80);
 
         for (t, r) in reqs {
             psp.push_to_storage_and_release_request(t, r).await.unwrap();
@@ -976,7 +1120,11 @@ async fn test_parallel_storage_pusher() {
         let got = received.lock();
         assert_eq!(got.len(), expected.len(), "{name}");
         for (t, s, cnt) in expected {
-            assert_eq!(got.get(&(t.to_string(), s)).copied().unwrap_or(0), cnt, "{name}");
+            assert_eq!(
+                got.get(&(t.to_string(), s)).copied().unwrap_or(0),
+                cnt,
+                "{name}"
+            );
         }
     }
 }
@@ -1124,15 +1272,14 @@ async fn test_batching_queue_no_deadlock() {
 
     let series = mock_timeseries("series_1");
     for _ in 0..batch_size * (capacity + 1) {
-        queue
-            .add_to_batch("t1", 0, series.clone())
-            .await
-            .unwrap();
+        queue.add_to_batch("t1", 0, series.clone()).await.unwrap();
     }
 
     let close_errs = queue.close().await;
     assert!(!close_errs.is_empty());
-    assert!(close_errs.iter().any(|e| e.to_string().contains("mock error")));
+    assert!(close_errs
+        .iter()
+        .any(|e| e.to_string().contains("mock error")));
     h.await.unwrap();
 
     assert_eq!(queue.pending_errors_len(), 0);
@@ -1166,16 +1313,20 @@ async fn test_batching_queue() {
     // "batch not flushed because batch size is 3 and we have 2 items in the queue"
     {
         let reg = Registry::new();
-        let (mut q, mut rx) = BatchingQueue::new(capacity, batch_size, BatchingQueueMetrics::new(Some(&reg)));
+        let (mut q, mut rx) =
+            BatchingQueue::new(capacity, batch_size, BatchingQueueMetrics::new(Some(&reg)));
         q.add_to_batch("t1", 0, s1.clone()).await.unwrap();
         q.add_to_batch("t1", 0, s2.clone()).await.unwrap();
-        assert!(tokio::time::timeout(Duration::from_millis(50), rx.recv()).await.is_err());
+        assert!(tokio::time::timeout(Duration::from_millis(50), rx.recv())
+            .await
+            .is_err());
     }
 
     // "batch flushed because batch size is 3 and we have 3 items in the queue"
     {
         let reg = Registry::new();
-        let (mut q, mut rx) = BatchingQueue::new(capacity, batch_size, BatchingQueueMetrics::new(Some(&reg)));
+        let (mut q, mut rx) =
+            BatchingQueue::new(capacity, batch_size, BatchingQueueMetrics::new(Some(&reg)));
         q.add_to_batch("t1", 0, s1.clone()).await.unwrap();
         q.add_to_batch("t1", 0, s2.clone()).await.unwrap();
         let s3 = mock_timeseries("series_3");
@@ -1184,14 +1335,18 @@ async fn test_batching_queue() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(batch.write_request.timeseries, vec![s1.clone(), s2.clone(), s3]);
+        assert_eq!(
+            batch.write_request.timeseries,
+            vec![s1.clone(), s2.clone(), s3]
+        );
         assert_eq!(q.current_batch_len(), 0);
     }
 
     // "if you close the queue with items in the queue, the queue should flush the items"
     {
         let reg = Registry::new();
-        let (mut q, mut rx) = BatchingQueue::new(capacity, batch_size, BatchingQueueMetrics::new(Some(&reg)));
+        let (mut q, mut rx) =
+            BatchingQueue::new(capacity, batch_size, BatchingQueueMetrics::new(Some(&reg)));
         q.add_to_batch("t1", 0, s1.clone()).await.unwrap();
         q.add_to_batch("t1", 0, s2.clone()).await.unwrap();
         let done = q.done_handle();
@@ -1206,13 +1361,17 @@ async fn test_batching_queue() {
         assert!(q.close().await.is_empty());
         let batches = h.await.unwrap();
         assert_eq!(batches.len(), 1);
-        assert_eq!(batches[0].write_request.timeseries, vec![s1.clone(), s2.clone()]);
+        assert_eq!(
+            batches[0].write_request.timeseries,
+            vec![s1.clone(), s2.clone()]
+        );
     }
 
     // "test queue capacity"
     {
         let reg = Registry::new();
-        let (mut q, mut rx) = BatchingQueue::new(capacity, batch_size, BatchingQueueMetrics::new(Some(&reg)));
+        let (mut q, mut rx) =
+            BatchingQueue::new(capacity, batch_size, BatchingQueueMetrics::new(Some(&reg)));
         for i in 0..capacity * batch_size {
             q.add_to_batch("t1", 0, mock_timeseries(&format!("series_{i}")))
                 .await
@@ -1302,11 +1461,8 @@ async fn w27_a_03_pusher_error_formats_bare_message_without_grpc_prefix() {
     );
     assert_eq!(client_err.to_string(), "user=t1: sample out of bounds");
 
-    let server_err = PusherError::ingester(
-        ErrorCause::TsdbUnavailable,
-        "Unavailable",
-        "tsdb closing",
-    );
+    let server_err =
+        PusherError::ingester(ErrorCause::TsdbUnavailable, "Unavailable", "tsdb closing");
     assert_eq!(server_err.to_string(), "tsdb closing");
 
     let req = cortexpb::WriteRequest {
@@ -1337,7 +1493,10 @@ async fn w27_a_03_pusher_error_formats_bare_message_without_grpc_prefix() {
         .unwrap();
     let logs = log_sink.lock().clone();
     assert_eq!(logs.len(), 1);
-    assert!(logs[0].contains("err=\"user=t1: sample out of bounds\""), "logs: {logs:?}");
+    assert!(
+        logs[0].contains("err=\"user=t1: sample out of bounds\""),
+        "logs: {logs:?}"
+    );
     assert!(!logs[0].contains("rpc error: code ="), "logs: {logs:?}");
 
     // Server error return must wrap bare message without "rpc error: code = ... desc = ".
@@ -1355,5 +1514,8 @@ async fn w27_a_03_pusher_error_formats_bare_message_without_grpc_prefix() {
         .consume(make_fetched_records(vec![(1, "t1", wr_bytes)]))
         .await
         .unwrap_err();
-    assert_eq!(err, "consuming record at offset 0 for tenant t1: tsdb closing");
+    assert_eq!(
+        err,
+        "consuming record at offset 0 for tenant t1: tsdb closing"
+    );
 }

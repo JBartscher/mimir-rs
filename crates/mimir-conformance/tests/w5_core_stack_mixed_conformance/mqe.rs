@@ -101,7 +101,10 @@ pub async fn start_data(which: Impl, root: &Path, compression: &str) -> DataClus
     ]);
     let ingester = boot(which, "ingester", &root, &ing_yaml, ip, true).await;
     let dp = ports();
-    let dist_yaml = merged(&[&base_layer("distributor", "distributor-0", &dp, seed), &data]);
+    let dist_yaml = merged(&[
+        &base_layer("distributor", "distributor-0", &dp, seed),
+        &data,
+    ]);
     let distributor = boot(which, "distributor", &root, &dist_yaml, dp, true).await;
     DataCluster {
         ingester,
@@ -144,7 +147,16 @@ pub async fn start_path(
         sched,
         "query-scheduler",
         &root,
-        &merged(&[&base_layer("query-scheduler", &format!("{name}-scheduler"), &sp, data.seed), &data_l, &ql]),
+        &merged(&[
+            &base_layer(
+                "query-scheduler",
+                &format!("{name}-scheduler"),
+                &sp,
+                data.seed,
+            ),
+            &data_l,
+            &ql,
+        ]),
         sp,
         true,
     )
@@ -167,7 +179,16 @@ pub async fn start_path(
         fe,
         "query-frontend",
         &root,
-        &merged(&[&base_layer("query-frontend", &format!("{name}-frontend"), &fp, data.seed), &data_l, &ql]),
+        &merged(&[
+            &base_layer(
+                "query-frontend",
+                &format!("{name}-frontend"),
+                &fp,
+                data.seed,
+            ),
+            &data_l,
+            &ql,
+        ]),
         fp,
         true,
     )
@@ -188,7 +209,11 @@ pub async fn start_path(
                     .text()
                     .await
                     .map_err(|e| e.to_string())?;
-                let n = metric_sum(&body, "cortex_query_scheduler_connected_querier_clients", &[]);
+                let n = metric_sum(
+                    &body,
+                    "cortex_query_scheduler_connected_querier_clients",
+                    &[],
+                );
                 if n >= 1.0 {
                     Ok(())
                 } else {
@@ -196,7 +221,13 @@ pub async fn start_path(
                 }
             }
         },
-        || format!("scheduler:\n{}\nquerier:\n{}", scheduler.log_tail(), querier.log_tail()),
+        || {
+            format!(
+                "scheduler:\n{}\nquerier:\n{}",
+                scheduler.log_tail(),
+                querier.log_tail()
+            )
+        },
     )
     .await;
     QueryPath {
@@ -260,7 +291,13 @@ pub async fn push_workload(client: &reqwest::Client, data: &DataCluster, t0: i64
             ));
         }
         let (code, body) = push(client, data.distributor.p.http, TENANT, batch).await;
-        assert_eq!(code, 200, "{} push at {ts}: {body}\n{}", data.distributor.name, data.distributor.log_tail());
+        assert_eq!(
+            code,
+            200,
+            "{} push at {ts}: {body}\n{}",
+            data.distributor.name,
+            data.distributor.log_tail()
+        );
     }
 }
 
@@ -281,17 +318,29 @@ pub fn read_paths(t0: i64) -> Vec<String> {
     let start = end - 600;
     let mut out = Vec::new();
     for q in QUERIES {
-        out.push(format!("/prometheus/api/v1/query?query={}&time={end}", enc(q)));
+        out.push(format!(
+            "/prometheus/api/v1/query?query={}&time={end}",
+            enc(q)
+        ));
         out.push(format!(
             "/prometheus/api/v1/query_range?query={}&start={start}&end={end}&step=30",
             enc(q)
         ));
     }
     out.push("/prometheus/api/v1/cardinality/label_names".to_string());
-    out.push(format!("/prometheus/api/v1/cardinality/label_names?selector={}", enc("{job=\"api\"}")));
-    out.push("/prometheus/api/v1/cardinality/label_values?label_names[]=job&label_names[]=room".to_string());
+    out.push(format!(
+        "/prometheus/api/v1/cardinality/label_names?selector={}",
+        enc("{job=\"api\"}")
+    ));
+    out.push(
+        "/prometheus/api/v1/cardinality/label_values?label_names[]=job&label_names[]=room"
+            .to_string(),
+    );
     out.push("/prometheus/api/v1/cardinality/active_series?selector=w5_requests_total".to_string());
-    out.push(format!("/prometheus/api/v1/cardinality/active_series?selector={}", enc("{job=\"db\"}")));
+    out.push(format!(
+        "/prometheus/api/v1/cardinality/active_series?selector={}",
+        enc("{job=\"db\"}")
+    ));
     out
 }
 
@@ -330,7 +379,11 @@ pub async fn run_reads(client: &reqwest::Client, path: &QueryPath, t0: i64) -> P
         metric_sum(
             m,
             "cortex_querier_request_duration_seconds_count",
-            &[("method", "gRPC"), ("route", EVAL_ROUTE), ("status_code", "OK")],
+            &[
+                ("method", "gRPC"),
+                ("route", EVAL_ROUTE),
+                ("status_code", "OK"),
+            ],
         )
     };
     let fe = |m: &str, route: &str| {
@@ -348,11 +401,18 @@ pub async fn run_reads(client: &reqwest::Client, path: &QueryPath, t0: i64) -> P
     }
 }
 
-pub fn diff(label: &str, baseline: &PathResult, got: &PathResult, exact_counts: bool) -> Vec<String> {
+pub fn diff(
+    label: &str,
+    baseline: &PathResult,
+    got: &PathResult,
+    exact_counts: bool,
+) -> Vec<String> {
     let mut errs = Vec::new();
     for ((path, bc, bb), (_, gc, gb)) in baseline.responses.iter().zip(&got.responses) {
         if bc != &200 {
-            errs.push(format!("[{label}] all-Go baseline {path} returned {bc}: {bb}"));
+            errs.push(format!(
+                "[{label}] all-Go baseline {path} returned {bc}: {bb}"
+            ));
         }
         if bc != gc || bb != gb {
             errs.push(format!(
@@ -410,7 +470,15 @@ pub async fn run_case(
     let root = tmp.join(compression);
     let go_data = start_data(Impl::Go, &root, compression).await;
     push_workload(&c, &go_data, t0).await;
-    let base_path = start_path(&go_data, Impl::Go, Impl::Go, Impl::Go, compression, "baseline").await;
+    let base_path = start_path(
+        &go_data,
+        Impl::Go,
+        Impl::Go,
+        Impl::Go,
+        compression,
+        "baseline",
+    )
+    .await;
     let baseline = run_reads(&c, &base_path, t0).await;
     base_path.stop();
     let mut errs = Vec::new();
@@ -458,6 +526,11 @@ pub fn run_matrix(fe: Impl, sched: Impl, q: Impl, all_rust: bool) {
         for compression in ["snappy", "s2"] {
             errs.extend(run_case(tmp.path(), compression, fe, sched, q, all_rust).await);
         }
-        assert!(errs.is_empty(), "{} mismatches:\n{}", errs.len(), errs.join("\n"));
+        assert!(
+            errs.is_empty(),
+            "{} mismatches:\n{}",
+            errs.len(),
+            errs.join("\n")
+        );
     });
 }

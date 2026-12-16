@@ -78,14 +78,23 @@ fn write_req(series: Vec<SeriesInput<'_>>) -> cortexpb::WriteRequest {
 async fn sq_03_overlaps_ooo_skips_head_single_block_and_lookup_plan_metrics() {
     let dir = TempDir::new().unwrap();
     let (cfg, mut blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_enabled = true;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_enabled = true;
     let limits = LimitsConfig {
         out_of_order_time_window: ModelDuration::from_millis(200_000),
         ..default_limits_test_config()
     };
     let reg = Registry::new();
-    let (ing, _, _) =
-        prepare_ingester_with_blocks_storage(dir.path(), cfg, blocks_cfg, ingest_cfg, limits, Some(&reg));
+    let (ing, _, _) = prepare_ingester_with_blocks_storage(
+        dir.path(),
+        cfg,
+        blocks_cfg,
+        ingest_cfg,
+        limits,
+        Some(&reg),
+    );
     start_and_wait_healthy(&ing).await;
 
     let user = "user-sq03";
@@ -105,7 +114,11 @@ async fn sq_03_overlaps_ooo_skips_head_single_block_and_lookup_plan_metrics() {
     assert!(db.db.head().min_ooo_time() <= 40_000);
     assert_eq!(db.db.head().max_ooo_time(), 40_000);
 
-    let matchers = vec![proto_matcher(ingesterpb::MatchType::Equal, "__name__", "sq03_m")];
+    let matchers = vec![proto_matcher(
+        ingesterpb::MatchType::Equal,
+        "__name__",
+        "sq03_m",
+    )];
 
     // Query [45_000, 60_000]: Head does NOT overlap OOO -> observes 1 Head source.
     let res_no_ooo = ing
@@ -123,19 +136,35 @@ async fn sq_03_overlaps_ooo_skips_head_single_block_and_lookup_plan_metrics() {
         .unwrap();
     assert!(!res_no_ooo.is_empty());
     assert_eq!(
-        metric_value(&reg, "cortex_ingester_queried_blocks_total", &[("generation", "0")]),
+        metric_value(
+            &reg,
+            "cortex_ingester_queried_blocks_total",
+            &[("generation", "0")]
+        ),
         Some(1.0)
     );
     assert_eq!(
-        hist_sample_count(&reg, "cortex_ingester_queried_series", &[("stage", "single_block_index")]),
+        hist_sample_count(
+            &reg,
+            "cortex_ingester_queried_series",
+            &[("stage", "single_block_index")]
+        ),
         1
     );
     assert_eq!(
-        hist_sample_count(&reg, "cortex_ingester_queried_series", &[("stage", "single_block_filter")]),
+        hist_sample_count(
+            &reg,
+            "cortex_ingester_queried_series",
+            &[("stage", "single_block_filter")]
+        ),
         1
     );
     assert_eq!(
-        hist_sample_count(&reg, "cortex_tsdb_index_lookup_planning_filtered_ratio", &[("user", user)]),
+        hist_sample_count(
+            &reg,
+            "cortex_tsdb_index_lookup_planning_filtered_ratio",
+            &[("user", user)]
+        ),
         1
     );
 
@@ -155,19 +184,35 @@ async fn sq_03_overlaps_ooo_skips_head_single_block_and_lookup_plan_metrics() {
         .await
         .unwrap();
     assert_eq!(
-        metric_value(&reg, "cortex_ingester_queried_blocks_total", &[("generation", "0")]),
+        metric_value(
+            &reg,
+            "cortex_ingester_queried_blocks_total",
+            &[("generation", "0")]
+        ),
         Some(2.0)
     );
     assert_eq!(
-        hist_sample_count(&reg, "cortex_ingester_queried_series", &[("stage", "single_block_index")]),
+        hist_sample_count(
+            &reg,
+            "cortex_ingester_queried_series",
+            &[("stage", "single_block_index")]
+        ),
         1
     );
     assert_eq!(
-        hist_sample_count(&reg, "cortex_ingester_queried_series", &[("stage", "single_block_filter")]),
+        hist_sample_count(
+            &reg,
+            "cortex_ingester_queried_series",
+            &[("stage", "single_block_filter")]
+        ),
         1
     );
     assert_eq!(
-        hist_sample_count(&reg, "cortex_tsdb_index_lookup_planning_filtered_ratio", &[("user", user)]),
+        hist_sample_count(
+            &reg,
+            "cortex_tsdb_index_lookup_planning_filtered_ratio",
+            &[("user", user)]
+        ),
         1
     );
 
@@ -186,19 +231,35 @@ async fn sq_03_overlaps_ooo_skips_head_single_block_and_lookup_plan_metrics() {
         .await
         .unwrap();
     assert_eq!(
-        metric_value(&reg, "cortex_ingester_queried_blocks_total", &[("generation", "0")]),
+        metric_value(
+            &reg,
+            "cortex_ingester_queried_blocks_total",
+            &[("generation", "0")]
+        ),
         Some(3.0)
     );
     assert_eq!(
-        hist_sample_count(&reg, "cortex_ingester_queried_series", &[("stage", "single_block_index")]),
+        hist_sample_count(
+            &reg,
+            "cortex_ingester_queried_series",
+            &[("stage", "single_block_index")]
+        ),
         2
     );
     assert_eq!(
-        hist_sample_count(&reg, "cortex_ingester_queried_series", &[("stage", "single_block_filter")]),
+        hist_sample_count(
+            &reg,
+            "cortex_ingester_queried_series",
+            &[("stage", "single_block_filter")]
+        ),
         2
     );
     assert_eq!(
-        hist_sample_count(&reg, "cortex_tsdb_index_lookup_planning_filtered_ratio", &[("user", user)]),
+        hist_sample_count(
+            &reg,
+            "cortex_tsdb_index_lookup_planning_filtered_ratio",
+            &[("user", user)]
+        ),
         2
     );
 
@@ -209,14 +270,23 @@ async fn sq_03_overlaps_ooo_skips_head_single_block_and_lookup_plan_metrics() {
 async fn sq_03_unplanned_overlaps_ooo_skips_head_single_block_metrics() {
     let dir = TempDir::new().unwrap();
     let (cfg, mut blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_enabled = false;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_enabled = false;
     let limits = LimitsConfig {
         out_of_order_time_window: ModelDuration::from_millis(200_000),
         ..default_limits_test_config()
     };
     let reg = Registry::new();
-    let (ing, _, _) =
-        prepare_ingester_with_blocks_storage(dir.path(), cfg, blocks_cfg, ingest_cfg, limits, Some(&reg));
+    let (ing, _, _) = prepare_ingester_with_blocks_storage(
+        dir.path(),
+        cfg,
+        blocks_cfg,
+        ingest_cfg,
+        limits,
+        Some(&reg),
+    );
     start_and_wait_healthy(&ing).await;
 
     let user = "user-sq03-unplanned";
@@ -227,7 +297,11 @@ async fn sq_03_unplanned_overlaps_ooo_skips_head_single_block_metrics() {
     .await
     .unwrap();
 
-    let matchers = vec![proto_matcher(ingesterpb::MatchType::Equal, "__name__", "sq03_u")];
+    let matchers = vec![proto_matcher(
+        ingesterpb::MatchType::Equal,
+        "__name__",
+        "sq03_u",
+    )];
 
     // Non-OOO range [45_000, 60_000]: Head single_block_* recorded.
     let _ = ing
@@ -244,11 +318,19 @@ async fn sq_03_unplanned_overlaps_ooo_skips_head_single_block_metrics() {
         .await
         .unwrap();
     assert_eq!(
-        metric_value(&reg, "cortex_ingester_queried_blocks_total", &[("generation", "0")]),
+        metric_value(
+            &reg,
+            "cortex_ingester_queried_blocks_total",
+            &[("generation", "0")]
+        ),
         Some(1.0)
     );
     assert_eq!(
-        hist_sample_count(&reg, "cortex_ingester_queried_series", &[("stage", "single_block_index")]),
+        hist_sample_count(
+            &reg,
+            "cortex_ingester_queried_series",
+            &[("stage", "single_block_index")]
+        ),
         1
     );
 
@@ -267,11 +349,19 @@ async fn sq_03_unplanned_overlaps_ooo_skips_head_single_block_metrics() {
         .await
         .unwrap();
     assert_eq!(
-        metric_value(&reg, "cortex_ingester_queried_blocks_total", &[("generation", "0")]),
+        metric_value(
+            &reg,
+            "cortex_ingester_queried_blocks_total",
+            &[("generation", "0")]
+        ),
         Some(2.0)
     );
     assert_eq!(
-        hist_sample_count(&reg, "cortex_ingester_queried_series", &[("stage", "single_block_index")]),
+        hist_sample_count(
+            &reg,
+            "cortex_ingester_queried_series",
+            &[("stage", "single_block_index")]
+        ),
         1
     );
 
@@ -282,15 +372,24 @@ async fn sq_03_unplanned_overlaps_ooo_skips_head_single_block_metrics() {
 async fn sq_04_planned_tsdb_chunk_querier_subtracting_fallback_and_per_block_sharding() {
     let dir = TempDir::new().unwrap();
     let (cfg, mut blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_enabled = true;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_enabled = true;
     blocks_cfg
         .tsdb
         .index_lookup_planning
         .index_lookup_planning_comparison_portion = 1.0;
     let limits = default_limits_test_config();
     let reg = Registry::new();
-    let (ing, _, _) =
-        prepare_ingester_with_blocks_storage(dir.path(), cfg, blocks_cfg, ingest_cfg, limits, Some(&reg));
+    let (ing, _, _) = prepare_ingester_with_blocks_storage(
+        dir.path(),
+        cfg,
+        blocks_cfg,
+        ingest_cfg,
+        limits,
+        Some(&reg),
+    );
     start_and_wait_healthy(&ing).await;
 
     let user = "user-sq04";
@@ -319,7 +418,11 @@ async fn sq_04_planned_tsdb_chunk_querier_subtracting_fallback_and_per_block_sha
     ing.push_grpc(user, &req).await.unwrap();
 
     // 1. Subtracting-only matcher {job!="drop"} must fall back and return all 18 keep series.
-    let sub_only = vec![proto_matcher(ingesterpb::MatchType::NotEqual, "job", "drop")];
+    let sub_only = vec![proto_matcher(
+        ingesterpb::MatchType::NotEqual,
+        "job",
+        "drop",
+    )];
     let res = ing
         .handle_query_stream(
             &MetadataMap::new(),
@@ -357,7 +460,10 @@ async fn sq_04_planned_tsdb_chunk_querier_subtracting_fallback_and_per_block_sha
         while ss.next() {
             let s = ss.at().unwrap();
             let idx_val = s.labels().get("idx").to_string();
-            assert!(seen_across_shards.insert(idx_val), "duplicate series across shards");
+            assert!(
+                seen_across_shards.insert(idx_val),
+                "duplicate series across shards"
+            );
         }
         assert!(ss.err().is_none(), "unexpected error: {:?}", ss.err());
     }
@@ -376,16 +482,23 @@ async fn wll_01_closed_user_tsdb_returns_empty_ok_on_all_read_rpcs() {
     start_and_wait_healthy(&ing).await;
 
     let user = "user-wll01";
-    ing.push_grpc(user, &write_req(vec![("wll01_m", "api", vec![(5_000, 1.0)])]))
-        .await
-        .unwrap();
+    ing.push_grpc(
+        user,
+        &write_req(vec![("wll01_m", "api", vec![(5_000, 1.0)])]),
+    )
+    .await
+    .unwrap();
 
     // Close UserTsdb while keeping it in ing.tsdbs (simulating idle eviction mid-RemoveTsdbGuard).
     let db = ing.get_tsdb(user).unwrap();
     db.close().unwrap();
 
     let md = MetadataMap::new();
-    let m_eq = vec![proto_matcher(ingesterpb::MatchType::Equal, "__name__", "wll01_m")];
+    let m_eq = vec![proto_matcher(
+        ingesterpb::MatchType::Equal,
+        "__name__",
+        "wll01_m",
+    )];
 
     // Matches Go Prometheus TSDB (head_read.go:513 "can't read from a closed head" /
     // block.go:479 "block is closing"): TSDB querier-backed RPCs fail with an error while a
@@ -534,7 +647,8 @@ async fn wll_01_closed_user_tsdb_returns_empty_ok_on_all_read_rpcs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn tsdb_06_default_user_tsdb_unsharded_query_stream_skips_postings_cache_and_sees_new_series() {
+async fn tsdb_06_default_user_tsdb_unsharded_query_stream_skips_postings_cache_and_sees_new_series()
+{
     let dir = TempDir::new().unwrap();
     let (cfg, blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
     assert!(!blocks_cfg.tsdb.head_postings_for_matchers_cache_force);
@@ -543,8 +657,14 @@ async fn tsdb_06_default_user_tsdb_unsharded_query_stream_skips_postings_cache_a
 
     let limits = default_limits_test_config();
     let reg = Registry::new();
-    let (ing, _, _) =
-        prepare_ingester_with_blocks_storage(dir.path(), cfg, blocks_cfg, ingest_cfg, limits, Some(&reg));
+    let (ing, _, _) = prepare_ingester_with_blocks_storage(
+        dir.path(),
+        cfg,
+        blocks_cfg,
+        ingest_cfg,
+        limits,
+        Some(&reg),
+    );
     start_and_wait_healthy(&ing).await;
 
     let user = "user-tsdb06-default";
@@ -559,7 +679,11 @@ async fn tsdb_06_default_user_tsdb_unsharded_query_stream_skips_postings_cache_a
     assert!(!db.db.head().postings_cache().force());
     assert!(!db.db.head().postings_cache().shared());
 
-    let matchers = vec![proto_matcher(ingesterpb::MatchType::Equal, "__name__", "tsdb06_m")];
+    let matchers = vec![proto_matcher(
+        ingesterpb::MatchType::Equal,
+        "__name__",
+        "tsdb06_m",
+    )];
     let q1 = ing
         .handle_query_stream(
             &MetadataMap::new(),
@@ -573,7 +697,10 @@ async fn tsdb_06_default_user_tsdb_unsharded_query_stream_skips_postings_cache_a
         )
         .await
         .unwrap();
-    assert_eq!(q1.iter().map(|r| r.streaming_series.len()).sum::<usize>(), 1);
+    assert_eq!(
+        q1.iter().map(|r| r.streaming_series.len()).sum::<usize>(),
+        1
+    );
     assert_eq!(
         metric_value(
             &reg,
@@ -614,7 +741,10 @@ async fn tsdb_06_default_user_tsdb_unsharded_query_stream_skips_postings_cache_a
         .await
         .unwrap();
     assert!(start.elapsed() < std::time::Duration::from_secs(10));
-    assert_eq!(q2.iter().map(|r| r.streaming_series.len()).sum::<usize>(), 2);
+    assert_eq!(
+        q2.iter().map(|r| r.streaming_series.len()).sum::<usize>(),
+        2
+    );
     assert_eq!(
         metric_value(
             &reg,
@@ -629,8 +759,6 @@ async fn tsdb_06_default_user_tsdb_unsharded_query_stream_skips_postings_cache_a
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rkw_03_enforce_read_consistency_bounded_by_grpc_deadline_trips_read_breaker() {
-    use std::future::Future;
-    use std::pin::Pin;
     use mimir_config::{CircuitBreakerConfig, GoDuration, KafkaConfig, StringSliceCSV};
     use mimir_ingester::circuit_breaker::BreakerState;
     use mimir_ingester::grpc::{RpcDeadlineContext, RPC_DEADLINE_CONTEXT};
@@ -638,6 +766,8 @@ async fn rkw_03_enforce_read_consistency_bounded_by_grpc_deadline_trips_read_bre
     use mimir_storage::ingest::{
         FetchedRecord, ReaderState, RecordBatchConsumer, SingleClusterPartitionReader,
     };
+    use std::future::Future;
+    use std::pin::Pin;
 
     struct NoOpConsumer;
     impl RecordBatchConsumer for NoOpConsumer {

@@ -51,7 +51,10 @@ pub enum ShipperError {
     #[error("not a valid block directory: {0}")]
     InvalidBlockDir(String),
     #[error("failed to upload {file_type}: {message}")]
-    Upload { file_type: &'static str, message: String },
+    Upload {
+        file_type: &'static str,
+        message: String,
+    },
     #[error("failed to sync {failed} blocks (shipped {shipped})")]
     PartialSync { shipped: usize, failed: usize },
 }
@@ -157,7 +160,9 @@ impl<'de> Deserialize<'de> for ModelTime {
             serde_json::Value::String(s) => s.clone(),
             _ => return Err(serde::de::Error::custom("expected number for model.Time")),
         };
-        parse_model_time_str(&s).map(ModelTime).map_err(serde::de::Error::custom)
+        parse_model_time_str(&s)
+            .map(ModelTime)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -165,7 +170,9 @@ fn parse_model_time_str(s: &str) -> Result<i64, String> {
     if let Some((base, frac)) = s.split_once('.') {
         let v: i64 = base.parse().map_err(|e| format!("bad time base: {e}"))?;
         let mut frac_ms: i64 = if frac.len() > 3 {
-            frac[..3].parse().map_err(|e| format!("bad time frac: {e}"))?
+            frac[..3]
+                .parse()
+                .map_err(|e| format!("bad time frac: {e}"))?
         } else {
             frac.parse().map_err(|e| format!("bad time frac: {e}"))?
         };
@@ -188,9 +195,17 @@ fn parse_model_time_str(s: &str) -> Result<i64, String> {
 pub struct BlockStats {
     #[serde(rename = "numSamples", default, skip_serializing_if = "is_zero_u64")]
     pub num_samples: u64,
-    #[serde(rename = "numFloatSamples", default, skip_serializing_if = "is_zero_u64")]
+    #[serde(
+        rename = "numFloatSamples",
+        default,
+        skip_serializing_if = "is_zero_u64"
+    )]
     pub num_float_samples: u64,
-    #[serde(rename = "numHistogramSamples", default, skip_serializing_if = "is_zero_u64")]
+    #[serde(
+        rename = "numHistogramSamples",
+        default,
+        skip_serializing_if = "is_zero_u64"
+    )]
     pub num_histogram_samples: u64,
     #[serde(rename = "numSeries", default, skip_serializing_if = "is_zero_u64")]
     pub num_series: u64,
@@ -240,10 +255,10 @@ mod ulid_vec_serde {
 }
 
 mod ulid_map_serde {
-    use std::collections::BTreeMap;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-    use ulid::Ulid;
     use super::ModelTime;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
+    use ulid::Ulid;
 
     pub fn serialize<S: Serializer>(
         m: &BTreeMap<Ulid, ModelTime>,
@@ -283,28 +298,51 @@ pub struct BlockDesc {
 pub struct BlockMetaCompaction {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub level: i32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "ulid_vec_serde")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "ulid_vec_serde"
+    )]
     pub sources: Vec<Ulid>,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "is_false")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "is_false"
+    )]
     pub deletable: bool,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub parents: Vec<BlockDesc>,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "is_false")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "is_false"
+    )]
     pub failed: bool,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub hints: Vec<String>,
 }
 
 impl BlockMetaCompaction {
     pub fn set_out_of_order(&mut self) {
         if !self.from_out_of_order() {
-            self.hints.push(COMPACTION_HINT_FROM_OUT_OF_ORDER.to_string());
+            self.hints
+                .push(COMPACTION_HINT_FROM_OUT_OF_ORDER.to_string());
             self.hints.sort();
         }
     }
 
     pub fn from_out_of_order(&self) -> bool {
-        self.hints.iter().any(|h| h == COMPACTION_HINT_FROM_OUT_OF_ORDER)
+        self.hints
+            .iter()
+            .any(|h| h == COMPACTION_HINT_FROM_OUT_OF_ORDER)
     }
 }
 
@@ -322,7 +360,11 @@ pub struct BlockFile {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ThanosMeta {
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "is_zero_i32")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "is_zero_i32"
+    )]
     pub version: i32,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub labels: BTreeMap<String, String>,
@@ -330,9 +372,17 @@ pub struct ThanosMeta {
     pub downsample: ThanosDownsample,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub source: SourceType,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub segment_files: Vec<String>,
-    #[serde(default, deserialize_with = "deserialize_null_default", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub files: Vec<BlockFile>,
 }
 
@@ -359,7 +409,9 @@ pub struct BlockMeta {
 fn indented_json(value: &impl Serialize) -> Result<Vec<u8>, serde_json::Error> {
     let mut bytes = Vec::new();
     let formatter = serde_json::ser::PrettyFormatter::with_indent(b"\t");
-    value.serialize(&mut serde_json::Serializer::with_formatter(&mut bytes, formatter))?;
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut bytes, formatter,
+    ))?;
     bytes.push(b'\n');
     Ok(bytes)
 }
@@ -1044,10 +1096,7 @@ pub async fn mark_for_no_compact(
 }
 
 /// Ported from `block.DeleteNoCompactMarker` in `pkg/storage/tsdb/block/block.go`.
-pub async fn delete_no_compact_marker(
-    bucket: &BucketClient,
-    id: Ulid,
-) -> Result<(), BucketError> {
+pub async fn delete_no_compact_marker(bucket: &BucketClient, id: Ulid) -> Result<(), BucketError> {
     let marker_file = format!("{id}/{NO_COMPACT_MARK_FILENAME}");
     if !bucket.exists(&marker_file).await? {
         return Err(BucketError::NotFound(marker_file));
@@ -1120,7 +1169,11 @@ mod tests {
         fs::create_dir_all(block_dir.join(CHUNKS_DIRNAME)).unwrap();
         meta.write_to_dir(&block_dir).unwrap();
         fs::write(block_dir.join(INDEX_FILENAME), b"index-bytes").unwrap();
-        fs::write(block_dir.join(CHUNKS_DIRNAME).join("000001"), b"chunk-bytes").unwrap();
+        fs::write(
+            block_dir.join(CHUNKS_DIRNAME).join("000001"),
+            b"chunk-bytes",
+        )
+        .unwrap();
     }
 
     fn make_meta(id: Ulid, min_time: i64, max_time: i64, num_samples: u64) -> BlockMeta {
@@ -1264,12 +1317,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_shipper_upload_order_and_recovery() {
+        use futures::stream::BoxStream;
+        use object_store::path::Path as ObjPath;
         use object_store::{
             GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
             PutMultipartOpts, PutOptions, PutPayload, PutResult,
         };
-        use futures::stream::BoxStream;
-        use object_store::path::Path as ObjPath;
         use parking_lot::Mutex;
 
         #[derive(Debug)]
@@ -1291,7 +1344,13 @@ mod tests {
                 location: &'life1 ObjPath,
                 payload: PutPayload,
                 opts: PutOptions,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<PutResult>> + Send + 'async_trait>>
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<PutResult>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
             where
                 'life0: 'async_trait,
                 'life1: 'async_trait,
@@ -1317,7 +1376,13 @@ mod tests {
                 &'life0 self,
                 location: &'life1 ObjPath,
                 opts: PutMultipartOpts,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<Box<dyn MultipartUpload>>> + Send + 'async_trait>>
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<Box<dyn MultipartUpload>>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
             where
                 'life0: 'async_trait,
                 'life1: 'async_trait,
@@ -1330,7 +1395,13 @@ mod tests {
                 &'life0 self,
                 location: &'life1 ObjPath,
                 options: GetOptions,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<GetResult>> + Send + 'async_trait>>
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<GetResult>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
             where
                 'life0: 'async_trait,
                 'life1: 'async_trait,
@@ -1342,7 +1413,13 @@ mod tests {
             fn delete<'life0, 'life1, 'async_trait>(
                 &'life0 self,
                 location: &'life1 ObjPath,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<()>> + Send + 'async_trait>>
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<()>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
             where
                 'life0: 'async_trait,
                 'life1: 'async_trait,
@@ -1351,13 +1428,22 @@ mod tests {
                 let location = location.clone();
                 Box::pin(async move { self.inner.delete(&location).await })
             }
-            fn list(&self, prefix: Option<&ObjPath>) -> BoxStream<'_, object_store::Result<ObjectMeta>> {
+            fn list(
+                &self,
+                prefix: Option<&ObjPath>,
+            ) -> BoxStream<'_, object_store::Result<ObjectMeta>> {
                 self.inner.list(prefix)
             }
             fn list_with_delimiter<'life0, 'life1, 'async_trait>(
                 &'life0 self,
                 prefix: Option<&'life1 ObjPath>,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<ListResult>> + Send + 'async_trait>>
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<ListResult>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
             where
                 'life0: 'async_trait,
                 'life1: 'async_trait,
@@ -1370,7 +1456,13 @@ mod tests {
                 &'life0 self,
                 from: &'life1 ObjPath,
                 to: &'life2 ObjPath,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<()>> + Send + 'async_trait>>
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<()>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
             where
                 'life0: 'async_trait,
                 'life1: 'async_trait,
@@ -1385,7 +1477,13 @@ mod tests {
                 &'life0 self,
                 from: &'life1 ObjPath,
                 to: &'life2 ObjPath,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<()>> + Send + 'async_trait>>
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<()>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
             where
                 'life0: 'async_trait,
                 'life1: 'async_trait,
@@ -1418,7 +1516,13 @@ mod tests {
         );
 
         let err = shipper.sync().await.unwrap_err();
-        assert!(matches!(err, ShipperError::PartialSync { shipped: 0, failed: 1 }));
+        assert!(matches!(
+            err,
+            ShipperError::PartialSync {
+                shipped: 0,
+                failed: 1
+            }
+        ));
 
         // Verify meta.json was uploaded LAST.
         let order = store.put_order.lock().clone();
@@ -1464,7 +1568,10 @@ mod tests {
         };
         write_shipper_meta_file(dir.path(), &meta).unwrap();
         let text = fs::read_to_string(dir.path().join(SHIPPER_META_FILENAME)).unwrap();
-        assert_eq!(text, format!("{{\n\t\"version\": 1,\n\t\"shipped\": {{\n\t\t\"{id}\": 1\n\t}}\n}}\n"));
+        assert_eq!(
+            text,
+            format!("{{\n\t\"version\": 1,\n\t\"shipped\": {{\n\t\t\"{id}\": 1\n\t}}\n}}\n")
+        );
     }
 
     #[test]
@@ -1535,8 +1642,18 @@ mod tests {
                 location: &'life1 ObjPath,
                 payload: PutPayload,
                 opts: PutOptions,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<PutResult>> + Send + 'async_trait>>
-            where 'life0: 'async_trait, 'life1: 'async_trait, Self: 'async_trait {
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<PutResult>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
                 let loc = location.to_string();
                 let location = location.clone();
                 Box::pin(async move {
@@ -1553,8 +1670,18 @@ mod tests {
                 &'life0 self,
                 location: &'life1 ObjPath,
                 opts: PutMultipartOpts,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<Box<dyn MultipartUpload>>> + Send + 'async_trait>>
-            where 'life0: 'async_trait, 'life1: 'async_trait, Self: 'async_trait {
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<Box<dyn MultipartUpload>>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
                 let location = location.clone();
                 Box::pin(async move { self.inner.put_multipart_opts(&location, opts).await })
             }
@@ -1562,16 +1689,36 @@ mod tests {
                 &'life0 self,
                 location: &'life1 ObjPath,
                 options: GetOptions,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<GetResult>> + Send + 'async_trait>>
-            where 'life0: 'async_trait, 'life1: 'async_trait, Self: 'async_trait {
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<GetResult>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
                 let location = location.clone();
                 Box::pin(async move { self.inner.get_opts(&location, options).await })
             }
             fn delete<'life0, 'life1, 'async_trait>(
                 &'life0 self,
                 location: &'life1 ObjPath,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<()>> + Send + 'async_trait>>
-            where 'life0: 'async_trait, 'life1: 'async_trait, Self: 'async_trait {
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<()>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
                 let loc = location.to_string();
                 let location = location.clone();
                 Box::pin(async move {
@@ -1579,14 +1726,27 @@ mod tests {
                     self.inner.delete(&location).await
                 })
             }
-            fn list(&self, prefix: Option<&ObjPath>) -> BoxStream<'_, object_store::Result<ObjectMeta>> {
+            fn list(
+                &self,
+                prefix: Option<&ObjPath>,
+            ) -> BoxStream<'_, object_store::Result<ObjectMeta>> {
                 self.inner.list(prefix)
             }
             fn list_with_delimiter<'life0, 'life1, 'async_trait>(
                 &'life0 self,
                 prefix: Option<&'life1 ObjPath>,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<ListResult>> + Send + 'async_trait>>
-            where 'life0: 'async_trait, 'life1: 'async_trait, Self: 'async_trait {
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<ListResult>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                Self: 'async_trait,
+            {
                 let prefix = prefix.cloned();
                 Box::pin(async move { self.inner.list_with_delimiter(prefix.as_ref()).await })
             }
@@ -1594,8 +1754,19 @@ mod tests {
                 &'life0 self,
                 from: &'life1 ObjPath,
                 to: &'life2 ObjPath,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<()>> + Send + 'async_trait>>
-            where 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, Self: 'async_trait {
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<()>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                'life2: 'async_trait,
+                Self: 'async_trait,
+            {
                 let from = from.clone();
                 let to = to.clone();
                 Box::pin(async move { self.inner.copy(&from, &to).await })
@@ -1604,8 +1775,19 @@ mod tests {
                 &'life0 self,
                 from: &'life1 ObjPath,
                 to: &'life2 ObjPath,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = object_store::Result<()>> + Send + 'async_trait>>
-            where 'life0: 'async_trait, 'life1: 'async_trait, 'life2: 'async_trait, Self: 'async_trait {
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<()>>
+                        + Send
+                        + 'async_trait,
+                >,
+            >
+            where
+                'life0: 'async_trait,
+                'life1: 'async_trait,
+                'life2: 'async_trait,
+                Self: 'async_trait,
+            {
                 let from = from.clone();
                 let to = to.clone();
                 Box::pin(async move { self.inner.copy_if_not_exists(&from, &to).await })
@@ -1629,7 +1811,13 @@ mod tests {
         let err = upload_block_to_bucket(&bkt, &blocks_dir.path().join(id.to_string()), &mut meta)
             .await
             .unwrap_err();
-        assert!(matches!(err, ShipperError::Upload { file_type: "index", .. }));
+        assert!(matches!(
+            err,
+            ShipperError::Upload {
+                file_type: "index",
+                ..
+            }
+        ));
         let dels = store.delete_order.lock().clone();
         assert!(!dels.is_empty());
         assert!(

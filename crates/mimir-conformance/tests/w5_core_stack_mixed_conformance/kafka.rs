@@ -26,7 +26,8 @@ const FRESH: i64 = 8;
 const BULK_SERIES: usize = 24;
 const BULK_POINTS: i64 = 20;
 
-const INITIAL_OVERRIDES: &str = "overrides:\n  tenant-b:\n    ingest_storage_read_consistency: strong\n";
+const INITIAL_OVERRIDES: &str =
+    "overrides:\n  tenant-b:\n    ingest_storage_read_consistency: strong\n";
 const LOWERED_OVERRIDES: &str = "overrides:\n  tenant-a:\n    max_label_names_per_series: 3\n  tenant-b:\n    ingest_storage_read_consistency: strong\n";
 
 fn layer(root: &Path, kafka: &str, sched_grpc: u16, fe_grpc: u16) -> String {
@@ -110,7 +111,12 @@ impl Stack {
 }
 
 /// `ingesters` are `(instance id, zone, impl)`; the partition is the instance id suffix.
-pub async fn start(label: &str, root: &Path, ingesters: &[(&str, &str, Impl)], query: Impl) -> Stack {
+pub async fn start(
+    label: &str,
+    root: &Path,
+    ingesters: &[(&str, &str, Impl)],
+    query: Impl,
+) -> Stack {
     let root = root.join(label);
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("runtime.yaml"), INITIAL_OVERRIDES).unwrap();
@@ -138,11 +144,15 @@ pub async fn start(label: &str, root: &Path, ingesters: &[(&str, &str, Impl)], q
                 root.join(id).join("tsdb").display()
             ),
         ]);
-        nodes.push((id.to_string(), boot(*which, id, &root, &yaml, *p, false).await));
+        nodes.push((
+            id.to_string(),
+            boot(*which, id, &root, &yaml, *p, false).await,
+        ));
     }
     let c = client();
     for (_, n) in &mut nodes {
-        mimir_conformance::twin::wait_ready(&c, &mut n.proc, n.p.http, Duration::from_secs(120)).await;
+        mimir_conformance::twin::wait_ready(&c, &mut n.proc, n.p.http, Duration::from_secs(120))
+            .await;
     }
     for (_, n) in &nodes {
         eventually(
@@ -154,11 +164,52 @@ pub async fn start(label: &str, root: &Path, ingesters: &[(&str, &str, Impl)], q
         .await;
     }
     let dp = ports();
-    let distributor = boot(query, "distributor", &root, &merged(&[&base_layer("distributor", "distributor-0", &dp, seed), &shared]), dp, true).await;
-    let scheduler = boot(query, "query-scheduler", &root, &merged(&[&base_layer("query-scheduler", "scheduler-0", &sp, seed), &shared]), sp, true).await;
+    let distributor = boot(
+        query,
+        "distributor",
+        &root,
+        &merged(&[
+            &base_layer("distributor", "distributor-0", &dp, seed),
+            &shared,
+        ]),
+        dp,
+        true,
+    )
+    .await;
+    let scheduler = boot(
+        query,
+        "query-scheduler",
+        &root,
+        &merged(&[
+            &base_layer("query-scheduler", "scheduler-0", &sp, seed),
+            &shared,
+        ]),
+        sp,
+        true,
+    )
+    .await;
     let qp = ports();
-    let querier = boot(query, "querier", &root, &merged(&[&base_layer("querier", "querier-0", &qp, seed), &shared]), qp, true).await;
-    let frontend = boot(query, "query-frontend", &root, &merged(&[&base_layer("query-frontend", "frontend-0", &fp, seed), &shared]), fp, true).await;
+    let querier = boot(
+        query,
+        "querier",
+        &root,
+        &merged(&[&base_layer("querier", "querier-0", &qp, seed), &shared]),
+        qp,
+        true,
+    )
+    .await;
+    let frontend = boot(
+        query,
+        "query-frontend",
+        &root,
+        &merged(&[
+            &base_layer("query-frontend", "frontend-0", &fp, seed),
+            &shared,
+        ]),
+        fp,
+        true,
+    )
+    .await;
     Stack {
         label: label.to_string(),
         root,
@@ -217,7 +268,13 @@ async fn wait_writable(c: &reqwest::Client, s: &Stack, t0: i64) {
         "distributor accepting writes to Kafka",
         Duration::from_secs(90),
         || async {
-            let (code, body) = push(c, s.distributor.p.http, "tenant-warmup", vec![series("w5k_warmup", &[], &[(t0, 1.0)])]).await;
+            let (code, body) = push(
+                c,
+                s.distributor.p.http,
+                "tenant-warmup",
+                vec![series("w5k_warmup", &[], &[(t0, 1.0)])],
+            )
+            .await;
             if code == 200 {
                 Ok(())
             } else {
@@ -237,14 +294,29 @@ pub async fn workload(c: &reqwest::Client, s: &Stack, t0: i64) -> Observed {
     for tenant in TENANTS {
         for i in 0..FRESH {
             let seq = format!("{i}");
-            let (code, body) = push(c, s.distributor.p.http, tenant, vec![series("w5k_fresh", &[("seq", &seq)], &[(t0 + i * 1000, i as f64)])]).await;
+            let (code, body) = push(
+                c,
+                s.distributor.p.http,
+                tenant,
+                vec![series(
+                    "w5k_fresh",
+                    &[("seq", &seq)],
+                    &[(t0 + i * 1000, i as f64)],
+                )],
+            )
+            .await;
             responses.push((format!("{tenant} push fresh {i}"), code, body));
-            let path = format!("/prometheus/api/v1/query?query={}&time={qtime}", enc("count(w5k_fresh)"));
-            let (code, body) = get(c, s.frontend.p.http, &path, tenant, &strong_headers(tenant)).await;
+            let path = format!(
+                "/prometheus/api/v1/query?query={}&time={qtime}",
+                enc("count(w5k_fresh)")
+            );
+            let (code, body) =
+                get(c, s.frontend.p.http, &path, tenant, &strong_headers(tenant)).await;
             let want = format!("\"{}\"", i + 1);
             if code != 200 || !body.contains(&want) {
                 let raw = format!("/prometheus/api/v1/query?query=w5k_fresh&time={qtime}");
-                let (rc, rb) = get(c, s.frontend.p.http, &raw, tenant, &strong_headers(tenant)).await;
+                let (rc, rb) =
+                    get(c, s.frontend.p.http, &raw, tenant, &strong_headers(tenant)).await;
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 let (lc, lb) = get(c, s.frontend.p.http, &path, tenant, &[]).await;
                 errs.push(format!(
@@ -261,12 +333,19 @@ pub async fn workload(c: &reqwest::Client, s: &Stack, t0: i64) -> Observed {
             let batch = (0..BULK_SERIES)
                 .map(|i| {
                     let pod = format!("p{i:02}");
-                    series("w5k_bulk_total", &[("pod", &pod), ("job", ["api", "db", "web"][i % 3])], &[(ts, (k * (i as i64 + 1)) as f64)])
+                    series(
+                        "w5k_bulk_total",
+                        &[("pod", &pod), ("job", ["api", "db", "web"][i % 3])],
+                        &[(ts, (k * (i as i64 + 1)) as f64)],
+                    )
                 })
                 .collect();
             let (code, body) = push(c, s.distributor.p.http, tenant, batch).await;
             if code != 200 {
-                errs.push(format!("[{}] {tenant} bulk push {k}: {code} {body}", s.label));
+                errs.push(format!(
+                    "[{}] {tenant} bulk push {k}: {code} {body}",
+                    s.label
+                ));
             }
         }
         for q in [
@@ -275,7 +354,8 @@ pub async fn workload(c: &reqwest::Client, s: &Stack, t0: i64) -> Observed {
             "count_over_time(w5k_bulk_total{pod=\"p07\"}[5m])",
         ] {
             let path = format!("/prometheus/api/v1/query?query={}&time={qtime}", enc(q));
-            let (code, body) = get(c, s.frontend.p.http, &path, tenant, &strong_headers(tenant)).await;
+            let (code, body) =
+                get(c, s.frontend.p.http, &path, tenant, &strong_headers(tenant)).await;
             responses.push((format!("{tenant} {path}"), code, body));
         }
         let path = format!(
@@ -289,14 +369,31 @@ pub async fn workload(c: &reqwest::Client, s: &Stack, t0: i64) -> Observed {
     let want_bulk = format!("\"{}\"", BULK_SERIES as i64 * BULK_POINTS);
     for (p, code, body) in &responses {
         if p.contains("sum(count_over_time") && (*code != 200 || !body.contains(&want_bulk)) {
-            errs.push(format!("[{}] bulk samples lost: {p}: {code} {body}", s.label));
+            errs.push(format!(
+                "[{}] bulk samples lost: {p}: {code} {body}",
+                s.label
+            ));
         }
     }
 
-    let labels = [("job", "api"), ("pod", "p00"), ("instance", "i0"), ("region", "r0")];
-    let (code, body) = push(c, s.distributor.p.http, "tenant-a", vec![series("w5k_limits", &labels, &[(t0 + 90_000, 1.0)])]).await;
+    let labels = [
+        ("job", "api"),
+        ("pod", "p00"),
+        ("instance", "i0"),
+        ("region", "r0"),
+    ];
+    let (code, body) = push(
+        c,
+        s.distributor.p.http,
+        "tenant-a",
+        vec![series("w5k_limits", &labels, &[(t0 + 90_000, 1.0)])],
+    )
+    .await;
     if code != 200 {
-        errs.push(format!("[{}] tenant-a 5 labels before reload: {code} {body}", s.label));
+        errs.push(format!(
+            "[{}] tenant-a 5 labels before reload: {code} {body}",
+            s.label
+        ));
     }
     responses.push(("tenant-a 5 labels before reload".to_string(), code, body));
     std::fs::write(s.root.join("runtime.yaml"), LOWERED_OVERRIDES).unwrap();
@@ -304,7 +401,8 @@ pub async fn workload(c: &reqwest::Client, s: &Stack, t0: i64) -> Observed {
         "runtime config reload on the distributor",
         Duration::from_secs(30),
         || async {
-            let (code, body) = get(c, s.distributor.p.http, "/runtime_config", "tenant-a", &[]).await;
+            let (code, body) =
+                get(c, s.distributor.p.http, "/runtime_config", "tenant-a", &[]).await;
             if code == 200 && body.contains("max_label_names_per_series: 3\n") {
                 Ok(())
             } else {
@@ -318,11 +416,20 @@ pub async fn workload(c: &reqwest::Client, s: &Stack, t0: i64) -> Observed {
         metric_sum(
             m,
             "cortex_discarded_samples_total",
-            &[("reason", "max_label_names_per_series"), ("user", "tenant-a")],
+            &[
+                ("reason", "max_label_names_per_series"),
+                ("user", "tenant-a"),
+            ],
         )
     };
     let d0 = discarded(&s.distributor.metrics(c).await);
-    let (code, body) = push(c, s.distributor.p.http, "tenant-a", vec![series("w5k_limits", &labels, &[(t0 + 91_000, 2.0)])]).await;
+    let (code, body) = push(
+        c,
+        s.distributor.p.http,
+        "tenant-a",
+        vec![series("w5k_limits", &labels, &[(t0 + 91_000, 2.0)])],
+    )
+    .await;
     let d1 = discarded(&s.distributor.metrics(c).await);
     if d0 != 0.0 || d1 != 1.0 {
         errs.push(format!(
@@ -330,13 +437,29 @@ pub async fn workload(c: &reqwest::Client, s: &Stack, t0: i64) -> Observed {
             s.label
         ));
     }
-    responses.push((format!("tenant-a 5 labels after reload (discarded {d0} -> {d1})"), code, body));
-    let (code, body) = push(c, s.distributor.p.http, "tenant-b", vec![series("w5k_limits", &labels, &[(t0 + 91_000, 2.0)])]).await;
+    responses.push((
+        format!("tenant-a 5 labels after reload (discarded {d0} -> {d1})"),
+        code,
+        body,
+    ));
+    let (code, body) = push(
+        c,
+        s.distributor.p.http,
+        "tenant-b",
+        vec![series("w5k_limits", &labels, &[(t0 + 91_000, 2.0)])],
+    )
+    .await;
     if code != 200 {
-        errs.push(format!("[{}] tenant-b 5 labels after reload: {code} {body}", s.label));
+        errs.push(format!(
+            "[{}] tenant-b 5 labels after reload: {code} {body}",
+            s.label
+        ));
     }
     responses.push(("tenant-b 5 labels after reload".to_string(), code, body));
-    let path = format!("/prometheus/api/v1/query?query={}&time={qtime}", enc("w5k_limits"));
+    let path = format!(
+        "/prometheus/api/v1/query?query={}&time={qtime}",
+        enc("w5k_limits")
+    );
     for tenant in TENANTS {
         let (code, body) = get(c, s.frontend.p.http, &path, tenant, &strong_headers(tenant)).await;
         responses.push((format!("{tenant} {path}"), code, body));
@@ -351,15 +474,24 @@ pub async fn workload(c: &reqwest::Client, s: &Stack, t0: i64) -> Observed {
         by_partition.clear();
         for (id, n) in &s.ingesters {
             let v = ingested(&n.metrics(c).await);
-            let zone = id.rsplit_once('-').map(|x| x.0).unwrap_or_default().to_string();
+            let zone = id
+                .rsplit_once('-')
+                .map(|x| x.0)
+                .unwrap_or_default()
+                .to_string();
             let part = id.rsplit('-').next().unwrap_or_default().to_string();
             *by_zone.entry(zone).or_default() += v;
-            by_partition.entry(part).or_default().push((n.name.clone(), v));
+            by_partition
+                .entry(part)
+                .or_default()
+                .push((n.name.clone(), v));
         }
         let zones: Vec<f64> = by_zone.values().copied().collect();
         let complete = zones.len() == 2
             && zones[0] == zones[1]
-            && by_partition.values().all(|o| o.iter().all(|(_, v)| *v == o[0].1));
+            && by_partition
+                .values()
+                .all(|o| o.iter().all(|(_, v)| *v == o[0].1));
         if complete || std::time::Instant::now() > deadline {
             break;
         }
@@ -375,14 +507,20 @@ pub async fn workload(c: &reqwest::Client, s: &Stack, t0: i64) -> Observed {
     }
     for (part, owners) in &by_partition {
         if owners.iter().any(|(_, v)| *v != owners[0].1 || *v == 0.0) {
-            errs.push(format!("[{}] partition {part} owners consumed different sample counts: {owners:?}", s.label));
+            errs.push(format!(
+                "[{}] partition {part} owners consumed different sample counts: {owners:?}",
+                s.label
+            ));
         }
     }
     let mut per_partition: std::collections::BTreeMap<String, f64> = by_partition
         .iter()
         .map(|(p, owners)| (p.clone(), owners.first().map_or(0.0, |o| o.1)))
         .collect();
-    per_partition.insert("total".to_string(), zones.first().copied().unwrap_or_default());
+    per_partition.insert(
+        "total".to_string(),
+        zones.first().copied().unwrap_or_default(),
+    );
     Observed {
         responses,
         errs,
@@ -443,6 +581,11 @@ pub fn run() {
             errs.push(format!("mixed logs:\n{}", mixed.logs()));
         }
         mixed.stop();
-        assert!(errs.is_empty(), "{} mismatches:\n{}", errs.len(), errs.join("\n"));
+        assert!(
+            errs.is_empty(),
+            "{} mismatches:\n{}",
+            errs.len(),
+            errs.join("\n")
+        );
     });
 }

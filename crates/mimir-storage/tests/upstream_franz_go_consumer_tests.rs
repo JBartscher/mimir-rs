@@ -21,9 +21,8 @@ use mimir_storage::ingest::kgo_group_balancer::{
     BalancePlan, ConsumerBalancer, ConsumerMemberMetadata, JoinGroupMemberInput, OwnedPartition,
 };
 use mimir_storage::ingest::writer_client::{
-    KafkaProducerClient,
-    first_produce_err, KafkaProducer, KafkaWriterClient, KafkaWriterClientOptions, ProduceContext,
-    WriterRecord,
+    first_produce_err, KafkaProducer, KafkaProducerClient, KafkaWriterClient,
+    KafkaWriterClientOptions, ProduceContext, WriterRecord,
 };
 use mimir_storage::ingest::{KafkaClient, KafkaClientError};
 use regex::Regex;
@@ -58,7 +57,10 @@ async fn test_signal_subscription_change_848() {
     };
     classic.signal_subscription_change("change");
     assert_eq!(r_rx2.try_recv().unwrap(), "change");
-    assert!(hb_rx2.try_recv().is_err(), "classic must not force heartbeat");
+    assert!(
+        hb_rx2.try_recv().is_err(),
+        "classic must not force heartbeat"
+    );
 }
 
 // Upstream: github.com/twmb/franz-go/pkg/kgo/consumer_group_848_test.go::TestShouldNotify848Restart
@@ -149,12 +151,18 @@ fn test_each_topic_preserves_topic_id() {
                 KgoFetchTopic {
                     topic: "foo".into(),
                     topic_id: foo_id,
-                    partitions: vec![KgoFetchPartition { partition: 0, ..Default::default() }],
+                    partitions: vec![KgoFetchPartition {
+                        partition: 0,
+                        ..Default::default()
+                    }],
                 },
                 KgoFetchTopic {
                     topic: "bar".into(),
                     topic_id: bar_id,
-                    partitions: vec![KgoFetchPartition { partition: 0, ..Default::default() }],
+                    partitions: vec![KgoFetchPartition {
+                        partition: 0,
+                        ..Default::default()
+                    }],
                 },
             ],
         },
@@ -162,7 +170,10 @@ fn test_each_topic_preserves_topic_id() {
             topics: vec![KgoFetchTopic {
                 topic: "foo".into(),
                 topic_id: foo_id,
-                partitions: vec![KgoFetchPartition { partition: 1, ..Default::default() }],
+                partitions: vec![KgoFetchPartition {
+                    partition: 1,
+                    ..Default::default()
+                }],
             }],
         },
     ];
@@ -176,7 +187,10 @@ fn test_each_topic_preserves_topic_id() {
         topics: vec![KgoFetchTopic {
             topic: "foo".into(),
             topic_id: foo_id,
-            partitions: vec![KgoFetchPartition { partition: 0, ..Default::default() }],
+            partitions: vec![KgoFetchPartition {
+                partition: 0,
+                ..Default::default()
+            }],
         }],
     }];
     let (ids, _) = collect(&fs_single);
@@ -188,14 +202,20 @@ fn test_each_topic_preserves_topic_id() {
             topics: vec![KgoFetchTopic {
                 topic: "foo".into(),
                 topic_id: [0u8; 16],
-                partitions: vec![KgoFetchPartition { partition: 0, ..Default::default() }],
+                partitions: vec![KgoFetchPartition {
+                    partition: 0,
+                    ..Default::default()
+                }],
             }],
         },
         KgoFetch {
             topics: vec![KgoFetchTopic {
                 topic: "foo".into(),
                 topic_id: [0u8; 16],
-                partitions: vec![KgoFetchPartition { partition: 1, ..Default::default() }],
+                partitions: vec![KgoFetchPartition {
+                    partition: 1,
+                    ..Default::default()
+                }],
             }],
         },
     ];
@@ -221,10 +241,22 @@ fn test_sticky_adjust_cooperative() {
     };
     let b = ConsumerBalancer {
         members: vec![
-            JoinGroupMemberInput { member_id: "a".into(), ..Default::default() },
-            JoinGroupMemberInput { member_id: "b".into(), ..Default::default() },
-            JoinGroupMemberInput { member_id: "c".into(), ..Default::default() },
-            JoinGroupMemberInput { member_id: "d".into(), ..Default::default() },
+            JoinGroupMemberInput {
+                member_id: "a".into(),
+                ..Default::default()
+            },
+            JoinGroupMemberInput {
+                member_id: "b".into(),
+                ..Default::default()
+            },
+            JoinGroupMemberInput {
+                member_id: "c".into(),
+                ..Default::default()
+            },
+            JoinGroupMemberInput {
+                member_id: "d".into(),
+                ..Default::default()
+            },
         ],
         metadatas: vec![
             ConsumerMemberMetadata {
@@ -251,17 +283,45 @@ fn test_sticky_adjust_cooperative() {
 
     let mut plan = BalancePlan {
         plan: HashMap::from([
-            ("a".into(), HashMap::from([("t1".into(), vec![1, 4]), ("t2".into(), vec![3]), ("tnew".into(), vec![1, 2])])),
-            ("b".into(), HashMap::from([("t2".into(), vec![2]), ("tnew".into(), vec![3, 4]), ("tmove".into(), vec![1])])),
-            ("c".into(), HashMap::from([("t1".into(), vec![3]), ("t2".into(), vec![1]), ("tnew".into(), vec![5]), ("tmove".into(), vec![2])])),
+            (
+                "a".into(),
+                HashMap::from([
+                    ("t1".into(), vec![1, 4]),
+                    ("t2".into(), vec![3]),
+                    ("tnew".into(), vec![1, 2]),
+                ]),
+            ),
+            (
+                "b".into(),
+                HashMap::from([
+                    ("t2".into(), vec![2]),
+                    ("tnew".into(), vec![3, 4]),
+                    ("tmove".into(), vec![1]),
+                ]),
+            ),
+            (
+                "c".into(),
+                HashMap::from([
+                    ("t1".into(), vec![3]),
+                    ("t2".into(), vec![1]),
+                    ("tnew".into(), vec![5]),
+                    ("tmove".into(), vec![2]),
+                ]),
+            ),
             ("d".into(), HashMap::from([("t1".into(), vec![2])])),
         ]),
     };
     plan.adjust_cooperative(&b);
 
     let exp = HashMap::from([
-        ("a".into(), HashMap::from([("t1".into(), vec![1, 4]), ("tnew".into(), vec![1, 2])])),
-        ("b".into(), HashMap::from([("t2".into(), vec![2]), ("tnew".into(), vec![3, 4])])),
+        (
+            "a".into(),
+            HashMap::from([("t1".into(), vec![1, 4]), ("tnew".into(), vec![1, 2])]),
+        ),
+        (
+            "b".into(),
+            HashMap::from([("t2".into(), vec![2]), ("tnew".into(), vec![3, 4])]),
+        ),
         ("c".into(), HashMap::from([("tnew".into(), vec![5])])),
         ("d".into(), HashMap::from([("t1".into(), vec![2])])),
     ]);
@@ -285,7 +345,11 @@ fn run_range_balance(
             .iter()
             .map(|(_, ts, rack)| ConsumerMemberMetadata {
                 topics: ts.iter().map(|s| (*s).into()).collect(),
-                rack: if rack.is_empty() { None } else { Some((*rack).into()) },
+                rack: if rack.is_empty() {
+                    None
+                } else {
+                    Some((*rack).into())
+                },
                 ..Default::default()
             })
             .collect(),
@@ -454,7 +518,10 @@ fn test_adjust_cooperative_stale_claim_is_transfer() {
     let bp = balance_sticky(&cb, &HashMap::from([("t".into(), 3)]), true);
     for (m, topics) in &bp.plan {
         if let Some(ps) = topics.get("t") {
-            assert!(!ps.contains(&0), "t/0 assigned to {m} before generation-2 owner b revoked it");
+            assert!(
+                !ps.contains(&0),
+                "t/0 assigned to {m} before generation-2 owner b revoked it"
+            );
         }
     }
     assert_eq!(bp.plan["b"]["t"].len(), 2);
@@ -503,7 +570,10 @@ fn test_new_consumer_balancer_duplicate_member_ids() {
 #[test]
 fn test_build_partition_racks() {
     let cb = ConsumerBalancer {
-        members: vec![JoinGroupMemberInput { member_id: "m".into(), ..Default::default() }],
+        members: vec![JoinGroupMemberInput {
+            member_id: "m".into(),
+            ..Default::default()
+        }],
         metadatas: vec![ConsumerMemberMetadata {
             topics: vec!["t1".into()],
             rack: Some("rackA".into()),
@@ -540,7 +610,10 @@ fn test_need_rack_meta() {
     let topics = HashSet::from(["t1".to_string(), "t2".to_string()]);
     let my_topics = HashSet::from(["t1".to_string()]);
     let rack_b = ConsumerBalancer {
-        members: vec![JoinGroupMemberInput { member_id: "m".into(), ..Default::default() }],
+        members: vec![JoinGroupMemberInput {
+            member_id: "m".into(),
+            ..Default::default()
+        }],
         metadatas: vec![ConsumerMemberMetadata {
             topics: vec!["t1".into()],
             rack: Some("rack".into()),
@@ -550,7 +623,10 @@ fn test_need_rack_meta() {
         partition_racks: None,
     };
     let norack_b = ConsumerBalancer {
-        members: vec![JoinGroupMemberInput { member_id: "m".into(), ..Default::default() }],
+        members: vec![JoinGroupMemberInput {
+            member_id: "m".into(),
+            ..Default::default()
+        }],
         metadatas: vec![ConsumerMemberMetadata {
             topics: vec!["t1".into()],
             rack: None,
@@ -559,15 +635,30 @@ fn test_need_rack_meta() {
         topics: topics.clone(),
         partition_racks: None,
     };
-    assert!(need_rack_meta(&rack_b, &my_topics, &HashSet::from(["t1".into()]), &topics));
+    assert!(need_rack_meta(
+        &rack_b,
+        &my_topics,
+        &HashSet::from(["t1".into()]),
+        &topics
+    ));
     assert!(!need_rack_meta(
         &rack_b,
         &my_topics,
         &HashSet::from(["t1".into(), "t2".into()]),
         &topics
     ));
-    assert!(!need_rack_meta(&rack_b, &my_topics, &HashSet::from(["t2".into()]), &topics));
-    assert!(!need_rack_meta(&norack_b, &my_topics, &HashSet::from(["t1".into()]), &topics));
+    assert!(!need_rack_meta(
+        &rack_b,
+        &my_topics,
+        &HashSet::from(["t2".into()]),
+        &topics
+    ));
+    assert!(!need_rack_meta(
+        &norack_b,
+        &my_topics,
+        &HashSet::from(["t1".into()]),
+        &topics
+    ));
 }
 
 // ---------------------------------------------------------------------------
@@ -580,7 +671,10 @@ async fn test_group_etl() {
     let cluster = FakeKafkaCluster::start(3, "grp-etl-1").await;
     let cfg = create_test_kafka_config(&cluster.addr, "grp-etl-1");
     let client = KafkaClient::from_config(&cfg).unwrap();
-    client.create_topics(&["grp-etl-2", "grp-etl-3"], 3, 1).await.unwrap();
+    client
+        .create_topics(&["grp-etl-2", "grp-etl-3"], 3, 1)
+        .await
+        .unwrap();
 
     let wc = KafkaWriterClient::new(
         &cfg,
@@ -605,7 +699,9 @@ async fn test_group_etl() {
             ..Default::default()
         });
     }
-    let res = producer.produce_sync(&ProduceContext::background(), recs).await;
+    let res = producer
+        .produce_sync(&ProduceContext::background(), recs)
+        .await;
     assert!(first_produce_err(&res).is_none());
 
     // Chain level 1 -> level 2 -> level 3 with group offset commit across range/sticky balancers.
@@ -637,14 +733,19 @@ async fn test_group_etl() {
                     ..Default::default()
                 });
             }
-            let fres = producer.produce_sync(&ProduceContext::background(), forward).await;
+            let fres = producer
+                .produce_sync(&ProduceContext::background(), forward)
+                .await;
             assert!(first_produce_err(&fres).is_none());
             client
                 .commit_offset(group, src_topic, p, fetched.next_fetch_offset)
                 .await
                 .unwrap();
             assert_eq!(
-                client.fetch_committed_offset(group, src_topic, p).await.unwrap(),
+                client
+                    .fetch_committed_offset(group, src_topic, p)
+                    .await
+                    .unwrap(),
                 Some(fetched.next_fetch_offset)
             );
         }
@@ -655,7 +756,14 @@ async fn test_group_etl() {
     let mut final_seen = HashSet::new();
     for p in 0..3 {
         let fetched = client
-            .fetch("grp-etl-3", p, 0, Duration::from_millis(100), 1, 1024 * 1024)
+            .fetch(
+                "grp-etl-3",
+                p,
+                0,
+                Duration::from_millis(100),
+                1,
+                1024 * 1024,
+            )
             .await
             .unwrap();
         for r in fetched.records {
@@ -718,7 +826,10 @@ fn test_consume_topic_retrieval() {
     let mut topics = BTreeSet::new();
     assert!(topics.is_empty());
     topics.insert("test".to_string());
-    assert_eq!(topics.iter().cloned().collect::<Vec<_>>(), vec!["test".to_string()]);
+    assert_eq!(
+        topics.iter().cloned().collect::<Vec<_>>(),
+        vec!["test".to_string()]
+    );
 }
 
 // Upstream: github.com/twmb/franz-go/pkg/kgo/consumer_test.go::TestConsumeTopicRetrieval_Many
@@ -795,8 +906,22 @@ fn test_848_regex_broker_resolves() {
 #[tokio::test]
 async fn test_issue_337() {
     let cluster = FakeKafkaCluster::start(2, "t337").await;
-    cluster.produce_direct("t337", 0, None, Some(Bytes::from_static(b"foo")), vec![], None);
-    cluster.produce_direct("t337", 1, None, Some(Bytes::from_static(b"bar")), vec![], None);
+    cluster.produce_direct(
+        "t337",
+        0,
+        None,
+        Some(Bytes::from_static(b"foo")),
+        vec![],
+        None,
+    );
+    cluster.produce_direct(
+        "t337",
+        1,
+        None,
+        Some(Bytes::from_static(b"bar")),
+        vec![],
+        None,
+    );
 
     let cfg = create_test_kafka_config(&cluster.addr, "t337");
     let client = KafkaClient::from_config(&cfg).unwrap();
@@ -814,8 +939,22 @@ async fn test_issue_337() {
 #[tokio::test]
 async fn test_direct_partition_purge() {
     let cluster = FakeKafkaCluster::start(2, "t-purge").await;
-    cluster.produce_direct("t-purge", 0, None, Some(Bytes::from_static(b"foo")), vec![], None);
-    cluster.produce_direct("t-purge", 1, None, Some(Bytes::from_static(b"bar")), vec![], None);
+    cluster.produce_direct(
+        "t-purge",
+        0,
+        None,
+        Some(Bytes::from_static(b"foo")),
+        vec![],
+        None,
+    );
+    cluster.produce_direct(
+        "t-purge",
+        1,
+        None,
+        Some(Bytes::from_static(b"bar")),
+        vec![],
+        None,
+    );
 
     let mut active_partitions: HashMap<String, Vec<i32>> =
         HashMap::from([("t-purge".into(), vec![0])]);
@@ -855,7 +994,10 @@ async fn test_issue_434() {
     let (matched, _) = evaluate_regex_topics(
         &inc,
         &[],
-        &all_topics.into_iter().map(|t| (t, false)).collect::<Vec<_>>(),
+        &all_topics
+            .into_iter()
+            .map(|t| (t, false))
+            .collect::<Vec<_>>(),
     );
     assert_eq!(matched.len(), 2);
 
@@ -870,9 +1012,30 @@ async fn test_issue_434() {
 #[tokio::test]
 async fn test_add_remove_partitions() {
     let cluster = FakeKafkaCluster::start(2, "t-addrem").await;
-    cluster.produce_direct("t-addrem", 0, None, Some(Bytes::from_static(b"v1")), vec![], None);
-    cluster.produce_direct("t-addrem", 1, None, Some(Bytes::from_static(b"v2")), vec![], None);
-    cluster.produce_direct("t-addrem", 1, None, Some(Bytes::from_static(b"v3")), vec![], None);
+    cluster.produce_direct(
+        "t-addrem",
+        0,
+        None,
+        Some(Bytes::from_static(b"v1")),
+        vec![],
+        None,
+    );
+    cluster.produce_direct(
+        "t-addrem",
+        1,
+        None,
+        Some(Bytes::from_static(b"v2")),
+        vec![],
+        None,
+    );
+    cluster.produce_direct(
+        "t-addrem",
+        1,
+        None,
+        Some(Bytes::from_static(b"v3")),
+        vec![],
+        None,
+    );
 
     let cfg = create_test_kafka_config(&cluster.addr, "t-addrem");
     let client = KafkaClient::from_config(&cfg).unwrap();
@@ -925,7 +1088,8 @@ fn test_pause_issue_oct_2023() {
 #[test]
 fn test_issue_523() {
     let re = Regex::new(".*topic1.*").unwrap();
-    let (m1, _) = evaluate_regex_topics(std::slice::from_ref(&re), &[], &[("topic1".into(), false)]);
+    let (m1, _) =
+        evaluate_regex_topics(std::slice::from_ref(&re), &[], &[("topic1".into(), false)]);
     assert_eq!(m1.len(), 1);
     let (m2, _) = evaluate_regex_topics(&[re], &[], &[]);
     assert!(m2.is_empty());
@@ -942,7 +1106,10 @@ async fn test_issue_648() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, KafkaClientError::Broker(ResponseError::UnknownTopicOrPartition)),
+        matches!(
+            err,
+            KafkaClientError::Broker(ResponseError::UnknownTopicOrPartition)
+        ),
         "expected UnknownTopicOrPartition, got {err:?}"
     );
     client.close().await;
@@ -969,7 +1136,10 @@ async fn test_issue_810() {
         &[],
         &all.into_iter().map(|t| (t, false)).collect::<Vec<_>>(),
     );
-    assert_eq!(matched.into_iter().collect::<Vec<_>>(), vec!["t810-a".to_string()]);
+    assert_eq!(
+        matched.into_iter().collect::<Vec<_>>(),
+        vec!["t810-a".to_string()]
+    );
     client.close().await;
     cluster.close();
 }
@@ -983,33 +1153,57 @@ async fn test_issue_865() {
     client.create_topics(&["t865-2"], 1, 1).await.unwrap();
 
     for i in 0..200 {
-        cluster.produce_direct("t865-1", 0, None, Some(Bytes::from(i.to_string())), vec![], None);
-        cluster.produce_direct("t865-2", 0, None, Some(Bytes::from(i.to_string())), vec![], None);
+        cluster.produce_direct(
+            "t865-1",
+            0,
+            None,
+            Some(Bytes::from(i.to_string())),
+            vec![],
+            None,
+        );
+        cluster.produce_direct(
+            "t865-2",
+            0,
+            None,
+            Some(Bytes::from(i.to_string())),
+            vec![],
+            None,
+        );
     }
 
-    let c1 = Arc::new(mimir_storage::ingest::client_consumer::ClientPartitionConsumer::new(
-        Arc::clone(&client),
-        "t865-1",
-        0,
-        0,
-        Duration::from_millis(50),
-    ));
-    let c2 = Arc::new(mimir_storage::ingest::client_consumer::ClientPartitionConsumer::new(
-        Arc::clone(&client),
-        "t865-2",
-        0,
-        0,
-        Duration::from_millis(50),
-    ));
+    let c1 = Arc::new(
+        mimir_storage::ingest::client_consumer::ClientPartitionConsumer::new(
+            Arc::clone(&client),
+            "t865-1",
+            0,
+            0,
+            Duration::from_millis(50),
+        ),
+    );
+    let c2 = Arc::new(
+        mimir_storage::ingest::client_consumer::ClientPartitionConsumer::new(
+            Arc::clone(&client),
+            "t865-2",
+            0,
+            0,
+            Duration::from_millis(50),
+        ),
+    );
     c1.start().await;
     c2.start().await;
 
     let mut count = 0usize;
     while count < 400 {
-        if let Some(res) = c1.poll_fetches_until(tokio::time::sleep(Duration::from_millis(100))).await {
+        if let Some(res) = c1
+            .poll_fetches_until(tokio::time::sleep(Duration::from_millis(100)))
+            .await
+        {
             count += res.records.len();
         }
-        if let Some(res) = c2.poll_fetches_until(tokio::time::sleep(Duration::from_millis(100))).await {
+        if let Some(res) = c2
+            .poll_fetches_until(tokio::time::sleep(Duration::from_millis(100)))
+            .await
+        {
             count += res.records.len();
         }
     }
@@ -1040,7 +1234,10 @@ async fn test_pooling() {
             v
         }
         fn put_decompress_bytes(&self, buf: Vec<u8>) {
-            assert_eq!(buf.as_ptr() as usize, self.given_ptr.lock().unwrap().unwrap());
+            assert_eq!(
+                buf.as_ptr() as usize,
+                self.given_ptr.lock().unwrap().unwrap()
+            );
             self.put_called.store(true, Ordering::SeqCst);
         }
     }
@@ -1055,13 +1252,19 @@ async fn test_pooling() {
     .unwrap();
     let payload = b"foobarfoobarfoobarfoobar";
     let (compressed, used) = comp
-        .compress(payload, mimir_storage::ingest::compression::CompressFlag::NONE)
+        .compress(
+            payload,
+            mimir_storage::ingest::compression::CompressFlag::NONE,
+        )
         .unwrap();
     let dec = Decompressor
         .decompress_with_limit(&compressed, used, usize::MAX, Some(&pool))
         .unwrap();
     assert_eq!(dec.as_slice(), payload);
-    assert_eq!(dec.as_ptr() as usize, pool.given_ptr.lock().unwrap().unwrap());
+    assert_eq!(
+        dec.as_ptr() as usize,
+        pool.given_ptr.lock().unwrap().unwrap()
+    );
     pool.put_decompress_bytes(dec);
     assert!(pool.put_called.load(Ordering::SeqCst));
 }
@@ -1074,9 +1277,23 @@ async fn test_group_simple() {
     let client = KafkaClient::from_config(&cfg).unwrap();
 
     for i in 0..2i64 {
-        cluster.produce_direct("t-grp-simple", 0, None, Some(Bytes::from_static(b"foo")), vec![], None);
+        cluster.produce_direct(
+            "t-grp-simple",
+            0,
+            None,
+            Some(Bytes::from_static(b"foo")),
+            vec![],
+            None,
+        );
         let f = client
-            .fetch("t-grp-simple", 0, i, Duration::from_millis(100), 1, 1024 * 1024)
+            .fetch(
+                "t-grp-simple",
+                0,
+                i,
+                Duration::from_millis(100),
+                1,
+                1024 * 1024,
+            )
             .await
             .unwrap();
         assert_eq!(f.records.len(), 1);
@@ -1085,7 +1302,10 @@ async fn test_group_simple() {
             .await
             .unwrap();
         assert_eq!(
-            client.fetch_committed_offset("grp-simple", "t-grp-simple", 0).await.unwrap(),
+            client
+                .fetch_committed_offset("grp-simple", "t-grp-simple", 0)
+                .await
+                .unwrap(),
             Some(i + 1)
         );
     }
@@ -1106,7 +1326,14 @@ async fn test_hook_poll_start() {
 
     let cluster = FakeKafkaCluster::start(1, "t-hook-poll").await;
     for i in 0..5 {
-        cluster.produce_direct("t-hook-poll", 0, None, Some(Bytes::from(i.to_string())), vec![], None);
+        cluster.produce_direct(
+            "t-hook-poll",
+            0,
+            None,
+            Some(Bytes::from(i.to_string())),
+            vec![],
+            None,
+        );
     }
     let cfg = create_test_kafka_config(&cluster.addr, "t-hook-poll");
     let client = KafkaClient::from_config(&cfg).unwrap();
@@ -1118,7 +1345,14 @@ async fn test_hook_poll_start() {
         poll_calls += 1;
         HookPollStart::on_poll_start(&hook);
         let f = client
-            .fetch("t-hook-poll", 0, off, Duration::from_millis(100), 1, 1024 * 1024)
+            .fetch(
+                "t-hook-poll",
+                0,
+                off,
+                Duration::from_millis(100),
+                1,
+                1024 * 1024,
+            )
             .await
             .unwrap();
         got += f.records.len();
@@ -1137,7 +1371,11 @@ fn test_poll_wait_state_no_underflow() {
     gate.wait_and_add_poller();
     gate.allow_rebalance();
     gate.unadd_poller();
-    assert_eq!(gate.state(), 0, "poller release underflowed past AllowRebalance reset");
+    assert_eq!(
+        gate.state(),
+        0,
+        "poller release underflowed past AllowRebalance reset"
+    );
 
     let g2 = Arc::clone(&gate);
     let (tx, rx) = std::sync::mpsc::channel();

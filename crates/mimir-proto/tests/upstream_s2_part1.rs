@@ -8,13 +8,11 @@ use mimir_proto::s2::index::{
     remove_index_headers, restore_index_headers, Index, S2_INDEX_HEADER, S2_INDEX_TRAILER,
 };
 use mimir_proto::s2::lz4::{LZ4Converter, LZ4sConverter};
-use mimir_proto::s2::stream::{
-    Reader, ReaderOptions, Writer, WriterLevel, WriterOptions,
-};
+use mimir_proto::s2::stream::{Reader, ReaderOptions, Writer, WriterLevel, WriterOptions};
 use mimir_proto::s2::{
     decode, encode, encode_best, encode_better, max_encoded_len, s2_decode, Dict, S2Error,
-    CHUNK_TYPE_COMPRESSED, CHUNK_TYPE_UNCOMPRESSED, MAGIC_S2, MAGIC_STREAM_SNAPPY,
-    MAX_BLOCK_SIZE, MIN_DICT_SIZE,
+    CHUNK_TYPE_COMPRESSED, CHUNK_TYPE_UNCOMPRESSED, MAGIC_S2, MAGIC_STREAM_SNAPPY, MAX_BLOCK_SIZE,
+    MIN_DICT_SIZE,
 };
 use rand::{Rng, RngCore, SeedableRng};
 
@@ -556,7 +554,11 @@ fn test_better_go_skip_matches_asm() {
     for run_len in [16 << 10, 64 << 10, 256 << 10, 1 << 20] {
         let src = mixed_runs_for_skip(4 << 20, run_len);
         let enc = encode_better(&src);
-        assert!(enc.len() < src.len() * 65 / 100, "run_len={run_len}: {}", enc.len());
+        assert!(
+            enc.len() < src.len() * 65 / 100,
+            "run_len={run_len}: {}",
+            enc.len()
+        );
         assert_eq!(decode(&enc).unwrap(), src);
     }
 }
@@ -667,7 +669,9 @@ fn test_lz4_converter_convert_block() {
     assert_eq!(uncomp, data.len());
     assert_eq!(decode(&dst[..end_s2]).unwrap(), data);
 
-    let (end_snap, uncomp_s) = conv.convert_block_snappy_into(&mut dst, hdr, &lz4_data).unwrap();
+    let (end_snap, uncomp_s) = conv
+        .convert_block_snappy_into(&mut dst, hdr, &lz4_data)
+        .unwrap();
     assert_eq!(uncomp_s, data.len());
     assert_eq!(decode(&dst[..end_snap]).unwrap(), data);
 }
@@ -836,7 +840,9 @@ fn test_lz4s_converter_convert_block() {
     assert_eq!(uncomp, data.len());
     assert_eq!(decode(&dst[..end_s2]).unwrap(), data);
 
-    let (end_snap, uncomp_s) = conv.convert_block_snappy_into(&mut dst, hdr, &lz4s_data).unwrap();
+    let (end_snap, uncomp_s) = conv
+        .convert_block_snappy_into(&mut dst, hdr, &lz4s_data)
+        .unwrap();
     assert_eq!(uncomp_s, data.len());
     assert_eq!(decode(&dst[..end_snap]).unwrap(), data);
 }
@@ -989,7 +995,8 @@ fn test_encoder_regression() {
 
             let mut dec = Reader::new(Cursor::new(&buf));
             let mut got = Vec::new();
-            dec.read_to_end(&mut got).unwrap_or_else(|e| panic!("{name}/{level:?} (len={}): {e:?}", data.len()));
+            dec.read_to_end(&mut got)
+                .unwrap_or_else(|e| panic!("{name}/{level:?} (len={}): {e:?}", data.len()));
             assert_eq!(got, data, "{name}/{level:?}");
         }
     }
@@ -1094,7 +1101,9 @@ fn test_writer_padding() {
         assert_eq!(dst.len() % padding, 0);
 
         let mut got = Vec::new();
-        Reader::new(Cursor::new(&dst)).read_to_end(&mut got).unwrap();
+        Reader::new(Cursor::new(&dst))
+            .read_to_end(&mut got)
+            .unwrap();
         assert_eq!(got, src);
 
         e.write_all(&src).unwrap();
@@ -1102,7 +1111,9 @@ fn test_writer_padding() {
         let dst2 = e.into_inner().unwrap();
         assert_eq!(dst2.len() % padding, 0);
         let mut got2 = Vec::new();
-        Reader::new(Cursor::new(&dst2)).read_to_end(&mut got2).unwrap();
+        Reader::new(Cursor::new(&dst2))
+            .read_to_end(&mut got2)
+            .unwrap();
         assert_eq!(got2, src);
     }
 }
@@ -1210,7 +1221,10 @@ fn test_writer_buffer_done() {
         enc.encode_buffer_owned(b).unwrap();
     }
     enc.close().unwrap();
-    assert_eq!(want_next.load(std::sync::atomic::Ordering::SeqCst), sizes.len());
+    assert_eq!(
+        want_next.load(std::sync::atomic::Ordering::SeqCst),
+        sizes.len()
+    );
 }
 
 // ============================================================================
@@ -1228,10 +1242,7 @@ fn test_max_encoded_len() {
             1 << 24,
             (1 << 24) + varint_len(1 << 24) + literal_extra_size(1 << 24),
         ),
-        (
-            (u32::MAX as i64) - 5 - 5,
-            u32::MAX as i64,
-        ),
+        ((u32::MAX as i64) - 5 - 5, u32::MAX as i64),
         (
             (u32::MAX as i64) - 5 - literal_extra_size(u32::MAX as i64),
             u32::MAX as i64,

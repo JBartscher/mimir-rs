@@ -687,7 +687,11 @@ mod backfill_log_tests {
                 .ok_or_else(|| format!("not found: {name}"))
         }
 
-        fn iter(&self, dir: &str, f: &mut dyn FnMut(&str) -> Result<(), String>) -> Result<(), String> {
+        fn iter(
+            &self,
+            dir: &str,
+            f: &mut dyn FnMut(&str) -> Result<(), String>,
+        ) -> Result<(), String> {
             let prefix = format!("{}/", dir.trim_end_matches('/'));
             for key in self.0.keys() {
                 if key.starts_with(&prefix) {

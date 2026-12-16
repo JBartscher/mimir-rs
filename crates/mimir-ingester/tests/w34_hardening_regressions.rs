@@ -15,9 +15,7 @@ use mimir_common::services::{ServiceContext, State};
 use mimir_config::{LimitsConfig, Overrides};
 use mimir_ingester::active_series::{ActiveSeries, AmMatchType};
 use mimir_ingester::push::PrehashedSeriesItem;
-use mimir_ingester::query::{
-    compute_label_values_counts, ComputeWorkerPool, LabelValueCountFn,
-};
+use mimir_ingester::query::{compute_label_values_counts, ComputeWorkerPool, LabelValueCountFn};
 use mimir_ingester::{Ingester, IngesterService};
 use mimir_proto::cortexpb;
 use mimir_proto::ingesterpb;
@@ -178,7 +176,9 @@ async fn w34_zstd_window_log_max_rejects_excessive_window_allocation() {
     if let Some(s) = ok_st {
         assert_eq!(s.code(), tonic::Code::Ok);
     }
-    let db = ing.get_tsdb("t-zstd").expect("tsdb created for valid zstd push");
+    let db = ing
+        .get_tsdb("t-zstd")
+        .expect("tsdb created for valid zstd push");
     assert_eq!(db.db.head().num_series(), 1);
 }
 
@@ -207,7 +207,10 @@ fn w34_nanos_slab_mmap_reclaim_and_am_match_type_option() {
         any(target_arch = "x86_64", target_arch = "aarch64"),
         not(miri)
     ))]
-    assert_eq!(reclaimed, 1, "anonymous mmap SlabPage must support MADV_DONTNEED reclaim");
+    assert_eq!(
+        reclaimed, 1,
+        "anonymous mmap SlabPage must support MADV_DONTNEED reclaim"
+    );
     #[cfg(not(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -232,9 +235,7 @@ async fn w34_shutdown_drains_inflight_pushes_and_run_starting_cleans_pool() {
     canceled_ctx.cancel();
     let _ = ing.start_with_context(canceled_ctx).await;
     assert!(
-        ing.compute_worker_pool
-            .submit("test", "t1", || {})
-            .is_err(),
+        ing.compute_worker_pool.submit("test", "t1", || {}).is_err(),
         "run_starting failure must stop compute_worker_pool"
     );
 
@@ -267,7 +268,9 @@ async fn w34_shutdown_drains_inflight_pushes_and_run_starting_cleans_pool() {
     let ing2_rel = Arc::clone(&ing2);
     let rel_handle = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(40)).await;
-        ing2_rel.inflight_push_requests.fetch_sub(1, Ordering::AcqRel);
+        ing2_rel
+            .inflight_push_requests
+            .fetch_sub(1, Ordering::AcqRel);
     });
     ing2.stop().await.unwrap();
     rel_handle.await.unwrap();
@@ -367,7 +370,10 @@ async fn w34_active_series_disabled_gate_matches_go() {
         .await
         .unwrap();
     assert!(batches.is_empty());
-    let stream = ing.handle_active_series_rx(&md, "u-as-off", req).await.unwrap();
+    let stream = ing
+        .handle_active_series_rx(&md, "u-as-off", req)
+        .await
+        .unwrap();
     assert!(stream.into_inner().recv().await.is_none());
 }
 

@@ -8,7 +8,9 @@ use prost::Message as _;
 
 use crate::compat::LabelAdapter;
 use crate::cortexpb;
-use crate::zerocopy::{decode_write_request, DecodeError, DecodeMode, DecodeOptions, WriteRequestScratch};
+use crate::zerocopy::{
+    decode_write_request, DecodeError, DecodeMode, DecodeOptions, WriteRequestScratch,
+};
 
 pub const MIN_PREALLOCATED_TIMESERIES: usize = 100;
 pub const MIN_PREALLOCATED_LABELS: usize = 20;
@@ -382,9 +384,7 @@ impl PreallocTimeseries {
     }
 
     pub fn sort_exemplars(&mut self) {
-        self.ts_mut()
-            .exemplars
-            .sort_by_key(|a| a.timestamp_ms);
+        self.ts_mut().exemplars.sort_by_key(|a| a.timestamp_ms);
         self.clear_unmarshal_data();
     }
 

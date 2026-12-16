@@ -83,7 +83,9 @@ impl std::fmt::Display for WebFlagError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::MissingFlag => f.write_str("missing required flag configuration"),
-            Self::NoListeners => f.write_str("no web listen address or systemd socket flag specified"),
+            Self::NoListeners => {
+                f.write_str("no web listen address or systemd socket flag specified")
+            }
         }
     }
 }
@@ -300,7 +302,8 @@ fn map_web_curve_name(s: &str) -> Result<(), String> {
 
 impl WebConfig {
     pub fn load(path: &Path) -> Result<Self, String> {
-        let raw = std::fs::read_to_string(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+        let raw =
+            std::fs::read_to_string(path).map_err(|e| format!("open {}: {e}", path.display()))?;
         let mut cfg: Self = if raw.trim().is_empty() {
             Self::default()
         } else {
@@ -437,12 +440,14 @@ pub struct WebAuthHandler {
 impl WebAuthHandler {
     pub fn new(config_path: std::path::PathBuf) -> Self {
         let limiter = WebConfig::load(&config_path).ok().and_then(|c| {
-            let interval = c.rate_limit.interval.parse::<mimir_config::GoDuration>()
+            let interval = c
+                .rate_limit
+                .interval
+                .parse::<mimir_config::GoDuration>()
                 .ok()
                 .and_then(|d| d.as_std())
                 .unwrap_or_default();
-            (!interval.is_zero())
-                .then(|| SimpleRateLimiter::new(interval, c.rate_limit.burst))
+            (!interval.is_zero()).then(|| SimpleRateLimiter::new(interval, c.rate_limit.burst))
         });
         Self {
             config_path,
@@ -584,10 +589,15 @@ pub fn bcrypt_cost(hash: &str) -> Result<u32, String> {
         return Err("hashedSecret too short to be a bcrypted password".to_string());
     }
     let bytes = hash.as_bytes();
-    if bytes[0] != b'$' || bytes[1] != b'2' || !matches!(bytes[2], b'a' | b'b' | b'y' | b'x') || bytes[3] != b'$' {
+    if bytes[0] != b'$'
+        || bytes[1] != b'2'
+        || !matches!(bytes[2], b'a' | b'b' | b'y' | b'x')
+        || bytes[3] != b'$'
+    {
         return Err("invalid bcrypt version".to_string());
     }
-    let cost_str = std::str::from_utf8(&bytes[4..6]).map_err(|_| "invalid bcrypt cost".to_string())?;
+    let cost_str =
+        std::str::from_utf8(&bytes[4..6]).map_err(|_| "invalid bcrypt cost".to_string())?;
     let cost: u32 = cost_str
         .parse()
         .map_err(|_| format!("invalid bcrypt cost: {cost_str}"))?;

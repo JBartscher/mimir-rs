@@ -173,13 +173,17 @@ mod tests {
         let ids = run_bounded_parallel(&[0usize, 1], &|| false, |_, _| {
             arrived.fetch_add(1, Ordering::SeqCst);
             assert!(
-                wait_until(Duration::from_secs(10), || arrived.load(Ordering::SeqCst) >= 2),
+                wait_until(Duration::from_secs(10), || arrived.load(Ordering::SeqCst)
+                    >= 2),
                 "both items must run concurrently"
             );
             Ok(std::thread::current().id())
         })
         .unwrap();
-        assert!(ids.contains(&caller), "the caller must run one of the items");
+        assert!(
+            ids.contains(&caller),
+            "the caller must run one of the items"
+        );
     }
 
     #[test]
@@ -201,7 +205,9 @@ mod tests {
                     .unwrap();
                 });
             }
-            assert!(wait_until(Duration::from_secs(30), || running.load(Ordering::SeqCst) >= WAITERS));
+            assert!(wait_until(Duration::from_secs(30), || running
+                .load(Ordering::SeqCst)
+                >= WAITERS));
             run_bounded_parallel(&[0usize, 1], &|| false, |_, _| {
                 released.store(true, Ordering::SeqCst);
                 Ok(())

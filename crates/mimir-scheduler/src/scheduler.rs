@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use hashbrown::HashMap;
 use mimir_common::logging::Logger;
 use mimir_common::queue::QueueError;
 use mimir_common::services::{
@@ -13,15 +14,14 @@ use mimir_common::services::{
     ManagedBasicService, Service, ServiceContext, ServiceError, ServiceManager, State,
 };
 use mimir_proto::schedulerpb::{FrontendToScheduler, SchedulerToFrontend};
-use hashbrown::HashMap;
 use parking_lot::{Mutex, RwLock};
 use prometheus::Registry;
 use tonic::Status;
 
 use crate::active_users::ActiveUsersCleanupService;
 use crate::metrics::SchedulerMetrics;
-use crate::scheduler_queue::{Limits, SchedulerQueue};
 use crate::query_component_utilization::{InflightKey, KeyRef};
+use crate::scheduler_queue::{Limits, SchedulerQueue};
 use crate::scheduler_request::{RequestContext, RequestKey, RequestMeta, SchedulerRequest};
 use crate::schedulerdiscovery::config::Config as DiscoveryConfig;
 use crate::schedulerdiscovery::MODE_RING;
@@ -157,7 +157,6 @@ impl GrpcClientConfig {
         tls.get_tls_config().map_err(|e| e.to_string())?;
         Ok(tls)
     }
-
 }
 
 pub const DEFAULT_INITIAL_WINDOW_SIZE: u32 = 65535;
@@ -281,17 +280,40 @@ impl Scheduler {
         log: Arc<dyn Logger>,
         registerer: Option<&Registry>,
     ) -> Result<Arc<Self>, String> {
-        Self::new_internal(cfg, limits, log, registerer, SchedulerDependencies::default())
+        Self::new_internal(
+            cfg,
+            limits,
+            log,
+            registerer,
+            SchedulerDependencies::default(),
+        )
     }
 
     pub fn new_with_tracing(
-        cfg: Config, limits: Arc<dyn Limits>, log: Arc<dyn Logger>, registerer: Option<&Registry>, runtime: mimir_common::tracing::TracingRuntime,
+        cfg: Config,
+        limits: Arc<dyn Limits>,
+        log: Arc<dyn Logger>,
+        registerer: Option<&Registry>,
+        runtime: mimir_common::tracing::TracingRuntime,
     ) -> Result<Arc<Self>, String> {
-        Self::new_internal(cfg, limits, log, registerer, SchedulerDependencies { tracing: Some(runtime), ..Default::default() })
+        Self::new_internal(
+            cfg,
+            limits,
+            log,
+            registerer,
+            SchedulerDependencies {
+                tracing: Some(runtime),
+                ..Default::default()
+            },
+        )
     }
 
     fn trace_runtime(&self) -> Option<&mimir_common::tracing::TracingRuntime> {
-        self.inner.tracing.as_ref().or_else(|| mimir_common::tracing::global_tracing()).filter(|rt| rt.enabled)
+        self.inner
+            .tracing
+            .as_ref()
+            .or_else(|| mimir_common::tracing::global_tracing())
+            .filter(|rt| rt.enabled)
     }
 
     fn new_internal(
@@ -301,7 +323,12 @@ impl Scheduler {
         registerer: Option<&Registry>,
         deps: SchedulerDependencies,
     ) -> Result<Arc<Self>, String> {
-        let SchedulerDependencies { active_users, memberlist_kv, grpc_listen_port, tracing } = deps;
+        let SchedulerDependencies {
+            active_users,
+            memberlist_kv,
+            grpc_listen_port,
+            tracing,
+        } = deps;
         let metrics = SchedulerMetrics::new(
             cfg.max_outstanding_per_tenant,
             cfg.queue_max_wait_metric_enabled,
@@ -472,7 +499,16 @@ impl Scheduler {
         registerer: Option<&Registry>,
         active_users: Arc<ActiveUsersCleanupService>,
     ) -> Result<Arc<Self>, String> {
-        Self::new_internal(cfg, limits, log, registerer, SchedulerDependencies { active_users: Some(active_users), ..Default::default() })
+        Self::new_internal(
+            cfg,
+            limits,
+            log,
+            registerer,
+            SchedulerDependencies {
+                active_users: Some(active_users),
+                ..Default::default()
+            },
+        )
     }
 
     /// Creates a scheduler with the process-wide memberlist KV and the actual gRPC listen port,
@@ -490,7 +526,11 @@ impl Scheduler {
             limits,
             log,
             registerer,
-            SchedulerDependencies { memberlist_kv, grpc_listen_port, ..Default::default() },
+            SchedulerDependencies {
+                memberlist_kv,
+                grpc_listen_port,
+                ..Default::default()
+            },
         )
     }
 
@@ -662,7 +702,11 @@ impl Scheduler {
             .contains_key(&KeyRef(&key.frontend_addr, key.query_id))
     }
 
-    pub(crate) fn remove_pending(&self, frontend_addr: &str, query_id: u64) -> Option<PendingEntry> {
+    pub(crate) fn remove_pending(
+        &self,
+        frontend_addr: &str,
+        query_id: u64,
+    ) -> Option<PendingEntry> {
         let mut inflight = self.inner.inflight_requests.lock();
         let entry = inflight.remove(&KeyRef(frontend_addr, query_id));
         if entry.is_some() {
@@ -755,8 +799,8 @@ impl Scheduler {
 pub(crate) mod scheduler_part2;
 
 pub use self::scheduler_part2::{
-    frontend_response_stream, querier_response_stream,
-    ChannelFrontendLoopIo, ChannelQuerierLoopIo, FrontendLoopIo, QuerierLoopIo,
+    frontend_response_stream, querier_response_stream, ChannelFrontendLoopIo, ChannelQuerierLoopIo,
+    FrontendLoopIo, QuerierLoopIo,
 };
 pub use crate::scheduler_helpers::{
     cancel_reason, cancelled_request_error_forward_outcome, frontend_error_forward_outcome,

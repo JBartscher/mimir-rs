@@ -7,8 +7,8 @@ use http::HeaderValue;
 
 use crate::query_utils::{
     allow_protection_override, is_namespace_protected, protected_namespaces_header_from_set,
-    protected_namespaces_header_from_string, NamespaceProtectionError,
-    OVERRIDE_PROTECTION_HEADER, PROTECTED_NAMESPACES_HEADER,
+    protected_namespaces_header_from_string, NamespaceProtectionError, OVERRIDE_PROTECTION_HEADER,
+    PROTECTED_NAMESPACES_HEADER,
 };
 
 // Upstream: pkg/ruler/namespace_protection_test.go::Test_IsNamespaceProtected
@@ -24,14 +24,20 @@ fn test_is_namespace_protected() {
 #[test]
 fn test_protected_namespaces_header_from_string() {
     let header = protected_namespaces_header_from_string("namespace1");
-    assert_eq!(header.get(PROTECTED_NAMESPACES_HEADER), Some(&vec!["namespace1".into()]));
+    assert_eq!(
+        header.get(PROTECTED_NAMESPACES_HEADER),
+        Some(&vec!["namespace1".into()])
+    );
 }
 
 // Upstream: pkg/ruler/namespace_protection_test.go::Test_ProtectedNamespacesHeaderFromSet
 #[test]
 fn test_protected_namespaces_header_from_set() {
     let header = protected_namespaces_header_from_set(&HashSet::from(["namespace1".into()]));
-    assert_eq!(header.get(PROTECTED_NAMESPACES_HEADER), Some(&vec!["namespace1".into()]));
+    assert_eq!(
+        header.get(PROTECTED_NAMESPACES_HEADER),
+        Some(&vec!["namespace1".into()])
+    );
 
     let header = protected_namespaces_header_from_set(&HashSet::from([
         "namespace1".into(),
@@ -52,7 +58,10 @@ fn test_allow_protection_override() {
         allow_protection_override(&headers, "namespace1"),
         Err(NamespaceProtectionError::NoProtectionOverrideHeader)
     );
-    headers.insert(OVERRIDE_PROTECTION_HEADER, HeaderValue::from_static("namespace1"));
+    headers.insert(
+        OVERRIDE_PROTECTION_HEADER,
+        HeaderValue::from_static("namespace1"),
+    );
     assert_eq!(allow_protection_override(&headers, "namespace1"), Ok(()));
     assert_eq!(
         allow_protection_override(&headers, "namespace2"),

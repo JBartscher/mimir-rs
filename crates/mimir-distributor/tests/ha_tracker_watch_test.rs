@@ -202,7 +202,10 @@ impl KvClient for ScriptedKv {
 async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !cond() {
-        assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
@@ -245,7 +248,11 @@ async fn election_between_initial_list_and_subscription_is_not_missed() {
     let ctx = ServiceContext::background();
     let watch = t.start_watching(ctx.clone());
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(0, kv.list_calls.load(Ordering::SeqCst), "must not snapshot before subscribing");
+    assert_eq!(
+        0,
+        kv.list_calls.load(Ordering::SeqCst),
+        "must not snapshot before subscribing"
+    );
     assert_eq!(None, elected(&t, "user", "c"));
 
     kv.put("user/c", "r2", 0).await;
@@ -255,15 +262,21 @@ async fn election_between_initial_list_and_subscription_is_not_missed() {
     })
     .await;
 
-    kv.emit(Event::Put("user/c".into(), ReplicaDesc {
-        replica: "r3".into(),
-        received_at: now_ms(),
-        deleted_at: 0,
-        elected_at: now_ms(),
-        elected_changes: 1,
-    }))
+    kv.emit(Event::Put(
+        "user/c".into(),
+        ReplicaDesc {
+            replica: "r3".into(),
+            received_at: now_ms(),
+            deleted_at: 0,
+            elected_at: now_ms(),
+            elected_changes: 1,
+        },
+    ))
     .await;
-    wait_until("the watch event", || elected(&t, "user", "c").as_deref() == Some("r3")).await;
+    wait_until("the watch event", || {
+        elected(&t, "user", "c").as_deref() == Some("r3")
+    })
+    .await;
 
     ctx.cancel();
     watch.await.unwrap();
@@ -277,29 +290,43 @@ async fn terminated_watch_is_resubscribed_and_evicts_physically_deleted_clusters
 
     let ctx = ServiceContext::background();
     let watch = t.start_watching(ctx.clone());
-    wait_until("cluster a in the cache", || elected(&t, "user", "a").is_some()).await;
+    wait_until("cluster a in the cache", || {
+        elected(&t, "user", "a").is_some()
+    })
+    .await;
 
     kv.emit(Event::Disconnect).await;
-    wait_until("the watch to be re-attempted", || kv.watch_calls.load(Ordering::SeqCst) >= 2).await;
+    wait_until("the watch to be re-attempted", || {
+        kv.watch_calls.load(Ordering::SeqCst) >= 2
+    })
+    .await;
     kv.inner.delete("user/a").await.unwrap();
 
     let now = now_ms();
     match t.check_replica("user", "b", "r1", now, now).await {
         Err(HaTrackerError::TooManyClusters(e)) => assert_eq!(e, TooManyClustersError::new(1)),
-        other => panic!("expected TooManyClusters while the stale cluster is cached, got {other:?}"),
+        other => {
+            panic!("expected TooManyClusters while the stale cluster is cached, got {other:?}")
+        }
     }
 
     kv.gate.add_permits(1);
-    wait_until("cluster a to be evicted", || elected(&t, "user", "a").is_none()).await;
+    wait_until("cluster a to be evicted", || {
+        elected(&t, "user", "a").is_none()
+    })
+    .await;
     t.check_replica("user", "b", "r1", now, now).await.unwrap();
 
-    kv.emit(Event::Put("user/b".into(), ReplicaDesc {
-        replica: "r2".into(),
-        received_at: now_ms(),
-        deleted_at: 0,
-        elected_at: now_ms(),
-        elected_changes: 1,
-    }))
+    kv.emit(Event::Put(
+        "user/b".into(),
+        ReplicaDesc {
+            replica: "r2".into(),
+            received_at: now_ms(),
+            deleted_at: 0,
+            elected_at: now_ms(),
+            elected_changes: 1,
+        },
+    ))
     .await;
     wait_until("events after the reconnect", || {
         elected(&t, "user", "b").as_deref() == Some("r2")
@@ -320,7 +347,10 @@ async fn failed_initial_sync_is_retried_until_complete() {
 
     let ctx = ServiceContext::background();
     let watch = t.start_watching(ctx.clone());
-    wait_until("repeated sync attempts", || kv.list_calls.load(Ordering::SeqCst) >= 3).await;
+    wait_until("repeated sync attempts", || {
+        kv.list_calls.load(Ordering::SeqCst) >= 3
+    })
+    .await;
     assert_eq!(None, elected(&t, "user", "a"));
 
     kv.fail_list.store(false, Ordering::SeqCst);
@@ -330,14 +360,22 @@ async fn failed_initial_sync_is_retried_until_complete() {
         kv.list_calls.load(Ordering::SeqCst) >= before + 2
     })
     .await;
-    assert_eq!(None, elected(&t, "user", "a"), "a snapshot missing key b must not be applied");
+    assert_eq!(
+        None,
+        elected(&t, "user", "a"),
+        "a snapshot missing key b must not be applied"
+    );
 
     *kv.fail_get.lock().unwrap() = None;
     wait_until("both clusters", || {
         elected(&t, "user", "a").is_some() && elected(&t, "user", "b").is_some()
     })
     .await;
-    assert_eq!(1, kv.watch_calls.load(Ordering::SeqCst), "the watch itself stays up");
+    assert_eq!(
+        1,
+        kv.watch_calls.load(Ordering::SeqCst),
+        "the watch itself stays up"
+    );
 
     ctx.cancel();
     watch.await.unwrap();
@@ -441,11 +479,22 @@ async fn in_flight_snapshot_never_undoes_newer_changes() {
     t.cleanup_deleted_replica("user", "c");
 
     tokio::time::sleep(Duration::from_millis(150)).await;
-    assert!(!second.is_finished(), "a second resync must wait for the first to complete");
+    assert!(
+        !second.is_finished(),
+        "a second resync must wait for the first to complete"
+    );
 
     release.notify_one();
-    tokio::time::timeout(Duration::from_secs(10), first).await.unwrap().unwrap().unwrap();
-    tokio::time::timeout(Duration::from_secs(10), second).await.unwrap().unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), first)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), second)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
     assert_eq!(Some("r2".to_string()), elected(&t, "user", "a"));
     assert_eq!(Some("local".to_string()), elected(&t, "user", "b"));
     assert_eq!(None, elected(&t, "user", "c"));
@@ -497,7 +546,10 @@ async fn physical_delete_on_a_live_watch_evicts_immediately() {
             inmemory.delete("user/a").await.unwrap();
         }
         let started = std::time::Instant::now();
-        wait_until(&format!("{name}: eviction"), || elected(&t, "user", "a").is_none()).await;
+        wait_until(&format!("{name}: eviction"), || {
+            elected(&t, "user", "a").is_none()
+        })
+        .await;
         assert!(started.elapsed() < Duration::from_secs(5), "{name}");
         let now = now_ms();
         t.check_replica("user", "b", "r1", now, now).await.unwrap();

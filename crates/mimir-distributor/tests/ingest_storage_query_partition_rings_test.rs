@@ -20,7 +20,10 @@ use mimir_ring::ring::replication_strategy::DefaultReplicationStrategy;
 use mimir_ring::ring::{Ring, RingSettings};
 
 fn ingester_ring(owners: &[String]) -> Arc<Ring> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
     let mut desc = Desc::default();
     for (i, id) in owners.iter().enumerate() {
         desc.ingesters.insert(
@@ -65,10 +68,14 @@ fn build(with_rings: bool) -> Distributor {
         cfg,
         Arc::new(Overrides::new(prepare_default_limits())),
         push_ring,
-        Arc::new(MockPushPool { ingesters: Vec::new() }),
+        Arc::new(MockPushPool {
+            ingesters: Vec::new(),
+        }),
     );
     builder.query_ring = Some(query_ring);
-    builder.query_client_pool = Some(Arc::new(MockQueryPool { ingesters: Vec::new() }));
+    builder.query_client_pool = Some(Arc::new(MockQueryPool {
+        ingesters: Vec::new(),
+    }));
     if with_rings {
         let partition_ring = StaticPartitionRing::from_desc(partitions, "ingest-topic")
             .unwrap()

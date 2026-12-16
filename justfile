@@ -58,6 +58,7 @@ bench *args:
 
 qa:
     just go-oracle
+    just fmt-check
     just check
     just lint
     just parity

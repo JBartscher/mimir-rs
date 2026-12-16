@@ -400,7 +400,11 @@ impl ErrorTranslateTypedQueryable {
         Self { inner, translate }
     }
 
-    pub fn querier(&self, mint: i64, maxt: i64) -> Result<ErrorTranslateTypedQuerier, PromqlApiError> {
+    pub fn querier(
+        &self,
+        mint: i64,
+        maxt: i64,
+    ) -> Result<ErrorTranslateTypedQuerier, PromqlApiError> {
         match self.inner.querier(mint, maxt) {
             Ok(inner) => Ok(ErrorTranslateTypedQuerier {
                 inner,
@@ -705,7 +709,11 @@ impl SeriesIterator for ErrorTranslateSeriesIterator {
         self.inner.at()
     }
 
-    fn next_float_batch(&mut self, dst: &mut [(i64, f64)], stop_after_t: i64) -> (usize, ValueType) {
+    fn next_float_batch(
+        &mut self,
+        dst: &mut [(i64, f64)],
+        stop_after_t: i64,
+    ) -> (usize, ValueType) {
         self.inner.next_float_batch(dst, stop_after_t)
     }
 

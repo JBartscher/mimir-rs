@@ -575,14 +575,13 @@ fn test_offset_finder_cache_miss_fills_every_partition() {
     let ctx = ServiceContext::background();
     let probe_time = utc(2000, 1, 1, 0, 0, 0, 0);
 
-    let (offset, time, is_end) = mimir_common::block_on_for_tests(finder.offset_after_time(
-        &ctx,
-        "ingest",
-        0,
-        probe_time,
-    ))
-    .unwrap();
-    assert_eq!((offset, time.timestamp_millis(), is_end), (0, 1_700_000_000_000, false));
+    let (offset, time, is_end) =
+        mimir_common::block_on_for_tests(finder.offset_after_time(&ctx, "ingest", 0, probe_time))
+            .unwrap();
+    assert_eq!(
+        (offset, time.timestamp_millis(), is_end),
+        (0, 1_700_000_000_000, false)
+    );
     {
         let cache = finder.offsets.lock();
         let cached = cache
@@ -595,12 +594,11 @@ fn test_offset_finder_cache_miss_fills_every_partition() {
     }
 
     drop(broker);
-    let (offset, time, is_end) = mimir_common::block_on_for_tests(finder.offset_after_time(
-        &ctx,
-        "ingest",
-        1,
-        probe_time,
-    ))
-    .unwrap();
-    assert_eq!((offset, time.timestamp_millis(), is_end), (0, 1_700_000_005_000, false));
+    let (offset, time, is_end) =
+        mimir_common::block_on_for_tests(finder.offset_after_time(&ctx, "ingest", 1, probe_time))
+            .unwrap();
+    assert_eq!(
+        (offset, time.timestamp_millis(), is_end),
+        (0, 1_700_000_005_000, false)
+    );
 }

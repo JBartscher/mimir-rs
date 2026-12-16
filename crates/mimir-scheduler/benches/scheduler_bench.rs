@@ -61,7 +61,13 @@ fn new_scheduler(reservations: bool) -> Arc<Scheduler> {
         queue_reservation_enabled: reservations,
         ..Config::default()
     };
-    Scheduler::new(cfg, Arc::new(BenchLimits), Arc::new(NopLogger), Some(&Registry::new())).unwrap()
+    Scheduler::new(
+        cfg,
+        Arc::new(BenchLimits),
+        Arc::new(NopLogger),
+        Some(&Registry::new()),
+    )
+    .unwrap()
 }
 
 fn enqueue_message(query_id: u64, tenant: &str, reservation_id: &str) -> FrontendToScheduler {
@@ -71,12 +77,19 @@ fn enqueue_message(query_id: u64, tenant: &str, reservation_id: &str) -> Fronten
         user_id: tenant.to_string(),
         reservation_id: reservation_id.to_string(),
         additional_queue_dimensions: vec!["ingester".to_string()],
-        payload: Some(schedulerpb::frontend_to_scheduler::Payload::HttpRequest(http_request())),
+        payload: Some(schedulerpb::frontend_to_scheduler::Payload::HttpRequest(
+            http_request(),
+        )),
         ..Default::default()
     }
 }
 
-fn control_message(kind: FrontendToSchedulerType, tenant: &str, reservation_id: &str, slots: u64) -> FrontendToScheduler {
+fn control_message(
+    kind: FrontendToSchedulerType,
+    tenant: &str,
+    reservation_id: &str,
+    slots: u64,
+) -> FrontendToScheduler {
     FrontendToScheduler {
         r#type: kind as i32,
         user_id: tenant.to_string(),
@@ -98,7 +111,10 @@ impl FrontendLoopIo for MemFrontendIo {
     }
 
     async fn send(&mut self, message: SchedulerToFrontend) -> Result<(), Status> {
-        self.tx.send(message).await.map_err(|_| Status::unavailable("closed"))
+        self.tx
+            .send(message)
+            .await
+            .map_err(|_| Status::unavailable("closed"))
     }
 }
 
@@ -114,7 +130,10 @@ impl QuerierLoopIo for MemQuerierIo {
     }
 
     async fn send(&mut self, message: SchedulerToQuerier) -> Result<(), Status> {
-        self.tx.send(message).await.map_err(|_| Status::unavailable("closed"))
+        self.tx
+            .send(message)
+            .await
+            .map_err(|_| Status::unavailable("closed"))
     }
 
     async fn send_error(&mut self, _error: Status) -> Result<(), Status> {
@@ -130,7 +149,11 @@ struct Completion {
 
 impl Completion {
     fn new(total: u64) -> Arc<Self> {
-        Arc::new(Self { completed: AtomicU64::new(0), total, done: tokio::sync::Notify::new() })
+        Arc::new(Self {
+            completed: AtomicU64::new(0),
+            total,
+            done: tokio::sync::Notify::new(),
+        })
     }
 
     fn record(&self) {
@@ -154,7 +177,9 @@ impl Completion {
 
 async fn inproc_iteration(reservations: bool) -> Duration {
     let sched = new_scheduler(reservations);
-    start_and_await_running(ServiceContext::background(), sched.as_ref()).await.unwrap();
+    start_and_await_running(ServiceContext::background(), sched.as_ref())
+        .await
+        .unwrap();
     let completion = Completion::new((FRONTENDS * REQS_PER_FRONTEND) as u64);
 
     let mut querier_tasks = Vec::new();
@@ -163,10 +188,20 @@ async fn inproc_iteration(reservations: bool) -> Duration {
         let (out_tx, mut out_rx) = mpsc::channel(64);
         let s = sched.clone();
         querier_tasks.push(tokio::spawn(async move {
-            let mut io = MemQuerierIo { rx: in_rx, tx: out_tx };
-            let _ = s.querier_loop_with_io(&mut io, ConsumerContext::background()).await;
+            let mut io = MemQuerierIo {
+                rx: in_rx,
+                tx: out_tx,
+            };
+            let _ = s
+                .querier_loop_with_io(&mut io, ConsumerContext::background())
+                .await;
         }));
-        in_tx.send(QuerierToScheduler { querier_id: format!("querier-{qi}") }).await.unwrap();
+        in_tx
+            .send(QuerierToScheduler {
+                querier_id: format!("querier-{qi}"),
+            })
+            .await
+            .unwrap();
         let completion = completion.clone();
         querier_tasks.push(tokio::spawn(async move {
             while out_rx.recv().await.is_some() {
@@ -186,7 +221,10 @@ async fn inproc_iteration(reservations: bool) -> Duration {
         let (out_tx, mut out_rx) = mpsc::channel(64);
         let s = sched.clone();
         let loop_task = tokio::spawn(async move {
-            let mut io = MemFrontendIo { rx: in_rx, tx: out_tx };
+            let mut io = MemFrontendIo {
+                rx: in_rx,
+                tx: out_tx,
+            };
             let _ = s.frontend_loop_with_io(&mut io).await;
         });
         frontend_tasks.push(tokio::spawn(async move {
@@ -205,20 +243,42 @@ async fn inproc_iteration(reservations: bool) -> Duration {
                 for ri in 0..REQS_PER_FRONTEND / RESERVATION_SLOTS {
                     let tenant = format!("tenant-{}", (fi + ri) % 8);
                     let reservation_id = format!("res-{fi}-{ri}");
-                    in_tx.send(control_message(FrontendToSchedulerType::RESERVE, &tenant, &reservation_id, RESERVATION_SLOTS as u64)).await.unwrap();
+                    in_tx
+                        .send(control_message(
+                            FrontendToSchedulerType::RESERVE,
+                            &tenant,
+                            &reservation_id,
+                            RESERVATION_SLOTS as u64,
+                        ))
+                        .await
+                        .unwrap();
                     assert_eq!(out_rx.recv().await.unwrap().status, ok);
                     for _ in 0..RESERVATION_SLOTS {
-                        in_tx.send(enqueue_message(query_id, &tenant, &reservation_id)).await.unwrap();
+                        in_tx
+                            .send(enqueue_message(query_id, &tenant, &reservation_id))
+                            .await
+                            .unwrap();
                         assert_eq!(out_rx.recv().await.unwrap().status, ok);
                         query_id += 1;
                     }
-                    in_tx.send(control_message(FrontendToSchedulerType::COMPLETE_RESERVATION, &tenant, &reservation_id, 0)).await.unwrap();
+                    in_tx
+                        .send(control_message(
+                            FrontendToSchedulerType::COMPLETE_RESERVATION,
+                            &tenant,
+                            &reservation_id,
+                            0,
+                        ))
+                        .await
+                        .unwrap();
                     assert_eq!(out_rx.recv().await.unwrap().status, ok);
                 }
             } else {
                 for i in 0..REQS_PER_FRONTEND {
                     let tenant = format!("tenant-{}", (fi + i) % 8);
-                    in_tx.send(enqueue_message(query_id, &tenant, "")).await.unwrap();
+                    in_tx
+                        .send(enqueue_message(query_id, &tenant, ""))
+                        .await
+                        .unwrap();
                     assert_eq!(out_rx.recv().await.unwrap().status, ok);
                     query_id += 1;
                 }
@@ -243,7 +303,9 @@ async fn inproc_iteration(reservations: bool) -> Duration {
 
 async fn grpc_iteration() -> Duration {
     let sched = new_scheduler(false);
-    start_and_await_running(ServiceContext::background(), sched.as_ref()).await.unwrap();
+    start_and_await_running(ServiceContext::background(), sched.as_ref())
+        .await
+        .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(
@@ -266,7 +328,11 @@ async fn grpc_iteration() -> Duration {
         querier_tasks.push(tokio::spawn(async move {
             let mut client = SchedulerForQuerierClient::new(channel);
             let (tx, rx) = mpsc::channel(64);
-            tx.send(QuerierToScheduler { querier_id: format!("querier-{qi}") }).await.unwrap();
+            tx.send(QuerierToScheduler {
+                querier_id: format!("querier-{qi}"),
+            })
+            .await
+            .unwrap();
             let mut stream = client
                 .querier_loop(tokio_stream::wrappers::ReceiverStream::new(rx))
                 .await
@@ -304,7 +370,9 @@ async fn grpc_iteration() -> Duration {
             stream.message().await.unwrap().unwrap();
             for i in 0..REQS_PER_FRONTEND {
                 let tenant = format!("tenant-{}", (fi + i) % 8);
-                tx.send(enqueue_message((i + 1) as u64, &tenant, "")).await.unwrap();
+                tx.send(enqueue_message((i + 1) as u64, &tenant, ""))
+                    .await
+                    .unwrap();
                 let response = stream.message().await.unwrap().unwrap();
                 assert_eq!(response.status, SchedulerToFrontendStatus::OK as i32);
             }
@@ -350,7 +418,9 @@ fn end_to_end(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
     let total = (FRONTENDS * REQS_PER_FRONTEND) as u64;
     let mut group = c.benchmark_group("scheduler");
-    group.sample_size(10).throughput(Throughput::Elements(total));
+    group
+        .sample_size(10)
+        .throughput(Throughput::Elements(total));
     group.bench_function("inproc_16fe_16q_enqueue", |b| {
         b.iter_custom(|iters| {
             rt.block_on(async {
@@ -416,7 +486,9 @@ fn micro(c: &mut Criterion) {
     for i in 0..1_000u64 {
         sched.add_request_to_pending(pending_request(i));
     }
-    group.bench_function("observe_queue_max_wait_1k", |b| b.iter(|| sched.observe_queue_max_wait()));
+    group.bench_function("observe_queue_max_wait_1k", |b| {
+        b.iter(|| sched.observe_queue_max_wait())
+    });
     group.finish();
 }
 

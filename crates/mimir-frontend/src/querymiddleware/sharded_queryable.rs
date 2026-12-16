@@ -204,17 +204,16 @@ impl WorkerPool {
     }
 }
 
-pub(crate) static SHARD_POOL: std::sync::LazyLock<WorkerPool> =
-    std::sync::LazyLock::new(|| {
-        let cpus = std::thread::available_parallelism()
-            .map(usize::from)
-            .unwrap_or(8);
-        WorkerPool::with_limits(
-            "frontend-shard",
-            cpus.clamp(4, 16),
-            (cpus * 2).clamp(16, 64),
-        )
-    });
+pub(crate) static SHARD_POOL: std::sync::LazyLock<WorkerPool> = std::sync::LazyLock::new(|| {
+    let cpus = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(8);
+    WorkerPool::with_limits(
+        "frontend-shard",
+        cpus.clamp(4, 16),
+        (cpus * 2).clamp(16, 64),
+    )
+});
 
 pub(crate) fn run_shard_tasks<T: Send + 'static>(
     parallelism: usize,

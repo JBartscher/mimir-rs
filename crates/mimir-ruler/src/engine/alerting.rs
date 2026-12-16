@@ -330,10 +330,18 @@ impl AlertingRule {
                 }
             }
         }
-        format!("<error expanding template: too many queries in template __alert_{}>", self.name)
+        format!(
+            "<error expanding template: too many queries in template __alert_{}>",
+            self.name
+        )
     }
 
-    fn send_alerts(&mut self, ts_ms: i64, resend_delay: Duration, interval: Duration) -> Vec<Alert> {
+    fn send_alerts(
+        &mut self,
+        ts_ms: i64,
+        resend_delay: Duration,
+        interval: Duration,
+    ) -> Vec<Alert> {
         let delta = interval.max(resend_delay).as_millis() as i64;
         let mut out = Vec::new();
         for alert in self.active.values_mut() {
@@ -473,7 +481,8 @@ impl Rule for AlertingRule {
             let mut builder = LabelsBuilder::new(sample.labels.clone());
             builder.del(&[METRIC_NAME]);
             let mut rule_labels = Vec::new();
-            self.labels.range(|name, value| rule_labels.push((name.to_string(), value.to_string())));
+            self.labels
+                .range(|name, value| rule_labels.push((name.to_string(), value.to_string())));
             for (name, value) in rule_labels {
                 let expanded = self.expand(ctx, &mut tctx, &value, &data).await;
                 builder.set(&name, &expanded);
@@ -481,7 +490,8 @@ impl Rule for AlertingRule {
             builder.set(ALERT_NAME_LABEL, &self.name);
             let labels = builder.labels();
             let mut annotations = Vec::new();
-            self.annotations.range(|name, value| annotations.push((name.to_string(), value.to_string())));
+            self.annotations
+                .range(|name, value| annotations.push((name.to_string(), value.to_string())));
             let mut ann_builder = LabelsBuilder::new(Labels::empty());
             for (name, value) in annotations {
                 let expanded = self.expand(ctx, &mut tctx, &value, &data).await;
@@ -562,11 +572,14 @@ impl Rule for AlertingRule {
             }
             active_pending += 1;
             let hold_ms = self.hold_duration.as_millis() as i64;
-            if alert.state == AlertState::Pending && ctx.timestamp_ms - alert.active_at_ms >= hold_ms {
+            if alert.state == AlertState::Pending
+                && ctx.timestamp_ms - alert.active_at_ms >= hold_ms
+            {
                 alert.state = AlertState::Firing;
                 alert.fired_at_ms = ctx.timestamp_ms;
             }
-            if alert.state == AlertState::Firing && ctx.timestamp_ms - alert.active_at_ms < hold_ms {
+            if alert.state == AlertState::Firing && ctx.timestamp_ms - alert.active_at_ms < hold_ms
+            {
                 alert.state = AlertState::Pending;
                 alert.fired_at_ms = 0;
                 alert.last_sent_at_ms = 0;

@@ -42,12 +42,9 @@ pub fn channel(address: &str, cfg: &Config) -> Result<Channel, String> {
         cipher_suites: cfg.tls_cipher_suites.clone(),
         min_version: cfg.tls_min_version.clone(),
     };
-    let connector = mimir_scheduler::grpc_client::connector_for(
-        tls,
-        cfg.tls_enabled,
-        cfg.connect_timeout,
-    )
-    .map_err(|err| format!("invalid TLS configuration for {address}: {err}"))?;
+    let connector =
+        mimir_scheduler::grpc_client::connector_for(tls, cfg.tls_enabled, cfg.connect_timeout)
+            .map_err(|err| format!("invalid TLS configuration for {address}: {err}"))?;
     Ok(endpoint.connect_with_connector_lazy(connector))
 }
 
@@ -121,9 +118,15 @@ mod tests {
 
         fn call(&mut self, _: http::Request<tonic::body::BoxBody>) -> Self::Future {
             use http_body_util::BodyExt;
-            let mut frames: Vec<Result<http_body::Frame<bytes::Bytes>, std::convert::Infallible>> = (0..FRAMES_PER_STREAM)
-                .map(|_| Ok(http_body::Frame::data(bytes::Bytes::from(vec![7u8; FRAME_BYTES]))))
-                .collect();
+            let mut frames: Vec<Result<http_body::Frame<bytes::Bytes>, std::convert::Infallible>> =
+                (0..FRAMES_PER_STREAM)
+                    .map(|_| {
+                        Ok(http_body::Frame::data(bytes::Bytes::from(vec![
+                            7u8;
+                            FRAME_BYTES
+                        ])))
+                    })
+                    .collect();
             let mut trailers = http::HeaderMap::new();
             trailers.insert("grpc-status", http::HeaderValue::from_static("0"));
             frames.push(Ok(http_body::Frame::trailers(trailers)));
@@ -149,7 +152,9 @@ mod tests {
                 "parked streams must exceed the old 5 MiB connection window"
             );
         }
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().expect("addr");
         let server = tokio::spawn(
             tonic::transport::Server::builder()
@@ -167,10 +172,9 @@ mod tests {
                 .header("content-type", "application/grpc")
                 .body(tonic::body::empty_body())
                 .expect("request");
-            let resp = tokio::time::timeout(
-                Duration::from_secs(5),
-                async move { c.ready().await.expect("ready").call(req).await },
-            )
+            let resp = tokio::time::timeout(Duration::from_secs(5), async move {
+                c.ready().await.expect("ready").call(req).await
+            })
             .await
             .expect("headers timed out")
             .expect("call");
@@ -184,7 +188,13 @@ mod tests {
             .header("content-type", "application/grpc")
             .body(tonic::body::empty_body())
             .expect("request");
-        let resp = c.ready().await.expect("ready").call(req).await.expect("call");
+        let resp = c
+            .ready()
+            .await
+            .expect("ready")
+            .call(req)
+            .await
+            .expect("call");
         let collected = tokio::time::timeout(Duration::from_secs(2), resp.into_body().collect())
             .await
             .expect("stream after parked streams starved by unread streams")

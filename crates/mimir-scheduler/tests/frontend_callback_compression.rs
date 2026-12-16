@@ -11,7 +11,9 @@ use mimir_common::grpc_compression::GrpcCompressionEchoService;
 use mimir_proto::frontendv2pb::frontend_for_querier_server::{
     FrontendForQuerier, FrontendForQuerierServer,
 };
-use mimir_proto::frontendv2pb::{QueryResultRequest, QueryResultResponse, QueryResultStreamRequest};
+use mimir_proto::frontendv2pb::{
+    QueryResultRequest, QueryResultResponse, QueryResultStreamRequest,
+};
 use parking_lot::Mutex;
 use support::*;
 use tonic::{Request, Response, Status};
@@ -26,7 +28,9 @@ impl FrontendForQuerier for Callback {
     ) -> Result<Response<QueryResultResponse>, Status> {
         let req = req.into_inner();
         let resp = req.http_response.unwrap_or_default();
-        self.0.send((req.query_id, resp.code, resp.body.to_vec())).unwrap();
+        self.0
+            .send((req.query_id, resp.code, resp.body.to_vec()))
+            .unwrap();
         Ok(Response::new(QueryResultResponse {}))
     }
 

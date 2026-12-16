@@ -108,7 +108,10 @@ pub struct ProtobufCodec;
 
 impl ProtobufCodec {
     pub fn content_type(&self) -> (&'static str, &'static str) {
-        (QUERY_RESPONSE_MIME_TYPE_TYPE, QUERY_RESPONSE_MIME_TYPE_SUBTYPE)
+        (
+            QUERY_RESPONSE_MIME_TYPE_TYPE,
+            QUERY_RESPONSE_MIME_TYPE_SUBTYPE,
+        )
     }
 
     pub fn can_encode(&self, resp: &V1Response) -> bool {

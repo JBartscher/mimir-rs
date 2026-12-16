@@ -3,15 +3,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
-use mimir_proto::rulespb::{RuleDesc, RuleGroupDesc};
 use crate::api::{handle_request, API};
 use crate::config::Config;
 use crate::manager::DefaultMultiTenantManager;
 use crate::query::NoopRuleQueryStats;
 use crate::ruler::Ruler;
-use crate::test_support::{MemoryRuleStore, ScriptedQueryable, TestLimits};
 use crate::test_support::TestLimitValues;
+use crate::test_support::{MemoryRuleStore, ScriptedQueryable, TestLimits};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use mimir_proto::rulespb::{RuleDesc, RuleGroupDesc};
 use serde_json::Value;
 
 fn rule(record: &str, alert: &str, expr: &str) -> RuleDesc {
@@ -77,7 +77,11 @@ async fn request(
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap_or_default();
-    (status, String::from_utf8_lossy(&bytes).into_owned(), headers)
+    (
+        status,
+        String::from_utf8_lossy(&bytes).into_owned(),
+        headers,
+    )
 }
 
 fn test_groups() -> HashMap<String, Vec<RuleGroupDesc>> {
@@ -85,13 +89,28 @@ fn test_groups() -> HashMap<String, Vec<RuleGroupDesc>> {
     groups.insert(
         "user1".into(),
         vec![
-            group("user1", "namespace1", "group1", vec![rule("UP_RULE", "", "up"), rule("", "UP_ALERT", "up < 1")]),
-            group("user1", "namespace2", "group2", vec![rule("COUNT_UP_RULE", "", "count(up)")]),
+            group(
+                "user1",
+                "namespace1",
+                "group1",
+                vec![rule("UP_RULE", "", "up"), rule("", "UP_ALERT", "up < 1")],
+            ),
+            group(
+                "user1",
+                "namespace2",
+                "group2",
+                vec![rule("COUNT_UP_RULE", "", "count(up)")],
+            ),
         ],
     );
     groups.insert(
         "user2".into(),
-        vec![group("user2", "namespace1", "group1", vec![rule("UP_RULE", "", "up")])],
+        vec![group(
+            "user2",
+            "namespace1",
+            "group1",
+            vec![rule("UP_RULE", "", "up")],
+        )],
     );
     groups
 }
@@ -102,14 +121,22 @@ fn test_ruler_list_rules() {
     let store = Arc::new(MemoryRuleStore::with_groups(test_groups()));
     let api = api(store);
     let (status, body, _) = futures::executor::block_on(request(
-        api.clone(), Method::GET, "/prometheus/config/v1/rules", "user1", "",
+        api.clone(),
+        Method::GET,
+        "/prometheus/config/v1/rules",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("namespace1:"));
     assert!(body.contains("namespace2:"));
     assert!(body.contains("UP_RULE"));
     let (status, body, _) = futures::executor::block_on(request(
-        api, Method::GET, "/prometheus/config/v1/rules/namespace1", "user1", "",
+        api,
+        Method::GET,
+        "/prometheus/config/v1/rules/namespace1",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("namespace1:"));
@@ -122,7 +149,11 @@ fn test_ruler_prometheus_rules() {
     let store = Arc::new(MemoryRuleStore::with_groups(test_groups()));
     let api = api(store);
     let (status, body, _) = futures::executor::block_on(request(
-        api, Method::GET, "/prometheus/api/v1/rules", "user1", "",
+        api,
+        Method::GET,
+        "/prometheus/api/v1/rules",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::OK);
     let value: Value = serde_json::from_str(&body).unwrap();
@@ -134,17 +165,28 @@ fn test_ruler_prometheus_rules() {
 #[test]
 fn test_ruler_prometheus_rules_evaluation() {
     let mut groups = HashMap::new();
-    groups.insert("user1".into(), vec![group("user1", "namespace", "g", vec![rule("", "a", "up")])]);
+    groups.insert(
+        "user1".into(),
+        vec![group("user1", "namespace", "g", vec![rule("", "a", "up")])],
+    );
     let store = Arc::new(MemoryRuleStore::with_groups(groups));
     let api = api(store);
     let (status, body, _) = futures::executor::block_on(request(
-        api.clone(), Method::GET, "/prometheus/api/v1/rules?type=alert", "user1", "",
+        api.clone(),
+        Method::GET,
+        "/prometheus/api/v1/rules?type=alert",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::OK);
     let value: Value = serde_json::from_str(&body).unwrap();
     assert!(value["data"]["groups"].is_array());
     let (status, body, _) = futures::executor::block_on(request(
-        api, Method::GET, "/prometheus/api/v1/alerts", "user1", "",
+        api,
+        Method::GET,
+        "/prometheus/api/v1/alerts",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("\"alerts\":[]"));
@@ -156,7 +198,11 @@ fn test_ruler_prometheus_alerts() {
     let store = Arc::new(MemoryRuleStore::with_groups(test_groups()));
     let api = api(store);
     let (status, body, _) = futures::executor::block_on(request(
-        api, Method::GET, "/prometheus/api/v1/alerts", "user1", "",
+        api,
+        Method::GET,
+        "/prometheus/api/v1/alerts",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
@@ -184,23 +230,39 @@ rules:
     test: test
 ";
     let (status, _, _) = futures::executor::block_on(request(
-        api.clone(), Method::POST, "/prometheus/config/v1/rules/namespace", "user1", payload,
+        api.clone(),
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace",
+        "user1",
+        payload,
     ));
     assert_eq!(status, StatusCode::ACCEPTED);
     let (status, body, _) = futures::executor::block_on(request(
-        api.clone(), Method::GET, "/prometheus/config/v1/rules/namespace/test", "user1", "",
+        api.clone(),
+        Method::GET,
+        "/prometheus/config/v1/rules/namespace/test",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("record: up_rule"));
 
     let (status, body, _) = futures::executor::block_on(request(
-        api.clone(), Method::POST, "/prometheus/config/v1/rules/namespace", "user1", "",
+        api.clone(),
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("rule group name must not be empty"));
 
     let (status, _, _) = futures::executor::block_on(request(
-        api, Method::POST, "/prometheus/config/v1/rules/namespace", "user1", "name: no_rules
+        api,
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace",
+        "user1",
+        "name: no_rules
 ",
     ));
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -227,20 +289,36 @@ rules:
   expr: sum(up)
 ";
     let (status, _, _) = futures::executor::block_on(request(
-        api.clone(), Method::POST, "/prometheus/config/v1/rules/namespace1", "user1", v1,
+        api.clone(),
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace1",
+        "user1",
+        v1,
     ));
     assert_eq!(status, StatusCode::ACCEPTED);
     let (status, body, _) = futures::executor::block_on(request(
-        api.clone(), Method::GET, "/prometheus/config/v1/rules/namespace1/group1", "user1", "",
+        api.clone(),
+        Method::GET,
+        "/prometheus/config/v1/rules/namespace1/group1",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("expr: up"));
     let (status, _, _) = futures::executor::block_on(request(
-        api.clone(), Method::POST, "/prometheus/config/v1/rules/namespace1", "user1", v2,
+        api.clone(),
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace1",
+        "user1",
+        v2,
     ));
     assert_eq!(status, StatusCode::ACCEPTED);
     let (status, body, _) = futures::executor::block_on(request(
-        api, Method::GET, "/prometheus/config/v1/rules/namespace1/group1", "user1", "",
+        api,
+        Method::GET,
+        "/prometheus/config/v1/rules/namespace1/group1",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("sum(up)"));
@@ -254,7 +332,9 @@ fn test_api_create_rule_group_gcs_rate_limit_error_detection() {
         "429: The object /rules/user1/test-namespace/test-group exceeded the rate limit for object mutation operations"
     ));
     assert!(!crate::api::is_gcs_rate_limit_error("500: Server down"));
-    assert!(!crate::api::is_gcs_rate_limit_error("429: rate limited differently"));
+    assert!(!crate::api::is_gcs_rate_limit_error(
+        "429: rate limited differently"
+    ));
 }
 
 // Upstream: pkg/ruler/api_test.go::TestCreateRuleGroup_GCSObjectMutationRateLimit
@@ -287,13 +367,24 @@ fn test_api_delete_namespace() {
     let store = Arc::new(MemoryRuleStore::with_groups(test_groups()));
     let api = api(store.clone());
     let (status, _, _) = futures::executor::block_on(request(
-        api.clone(), Method::DELETE, "/prometheus/config/v1/rules/namespace1", "user1", "",
+        api.clone(),
+        Method::DELETE,
+        "/prometheus/config/v1/rules/namespace1",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::ACCEPTED);
-    assert!(store.snapshot().values().all(|group| group.namespace != "namespace1" || group.user != "user1"));
+    assert!(store
+        .snapshot()
+        .values()
+        .all(|group| group.namespace != "namespace1" || group.user != "user1"));
     *store.fail_delete_namespace.lock() = true;
     let (status, body, _) = futures::executor::block_on(request(
-        api, Method::DELETE, "/prometheus/config/v1/rules/namespace2", "user1", "",
+        api,
+        Method::DELETE,
+        "/prometheus/config/v1/rules/namespace2",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(body.contains("unable to delete rg"));
@@ -305,12 +396,20 @@ fn test_api_delete_rule_group() {
     let store = Arc::new(MemoryRuleStore::with_groups(test_groups()));
     let api = api(store.clone());
     let (status, _, _) = futures::executor::block_on(request(
-        api.clone(), Method::DELETE, "/prometheus/config/v1/rules/namespace1/group1", "user1", "",
+        api.clone(),
+        Method::DELETE,
+        "/prometheus/config/v1/rules/namespace1/group1",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(store.snapshot().len(), 2);
     let (status, _, _) = futures::executor::block_on(request(
-        api, Method::DELETE, "/prometheus/config/v1/rules/namespace1/group1", "user1", "",
+        api,
+        Method::DELETE,
+        "/prometheus/config/v1/rules/namespace1/group1",
+        "user1",
+        "",
     ));
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
@@ -320,7 +419,11 @@ fn test_api_delete_rule_group() {
 fn test_ruler_limits_per_group() {
     let store = Arc::new(MemoryRuleStore::new());
     let mut limits = TestLimits::new();
-    limits.defaults = TestLimitValues { max_rules: 1, min_interval: std::time::Duration::from_secs(15), ..Default::default() };
+    limits.defaults = TestLimitValues {
+        max_rules: 1,
+        min_interval: std::time::Duration::from_secs(15),
+        ..Default::default()
+    };
     let api = api_with_limits(store, Arc::new(limits));
     let too_many = "name: test
 interval: 15s
@@ -331,12 +434,20 @@ rules:
   expr: up
 ";
     let (status, body, _) = futures::executor::block_on(request(
-        api.clone(), Method::POST, "/prometheus/config/v1/rules/namespace", "user1", too_many,
+        api.clone(),
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace",
+        "user1",
+        too_many,
     ));
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("per-user rules per rule group limit (limit: 1 actual: 2)"));
     let (status, body, _) = futures::executor::block_on(request(
-        api.clone(), Method::POST, "/prometheus/config/v1/rules/namespace", "user1", "name: test
+        api.clone(),
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace",
+        "user1",
+        "name: test
 interval: 14s
 rules:
 - record: r
@@ -344,9 +455,15 @@ rules:
 ",
     ));
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.contains("per-user minimum rule evaluation interval limit (limit: 15s actual: 14s)"));
+    assert!(
+        body.contains("per-user minimum rule evaluation interval limit (limit: 15s actual: 14s)")
+    );
     let (status, _, _) = futures::executor::block_on(request(
-        api, Method::POST, "/prometheus/config/v1/rules/namespace", "user1", "name: test
+        api,
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace",
+        "user1",
+        "name: test
 interval: 0s
 rules:
 - record: r
@@ -363,18 +480,30 @@ fn test_ruler_ruler_group_limits() {
     let mut limits = TestLimits::new();
     limits.defaults.max_groups = 1;
     let api = api_with_limits(store, Arc::new(limits));
-    let payload = |name: &str| format!("name: {name}
+    let payload = |name: &str| {
+        format!(
+            "name: {name}
 interval: 15s
 rules:
 - record: r
   expr: up
-");
+"
+        )
+    };
     let (status, _, _) = futures::executor::block_on(request(
-        api.clone(), Method::POST, "/prometheus/config/v1/rules/namespace", "user1", &payload("first"),
+        api.clone(),
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace",
+        "user1",
+        &payload("first"),
     ));
     assert_eq!(status, StatusCode::ACCEPTED);
     let (status, body, _) = futures::executor::block_on(request(
-        api, Method::POST, "/prometheus/config/v1/rules/namespace", "user1", &payload("second"),
+        api,
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace",
+        "user1",
+        &payload("second"),
     ));
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("per-user rule groups limit (limit: 1 actual: 2)"));
@@ -386,27 +515,46 @@ fn test_ruler_ruler_group_limits_by_namespace() {
     let store = Arc::new(MemoryRuleStore::new());
     let mut limits = TestLimits::new();
     limits.defaults.max_groups = 10;
-    limits.defaults.max_groups_by_namespace.insert("namespace_a".into(), 2);
+    limits
+        .defaults
+        .max_groups_by_namespace
+        .insert("namespace_a".into(), 2);
     let api = api_with_limits(store, Arc::new(limits));
-    let payload = |name: &str| format!("name: {name}
+    let payload = |name: &str| {
+        format!(
+            "name: {name}
 interval: 15s
 rules:
 - record: r
   expr: up
-");
+"
+        )
+    };
     for name in ["one", "two"] {
         let (status, _, _) = futures::executor::block_on(request(
-            api.clone(), Method::POST, "/prometheus/config/v1/rules/namespace_a", "user1", &payload(name),
+            api.clone(),
+            Method::POST,
+            "/prometheus/config/v1/rules/namespace_a",
+            "user1",
+            &payload(name),
         ));
         assert_eq!(status, StatusCode::ACCEPTED);
     }
     let (status, body, _) = futures::executor::block_on(request(
-        api.clone(), Method::POST, "/prometheus/config/v1/rules/namespace_a", "user1", &payload("three"),
+        api.clone(),
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace_a",
+        "user1",
+        &payload("three"),
     ));
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("per-user rule groups limit (limit: 2 actual: 3)"));
     let (status, _, _) = futures::executor::block_on(request(
-        api, Method::POST, "/prometheus/config/v1/rules/namespace_b", "user1", &payload("one"),
+        api,
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace_b",
+        "user1",
+        &payload("one"),
     ));
     assert_eq!(status, StatusCode::ACCEPTED);
 }
@@ -420,7 +568,10 @@ fn test_ruler_ruler_group_limits_disabled() {
     limits.defaults.max_rules = 0;
     let api = api_with_limits(store, Arc::new(limits));
     let (status, _, _) = futures::executor::block_on(request(
-        api, Method::POST, "/prometheus/config/v1/rules/namespace", "user1",
+        api,
+        Method::POST,
+        "/prometheus/config/v1/rules/namespace",
+        "user1",
         "name: test
 interval: 1s
 rules:
@@ -452,20 +603,36 @@ fn test_api_routes_correctly_handle_invalid_tenant_id() {
                 headers.insert("X-Scope-OrgID", HeaderValue::from_static("team1|team2"));
             }
             let response = futures::executor::block_on(handle_request(
-                api.clone(), &method, path, &headers, "",
+                api.clone(),
+                &method,
+                path,
+                &headers,
+                "",
             ));
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {path} {tenant:?}");
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "{method} {path} {tenant:?}"
+            );
         }
     }
     let mut headers = HeaderMap::new();
     headers.insert("X-Scope-OrgID", HeaderValue::from_static("tenant|other"));
     let response = futures::executor::block_on(handle_request(
-        api.clone(), &Method::GET, "/prometheus/api/v1/rules", &headers, "",
+        api.clone(),
+        &Method::GET,
+        "/prometheus/api/v1/rules",
+        &headers,
+        "",
     ));
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     headers.insert("X-Scope-OrgID", HeaderValue::from_static("valid-tenant"));
     let response = futures::executor::block_on(handle_request(
-        api, &Method::GET, "/prometheus/api/v1/rules", &headers, "",
+        api,
+        &Method::GET,
+        "/prometheus/api/v1/rules",
+        &headers,
+        "",
     ));
     assert_ne!(response.status(), StatusCode::BAD_REQUEST);
 }
@@ -480,6 +647,7 @@ fn test_api_routes_correctly_handle_client_cancellation() {
         "context canceled",
     );
     assert_eq!(response.status().as_u16(), 499);
-    let body = futures::executor::block_on(axum::body::to_bytes(response.into_body(), usize::MAX)).unwrap();
+    let body = futures::executor::block_on(axum::body::to_bytes(response.into_body(), usize::MAX))
+        .unwrap();
     assert!(String::from_utf8_lossy(&body).contains("context canceled"));
 }

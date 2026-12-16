@@ -28,7 +28,9 @@ impl VariableTickerStop {
 /// preserving the last configured duration once earlier ones have fired.
 ///
 /// Panics if `durations` is empty.
-pub fn new_variable_ticker(durations: &[Duration]) -> (VariableTickerStop, mpsc::Receiver<Instant>) {
+pub fn new_variable_ticker(
+    durations: &[Duration],
+) -> (VariableTickerStop, mpsc::Receiver<Instant>) {
     assert!(!durations.is_empty(), "at least 1 duration required");
 
     let (tx, rx) = mpsc::channel(1);

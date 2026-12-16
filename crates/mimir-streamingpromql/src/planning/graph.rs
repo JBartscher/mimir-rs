@@ -83,7 +83,12 @@ impl PlanGraph {
     }
 
     /// Go `Node.ReplaceChild`.
-    pub fn replace_child(&mut self, node: NodeRef, idx: usize, child: NodeRef) -> Result<(), String> {
+    pub fn replace_child(
+        &mut self,
+        node: NodeRef,
+        idx: usize,
+        child: NodeRef,
+    ) -> Result<(), String> {
         let count = self.children[node].len();
         if idx >= count {
             return Err(format!(

@@ -36,8 +36,8 @@ use crate::limits::{
     DEFAULT_FLOAT_CHUNK_ENCODING_VALUE,
 };
 use crate::server::RuntimeConfigConfig;
-use crate::types::{LimitsMap, NameValidationScheme, OTelTranslationStrategy};
 use crate::sha256::{sha256, sha256_hex};
+use crate::types::{LimitsMap, NameValidationScheme, OTelTranslationStrategy};
 
 use self::provider::{HttpFetcher, Provider};
 
@@ -345,7 +345,9 @@ fn stringify_override_keys(mut root: Value) -> Value {
         if !overrides.keys().all(|k| matches!(k, Value::String(_))) {
             let taken = std::mem::take(overrides);
             for (k, v) in taken {
-                let key = merge::scalar_key_to_string(&k).map(Value::String).unwrap_or(k);
+                let key = merge::scalar_key_to_string(&k)
+                    .map(Value::String)
+                    .unwrap_or(k);
                 overrides.insert(key, v);
             }
         }
@@ -491,7 +493,8 @@ fn parse_runtime_config_value(
                                 }
                             } else if matches!(
                                 key_str,
-                                "cost_attribution_trackers" | "additional_cost_attribution_trackers"
+                                "cost_attribution_trackers"
+                                    | "additional_cost_attribution_trackers"
                             ) {
                                 if v.is_null() {
                                     merged_map.insert(k.clone(), Value::Mapping(Mapping::new()));
@@ -525,9 +528,7 @@ fn parse_runtime_config_value(
                                 }
                             } else {
                                 match merged_map.get_mut(k) {
-                                    Some(existing)
-                                        if existing.is_mapping() && v.is_mapping() =>
-                                    {
+                                    Some(existing) if existing.is_mapping() && v.is_mapping() => {
                                         merge_yaml_values(existing, v.clone());
                                     }
                                     _ => {
@@ -898,7 +899,9 @@ impl RuntimeConfigManager {
     /// `Manager.callListeners`: non-blocking send; full or closed channels are skipped
     /// (closed ones are dropped).
     fn call_listeners(&self, values: &Arc<RuntimeConfigValues>) {
-        self.listeners.lock().retain(|tx| tx.notify(Arc::clone(values)));
+        self.listeners
+            .lock()
+            .retain(|tx| tx.notify(Arc::clone(values)));
     }
 
     /// `Manager.loadConfig`, reported to the observer.
@@ -1022,7 +1025,10 @@ impl RuntimeConfigManager {
                 Err(e) => {
                     return Err(fail(
                         statuses,
-                        format!("can't merge {:?} on top of the previous providers: {e}", src.path),
+                        format!(
+                            "can't merge {:?} on top of the previous providers: {e}",
+                            src.path
+                        ),
                     ))
                 }
             };
@@ -1141,8 +1147,7 @@ impl Drop for RuntimeConfigManager {
 // Generic dskit/runtimeconfig Manager<T> (Preprocessor, Loader, MapLoader, unstarted lifecycle)
 // ---------------------------------------------------------------------------------------------
 
-pub type RuntimeConfigPreprocessor =
-    Arc<dyn Fn(&[u8]) -> Result<Vec<u8>, String> + Send + Sync>;
+pub type RuntimeConfigPreprocessor = Arc<dyn Fn(&[u8]) -> Result<Vec<u8>, String> + Send + Sync>;
 pub type RuntimeConfigLoader<T> = Arc<dyn Fn(&[u8]) -> Result<T, String> + Send + Sync>;
 pub type RuntimeConfigMapLoader<T> =
     Arc<dyn Fn(&serde_yaml::Mapping) -> Result<T, String> + Send + Sync>;
@@ -1326,7 +1331,9 @@ impl<T: Clone + Send + Sync + 'static> GenericRuntimeConfigManager<T> {
     }
 
     pub fn close_listener_channel(&self, id: u64) {
-        self.listeners.lock().retain(|(entry_id, _)| *entry_id != id);
+        self.listeners
+            .lock()
+            .retain(|(entry_id, _)| *entry_id != id);
     }
 
     pub fn set_http_observer(&self, observer: Arc<dyn RuntimeConfigHttpObserver>) {
@@ -1334,7 +1341,9 @@ impl<T: Clone + Send + Sync + 'static> GenericRuntimeConfigManager<T> {
     }
 
     fn call_listeners(&self, value: &T) {
-        self.listeners.lock().retain(|(_, tx)| tx.notify(value.clone()));
+        self.listeners
+            .lock()
+            .retain(|(_, tx)| tx.notify(value.clone()));
     }
 
     fn load_internal(&self, initial: bool) -> Result<(), ConfigError> {
@@ -1461,7 +1470,10 @@ impl<T: Clone + Send + Sync + 'static> GenericRuntimeConfigManager<T> {
                 Err(e) => {
                     return Err(fail(
                         statuses,
-                        format!("can't merge {:?} on top of the previous providers: {e}", src.path),
+                        format!(
+                            "can't merge {:?} on top of the previous providers: {e}",
+                            src.path
+                        ),
                     ))
                 }
             };
@@ -1593,7 +1605,9 @@ impl Overrides {
     fn lookup_raw(&self, key: &str) -> Option<Arc<LimitsConfig>> {
         if let Some(ref mgr) = self.manager {
             let cfg = mgr.get_config();
-            cfg.overrides.get(key).and_then(|o| o.as_ref().map(Arc::clone))
+            cfg.overrides
+                .get(key)
+                .and_then(|o| o.as_ref().map(Arc::clone))
         } else {
             self.static_overrides.read().get(key).map(Arc::clone)
         }
@@ -1656,13 +1670,20 @@ impl Overrides {
 
     #[inline]
     pub fn ingestion_burst_size(&self, limits_key: &str) -> i64 {
-        self.get_overrides_for_limits_key(limits_key).ingestion_burst_size
+        self.get_overrides_for_limits_key(limits_key)
+            .ingestion_burst_size
     }
 
     #[inline]
     pub fn ingestion_burst_factor(&self, limits_key: &str) -> f64 {
-        let f = self.get_overrides_for_limits_key(limits_key).ingestion_burst_factor;
-        if f < 1.0 { 0.0 } else { f }
+        let f = self
+            .get_overrides_for_limits_key(limits_key)
+            .ingestion_burst_factor;
+        if f < 1.0 {
+            0.0
+        } else {
+            f
+        }
     }
 
     #[inline]
@@ -1738,7 +1759,8 @@ impl Overrides {
 
     #[inline]
     pub fn native_histograms_ingestion_enabled(&self, tenant_id: &str) -> bool {
-        self.for_tenant(tenant_id).native_histograms_ingestion_enabled
+        self.for_tenant(tenant_id)
+            .native_histograms_ingestion_enabled
     }
 
     #[inline]
@@ -1755,7 +1777,9 @@ impl Overrides {
         {
             return v;
         }
-        self.defaults().otel_metric_suffixes_enabled.unwrap_or(false)
+        self.defaults()
+            .otel_metric_suffixes_enabled
+            .unwrap_or(false)
     }
 
     /// Go `Overrides.NameValidationScheme`: falls back to `default_limits` when `Unset`,
@@ -1828,7 +1852,8 @@ impl Overrides {
 
     #[inline]
     pub fn results_cache_ttl_for_cardinality_query(&self, user_id: &str) -> ModelDuration {
-        self.for_tenant(user_id).results_cache_ttl_for_cardinality_query
+        self.for_tenant(user_id)
+            .results_cache_ttl_for_cardinality_query
     }
 
     #[inline]
@@ -1893,7 +1918,10 @@ impl Overrides {
     }
 
     pub fn ruler_protected_namespaces(&self, user_id: &str) -> Vec<String> {
-        self.for_tenant(user_id).ruler_protected_namespaces.0.clone()
+        self.for_tenant(user_id)
+            .ruler_protected_namespaces
+            .0
+            .clone()
     }
 
     pub fn ruler_max_independent_rule_evaluation_concurrency_per_tenant(
@@ -1905,7 +1933,9 @@ impl Overrides {
     }
 
     pub fn ruler_alertmanager_client_config(&self, user_id: &str) -> RulerAlertmanagerClientConfig {
-        self.for_tenant(user_id).ruler_alertmanager_client_config.clone()
+        self.for_tenant(user_id)
+            .ruler_alertmanager_client_config
+            .clone()
     }
 
     pub fn ruler_min_rule_evaluation_interval(&self, user_id: &str) -> ModelDuration {
@@ -2046,7 +2076,9 @@ mod secret_tests {
     #[test]
     fn tenant_overrides_keep_default_secrets() {
         let mut defaults = LimitsConfig::default();
-        defaults.ruler_alertmanager_client_config.basic_auth_password = "pw".to_string();
+        defaults
+            .ruler_alertmanager_client_config
+            .basic_auth_password = "pw".to_string();
         let out = parse_runtime_config_yaml(
             b"overrides:\n  t1:\n    max_global_series_per_user: 5\n",
             &defaults,
@@ -2054,7 +2086,10 @@ mod secret_tests {
         )
         .unwrap();
         let t1 = out.overrides.get("t1").unwrap().as_ref().unwrap();
-        assert_eq!(t1.ruler_alertmanager_client_config.basic_auth_password, "pw");
+        assert_eq!(
+            t1.ruler_alertmanager_client_config.basic_auth_password,
+            "pw"
+        );
         let rendered = serde_yaml::to_string(t1.as_ref()).unwrap();
         assert!(rendered.contains("basic_auth_password: '********'"));
     }
@@ -2067,8 +2102,14 @@ mod null_override_tests {
     #[test]
     fn reload_ticks_remain_aligned_after_slow_loads() {
         let period = Duration::from_secs(10);
-        assert_eq!(next_reload_tick(Duration::from_secs(14), period), Duration::from_secs(20));
-        assert_eq!(next_reload_tick(Duration::from_secs(37), period), Duration::from_secs(40));
+        assert_eq!(
+            next_reload_tick(Duration::from_secs(14), period),
+            Duration::from_secs(20)
+        );
+        assert_eq!(
+            next_reload_tick(Duration::from_secs(37), period),
+            Duration::from_secs(40)
+        );
     }
 
     /// Go `TenantLimits map[string]*validation.Limits` keeps `t: null` as a nil entry that
@@ -2088,7 +2129,10 @@ mod null_override_tests {
         assert_eq!(out.overrides.len(), 2);
         assert!(out.overrides["t_null"].is_none());
         assert_eq!(
-            out.overrides["t1"].as_ref().unwrap().max_global_series_per_user,
+            out.overrides["t1"]
+                .as_ref()
+                .unwrap()
+                .max_global_series_per_user,
             5
         );
 
@@ -2186,7 +2230,10 @@ overrides:
         let ov = mgr.overrides();
 
         assert!(ov.otel_metric_suffixes_enabled("t_overlay"));
-        assert_eq!(ov.name_validation_scheme("t_overlay"), NameValidationScheme::Utf8);
+        assert_eq!(
+            ov.name_validation_scheme("t_overlay"),
+            NameValidationScheme::Utf8
+        );
         assert_eq!(
             ov.otel_translation_strategy("t_overlay").0,
             "NoUTF8EscapingWithSuffixes"
@@ -2264,12 +2311,9 @@ overrides:
             period: GoDuration::from_secs(3600),
             ..Default::default()
         };
-        let mgr = RuntimeConfigManager::new(
-            cfg,
-            LimitsConfig::default(),
-            InstanceLimits::default(),
-        )
-        .unwrap();
+        let mgr =
+            RuntimeConfigManager::new(cfg, LimitsConfig::default(), InstanceLimits::default())
+                .unwrap();
         mgr.start_reloader();
 
         // Explicit stop() must wake the Condvar and join immediately (<< 3600s).
@@ -2286,12 +2330,9 @@ overrides:
             period: GoDuration::from_secs(3600),
             ..Default::default()
         };
-        let mgr2 = RuntimeConfigManager::new(
-            cfg2,
-            LimitsConfig::default(),
-            InstanceLimits::default(),
-        )
-        .unwrap();
+        let mgr2 =
+            RuntimeConfigManager::new(cfg2, LimitsConfig::default(), InstanceLimits::default())
+                .unwrap();
         mgr2.start_reloader();
         let started2 = std::time::Instant::now();
         drop(mgr2);

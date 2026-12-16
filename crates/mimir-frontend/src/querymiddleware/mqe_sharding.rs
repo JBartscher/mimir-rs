@@ -44,7 +44,11 @@ impl Squasher for ConcatSquasher {
     fn squash(&self, exprs: &[EmbeddedQuery]) -> Result<Expr, String> {
         let mut args = Vec::with_capacity(exprs.len());
         for expr in exprs {
-            if expr.params.as_ref().is_some_and(|params| !params.is_empty()) {
+            if expr
+                .params
+                .as_ref()
+                .is_some_and(|params| !params.is_empty())
+            {
                 return Err(
                     "concatSquasher does not support squashing embedded queries with params"
                         .to_string(),
@@ -145,7 +149,8 @@ impl CardinalityEstimation {
         )?;
         if let Some(stats) = qctx.request.stats() {
             for cardinality in &query_stats.estimated_selector_cardinalities {
-                stats.add_estimated_selector_cardinality(to_stats_selector_cardinality(cardinality));
+                stats
+                    .add_estimated_selector_cardinality(to_stats_selector_cardinality(cardinality));
             }
             if let Some(estimate) = estimate {
                 stats.add_estimated_series_count(estimate);
@@ -198,7 +203,8 @@ impl Backend for CacheAdaptor {
     }
 
     fn set_multi_async(&self, entries: BTreeMap<String, Vec<u8>>, ttl: Duration) {
-        self.inner.set_multi_async(entries.into_iter().collect(), ttl);
+        self.inner
+            .set_multi_async(entries.into_iter().collect(), ttl);
     }
 }
 
@@ -230,7 +236,8 @@ impl QueryPostProcessor for CardinalityStoringPostProcessor {
         if seen.is_empty() {
             return Ok(());
         }
-        let seen: Vec<SelectorCardinality> = seen.iter().map(from_stats_selector_cardinality).collect();
+        let seen: Vec<SelectorCardinality> =
+            seen.iter().map(from_stats_selector_cardinality).collect();
         let existing: Vec<SelectorCardinality> = stats
             .load_estimated_selector_cardinalities()
             .iter()
@@ -267,7 +274,13 @@ fn from_stats_selector_cardinality(sc: &statspb::SelectorCardinality) -> Selecto
         matchers: sc
             .matchers
             .iter()
-            .map(|m| StatsLabelMatcher::new(m.name.clone(), m.value.clone(), match_type_from_stats(m.r#type)))
+            .map(|m| {
+                StatsLabelMatcher::new(
+                    m.name.clone(),
+                    m.value.clone(),
+                    match_type_from_stats(m.r#type),
+                )
+            })
             .collect(),
         min_t: sc.min_t,
         max_t: sc.max_t,
@@ -480,7 +493,9 @@ impl AstOptimizationPass for ShardingOptimizationPass {
             return Ok(expr);
         }
         let Some(qctx) = RemoteExecutionQueryContext::from_query_context(ctx) else {
-            return Err("sharding optimization pass requires the query-frontend request context".into());
+            return Err(
+                "sharding optimization pass requires the query-frontend request context".into(),
+            );
         };
         if qctx.options.sharding_disabled {
             return Ok(expr);

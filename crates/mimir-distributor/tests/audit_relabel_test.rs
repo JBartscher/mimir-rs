@@ -3,7 +3,10 @@ use mimir_distributor::distributor_middleware::apply_relabel_configs;
 use mimir_proto::cortexpb::LabelPair;
 
 fn lbls(pairs: &[(&str, &str)]) -> Vec<LabelPair> {
-    pairs.iter().map(|(n, v)| LabelPair::from_strs(n, v)).collect()
+    pairs
+        .iter()
+        .map(|(n, v)| LabelPair::from_strs(n, v))
+        .collect()
 }
 
 fn cfg(action: &str) -> MetricRelabelConfig {
@@ -27,7 +30,12 @@ fn run(pairs: &[(&str, &str)], c: MetricRelabelConfig) -> Option<Vec<(String, St
 }
 
 fn kv(pairs: &[(&str, &str)]) -> Option<Vec<(String, String)>> {
-    Some(pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect())
+    Some(
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect(),
+    )
 }
 
 fn srcs(names: &[&str]) -> Vec<String> {
@@ -43,7 +51,10 @@ fn replace_expands_target_and_replacement() {
         replacement: Some("$2-${1}-$$".into()),
         ..cfg("replace")
     };
-    assert_eq!(run(&[("a", "xyz")], c), kv(&[("a", "xyz"), ("t_x", "yz-x-$")]));
+    assert_eq!(
+        run(&[("a", "xyz")], c),
+        kv(&[("a", "xyz"), ("t_x", "yz-x-$")])
+    );
 }
 
 #[test]
@@ -67,7 +78,10 @@ fn replace_invalid_target_is_skipped() {
         replacement: Some("x".into()),
         ..cfg("replace")
     };
-    assert_eq!(run(&[("a", "bad-name")], c.clone()), kv(&[("a", "bad-name")]));
+    assert_eq!(
+        run(&[("a", "bad-name")], c.clone()),
+        kv(&[("a", "bad-name")])
+    );
     let out = apply_relabel_configs(&lbls(&[("a", "bad-name")]), "t1", &[c], true).unwrap();
     let names: Vec<_> = out
         .iter()
@@ -177,7 +191,10 @@ fn lowercase_uppercase_ignore_regex() {
         target_label: Some("c".into()),
         ..cfg("uppercase")
     };
-    assert_eq!(run(&[("a", "ab")], u.clone()), kv(&[("a", "ab"), ("c", "AB")]));
+    assert_eq!(
+        run(&[("a", "ab")], u.clone()),
+        kv(&[("a", "ab"), ("c", "AB")])
+    );
     assert_eq!(run(&[("c", "x")], u), kv(&[]));
 }
 
@@ -195,10 +212,7 @@ fn hashmod_uses_last_eight_md5_bytes() {
         kv(&[("a", "foo"), ("h", "696")])
     );
     // md5("") = d41d8cd98f00b204e9800998ecf8427e -> 0xe9800998ecf8427e % 1000 = 958
-    assert_eq!(
-        run(&[("b", "x")], c),
-        kv(&[("b", "x"), ("h", "958")])
-    );
+    assert_eq!(run(&[("b", "x")], c), kv(&[("b", "x"), ("h", "958")]));
 }
 
 #[test]
@@ -255,8 +269,11 @@ fn raw(name: &'static [u8], value: &'static [u8]) -> LabelPair {
 }
 
 fn run_raw(input: Vec<LabelPair>, c: MetricRelabelConfig) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
-    apply_relabel_configs(&input, "t1", &[c], false)
-        .map(|v| v.into_iter().map(|l| (l.name.to_vec(), l.value.to_vec())).collect())
+    apply_relabel_configs(&input, "t1", &[c], false).map(|v| {
+        v.into_iter()
+            .map(|l| (l.name.to_vec(), l.value.to_vec()))
+            .collect()
+    })
 }
 
 #[test]
@@ -302,7 +319,10 @@ fn perl_classes_are_ascii_only_like_go() {
         ..cfg("keep")
     };
     assert!(run(&[("a", "x foo y")], boundary.clone()).is_some());
-    assert!(run(&[("a", "\u{00e9}foo")], boundary).is_some(), "\\b is ASCII-only in Go");
+    assert!(
+        run(&[("a", "\u{00e9}foo")], boundary).is_some(),
+        "\\b is ASCII-only in Go"
+    );
 }
 
 #[test]

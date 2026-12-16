@@ -236,7 +236,11 @@ impl BalancePlan {
         }
 
         for (member, meta) in b.members.iter().zip(b.metadatas.iter()) {
-            let planned = self.plan.get(&member.member_id).cloned().unwrap_or_default();
+            let planned = self
+                .plan
+                .get(&member.member_id)
+                .cloned()
+                .unwrap_or_default();
             let mut new_topics: HashSet<String> = planned.keys().cloned().collect();
 
             for ot in &meta.owned_partitions {
@@ -408,7 +412,10 @@ pub fn balance_range(b: &ConsumerBalancer, topics: &HashMap<String, i32>) -> Bal
 
         if let Some(topic_racks) = b.partition_racks.as_ref().and_then(|pr| pr.get(&topic)) {
             for (ci, &mi) in consumers.iter().enumerate() {
-                let rack = member_rack.get(b.members[mi].member_id.as_str()).copied().unwrap_or("");
+                let rack = member_rack
+                    .get(b.members[mi].member_id.as_str())
+                    .copied()
+                    .unwrap_or("");
                 if rack.is_empty() {
                     continue;
                 }
@@ -517,7 +524,11 @@ pub fn balance_sticky(
         if max_load <= min_load + 1 {
             break;
         }
-        let min_subs: HashSet<&str> = b.metadatas[min_mi].topics.iter().map(String::as_str).collect();
+        let min_subs: HashSet<&str> = b.metadatas[min_mi]
+            .topics
+            .iter()
+            .map(String::as_str)
+            .collect();
         let min_stale: HashSet<(String, i32)> = b.metadatas[min_mi]
             .owned_partitions
             .iter()
@@ -639,5 +650,9 @@ pub fn build_partition_racks(
         }
         out.insert(topic.clone(), racks);
     }
-    if any_rack { Some(out) } else { None }
+    if any_rack {
+        Some(out)
+    } else {
+        None
+    }
 }

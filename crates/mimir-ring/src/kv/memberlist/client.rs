@@ -58,26 +58,27 @@ use super::stream::{
 };
 use super::suspicion::Awareness;
 use super::tcp_transport::{MemberlistConn, ReceivedPacket, TcpTransport};
-use crate::kv::KeyDeleted;
 use super::wire::{
     add_label_header, compress_payload, decode_ack_resp, decode_alive, decode_compound_message,
     decode_dead, decode_indirect_ping, decode_nack_resp, decode_ping, decode_push_pull,
     decode_suspect, decompress_buffer_with_limit, encode_ack_resp, encode_err_resp, encode_ping,
     encode_push_pull, encode_user_msg_stream, make_compound_messages, remove_label_header,
-    resolve_compression_type, unwrap_crc32, wrap_crc32, AckResp, Alive, CompressionType, ErrResp,
-    Dead, MessageType, NackResp, NodeStateType, Ping, PushNodeState, Suspect,
-    COMPOUND_HEADER_OVERHEAD,
-    COMPOUND_OVERHEAD, LABEL_MAX_SIZE, MAX_DECOMPRESS_BYTES, META_MAX_SIZE,
-    PROTOCOL_VERSION_2_COMPATIBLE,
-    PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN,
+    resolve_compression_type, unwrap_crc32, wrap_crc32, AckResp, Alive, CompressionType, Dead,
+    ErrResp, MessageType, NackResp, NodeStateType, Ping, PushNodeState, Suspect,
+    COMPOUND_HEADER_OVERHEAD, COMPOUND_OVERHEAD, LABEL_MAX_SIZE, MAX_DECOMPRESS_BYTES,
+    META_MAX_SIZE, PROTOCOL_VERSION_2_COMPATIBLE, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN,
 };
 use super::zone_aware::ZoneAwareNodeSelection;
 use crate::dns::{DnsProvider, Provider, GOLANG_RESOLVER_TYPE};
+use crate::kv::KeyDeleted;
 use crate::kv::{BoxFuture, CasFn, CasOutcome, Codec, KvClient, KvError};
 
 #[path = "state.rs"]
 mod state;
-pub use state::{move_dead_nodes, push_pull_scale, random_offset, shuffle_nodes, suspicion_timeout, AckCallback, MemberlistBroadcast};
+pub use state::{
+    move_dead_nodes, push_pull_scale, random_offset, shuffle_nodes, suspicion_timeout, AckCallback,
+    MemberlistBroadcast,
+};
 
 pub type DisableTcpPingsFn = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 use state::{AckHandler, NodeTable, Timing};
@@ -435,7 +436,8 @@ pub struct KvOptions {
     /// Optional override for `maxCasRetries` (default 10).
     pub max_cas_retries: Option<usize>,
     /// Optional hook run at the start of `join_members_on_startup` (tests only).
-    pub before_join_members_on_startup_hook: Option<Arc<dyn Fn(ServiceContext) -> BoxFuture<'static, ()> + Send + Sync>>,
+    pub before_join_members_on_startup_hook:
+        Option<Arc<dyn Fn(ServiceContext) -> BoxFuture<'static, ()> + Send + Sync>>,
     /// Optional memberlist protocol version override (default `PROTOCOL_VERSION_2_COMPATIBLE`).
     pub protocol_version: Option<u8>,
     pub delegate_protocol_version: u8,
@@ -643,7 +645,9 @@ impl MemberlistKv {
             ));
         }
 
-        let protocol_version = opts.protocol_version.unwrap_or(PROTOCOL_VERSION_2_COMPATIBLE);
+        let protocol_version = opts
+            .protocol_version
+            .unwrap_or(PROTOCOL_VERSION_2_COMPATIBLE);
         if protocol_version < PROTOCOL_VERSION_MIN {
             return Err(KvError::InvalidConfig(format!(
                 "protocol version '{protocol_version}' too low. Must be in range: [{PROTOCOL_VERSION_MIN}, {PROTOCOL_VERSION_MAX}]"
@@ -679,9 +683,13 @@ impl MemberlistKv {
         }
 
         let (node_meta, zone_select, push_pull_nodes) = if cfg.zone_aware_routing.enabled {
-            let role = NodeRole::parse(&cfg.zone_aware_routing.role).map_err(KvError::InvalidConfig)?;
-            let meta = encode_node_metadata(role, &cfg.zone_aware_routing.instance_availability_zone)
-                .map_err(|e| KvError::InvalidConfig(format!("failed to encode node metadata: {e}")))?;
+            let role =
+                NodeRole::parse(&cfg.zone_aware_routing.role).map_err(KvError::InvalidConfig)?;
+            let meta =
+                encode_node_metadata(role, &cfg.zone_aware_routing.instance_availability_zone)
+                    .map_err(|e| {
+                        KvError::InvalidConfig(format!("failed to encode node metadata: {e}"))
+                    })?;
             let sel = ZoneAwareNodeSelection::new(
                 role,
                 &cfg.zone_aware_routing.instance_availability_zone,
@@ -768,7 +776,8 @@ impl MemberlistKv {
                         .map(|c| (c.codec_id().to_string(), c))
                         .collect();
                     if cfg.propagation_delay_tracker.enabled {
-                        let pt_codec = super::propagation_tracker::propagation_delay_tracker_codec();
+                        let pt_codec =
+                            super::propagation_tracker::propagation_delay_tracker_codec();
                         map.insert(pt_codec.codec_id().to_string(), pt_codec);
                     }
                     map
@@ -787,8 +796,14 @@ impl MemberlistKv {
                 key_notifications: Mutex::new(HashSet::new()),
                 workers: Mutex::new(UpdateWorkers::default()),
                 history: Mutex::new(MessageHistory::default()),
-                local_broadcasts: Arc::new(TransmitLimitedQueue::new(retransmit_mult, members_fn(me.clone()))),
-                gossip_broadcasts: Arc::new(TransmitLimitedQueue::new(retransmit_mult, members_fn(me.clone()))),
+                local_broadcasts: Arc::new(TransmitLimitedQueue::new(
+                    retransmit_mult,
+                    members_fn(me.clone()),
+                )),
+                gossip_broadcasts: Arc::new(TransmitLimitedQueue::new(
+                    retransmit_mult,
+                    members_fn(me.clone()),
+                )),
                 delegate_ready: AtomicBool::new(false),
                 nodes: RwLock::new(NodeTable::default()),
                 num_nodes: AtomicU32::new(0),
@@ -826,7 +841,11 @@ impl MemberlistKv {
                 disable_tcp_pings_for_node: opts.disable_tcp_pings_for_node,
                 require_node_names: opts.require_node_names,
                 udp_buffer_size: opts.udp_buffer_size.unwrap_or(UDP_BUFFER_SIZE),
-                bound_port: AtomicU16::new(if cfg.bind_port > 0 { cfg.bind_port as u16 } else { MEMBERLIST_DEFAULT_BIND_PORT }),
+                bound_port: AtomicU16::new(if cfg.bind_port > 0 {
+                    cfg.bind_port as u16
+                } else {
+                    MEMBERLIST_DEFAULT_BIND_PORT
+                }),
                 use_transport_bind_port: opts.use_transport_bind_port,
                 skip_schedule: opts.skip_schedule,
                 skip_set_alive: opts.skip_set_alive,
@@ -843,7 +862,8 @@ impl MemberlistKv {
         });
 
         if let Some(r) = reg {
-            kv.metrics.register(r, metrics_namespace, Arc::downgrade(&kv));
+            kv.metrics
+                .register(r, metrics_namespace, Arc::downgrade(&kv));
             go_metrics.register(r);
         }
 
@@ -939,7 +959,9 @@ impl MemberlistKv {
     }
 
     fn transport(&self) -> &Arc<TcpTransport> {
-        self.transport.get().expect("transport is created in starting()")
+        self.transport
+            .get()
+            .expect("transport is created in starting()")
     }
 
     pub(crate) fn advertise(&self) -> (IpAddr, u16) {
@@ -985,7 +1007,10 @@ impl MemberlistKv {
     }
 
     fn encryption_keys(&self) -> Vec<Vec<u8>> {
-        self.keyring.as_ref().map(|k| k.get_keys()).unwrap_or_default()
+        self.keyring
+            .as_ref()
+            .map(|k| k.get_keys())
+            .unwrap_or_default()
     }
 
     fn primary_key(&self) -> Option<Vec<u8>> {
@@ -1036,7 +1061,8 @@ impl MemberlistKv {
             }
         };
         if self.use_transport_bind_port {
-            self.bound_port.store(transport.auto_bind_port(), Ordering::Release);
+            self.bound_port
+                .store(transport.auto_bind_port(), Ordering::Release);
         }
         let _ = self.transport.set(transport);
         *self.advertise.write() = (ip, port);
@@ -1061,7 +1087,9 @@ impl MemberlistKv {
                     for timer in self.nodes.read().timers.values() {
                         timer.stop();
                     }
-                    return Err(format!("failed to fast-join the memberlist cluster at startup: {err}"));
+                    return Err(format!(
+                        "failed to fast-join the memberlist cluster at startup: {err}"
+                    ));
                 }
             }
         }
@@ -1118,7 +1146,11 @@ impl MemberlistKv {
                     1 + rand::thread_rng().gen_range(0..rejoin_interval.as_nanos().max(1) as u64),
                 )
         });
-        let obsolete = self.cfg.obsolete_entries_timeout.as_std().unwrap_or(Duration::ZERO);
+        let obsolete = self
+            .cfg
+            .obsolete_entries_timeout
+            .as_std()
+            .unwrap_or(Duration::ZERO);
         let mut obsolete_tick = (!obsolete.is_zero()).then(|| {
             let mut t = tokio::time::interval_at(tokio::time::Instant::now() + obsolete, obsolete);
             t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1176,13 +1208,19 @@ impl MemberlistKv {
             let mut msgs = self.local_broadcasts.num_queued();
             let mut nodes = self.num_members();
             while msgs > 0 && nodes > 1 && (timeout.is_zero() || Instant::now() < deadline) {
-                info!(count = msgs, nodes, "waiting for locally-generated broadcast messages to be sent out");
+                info!(
+                    count = msgs,
+                    nodes, "waiting for locally-generated broadcast messages to be sent out"
+                );
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 msgs = self.local_broadcasts.num_queued();
                 nodes = self.num_members();
             }
             if msgs > 0 {
-                warn!(count = msgs, nodes, "locally-generated broadcast messages left the queue");
+                warn!(
+                    count = msgs,
+                    nodes, "locally-generated broadcast messages left the queue"
+                );
             }
             let leave_timeout = self.cfg.leave_timeout.as_std().unwrap_or(Duration::ZERO);
             if let Err(err) = self.leave(leave_timeout).await {
@@ -1288,7 +1326,10 @@ impl MemberlistKv {
     pub(crate) fn set_alive(&self) {
         let (addr, port) = self.advertise();
         let a = Alive {
-            incarnation: self.incarnation.fetch_add(1, Ordering::AcqRel).wrapping_add(1),
+            incarnation: self
+                .incarnation
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1),
             node: self.node_name.clone(),
             addr: ip_to_bytes(addr),
             port,
@@ -1311,7 +1352,9 @@ impl MemberlistKv {
         match msg.msg_type {
             MessageType::Suspect => match decode_suspect(&msg.buf) {
                 Ok(s) => self.suspect_node(&s),
-                Err(err) => error!(%err, from = %msg.from, "memberlist: Failed to decode suspect message"),
+                Err(err) => {
+                    error!(%err, from = %msg.from, "memberlist: Failed to decode suspect message")
+                }
             },
             MessageType::Alive => {
                 if let Some(cidrs) = self.cidrs_allowed.as_deref() {
@@ -1349,15 +1392,22 @@ impl MemberlistKv {
                         }
                         self.alive_node(&a, None, false);
                     }
-                    Err(err) => error!(%err, from = %msg.from, "memberlist: Failed to decode alive message"),
+                    Err(err) => {
+                        error!(%err, from = %msg.from, "memberlist: Failed to decode alive message")
+                    }
                 }
             }
             MessageType::Dead => match decode_dead(&msg.buf) {
                 Ok(d) => self.dead_node(&d),
-                Err(err) => error!(%err, from = %msg.from, "memberlist: Failed to decode dead message"),
+                Err(err) => {
+                    error!(%err, from = %msg.from, "memberlist: Failed to decode dead message")
+                }
             },
             MessageType::User => self.notify_msg(&msg.buf),
-            other => error!(?other, "memberlist: Message type not supported (packet handler)"),
+            other => error!(
+                ?other,
+                "memberlist: Message type not supported (packet handler)"
+            ),
         }
     }
 
@@ -1376,7 +1426,10 @@ impl MemberlistKv {
             label
         };
         if label != self.cfg.cluster_label {
-            error!(label, from, "memberlist: discarding packet with unacceptable label");
+            error!(
+                label,
+                from, "memberlist: discarding packet with unacceptable label"
+            );
             return;
         }
         let decrypted_buf;
@@ -1428,7 +1481,10 @@ impl MemberlistKv {
                 return;
             }
             let Ok(msg_type) = MessageType::try_from(buf[0]) else {
-                error!(msg_type = buf[0], from, "memberlist: msg type not supported");
+                error!(
+                    msg_type = buf[0],
+                    from, "memberlist: msg type not supported"
+                );
                 return;
             };
             let body = &buf[1..];
@@ -1441,7 +1497,10 @@ impl MemberlistKv {
                     match decode_compound_message(body) {
                         Ok((trunc, parts)) => {
                             if trunc > 0 {
-                                warn!(trunc, from, "memberlist: Compound request had truncated messages");
+                                warn!(
+                                    trunc,
+                                    from, "memberlist: Compound request had truncated messages"
+                                );
                             }
                             let prev_in_compound = budget.in_compound;
                             budget.in_compound = true;
@@ -1459,7 +1518,9 @@ impl MemberlistKv {
                             }
                             budget.in_compound = prev_in_compound;
                         }
-                        Err(err) => error!(%err, from, "memberlist: Failed to decode compound request"),
+                        Err(err) => {
+                            error!(%err, from, "memberlist: Failed to decode compound request")
+                        }
                     }
                 }
                 MessageType::Compress => self.handle_compressed(body, from, depth, budget).await,
@@ -1469,7 +1530,9 @@ impl MemberlistKv {
                 },
                 MessageType::IndirectPing => match decode_indirect_ping(body) {
                     Ok(ind) => self.handle_indirect_ping(ind, from).await,
-                    Err(err) => error!(%err, from, "memberlist: Failed to decode indirect ping request"),
+                    Err(err) => {
+                        error!(%err, from, "memberlist: Failed to decode indirect ping request")
+                    }
                 },
                 MessageType::AckResp => match decode_ack_resp(body) {
                     Ok(ack) => self.invoke_ack_handler(&ack, Instant::now()),
@@ -1479,7 +1542,10 @@ impl MemberlistKv {
                     Ok(nack) => self.invoke_nack_handler(&nack),
                     Err(err) => error!(%err, from, "memberlist: Failed to decode nack response"),
                 },
-                MessageType::Suspect | MessageType::Alive | MessageType::Dead | MessageType::User => {
+                MessageType::Suspect
+                | MessageType::Alive
+                | MessageType::Dead
+                | MessageType::User => {
                     let item = Handoff {
                         msg_type,
                         buf: body.to_vec(),
@@ -1494,7 +1560,9 @@ impl MemberlistKv {
                         } else {
                             q.low.len()
                         };
-                        if queue_len >= self.timing.handoff_queue_depth || new_total > MAX_HANDOFF_BYTES {
+                        if queue_len >= self.timing.handoff_queue_depth
+                            || new_total > MAX_HANDOFF_BYTES
+                        {
                             true
                         } else {
                             q.total_bytes = new_total;
@@ -1508,7 +1576,10 @@ impl MemberlistKv {
                         }
                     };
                     if dropped {
-                        warn!(?msg_type, from, "memberlist: handler queue full, dropping message");
+                        warn!(
+                            ?msg_type,
+                            from, "memberlist: handler queue full, dropping message"
+                        );
                     } else {
                         self.handoff_notify.notify_one();
                     }
@@ -1545,31 +1616,44 @@ impl MemberlistKv {
         match super::wire::decode_compressed_payload(body) {
             Ok(cp) => {
                 let labels = [("algo", Self::decompress_algo(cp.algo))];
-                self.go_metrics
-                    .incr_counter(&["memberlist", "decompress", "attempts_total"], 1.0, &labels);
+                self.go_metrics.incr_counter(
+                    &["memberlist", "decompress", "attempts_total"],
+                    1.0,
+                    &labels,
+                );
                 match decompress_buffer_with_limit(
                     cp.algo,
                     &cp.buf,
                     budget.remaining_decompress_bytes,
                 ) {
                     Ok(decomp) => {
-                        budget.remaining_decompress_bytes =
-                            budget.remaining_decompress_bytes.saturating_sub(decomp.len());
+                        budget.remaining_decompress_bytes = budget
+                            .remaining_decompress_bytes
+                            .saturating_sub(decomp.len());
                         self.handle_command(&decomp, from, depth + 1, budget).await;
                     }
                     Err(err) => {
-                        self.go_metrics
-                            .incr_counter(&["memberlist", "decompress", "errors_total"], 1.0, &labels);
+                        self.go_metrics.incr_counter(
+                            &["memberlist", "decompress", "errors_total"],
+                            1.0,
+                            &labels,
+                        );
                         error!(%err, from, "memberlist: Failed to decompress payload");
                     }
                 }
             }
             Err(err) => {
                 let labels = [("algo", "unknown")];
-                self.go_metrics
-                    .incr_counter(&["memberlist", "decompress", "attempts_total"], 1.0, &labels);
-                self.go_metrics
-                    .incr_counter(&["memberlist", "decompress", "errors_total"], 1.0, &labels);
+                self.go_metrics.incr_counter(
+                    &["memberlist", "decompress", "attempts_total"],
+                    1.0,
+                    &labels,
+                );
+                self.go_metrics.incr_counter(
+                    &["memberlist", "decompress", "errors_total"],
+                    1.0,
+                    &labels,
+                );
                 error!(%err, from, "memberlist: Failed to decompress payload");
             }
         }
@@ -1581,8 +1665,11 @@ impl MemberlistKv {
             return msg;
         }
         let algo = self.compress_labels();
-        self.go_metrics
-            .incr_counter(&["memberlist", "compress", "attempts_total"], 1.0, &[("algo", algo)]);
+        self.go_metrics.incr_counter(
+            &["memberlist", "compress", "attempts_total"],
+            1.0,
+            &[("algo", algo)],
+        );
         match compress_payload(self.compression_algo, &msg) {
             Ok(comp) if comp.len() < msg.len() => comp,
             Ok(_) => {
@@ -1594,8 +1681,11 @@ impl MemberlistKv {
                 msg
             }
             Err(err) => {
-                self.go_metrics
-                    .incr_counter(&["memberlist", "compress", "errors_total"], 1.0, &[("algo", algo)]);
+                self.go_metrics.incr_counter(
+                    &["memberlist", "compress", "errors_total"],
+                    1.0,
+                    &[("algo", algo)],
+                );
                 warn!(%err, "memberlist: Failed to compress payload");
                 msg
             }
@@ -1607,14 +1697,20 @@ impl MemberlistKv {
         self.send_msg_named(addr, "", msg).await
     }
 
-    pub(crate) async fn send_msg_named(&self, addr: &str, name: &str, msg: Vec<u8>) -> Result<(), KvError> {
+    pub(crate) async fn send_msg_named(
+        &self,
+        addr: &str,
+        name: &str,
+        msg: Vec<u8>,
+    ) -> Result<(), KvError> {
         let enc_overhead = if self.encryption_enabled() && self.gossip_verify_outgoing {
             encrypt_overhead(self.encryption_version())
         } else {
             0
         };
-        let bytes_avail = self.udp_buffer_size
-            .saturating_sub(msg.len() + COMPOUND_HEADER_OVERHEAD + self.label_overhead() + enc_overhead);
+        let bytes_avail = self.udp_buffer_size.saturating_sub(
+            msg.len() + COMPOUND_HEADER_OVERHEAD + self.label_overhead() + enc_overhead,
+        );
         let extra = self.get_broadcasts(COMPOUND_OVERHEAD, bytes_avail);
         if extra.is_empty() {
             return self.raw_send_msg_packet_named(addr, name, None, msg).await;
@@ -1623,7 +1719,8 @@ impl MemberlistKv {
         msgs.push(msg);
         msgs.extend(extra);
         for compound in make_compound_messages(&msgs) {
-            self.raw_send_msg_packet_named(addr, name, None, compound).await?;
+            self.raw_send_msg_packet_named(addr, name, None, compound)
+                .await?;
         }
         Ok(())
     }
@@ -1635,7 +1732,8 @@ impl MemberlistKv {
         node: Option<&NodeState>,
         msg: Vec<u8>,
     ) -> Result<(), KvError> {
-        self.raw_send_msg_packet_named(addr, node.map(|n| n.name.as_str()).unwrap_or(""), node, msg).await
+        self.raw_send_msg_packet_named(addr, node.map(|n| n.name.as_str()).unwrap_or(""), node, msg)
+            .await
     }
 
     pub(crate) async fn raw_send_msg_packet_named(
@@ -1647,7 +1745,8 @@ impl MemberlistKv {
     ) -> Result<(), KvError> {
         if name.is_empty() && self.require_node_names {
             return Err(KvError::Other(
-                "memberlist: node names are required by configuration but one was not provided".to_string(),
+                "memberlist: node names are required by configuration but one was not provided"
+                    .to_string(),
             ));
         }
         let mut msg = self.maybe_compress(msg);
@@ -1690,7 +1789,11 @@ impl MemberlistKv {
     }
 
     /// memberlist `encryptLocalState`.
-    pub fn encrypt_local_state(&self, send_buf: &[u8], stream_label: &str) -> Result<Vec<u8>, String> {
+    pub fn encrypt_local_state(
+        &self,
+        send_buf: &[u8],
+        stream_label: &str,
+    ) -> Result<Vec<u8>, String> {
         let key = self
             .primary_key()
             .ok_or_else(|| "encryption enabled without primary key".to_string())?;
@@ -1729,7 +1832,8 @@ impl MemberlistKv {
 
     /// memberlist `handleConn`.
     async fn handle_conn(&self, mut conn: MemberlistConn) {
-        self.go_metrics.incr_counter(&["memberlist", "tcp", "accept"], 1.0, &[]);
+        self.go_metrics
+            .incr_counter(&["memberlist", "tcp", "accept"], 1.0, &[]);
         let timeout = self.timing.tcp_timeout;
         let fut = self.handle_conn_inner(&mut conn);
         if timeout.is_zero() {
@@ -1756,7 +1860,10 @@ impl MemberlistKv {
             stream_label
         };
         if label != self.cfg.cluster_label {
-            error!(label, "memberlist: discarding stream with unacceptable label");
+            error!(
+                label,
+                "memberlist: discarding stream with unacceptable label"
+            );
             return;
         }
         let first = match first_byte {
@@ -1800,16 +1907,21 @@ impl MemberlistKv {
                     return;
                 }
                 let res = match body_opt {
-                    Some(in_mem) => decode_push_pull(&in_mem).map(|(j, n, s)| (j, n, Bytes::copy_from_slice(s))),
+                    Some(in_mem) => {
+                        decode_push_pull(&in_mem).map(|(j, n, s)| (j, n, Bytes::copy_from_slice(s)))
+                    }
                     None => read_push_pull_from_stream(&mut reader).await,
                 };
                 match res {
                     Ok((join, remote_nodes, user_state)) => {
-                        if let Err(err) = self.send_local_state(&mut write_half, join, &label).await {
+                        if let Err(err) = self.send_local_state(&mut write_half, join, &label).await
+                        {
                             error!(%err, "memberlist: Failed to push local state");
                             return;
                         }
-                        if let Err(err) = self.merge_remote_state_full(join, &remote_nodes, &user_state) {
+                        if let Err(err) =
+                            self.merge_remote_state_full(join, &remote_nodes, &user_state)
+                        {
                             error!(%err, "memberlist: Failed push/pull merge");
                         }
                     }
@@ -1822,7 +1934,9 @@ impl MemberlistKv {
             }
             MessageType::User => {
                 let res = match body_opt {
-                    Some(in_mem) => super::wire::decode_user_msg_stream(&in_mem).map(|s| s.to_vec()),
+                    Some(in_mem) => {
+                        super::wire::decode_user_msg_stream(&in_mem).map(|s| s.to_vec())
+                    }
                     None => read_user_msg_from_stream(&mut reader).await,
                 };
                 match res {
@@ -1833,7 +1947,9 @@ impl MemberlistKv {
             MessageType::Ping => {
                 let res = match body_opt {
                     Some(in_mem) => decode_ping(&in_mem),
-                    None => read_msgpack_map_bytes(&mut reader).await.and_then(|b| decode_ping(&b)),
+                    None => read_msgpack_map_bytes(&mut reader)
+                        .await
+                        .and_then(|b| decode_ping(&b)),
                 };
                 match res {
                     Ok(p) => {
@@ -1902,7 +2018,11 @@ impl MemberlistKv {
                 let nodes: Vec<NodeState> = remote_nodes
                     .iter()
                     .map(|n| {
-                        let vsn = if n.vsn.len() >= 6 { n.vsn.clone() } else { vec![0; 6] };
+                        let vsn = if n.vsn.len() >= 6 {
+                            n.vsn.clone()
+                        } else {
+                            vec![0; 6]
+                        };
                         NodeState {
                             name: n.name.clone(),
                             addr: n.addr.clone(),
@@ -1930,7 +2050,8 @@ impl MemberlistKv {
         let started = Instant::now();
         let timeout = self.timing.tcp_timeout;
         let mut conn = self.transport().dial_timeout(addr, timeout).await?;
-        self.go_metrics.incr_counter(&["memberlist", "tcp", "connect"], 1.0, &[]);
+        self.go_metrics
+            .incr_counter(&["memberlist", "tcp", "connect"], 1.0, &[]);
         let label = self.cfg.cluster_label.clone();
         let (read_half, mut write_half) = conn.split();
         let write_fut = async {
@@ -2036,7 +2157,9 @@ impl MemberlistKv {
         if host.is_empty() {
             return Err("lookup : empty host".to_string());
         }
-        let port: u16 = port.parse().map_err(|e| format!("strconv.ParseUint: parsing {port:?}: {e}"))?;
+        let port: u16 = port
+            .parse()
+            .map_err(|e| format!("strconv.ParseUint: parsing {port:?}: {e}"))?;
         if let Ok(ip) = host.parse::<IpAddr>() {
             return Ok(vec![IpPort {
                 ip: Some(ip),
@@ -2118,16 +2241,21 @@ impl MemberlistKv {
     /// dskit `fastJoinMembersOnStartup`.
     async fn fast_join_members_on_startup(&self, ctx: &ServiceContext) -> Result<(), String> {
         let start = Instant::now();
-        let (mut nodes, err) = self.discover_members_with_retries(ctx, &self.cfg.join_members.0).await;
+        let (mut nodes, err) = self
+            .discover_members_with_retries(ctx, &self.cfg.join_members.0)
+            .await;
         if let Some(err) = err {
             if nodes.is_empty() {
                 return Err(err);
             }
         }
         nodes.shuffle(&mut rand::thread_rng());
-        let mut to_join = self.timing.retransmit_mult as i64
-            * ((nodes.len() as f64 + 1.0).log10().ceil() as i64);
-        info!(nodes_found = nodes.len(), to_join, "memberlist fast-join starting");
+        let mut to_join =
+            self.timing.retransmit_mult as i64 * ((nodes.len() as f64 + 1.0).log10().ceil() as i64);
+        info!(
+            nodes_found = nodes.len(),
+            to_join, "memberlist fast-join starting"
+        );
 
         let mut total_joined = 0i64;
         let mut nodes: VecDeque<String> = nodes.into();
@@ -2168,7 +2296,10 @@ impl MemberlistKv {
         info!(phase = "startup", msg = "joining memberlist cluster", join_members = %members.join(","));
         let start = Instant::now();
         let max = self.cfg.max_join_retries.max(0) as usize;
-        match self.join_members_with_retries(ctx, &members, max, "startup").await {
+        match self
+            .join_members_with_retries(ctx, &members, max, "startup")
+            .await
+        {
             Ok(reached) => {
                 info!(phase = "startup", msg = "joining memberlist cluster succeeded", reached_nodes = reached, elapsed_time = ?start.elapsed());
                 true
@@ -2233,7 +2364,11 @@ impl MemberlistKv {
     }
 
     /// dskit `joinMembersInBatches`.
-    async fn join_members_in_batches(&self, ctx: &ServiceContext, members: &[String]) -> (usize, Option<String>) {
+    async fn join_members_in_batches(
+        &self,
+        ctx: &ServiceContext,
+        members: &[String],
+    ) -> (usize, Option<String>) {
         const BATCH_SIZE: usize = 100;
         let mut attempted: HashSet<String> = HashSet::new();
         let mut successfully_joined = 0;
@@ -2372,14 +2507,32 @@ impl MemberlistKv {
 
     pub fn local_state_cache_counts(&self, key: &str) -> (f64, f64) {
         (
-            self.metrics.local_state_cache_hits.with_label_values(&[key]).get(),
-            self.metrics.local_state_cache_misses.with_label_values(&[key]).get(),
+            self.metrics
+                .local_state_cache_hits
+                .with_label_values(&[key])
+                .get(),
+            self.metrics
+                .local_state_cache_misses
+                .with_label_values(&[key])
+                .get(),
         )
     }
 
     pub fn local_state_cache_metric_counts(&self) -> (usize, usize) {
-        let hits: usize = self.metrics.local_state_cache_hits.collect().iter().map(|mf| mf.get_metric().len()).sum();
-        let misses: usize = self.metrics.local_state_cache_misses.collect().iter().map(|mf| mf.get_metric().len()).sum();
+        let hits: usize = self
+            .metrics
+            .local_state_cache_hits
+            .collect()
+            .iter()
+            .map(|mf| mf.get_metric().len())
+            .sum();
+        let misses: usize = self
+            .metrics
+            .local_state_cache_misses
+            .collect()
+            .iter()
+            .map(|mf| mf.get_metric().len())
+            .sum();
         (hits, misses)
     }
 
@@ -2419,14 +2572,8 @@ impl MemberlistKv {
         deleted: bool,
         update_time: Option<SystemTime>,
     ) -> Result<usize, KvError> {
-        let (_, version, _, _) = self.merge_value_for_key(
-            key,
-            incoming,
-            cas_version,
-            codec_id,
-            deleted,
-            update_time,
-        )?;
+        let (_, version, _, _) =
+            self.merge_value_for_key(key, incoming, cas_version, codec_id, deleted, update_time)?;
         Ok(version)
     }
 
@@ -2482,7 +2629,11 @@ impl MemberlistKv {
 
     /// dskit `storeCopy`: deep copy of the whole store, including deleted entries.
     pub fn store_copy(&self) -> HashMap<String, ValueDesc> {
-        self.store.lock().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        self.store
+            .lock()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
     }
 
     pub fn node_meta(&self) -> Option<&[u8]> {
@@ -2491,7 +2642,10 @@ impl MemberlistKv {
 
     /// dskit `GetListeningPort` (only valid once started).
     pub fn listening_port(&self) -> u16 {
-        self.transport.get().map(|t| t.auto_bind_port()).unwrap_or(0)
+        self.transport
+            .get()
+            .map(|t| t.auto_bind_port())
+            .unwrap_or(0)
     }
 
     pub fn advertise_addr(&self) -> String {
@@ -2506,7 +2660,9 @@ impl MemberlistKv {
     }
 
     pub fn register_codec(&self, codec: Arc<dyn Codec>) {
-        self.codecs.write().insert(codec.codec_id().to_string(), codec);
+        self.codecs
+            .write()
+            .insert(codec.codec_id().to_string(), codec);
     }
 
     /// memberlist `Members`: nodes that are not dead or left.
@@ -2528,7 +2684,10 @@ impl MemberlistKv {
     /// dskit `getSentAndReceivedMessages`.
     pub fn sent_and_received_messages(&self) -> (Vec<HistoryMessage>, Vec<HistoryMessage>) {
         let h = self.history.lock();
-        (h.sent.iter().cloned().collect(), h.received.iter().cloned().collect())
+        (
+            h.sent.iter().cloned().collect(),
+            h.received.iter().cloned().collect(),
+        )
     }
 
     /// dskit `deleteSentReceivedMessages`.
@@ -2548,7 +2707,11 @@ impl MemberlistKv {
         let mut h = self.history.lock();
         h.counter += 1;
         msg.id = h.counter;
-        let MessageHistory { received, received_size, .. } = &mut *h;
+        let MessageHistory {
+            received,
+            received_size,
+            ..
+        } = &mut *h;
         add_message_to_buffer(received, received_size, limit, msg);
     }
 
@@ -2560,7 +2723,9 @@ impl MemberlistKv {
         let mut h = self.history.lock();
         h.counter += 1;
         msg.id = h.counter;
-        let MessageHistory { sent, sent_size, .. } = &mut *h;
+        let MessageHistory {
+            sent, sent_size, ..
+        } = &mut *h;
         add_message_to_buffer(sent, sent_size, limit, msg);
     }
 
@@ -2617,7 +2782,15 @@ impl MemberlistKv {
         if new_ver > 0 {
             self.notify_watchers(key);
             if let Some(ch) = change {
-                self.broadcast_new_value(key, ch.as_ref(), new_ver, codec.as_ref(), false, deleted, updated);
+                self.broadcast_new_value(
+                    key,
+                    ch.as_ref(),
+                    new_ver,
+                    codec.as_ref(),
+                    false,
+                    deleted,
+                    updated,
+                );
             }
         }
         info!(key, "successfully marked key for deletion");
@@ -2625,15 +2798,28 @@ impl MemberlistKv {
     }
 
     /// dskit `CAS`.
-    pub async fn cas_with_codec(&self, key: &str, codec: &dyn Codec, mut f: CasFn) -> Result<(), KvError> {
+    pub async fn cas_with_codec(
+        &self,
+        key: &str,
+        codec: &dyn Codec,
+        mut f: CasFn,
+    ) -> Result<(), KvError> {
         let mut last_err: Option<String> = None;
         let mut last_was_no_change = false;
         let mut version_mismatch = false;
-        let min_b = self.cfg.cas_retry_min_backoff.as_std().unwrap_or(Duration::ZERO);
+        let min_b = self
+            .cfg
+            .cas_retry_min_backoff
+            .as_std()
+            .unwrap_or(Duration::ZERO);
         let mut retry_backoff = (!min_b.is_zero()).then(|| {
             Backoff::new(BackoffConfig {
                 min_backoff: min_b,
-                max_backoff: self.cfg.cas_retry_max_backoff.as_std().unwrap_or(Duration::ZERO),
+                max_backoff: self
+                    .cfg
+                    .cas_retry_max_backoff
+                    .as_std()
+                    .unwrap_or(Duration::ZERO),
                 max_retries: 0,
             })
         });
@@ -2692,7 +2878,15 @@ impl MemberlistKv {
                     self.metrics.cas_successes.inc();
                     self.notify_watchers(key);
                     if let Some(ch) = change {
-                        self.broadcast_new_value(key, ch.as_ref(), new_ver, codec, true, deleted, updated);
+                        self.broadcast_new_value(
+                            key,
+                            ch.as_ref(),
+                            new_ver,
+                            codec,
+                            true,
+                            deleted,
+                            updated,
+                        );
                     }
                     return Ok(());
                 }
@@ -2716,7 +2910,9 @@ impl MemberlistKv {
             err = format!("too many retries: {err}");
         }
         self.metrics.cas_failures.inc();
-        Err(KvError::Other(format!("failed to CAS-update key {key}: {err}")))
+        Err(KvError::Other(format!(
+            "failed to CAS-update key {key}: {err}"
+        )))
     }
 
     /// dskit `mergeValueForKey`.
@@ -2774,11 +2970,18 @@ impl MemberlistKv {
             return Ok((None, 0, curr_deleted, curr_update));
         }
 
-        let left_timeout = self.cfg.left_ingesters_timeout.as_std().unwrap_or(Duration::ZERO);
+        let left_timeout = self
+            .cfg
+            .left_ingesters_timeout
+            .as_std()
+            .unwrap_or(Duration::ZERO);
         if !left_timeout.is_zero() {
             let limit = SystemTime::now().checked_sub(left_timeout);
             let (total, removed) = result.remove_tombstones(limit);
-            self.metrics.store_tombstones.with_label_values(&[key]).set(total as f64);
+            self.metrics
+                .store_tombstones
+                .with_label_values(&[key])
+                .set(total as f64);
             self.metrics
                 .store_removed_tombstones
                 .with_label_values(&[key])
@@ -2797,7 +3000,10 @@ impl MemberlistKv {
             }
         }
 
-        if (change.is_none() || change.as_ref().is_some_and(|c| c.merge_content().is_empty()))
+        if (change.is_none()
+            || change
+                .as_ref()
+                .is_some_and(|c| c.merge_content().is_empty()))
             && curr_deleted != new_deleted
         {
             change = Some(result.clone_mergeable());
@@ -2825,11 +3031,22 @@ impl MemberlistKv {
         deleted: bool,
         update_time: Option<SystemTime>,
     ) -> Result<MergeValueResult, KvError> {
-        let data = if incoming_data.is_empty() { EMPTY_SNAPPY_DATA } else { incoming_data };
+        let data = if incoming_data.is_empty() {
+            EMPTY_SNAPPY_DATA
+        } else {
+            incoming_data
+        };
         let mut decoded = codec
             .decode_mergeable(data)
             .map_err(|e| KvError::Other(format!("failed to decode value: {e}")))?;
-        self.merge_value_for_key(key, decoded.as_mut(), 0, codec.codec_id(), deleted, update_time)
+        self.merge_value_for_key(
+            key,
+            decoded.as_mut(),
+            0,
+            codec.codec_id(),
+            deleted,
+            update_time,
+        )
     }
 
     /// dskit `broadcastNewValue`.
@@ -2942,7 +3159,11 @@ impl MemberlistKv {
 
     /// dskit `cleanupObsoleteEntries`.
     pub fn cleanup_obsolete_entries(&self) {
-        let timeout = self.cfg.obsolete_entries_timeout.as_std().unwrap_or(Duration::ZERO);
+        let timeout = self
+            .cfg
+            .obsolete_entries_timeout
+            .as_std()
+            .unwrap_or(Duration::ZERO);
         let now = SystemTime::now();
         let mut removed = Vec::new();
         {
@@ -2966,8 +3187,14 @@ impl MemberlistKv {
             let mut cache = self.local_state_cache.lock();
             for k in &removed {
                 cache.remove(k);
-                let _ = self.metrics.local_state_cache_hits.remove_label_values(&[k]);
-                let _ = self.metrics.local_state_cache_misses.remove_label_values(&[k]);
+                let _ = self
+                    .metrics
+                    .local_state_cache_hits
+                    .remove_label_values(&[k]);
+                let _ = self
+                    .metrics
+                    .local_state_cache_misses
+                    .remove_label_values(&[k]);
             }
         }
         let mut workers = self.workers.lock();
@@ -2998,13 +3225,19 @@ impl MemberlistKv {
             let entry = if cache_enabled {
                 match cache.get(key) {
                     Some((v, data)) if *v == val.version => {
-                        self.metrics.local_state_cache_hits.with_label_values(&[key]).inc();
+                        self.metrics
+                            .local_state_cache_hits
+                            .with_label_values(&[key])
+                            .inc();
                         Some(data.clone())
                     }
                     _ => {
                         let e = self.build_local_state_entry(key, val);
                         if let Some(ref d) = e {
-                            self.metrics.local_state_cache_misses.with_label_values(&[key]).inc();
+                            self.metrics
+                                .local_state_cache_misses
+                                .with_label_values(&[key])
+                                .inc();
                             cache.insert(key.clone(), (val.version, d.clone()));
                         }
                         e
@@ -3030,7 +3263,8 @@ impl MemberlistKv {
                 }
             }
         }
-        self.last_local_state_size.store(buf.len(), Ordering::Relaxed);
+        self.last_local_state_size
+            .store(buf.len(), Ordering::Relaxed);
         self.metrics.state_pulls_bytes.inc_by(buf.len() as f64);
         buf
     }
@@ -3081,7 +3315,10 @@ impl MemberlistKv {
         let mut parse_err: Option<String> = None;
         while !data.is_empty() {
             if data.len() < LENGTH_PREFIX_SIZE {
-                parse_err = Some(format!("not enough data left for another KV Pair: {}", data.len()));
+                parse_err = Some(format!(
+                    "not enough data left for another KV Pair: {}",
+                    data.len()
+                ));
                 break;
             }
             let len = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
@@ -3113,7 +3350,10 @@ impl MemberlistKv {
                 update_time_from_millis(kv_pair.update_time_millis),
             );
             let (change, new_ver) = match &res {
-                Ok((c, v, _, _)) => (c.as_ref().map(|c| c.merge_content()).unwrap_or_default(), *v),
+                Ok((c, v, _, _)) => (
+                    c.as_ref().map(|c| c.merge_content()).unwrap_or_default(),
+                    *v,
+                ),
                 Err(_) => (Vec::new(), 0),
             };
             self.add_received_message(HistoryMessage {
@@ -3129,7 +3369,15 @@ impl MemberlistKv {
                     if new_ver > 0 {
                         self.notify_watchers(&kv_pair.key);
                         if let Some(ch) = change {
-                            self.broadcast_new_value(&kv_pair.key, ch.as_ref(), new_ver, codec.as_ref(), false, deleted, updated);
+                            self.broadcast_new_value(
+                                &kv_pair.key,
+                                ch.as_ref(),
+                                new_ver,
+                                codec.as_ref(),
+                                false,
+                                deleted,
+                                updated,
+                            );
                         }
                     }
                 }
@@ -3151,7 +3399,9 @@ impl MemberlistKv {
             return;
         }
         self.metrics.received_broadcasts.inc();
-        self.metrics.received_broadcasts_bytes.inc_by(msg.len() as f64);
+        self.metrics
+            .received_broadcasts_bytes
+            .inc_by(msg.len() as f64);
         let kv_pair = match KeyValuePair::decode(msg) {
             Ok(p) => p,
             Err(err) => {
@@ -3185,10 +3435,13 @@ impl MemberlistKv {
 
     /// dskit `enqueueKeyUpdate`, multiplexed over a bounded set of runners.
     fn enqueue_key_update(&self, key: &str, update: ValueUpdate) -> bool {
-        let Some(kv) = self.self_arc() else { return false };
+        let Some(kv) = self.self_arc() else {
+            return false;
+        };
         let mut workers = self.workers.lock();
         let cost = update_cost(key, &update);
-        if self.shutdown_ctx.is_canceled() || cost > MAX_QUEUED_UPDATE_BYTES - workers.queued_bytes {
+        if self.shutdown_ctx.is_canceled() || cost > MAX_QUEUED_UPDATE_BYTES - workers.queued_bytes
+        {
             return false;
         }
         let slot = workers.keys.entry(key.to_owned()).or_default();
@@ -3222,7 +3475,12 @@ impl MemberlistKv {
                     w.running -= 1;
                     return;
                 };
-                let Some(update) = w.keys.get_mut(&key).and_then(Option::as_mut).and_then(VecDeque::pop_front) else {
+                let Some(update) = w
+                    .keys
+                    .get_mut(&key)
+                    .and_then(Option::as_mut)
+                    .and_then(VecDeque::pop_front)
+                else {
                     continue;
                 };
                 w.queued_bytes -= update_cost(&key, &update);
@@ -3254,7 +3512,12 @@ impl MemberlistKv {
             update.update_time,
         );
         let (changes, version, deleted, updated) = match &res {
-            Ok((c, v, d, u)) => (c.as_ref().map(|c| c.merge_content()).unwrap_or_default(), *v, *d, *u),
+            Ok((c, v, d, u)) => (
+                c.as_ref().map(|c| c.merge_content()).unwrap_or_default(),
+                *v,
+                *d,
+                *u,
+            ),
             Err(_) => (Vec::new(), 0, false, None),
         };
         self.add_received_message(HistoryMessage {
@@ -3277,7 +3540,15 @@ impl MemberlistKv {
                 if version > 0 {
                     self.notify_watchers(key);
                     if let Some(ch) = change {
-                        self.broadcast_new_value(key, ch.as_ref(), version, update.codec.as_ref(), false, deleted, updated);
+                        self.broadcast_new_value(
+                            key,
+                            ch.as_ref(),
+                            version,
+                            update.codec.as_ref(),
+                            false,
+                            deleted,
+                            updated,
+                        );
                     }
                 }
             }
@@ -3298,7 +3569,10 @@ impl MemberlistKv {
             remaining -= (overhead + m.len()) as i64;
         }
         if remaining > 0 {
-            msgs.extend(self.gossip_broadcasts.get_broadcasts(overhead, remaining as usize));
+            msgs.extend(
+                self.gossip_broadcasts
+                    .get_broadcasts(overhead, remaining as usize),
+            );
         }
         msgs
     }
@@ -3312,7 +3586,10 @@ impl MemberlistKv {
         deadline: Instant,
     ) -> Result<bool, String> {
         if name.is_empty() && self.require_node_names {
-            return Err("memberlist: node names are required by configuration but one was not provided".to_string());
+            return Err(
+                "memberlist: node names are required by configuration but one was not provided"
+                    .to_string(),
+            );
         }
         let now = Instant::now();
         let rem = deadline.saturating_duration_since(now);
@@ -3372,7 +3649,10 @@ impl MemberlistKv {
     /// memberlist `Ping`.
     pub async fn ping(&self, node: &str, addr: &str) -> Result<Duration, String> {
         let (self_addr, self_port) = self.advertise();
-        let seq_no = self.sequence_num.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let seq_no = self
+            .sequence_num
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
         let ping = Ping {
             seq_no,
             node: node.to_string(),
@@ -3411,7 +3691,10 @@ impl MemberlistKv {
             (state.addr.clone(), state.port)
         };
         let a = Alive {
-            incarnation: self.incarnation.fetch_add(1, Ordering::AcqRel).wrapping_add(1),
+            incarnation: self
+                .incarnation
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1),
             node: self.node_name.clone(),
             addr,
             port,
@@ -3449,18 +3732,23 @@ impl MemberlistKv {
         let mut buf = Vec::with_capacity(1 + msg.len());
         buf.push(MessageType::User as u8);
         buf.extend_from_slice(msg);
-        self.raw_send_msg_packet_named(&to.address(), &to.name, Some(to), buf).await
+        self.raw_send_msg_packet_named(&to.address(), &to.name, Some(to), buf)
+            .await
     }
 
     /// memberlist `SendReliable`.
     pub async fn send_reliable(&self, to: &NodeState, msg: &[u8]) -> Result<(), KvError> {
         if to.name.is_empty() && self.require_node_names {
             return Err(KvError::Other(
-                "memberlist: node names are required by configuration but one was not provided".to_string(),
+                "memberlist: node names are required by configuration but one was not provided"
+                    .to_string(),
             ));
         }
         let timeout = self.timing.tcp_timeout;
-        let mut conn = self.transport().dial_timeout(&to.address(), timeout).await?;
+        let mut conn = self
+            .transport()
+            .dial_timeout(&to.address(), timeout)
+            .await?;
         let label = self.cfg.cluster_label.clone();
         let (_r, mut write_half) = conn.split();
         if !label.is_empty() {
@@ -3529,7 +3817,8 @@ impl MemberlistKv {
             table.order.push(node.name.clone());
         }
         table.map.insert(node.name.clone(), node);
-        self.num_nodes.store(table.order.len() as u32, Ordering::Release);
+        self.num_nodes
+            .store(table.order.len() as u32, Ordering::Release);
     }
 
     pub fn verify_protocol_for_test(&self, remote: &[PushNodeState]) -> Result<(), String> {
@@ -3560,7 +3849,9 @@ impl MemberlistKv {
     }
 
     pub fn next_seq_no_for_test(&self) -> u32 {
-        self.sequence_num.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+        self.sequence_num
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
     }
 
     pub fn sequence_num_for_test(&self) -> u32 {
@@ -3583,12 +3874,7 @@ impl MemberlistKv {
         });
     }
 
-    pub fn set_ack_handler_for_test(
-        &self,
-        seq_no: u32,
-        ack: AckCallback,
-        timeout: Duration,
-    ) {
+    pub fn set_ack_handler_for_test(&self, seq_no: u32, ack: AckCallback, timeout: Duration) {
         self.set_ack_handler_public(seq_no, ack, timeout);
     }
 
@@ -3675,8 +3961,6 @@ impl MemberlistKv {
         self.current_node_meta()
     }
 
-
-
     pub fn available_stream_permits_for_test(&self) -> usize {
         self.stream_sem.available_permits()
     }
@@ -3756,7 +4040,9 @@ async fn tcp_lookup_ip(
     };
     let fqdn = host.trim_end_matches('.');
     // Build minimal DNS query: ID=0x1234, RD=0, QDCOUNT=1, QTYPE=ANY(255), QCLASS=IN(1)
-    let mut pkt = vec![0x12, 0x34, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let mut pkt = vec![
+        0x12, 0x34, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
     for label in fqdn.split('.') {
         pkt.push(label.len() as u8);
         pkt.extend_from_slice(label.as_bytes());
@@ -3872,7 +4158,11 @@ fn multierror_text(errs: &[String]) -> String {
         return format!("1 error occurred:\n\t* {}\n\n", errs[0]);
     }
     let points: Vec<String> = errs.iter().map(|e| format!("* {e}")).collect();
-    format!("{} errors occurred:\n\t{}\n\n", errs.len(), points.join("\n\t"))
+    format!(
+        "{} errors occurred:\n\t{}\n\n",
+        errs.len(),
+        points.join("\n\t")
+    )
 }
 
 fn update_time_millis(t: Option<SystemTime>) -> i64 {
@@ -3963,7 +4253,11 @@ impl KvClient for MemberlistKvClient {
         mut f: Box<dyn FnMut(Box<dyn Any + Send + Sync>) -> bool + Send>,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if self.await_kv_running_or_stopping(Some(&cancel)).await.is_err() {
+            if self
+                .await_kv_running_or_stopping(Some(&cancel))
+                .await
+                .is_err()
+            {
                 return;
             }
             let notify = Arc::new(Notify::new());
@@ -4033,7 +4327,11 @@ impl MemberlistKvClient {
         mut f: crate::kv::WatchPrefixFn,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if self.await_kv_running_or_stopping(Some(&cancel)).await.is_err() {
+            if self
+                .await_kv_running_or_stopping(Some(&cancel))
+                .await
+                .is_err()
+            {
                 return;
             }
             let buf_size = self.kv.cfg.watch_prefix_buffer_size.max(1) as usize;

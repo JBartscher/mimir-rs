@@ -191,33 +191,33 @@ impl InstantVectorOperator for FunctionOverRangeVector {
             Ok(())
         } else {
             self.inner.for_each_step_sample(&mut |step| {
-            let Some(step_func) = step_func else {
-                return Err(Error::NotSupported(
-                    "missing range vector step function".into(),
-                ));
-            };
-            let result = step_func(step, scalar_args_data, time_range, &emit, tracker)?;
-            if result.has_float {
-                if data.floats.is_empty() {
-                    let remaining = time_range
-                        .step_count
-                        .saturating_sub(time_range.point_index(step.step_t).max(0) as usize);
-                    data.floats = crate::types::pool::get_fpoint_slice(remaining, tracker)?;
+                let Some(step_func) = step_func else {
+                    return Err(Error::NotSupported(
+                        "missing range vector step function".into(),
+                    ));
+                };
+                let result = step_func(step, scalar_args_data, time_range, &emit, tracker)?;
+                if result.has_float {
+                    if data.floats.is_empty() {
+                        let remaining = time_range
+                            .step_count
+                            .saturating_sub(time_range.point_index(step.step_t).max(0) as usize);
+                        data.floats = crate::types::pool::get_fpoint_slice(remaining, tracker)?;
+                    }
+                    data.floats
+                        .push(crate::types::data::FPoint::new(step.step_t, result.f));
                 }
-                data.floats
-                    .push(crate::types::data::FPoint::new(step.step_t, result.f));
-            }
-            if let Some(h) = result.h {
-                if data.histograms.is_empty() {
-                    let remaining = time_range
-                        .step_count
-                        .saturating_sub(time_range.point_index(step.step_t).max(0) as usize);
-                    data.histograms = crate::types::pool::get_hpoint_slice(remaining, tracker)?;
+                if let Some(h) = result.h {
+                    if data.histograms.is_empty() {
+                        let remaining = time_range
+                            .step_count
+                            .saturating_sub(time_range.point_index(step.step_t).max(0) as usize);
+                        data.histograms = crate::types::pool::get_hpoint_slice(remaining, tracker)?;
+                    }
+                    data.histograms
+                        .push(crate::types::data::HPoint::new(step.step_t, Some(h)));
                 }
-                data.histograms
-                    .push(crate::types::data::HPoint::new(step.step_t, Some(h)));
-            }
-            Ok(())
+                Ok(())
             })
         };
         if result.is_ok() {

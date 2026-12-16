@@ -161,9 +161,15 @@ impl CleanupTracker {
             }
         }
         for inst in failed {
-            assert!(cleaned.contains(inst), "{inst} failed/unused but not cleaned up");
+            assert!(
+                cleaned.contains(inst),
+                "{inst} failed/unused but not cleaned up"
+            );
             let ctx = &ctxs[inst];
-            assert!(ctx.is_canceled(), "expected cleaned-up {inst} context cancelled");
+            assert!(
+                ctx.is_canceled(),
+                "expected cleaned-up {inst} context cancelled"
+            );
         }
         let mut c_sorted = cleaned;
         let mut f_sorted = failed.to_vec();
@@ -188,7 +194,11 @@ fn assert_elements_match(mut actual: Vec<String>, mut expected: Vec<String>) {
 fn test_replication_set_get_addresses() {
     assert!(ReplicationSet::default().get_addresses().is_empty());
     let rs = ReplicationSet {
-        instances: vec![inst_addr("127.0.0.1"), inst_addr("127.0.0.2"), inst_addr("127.0.0.3")],
+        instances: vec![
+            inst_addr("127.0.0.1"),
+            inst_addr("127.0.0.2"),
+            inst_addr("127.0.0.3"),
+        ],
         ..Default::default()
     };
     assert_elements_match(
@@ -200,9 +210,15 @@ fn test_replication_set_get_addresses() {
 // Upstream: github.com/grafana/dskit/ring/replication_set_test.go::TestReplicationSet_GetAddressesWithout
 #[test]
 fn test_replication_set_get_addresses_without() {
-    assert!(ReplicationSet::default().get_addresses_without("127.0.0.1").is_empty());
+    assert!(ReplicationSet::default()
+        .get_addresses_without("127.0.0.1")
+        .is_empty());
     let rs = ReplicationSet {
-        instances: vec![inst_addr("127.0.0.1"), inst_addr("127.0.0.2"), inst_addr("127.0.0.3")],
+        instances: vec![
+            inst_addr("127.0.0.1"),
+            inst_addr("127.0.0.2"),
+            inst_addr("127.0.0.3"),
+        ],
         ..Default::default()
     };
     assert_elements_match(
@@ -278,17 +294,21 @@ async fn test_replication_set_do() {
             ..Default::default()
         };
         let err = r
-            .do_with_delay(&RingContext::background(), Duration::from_millis(100), move |_, _| {
-                let c = Arc::clone(&count);
-                async move {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                    if c.fetch_add(1, Ordering::AcqRel) + 1 > 2 {
-                        Err(Arc::new(SimpleError("failed".into())) as BoxDynError)
-                    } else {
-                        Ok(1i32)
+            .do_with_delay(
+                &RingContext::background(),
+                Duration::from_millis(100),
+                move |_, _| {
+                    let c = Arc::clone(&count);
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        if c.fetch_add(1, Ordering::AcqRel) + 1 > 2 {
+                            Err(Arc::new(SimpleError("failed".into())) as BoxDynError)
+                        } else {
+                            Ok(1i32)
+                        }
                     }
-                }
-            })
+                },
+            )
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "failed");
@@ -301,13 +321,16 @@ async fn test_replication_set_do() {
             ..Default::default()
         };
         let (ctx, _cancel) = RingContext::background().with_timeout(Duration::from_secs(2));
-        let values = r.do_with_delay(&ctx, Duration::from_secs(60), |_, inst| async move {
-            if inst.addr == "0" || inst.addr == "1" {
-                Err(Arc::new(SimpleError("failed".into())) as BoxDynError)
-            } else {
-                Ok(inst.addr)
-            }
-        }).await.unwrap();
+        let values = r
+            .do_with_delay(&ctx, Duration::from_secs(60), |_, inst| async move {
+                if inst.addr == "0" || inst.addr == "1" {
+                    Err(Arc::new(SimpleError("failed".into())) as BoxDynError)
+                } else {
+                    Ok(inst.addr)
+                }
+            })
+            .await
+            .unwrap();
         assert_eq!(values.len(), 3);
     }
     // 5. context canceled
@@ -332,23 +355,112 @@ async fn test_replication_set_do() {
         assert_eq!(err.to_string(), "context canceled");
     }
     {
-        let r = ReplicationSet { instances: vec![InstanceDesc::default()], ..Default::default() };
+        let r = ReplicationSet {
+            instances: vec![InstanceDesc::default()],
+            ..Default::default()
+        };
         let (ctx, _cancel) = RingContext::background().with_timeout_cause(
-            Duration::from_millis(5), Arc::new(SimpleError("query timed out".into())));
-        let err = r.do_with_delay(&ctx, Duration::ZERO, |ctx, _| async move {
-            ctx.done().await;
-            Ok(())
-        }).await.unwrap_err();
-        assert_eq!(err.downcast_ref::<ContextError>(), Some(&ContextError::DeadlineExceeded));
+            Duration::from_millis(5),
+            Arc::new(SimpleError("query timed out".into())),
+        );
+        let err = r
+            .do_with_delay(&ctx, Duration::ZERO, |ctx, _| async move {
+                ctx.done().await;
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<ContextError>(),
+            Some(&ContextError::DeadlineExceeded)
+        );
     }
     // 6. zone-aware scenarios
     for (name, instances, max_unavail, fail_zones, exp_len, exp_err) in [
-        ("all succeed", vec![inst_addr_zone("", "zone1"), inst_addr_zone("", "zone2"), inst_addr_zone("", "zone3")], 0, vec![], Some(3), false),
-        ("1/3 zones fail", vec![inst_addr_zone("", "zone1"), inst_addr_zone("", "zone2"), inst_addr_zone("", "zone3")], 1, vec!["zone1"], Some(2), false),
-        ("2/3 zones fail", vec![inst_addr_zone("", "zone1"), inst_addr_zone("", "zone2"), inst_addr_zone("", "zone3")], 1, vec!["zone1", "zone2"], None, true),
-        ("1/3 zones fail 6 inst", vec![inst_addr_zone("", "zone1"), inst_addr_zone("", "zone1"), inst_addr_zone("", "zone2"), inst_addr_zone("", "zone2"), inst_addr_zone("", "zone3"), inst_addr_zone("", "zone3")], 1, vec!["zone1"], Some(4), false),
-        ("3/5 zones fail", vec![inst_addr_zone("", "zone1"), inst_addr_zone("", "zone2"), inst_addr_zone("", "zone3"), inst_addr_zone("", "zone4"), inst_addr_zone("", "zone5")], 2, vec!["zone1", "zone2", "zone3"], None, true),
-        ("2/5 zones fail 10 inst", vec![inst_addr_zone("", "zone1"), inst_addr_zone("", "zone1"), inst_addr_zone("", "zone2"), inst_addr_zone("", "zone2"), inst_addr_zone("", "zone3"), inst_addr_zone("", "zone3"), inst_addr_zone("", "zone4"), inst_addr_zone("", "zone4"), inst_addr_zone("", "zone5"), inst_addr_zone("", "zone5")], 2, vec!["zone1", "zone5"], Some(6), false),
+        (
+            "all succeed",
+            vec![
+                inst_addr_zone("", "zone1"),
+                inst_addr_zone("", "zone2"),
+                inst_addr_zone("", "zone3"),
+            ],
+            0,
+            vec![],
+            Some(3),
+            false,
+        ),
+        (
+            "1/3 zones fail",
+            vec![
+                inst_addr_zone("", "zone1"),
+                inst_addr_zone("", "zone2"),
+                inst_addr_zone("", "zone3"),
+            ],
+            1,
+            vec!["zone1"],
+            Some(2),
+            false,
+        ),
+        (
+            "2/3 zones fail",
+            vec![
+                inst_addr_zone("", "zone1"),
+                inst_addr_zone("", "zone2"),
+                inst_addr_zone("", "zone3"),
+            ],
+            1,
+            vec!["zone1", "zone2"],
+            None,
+            true,
+        ),
+        (
+            "1/3 zones fail 6 inst",
+            vec![
+                inst_addr_zone("", "zone1"),
+                inst_addr_zone("", "zone1"),
+                inst_addr_zone("", "zone2"),
+                inst_addr_zone("", "zone2"),
+                inst_addr_zone("", "zone3"),
+                inst_addr_zone("", "zone3"),
+            ],
+            1,
+            vec!["zone1"],
+            Some(4),
+            false,
+        ),
+        (
+            "3/5 zones fail",
+            vec![
+                inst_addr_zone("", "zone1"),
+                inst_addr_zone("", "zone2"),
+                inst_addr_zone("", "zone3"),
+                inst_addr_zone("", "zone4"),
+                inst_addr_zone("", "zone5"),
+            ],
+            2,
+            vec!["zone1", "zone2", "zone3"],
+            None,
+            true,
+        ),
+        (
+            "2/5 zones fail 10 inst",
+            vec![
+                inst_addr_zone("", "zone1"),
+                inst_addr_zone("", "zone1"),
+                inst_addr_zone("", "zone2"),
+                inst_addr_zone("", "zone2"),
+                inst_addr_zone("", "zone3"),
+                inst_addr_zone("", "zone3"),
+                inst_addr_zone("", "zone4"),
+                inst_addr_zone("", "zone4"),
+                inst_addr_zone("", "zone5"),
+                inst_addr_zone("", "zone5"),
+            ],
+            2,
+            vec!["zone1", "zone5"],
+            Some(6),
+            false,
+        ),
     ] {
         let r = ReplicationSet {
             instances,
@@ -387,15 +499,106 @@ async fn test_do_until_quorum_without_successful_context_cancellation() {
     }
 
     let cases = [
-        ("no replicas 0/0", ReplicationSet::default(), Mode::Success, vec![], None, 0),
-        ("no replicas max_errors=1", ReplicationSet { max_errors: 1, ..Default::default() }, Mode::Success, vec![], None, 0),
-        ("no replicas max_unavail=1", ReplicationSet { max_unavailable_zones: 1, ..Default::default() }, Mode::Success, vec![], None, 0),
-        ("one replica succeeds", ReplicationSet { instances: vec![inst_addr_zone("replica-1", "zone-1")], ..Default::default() }, Mode::Success, vec!["replica-1"], None, 0),
-        ("one replica fails", ReplicationSet { instances: vec![inst_addr_zone("replica-1", "zone-1")], ..Default::default() }, Mode::Fail, vec![], Some("this is the error for replica-1"), 0),
-        ("one replica max_errors=1 succeeds", ReplicationSet { instances: vec![inst_addr_zone("replica-1", "zone-1")], max_errors: 1, ..Default::default() }, Mode::Success, vec![], None, 1),
-        ("one replica max_errors=1 fails", ReplicationSet { instances: vec![inst_addr_zone("replica-1", "zone-1")], max_errors: 1, ..Default::default() }, Mode::Fail, vec![], None, 0),
-        ("one replica max_unavail=1 succeeds", ReplicationSet { instances: vec![inst_addr_zone("replica-1", "zone-1")], max_unavailable_zones: 1, ..Default::default() }, Mode::Success, vec![], None, 1),
-        ("one replica max_unavail=1 fails", ReplicationSet { instances: vec![inst_addr_zone("replica-1", "zone-1")], max_unavailable_zones: 1, ..Default::default() }, Mode::Fail, vec![], None, 0),
+        (
+            "no replicas 0/0",
+            ReplicationSet::default(),
+            Mode::Success,
+            vec![],
+            None,
+            0,
+        ),
+        (
+            "no replicas max_errors=1",
+            ReplicationSet {
+                max_errors: 1,
+                ..Default::default()
+            },
+            Mode::Success,
+            vec![],
+            None,
+            0,
+        ),
+        (
+            "no replicas max_unavail=1",
+            ReplicationSet {
+                max_unavailable_zones: 1,
+                ..Default::default()
+            },
+            Mode::Success,
+            vec![],
+            None,
+            0,
+        ),
+        (
+            "one replica succeeds",
+            ReplicationSet {
+                instances: vec![inst_addr_zone("replica-1", "zone-1")],
+                ..Default::default()
+            },
+            Mode::Success,
+            vec!["replica-1"],
+            None,
+            0,
+        ),
+        (
+            "one replica fails",
+            ReplicationSet {
+                instances: vec![inst_addr_zone("replica-1", "zone-1")],
+                ..Default::default()
+            },
+            Mode::Fail,
+            vec![],
+            Some("this is the error for replica-1"),
+            0,
+        ),
+        (
+            "one replica max_errors=1 succeeds",
+            ReplicationSet {
+                instances: vec![inst_addr_zone("replica-1", "zone-1")],
+                max_errors: 1,
+                ..Default::default()
+            },
+            Mode::Success,
+            vec![],
+            None,
+            1,
+        ),
+        (
+            "one replica max_errors=1 fails",
+            ReplicationSet {
+                instances: vec![inst_addr_zone("replica-1", "zone-1")],
+                max_errors: 1,
+                ..Default::default()
+            },
+            Mode::Fail,
+            vec![],
+            None,
+            0,
+        ),
+        (
+            "one replica max_unavail=1 succeeds",
+            ReplicationSet {
+                instances: vec![inst_addr_zone("replica-1", "zone-1")],
+                max_unavailable_zones: 1,
+                ..Default::default()
+            },
+            Mode::Success,
+            vec![],
+            None,
+            1,
+        ),
+        (
+            "one replica max_unavail=1 fails",
+            ReplicationSet {
+                instances: vec![inst_addr_zone("replica-1", "zone-1")],
+                max_unavailable_zones: 1,
+                ..Default::default()
+            },
+            Mode::Fail,
+            vec![],
+            None,
+            0,
+        ),
         (
             "total zone failure",
             ReplicationSet {
@@ -411,7 +614,12 @@ async fn test_do_until_quorum_without_successful_context_cancellation() {
                 ..Default::default()
             },
             Mode::FailZoneB,
-            vec!["zone-a-replica-1", "zone-a-replica-2", "zone-c-replica-1", "zone-c-replica-2"],
+            vec![
+                "zone-a-replica-1",
+                "zone-a-replica-2",
+                "zone-c-replica-1",
+                "zone-c-replica-2",
+            ],
             None,
             0,
         ),
@@ -445,10 +653,16 @@ async fn test_do_until_quorum_without_successful_context_cancellation() {
                         tr.track_call(&ctx, &desc, Some(cancel));
                         let r = match m {
                             Mode::Success => Ok(desc.addr.clone()),
-                            Mode::Fail => Err(Arc::new(SimpleError(format!("this is the error for {}", desc.addr))) as BoxDynError),
+                            Mode::Fail => Err(Arc::new(SimpleError(format!(
+                                "this is the error for {}",
+                                desc.addr
+                            ))) as BoxDynError),
                             Mode::FailZoneB => {
                                 if desc.zone == "zone-b" {
-                                    Err(Arc::new(SimpleError(format!("this is the error for {}", desc.addr))) as BoxDynError)
+                                    Err(Arc::new(SimpleError(format!(
+                                        "this is the error for {}",
+                                        desc.addr
+                                    ))) as BoxDynError)
                                 } else {
                                     Ok(desc.addr.clone())
                                 }
@@ -532,7 +746,10 @@ async fn test_do_until_quorum_multiple_unavailable_zones() {
                 async move {
                     tr.track_call(&ctx, &desc, Some(cancel));
                     if desc.addr.ends_with("replica-1") {
-                        Err(Arc::new(SimpleError("error from a replica-1 instance".into())) as BoxDynError)
+                        Err(
+                            Arc::new(SimpleError("error from a replica-1 instance".into()))
+                                as BoxDynError,
+                        )
                     } else {
                         ec.lock().push(desc.addr.clone());
                         Ok(desc.addr)
@@ -606,7 +823,10 @@ async fn test_do_until_quorum_partial_zone_failure() {
                             zb.store(true, Ordering::Release);
                         }
                         if desc.addr == "zone-b-replica-2" {
-                            return Err(Arc::new(SimpleError(format!("this is the error for {}", desc.addr))) as BoxDynError);
+                            return Err(Arc::new(SimpleError(format!(
+                                "this is the error for {}",
+                                desc.addr
+                            ))) as BoxDynError);
                         }
                         Ok(desc.addr)
                     }
@@ -708,7 +928,12 @@ async fn test_do_until_quorum_zone_sorting() {
     let cfg = DoUntilQuorumConfig {
         minimize_requests: true,
         zone_sorter: Some(Arc::new(|_| {
-            vec!["zone-b".into(), "zone-d".into(), "zone-a".into(), "zone-c".into()]
+            vec![
+                "zone-b".into(),
+                "zone-d".into(),
+                "zone-a".into(),
+                "zone-c".into(),
+            ]
         })),
         ..Default::default()
     };
@@ -989,7 +1214,11 @@ async fn test_do_until_quorum_does_not_wait_for_unnecessary_slow_responses() {
     let cases = [
         (
             ReplicationSet {
-                instances: vec![inst_addr("instance-1"), inst_addr("instance-2-slow"), inst_addr("instance-3")],
+                instances: vec![
+                    inst_addr("instance-1"),
+                    inst_addr("instance-2-slow"),
+                    inst_addr("instance-3"),
+                ],
                 max_errors: 1,
                 ..Default::default()
             },
@@ -1009,7 +1238,12 @@ async fn test_do_until_quorum_does_not_wait_for_unnecessary_slow_responses() {
                 max_unavailable_zones: 1,
                 ..Default::default()
             },
-            vec!["zone-b-instance-1", "zone-b-instance-2", "zone-c-instance-1", "zone-c-instance-2"],
+            vec![
+                "zone-b-instance-1",
+                "zone-b-instance-2",
+                "zone-c-instance-1",
+                "zone-c-instance-2",
+            ],
             2usize,
         ),
     ];
@@ -1076,11 +1310,16 @@ async fn test_do_until_quorum_does_not_wait_for_unnecessary_slow_responses() {
 // Upstream: github.com/grafana/dskit/ring/replication_set_test.go::TestDoUntilQuorumWithoutSuccessfulContextCancellation_ParentContextHandling_WithoutMinimizeRequests
 #[tokio::test]
 async fn test_do_until_quorum_parent_context_handling_without_minimize_requests() {
-    let base_ctx = RingContext::background().with_value::<TestContextKey, String>("this-is-the-value-from-the-parent".into());
+    let base_ctx = RingContext::background()
+        .with_value::<TestContextKey, String>("this-is-the-value-from-the-parent".into());
     let (parent_ctx, parent_cancel) = base_ctx.with_cancel();
     let logger = Arc::new(TestTrackerLogger::default());
     let rs = ReplicationSet {
-        instances: vec![inst_addr("instance-1"), inst_addr("instance-2"), inst_addr("instance-3")],
+        instances: vec![
+            inst_addr("instance-1"),
+            inst_addr("instance-2"),
+            inst_addr("instance-3"),
+        ],
         partition_id: 123,
         ..Default::default()
     };
@@ -1128,7 +1367,14 @@ async fn test_do_until_quorum_parent_context_handling_without_minimize_requests(
 
     assert_eq!(err.to_string(), "context canceled");
     tracker.collect(3).await;
-    tracker.assert_correct(&[], &["instance-1".into(), "instance-2".into(), "instance-3".into()]);
+    tracker.assert_correct(
+        &[],
+        &[
+            "instance-1".into(),
+            "instance-2".into(),
+            "instance-3".into(),
+        ],
+    );
     assert!(logger.contains(
         "debug",
         "parent context done, returning",
@@ -1141,13 +1387,21 @@ async fn test_do_until_quorum_parent_context_handling_without_minimize_requests(
 async fn test_do_until_quorum_parent_context_handling_with_minimize_requests() {
     let cases = [
         ReplicationSet {
-            instances: vec![inst_addr_zone("instance-1", "zone-a"), inst_addr_zone("instance-2", "zone-b"), inst_addr_zone("instance-3", "zone-c")],
+            instances: vec![
+                inst_addr_zone("instance-1", "zone-a"),
+                inst_addr_zone("instance-2", "zone-b"),
+                inst_addr_zone("instance-3", "zone-c"),
+            ],
             max_unavailable_zones: 1,
             partition_id: 123,
             ..Default::default()
         },
         ReplicationSet {
-            instances: vec![inst_addr("instance-1"), inst_addr("instance-2"), inst_addr("instance-3")],
+            instances: vec![
+                inst_addr("instance-1"),
+                inst_addr("instance-2"),
+                inst_addr("instance-3"),
+            ],
             max_errors: 1,
             partition_id: 123,
             ..Default::default()
@@ -1155,7 +1409,8 @@ async fn test_do_until_quorum_parent_context_handling_with_minimize_requests() {
     ];
 
     for rs in cases {
-        let base_ctx = RingContext::background().with_value::<TestContextKey, String>("this-is-the-value-from-the-parent".into());
+        let base_ctx = RingContext::background()
+            .with_value::<TestContextKey, String>("this-is-the-value-from-the-parent".into());
         let (parent_ctx, cancel) = base_ctx.with_cancel();
         let tracker = CleanupTracker::new(2, false);
         let logger = Arc::new(TestTrackerLogger::default());
@@ -1192,7 +1447,9 @@ async fn test_do_until_quorum_parent_context_handling_with_minimize_requests() {
                 async move {
                     tr.track_call(&ctx, &desc, Some(cancel));
                     assert_eq!(
-                        ctx.value::<TestContextKey, String>().as_deref().map(String::as_str),
+                        ctx.value::<TestContextKey, String>()
+                            .as_deref()
+                            .map(String::as_str),
                         Some("this-is-the-value-from-the-parent")
                     );
                     if st.fetch_add(1, Ordering::AcqRel) + 1 >= 2 {
@@ -1218,7 +1475,10 @@ async fn test_do_until_quorum_parent_context_handling_with_minimize_requests() {
         let logs = logger.all();
         let last = logs.last().unwrap();
         assert_eq!(last.msg, "parent context done, returning");
-        assert_eq!(last.fields.get("partition_id").map(String::as_str), Some("123"));
+        assert_eq!(
+            last.fields.get("partition_id").map(String::as_str),
+            Some("123")
+        );
     }
 }
 
@@ -1243,7 +1503,11 @@ async fn test_do_until_quorum_instance_context_handling() {
         ),
         (
             ReplicationSet {
-                instances: vec![inst_addr("instance-1"), inst_addr("instance-2"), inst_addr("instance-3")],
+                instances: vec![
+                    inst_addr("instance-1"),
+                    inst_addr("instance-2"),
+                    inst_addr("instance-3"),
+                ],
                 max_errors: 1,
                 ..Default::default()
             },
@@ -1280,7 +1544,9 @@ async fn test_do_until_quorum_instance_context_handling() {
 
         let first_inst = &results[0];
         let cancel = tracker.cancels.lock().get(first_inst).unwrap().clone();
-        cancel.cancel(Some(Arc::new(CancellationError::new("cancelling first instance"))));
+        cancel.cancel(Some(Arc::new(CancellationError::new(
+            "cancelling first instance",
+        ))));
 
         let ctxs = tracker.contexts.lock();
         for addr in &results {
@@ -1375,9 +1641,18 @@ async fn test_do_until_quorum_hedging_zone_aware() {
     tracker.assert_correct(&successful, &cleaned);
 
     let inv = invocations.lock();
-    assert_eq!(unique_zone_count(&inv[0..4].iter().map(|(d, _)| d.clone()).collect::<Vec<_>>()), 2);
-    assert_eq!(unique_zone_count(&inv[4..6].iter().map(|(d, _)| d.clone()).collect::<Vec<_>>()), 1);
-    assert_eq!(unique_zone_count(&inv[6..8].iter().map(|(d, _)| d.clone()).collect::<Vec<_>>()), 1);
+    assert_eq!(
+        unique_zone_count(&inv[0..4].iter().map(|(d, _)| d.clone()).collect::<Vec<_>>()),
+        2
+    );
+    assert_eq!(
+        unique_zone_count(&inv[4..6].iter().map(|(d, _)| d.clone()).collect::<Vec<_>>()),
+        1
+    );
+    assert_eq!(
+        unique_zone_count(&inv[6..8].iter().map(|(d, _)| d.clone()).collect::<Vec<_>>()),
+        1
+    );
 
     let tol = Duration::from_millis(200);
     for (_, d) in &inv[0..4] {
@@ -1524,7 +1799,11 @@ async fn test_do_until_quorum_instance_context_handling_with_cancel() {
         ),
         (
             ReplicationSet {
-                instances: vec![inst_addr("instance-1"), inst_addr("instance-2"), inst_addr("instance-3")],
+                instances: vec![
+                    inst_addr("instance-1"),
+                    inst_addr("instance-2"),
+                    inst_addr("instance-3"),
+                ],
                 max_errors: 1,
                 ..Default::default()
             },
@@ -1551,7 +1830,9 @@ async fn test_do_until_quorum_instance_context_handling_with_cancel() {
                 async move {
                     tr.track_call(&ictx, &desc, None);
                     assert_eq!(
-                        ictx.value::<TestContextKey, String>().as_deref().map(String::as_str),
+                        ictx.value::<TestContextKey, String>()
+                            .as_deref()
+                            .map(String::as_str),
                         Some("this-is-the-value-from-the-parent")
                     );
                     Ok(desc.addr)
@@ -1599,7 +1880,11 @@ async fn test_do_multi_until_quorum_without_successful_context_cancellation() {
         .await;
         assert_elements_match(
             res.unwrap(),
-            vec!["instance-1".into(), "instance-2".into(), "instance-3".into()],
+            vec![
+                "instance-1".into(),
+                "instance-2".into(),
+                "instance-3".into(),
+            ],
         );
         assert_eq!(wctx.err(), Some(ContextError::Canceled));
         assert_eq!(wctx.cause().unwrap().to_string(), "all requests completed");
@@ -1625,7 +1910,11 @@ async fn test_do_multi_until_quorum_without_successful_context_cancellation() {
         .await;
         assert_elements_match(
             res.unwrap(),
-            vec!["instance-1".into(), "instance-2".into(), "instance-3".into()],
+            vec![
+                "instance-1".into(),
+                "instance-2".into(),
+                "instance-3".into(),
+            ],
         );
         let list = tracked.lock();
         for (ctx, cancel) in list.iter() {
@@ -1809,9 +2098,18 @@ async fn test_do_multi_until_quorum_without_successful_context_cancellation() {
 fn rs_changes_initial() -> ReplicationSet {
     ReplicationSet {
         instances: vec![
-            InstanceDesc { id: "ingester-0".into(), ..Default::default() },
-            InstanceDesc { id: "ingester-1".into(), ..Default::default() },
-            InstanceDesc { id: "ingester-2".into(), ..Default::default() },
+            InstanceDesc {
+                id: "ingester-0".into(),
+                ..Default::default()
+            },
+            InstanceDesc {
+                id: "ingester-1".into(),
+                ..Default::default()
+            },
+            InstanceDesc {
+                id: "ingester-2".into(),
+                ..Default::default()
+            },
         ],
         ..Default::default()
     }
@@ -1823,9 +2121,19 @@ fn rs_changes_cases() -> Vec<(&'static str, ReplicationSet, bool, bool, bool)> {
             "timestamp changed",
             ReplicationSet {
                 instances: vec![
-                    InstanceDesc { id: "ingester-0".into(), timestamp: 3_600_000_000, ..Default::default() },
-                    InstanceDesc { id: "ingester-1".into(), ..Default::default() },
-                    InstanceDesc { id: "ingester-2".into(), ..Default::default() },
+                    InstanceDesc {
+                        id: "ingester-0".into(),
+                        timestamp: 3_600_000_000,
+                        ..Default::default()
+                    },
+                    InstanceDesc {
+                        id: "ingester-1".into(),
+                        ..Default::default()
+                    },
+                    InstanceDesc {
+                        id: "ingester-2".into(),
+                        ..Default::default()
+                    },
                 ],
                 ..Default::default()
             },
@@ -1837,9 +2145,19 @@ fn rs_changes_cases() -> Vec<(&'static str, ReplicationSet, bool, bool, bool)> {
             "state changed",
             ReplicationSet {
                 instances: vec![
-                    InstanceDesc { id: "ingester-0".into(), state: InstanceState::Pending as i32, ..Default::default() },
-                    InstanceDesc { id: "ingester-1".into(), ..Default::default() },
-                    InstanceDesc { id: "ingester-2".into(), ..Default::default() },
+                    InstanceDesc {
+                        id: "ingester-0".into(),
+                        state: InstanceState::Pending as i32,
+                        ..Default::default()
+                    },
+                    InstanceDesc {
+                        id: "ingester-1".into(),
+                        ..Default::default()
+                    },
+                    InstanceDesc {
+                        id: "ingester-2".into(),
+                        ..Default::default()
+                    },
                 ],
                 ..Default::default()
             },
@@ -1851,9 +2169,19 @@ fn rs_changes_cases() -> Vec<(&'static str, ReplicationSet, bool, bool, bool)> {
             "addr changed",
             ReplicationSet {
                 instances: vec![
-                    InstanceDesc { id: "ingester-0".into(), addr: "127.0.0.1".into(), ..Default::default() },
-                    InstanceDesc { id: "ingester-1".into(), ..Default::default() },
-                    InstanceDesc { id: "ingester-2".into(), ..Default::default() },
+                    InstanceDesc {
+                        id: "ingester-0".into(),
+                        addr: "127.0.0.1".into(),
+                        ..Default::default()
+                    },
+                    InstanceDesc {
+                        id: "ingester-1".into(),
+                        ..Default::default()
+                    },
+                    InstanceDesc {
+                        id: "ingester-2".into(),
+                        ..Default::default()
+                    },
                 ],
                 ..Default::default()
             },
@@ -1865,10 +2193,22 @@ fn rs_changes_cases() -> Vec<(&'static str, ReplicationSet, bool, bool, bool)> {
             "more instances",
             ReplicationSet {
                 instances: vec![
-                    InstanceDesc { id: "ingester-0".into(), ..Default::default() },
-                    InstanceDesc { id: "ingester-1".into(), ..Default::default() },
-                    InstanceDesc { id: "ingester-2".into(), ..Default::default() },
-                    InstanceDesc { id: "ingester-4".into(), ..Default::default() },
+                    InstanceDesc {
+                        id: "ingester-0".into(),
+                        ..Default::default()
+                    },
+                    InstanceDesc {
+                        id: "ingester-1".into(),
+                        ..Default::default()
+                    },
+                    InstanceDesc {
+                        id: "ingester-2".into(),
+                        ..Default::default()
+                    },
+                    InstanceDesc {
+                        id: "ingester-4".into(),
+                        ..Default::default()
+                    },
                 ],
                 ..Default::default()
             },
@@ -1893,7 +2233,11 @@ fn test_has_replication_set_changed_ignores_timestamp() {
 fn test_has_replication_set_changed_without_state_ignores_timestamp_and_state() {
     let init = rs_changes_initial();
     for (name, next, _, exp, _) in rs_changes_cases() {
-        assert_eq!(has_replication_set_changed_without_state(&init, &next), exp, "{name}");
+        assert_eq!(
+            has_replication_set_changed_without_state(&init, &next),
+            exp,
+            "{name}"
+        );
     }
 }
 
@@ -1902,7 +2246,11 @@ fn test_has_replication_set_changed_without_state_ignores_timestamp_and_state() 
 fn test_has_replication_set_changed_without_state_or_addr_ignores_timestamp_and_state_and_addr() {
     let init = rs_changes_initial();
     for (name, next, _, _, exp) in rs_changes_cases() {
-        assert_eq!(has_replication_set_changed_without_state_or_addr(&init, &next), exp, "{name}");
+        assert_eq!(
+            has_replication_set_changed_without_state_or_addr(&init, &next),
+            exp,
+            "{name}"
+        );
     }
 }
 
@@ -1912,15 +2260,42 @@ fn test_replication_set_zone_count() {
     let cases = [
         (vec![], 0usize),
         (vec![inst_addr("instance-1")], 1),
-        (vec![inst_addr("instance-1"), inst_addr("instance-2"), inst_addr("instance-3")], 1),
-        (vec![inst_addr_zone("instance-1", "zone-a")], 1),
-        (vec![inst_addr_zone("instance-1", "zone-a"), inst_addr_zone("instance-2", "zone-a"), inst_addr_zone("instance-3", "zone-a")], 1),
-        (vec![inst_addr_zone("instance-1", "zone-a"), inst_addr_zone("instance-2", "zone-b"), inst_addr_zone("instance-3", "zone-c")], 3),
         (
             vec![
-                inst_addr_zone("za1", "zone-a"), inst_addr_zone("za2", "zone-a"), inst_addr_zone("za3", "zone-a"),
-                inst_addr_zone("zb1", "zone-b"), inst_addr_zone("zb2", "zone-b"), inst_addr_zone("zb3", "zone-b"),
-                inst_addr_zone("zc1", "zone-c"), inst_addr_zone("zc2", "zone-c"), inst_addr_zone("zc3", "zone-c"),
+                inst_addr("instance-1"),
+                inst_addr("instance-2"),
+                inst_addr("instance-3"),
+            ],
+            1,
+        ),
+        (vec![inst_addr_zone("instance-1", "zone-a")], 1),
+        (
+            vec![
+                inst_addr_zone("instance-1", "zone-a"),
+                inst_addr_zone("instance-2", "zone-a"),
+                inst_addr_zone("instance-3", "zone-a"),
+            ],
+            1,
+        ),
+        (
+            vec![
+                inst_addr_zone("instance-1", "zone-a"),
+                inst_addr_zone("instance-2", "zone-b"),
+                inst_addr_zone("instance-3", "zone-c"),
+            ],
+            3,
+        ),
+        (
+            vec![
+                inst_addr_zone("za1", "zone-a"),
+                inst_addr_zone("za2", "zone-a"),
+                inst_addr_zone("za3", "zone-a"),
+                inst_addr_zone("zb1", "zone-b"),
+                inst_addr_zone("zb2", "zone-b"),
+                inst_addr_zone("zb3", "zone-b"),
+                inst_addr_zone("zc1", "zone-c"),
+                inst_addr_zone("zc2", "zone-c"),
+                inst_addr_zone("zc3", "zone-c"),
             ],
             3,
         ),
@@ -2067,7 +2442,9 @@ async fn test_default_result_tracker_start_all_requests() {
     t.start_all_requests();
 
     for (idx, inst) in instances.iter().enumerate() {
-        t.await_start(&RingContext::background(), idx).await.unwrap();
+        t.await_start(&RingContext::background(), idx)
+            .await
+            .unwrap();
         assert!(logger.contains(
             "debug",
             "starting request to instance",
@@ -2095,7 +2472,11 @@ async fn test_default_result_tracker_start_minimum_requests_no_failing() {
 
     for _ in 0..iterations {
         let logger = Arc::new(TestTrackerLogger::default());
-        let t = Arc::new(DefaultResultTracker::new(instances.clone(), 1, Some(logger.clone())));
+        let t = Arc::new(DefaultResultTracker::new(
+            instances.clone(),
+            1,
+            Some(logger.clone()),
+        ));
         t.start_minimum_requests();
 
         let results = Arc::new(Mutex::new(HashMap::<usize, Result<(), BoxDynError>>::new()));
@@ -2128,7 +2509,10 @@ async fn test_default_result_tracker_start_minimum_requests_no_failing() {
     let expected = (iterations as f64) * 0.75;
     for c in &counts {
         let v = c.load(Ordering::Acquire) as f64;
-        assert!((v - expected).abs() <= expected * 0.25, "got {v}, expected ~{expected}");
+        assert!(
+            (v - expected).abs() <= expected * 0.25,
+            "got {v}, expected ~{expected}"
+        );
     }
 }
 
@@ -2142,7 +2526,11 @@ async fn test_default_result_tracker_start_minimum_requests_failing_below_max() 
         inst_id_addr("instance-4", "127.0.0.4"),
     ];
     let logger = Arc::new(TestTrackerLogger::default());
-    let t = Arc::new(DefaultResultTracker::new(instances.clone(), 2, Some(logger.clone())));
+    let t = Arc::new(DefaultResultTracker::new(
+        instances.clone(),
+        2,
+        Some(logger.clone()),
+    ));
     t.start_minimum_requests();
 
     let released = Arc::new(Mutex::new(Vec::<usize>::new()));
@@ -2209,7 +2597,11 @@ async fn test_default_result_tracker_start_minimum_requests_failing_equal_to_max
         });
     }
 
-    assert!(poll_until(Duration::from_secs(1), || released.load(Ordering::Acquire) == 4).await);
+    assert!(
+        poll_until(Duration::from_secs(1), || released.load(Ordering::Acquire)
+            == 4)
+        .await
+    );
     t.done(None, None);
     t.done(None, None);
     assert_eq!(signalled.load(Ordering::Acquire), 4);
@@ -2246,7 +2638,11 @@ async fn test_default_result_tracker_start_minimum_requests_more_failing_than_ma
         });
     }
 
-    assert!(poll_until(Duration::from_secs(1), || released.load(Ordering::Acquire) == 4).await);
+    assert!(
+        poll_until(Duration::from_secs(1), || released.load(Ordering::Acquire)
+            == 4)
+        .await
+    );
     t.done(None, None);
     t.done(None, None);
     assert_eq!(signalled.load(Ordering::Acquire), 4);
@@ -2258,7 +2654,10 @@ async fn test_default_result_tracker_start_minimum_requests_more_failing_than_ma
 async fn test_default_result_tracker_start_minimum_requests_max_errors_is_num_instances() {
     let t = DefaultResultTracker::new(vec![inst_addr("127.0.0.1")], 1, None);
     t.start_minimum_requests();
-    let err = t.await_start(&RingContext::background(), 0).await.unwrap_err();
+    let err = t
+        .await_start(&RingContext::background(), 0)
+        .await
+        .unwrap_err();
     assert_eq!(err.to_string(), ErrResultNotNeeded.to_string());
 }
 
@@ -2272,7 +2671,11 @@ async fn test_default_result_tracker_start_additional_requests() {
         inst_id_addr("instance-4", "127.0.0.4"),
     ];
     let logger = Arc::new(TestTrackerLogger::default());
-    let t = Arc::new(DefaultResultTracker::new(instances, 2, Some(logger.clone())));
+    let t = Arc::new(DefaultResultTracker::new(
+        instances,
+        2,
+        Some(logger.clone()),
+    ));
     t.start_minimum_requests();
 
     let signalled = Arc::new(AtomicUsize::new(0));
@@ -2280,21 +2683,37 @@ async fn test_default_result_tracker_start_additional_requests() {
         let tc = Arc::clone(&t);
         let sig = Arc::clone(&signalled);
         tokio::spawn(async move {
-            if tc.await_start(&RingContext::background(), idx).await.is_ok() {
+            if tc
+                .await_start(&RingContext::background(), idx)
+                .await
+                .is_ok()
+            {
                 sig.fetch_add(1, Ordering::AcqRel);
             }
         });
     }
 
-    assert!(poll_until(Duration::from_secs(1), || signalled.load(Ordering::Acquire) == 2).await);
+    assert!(
+        poll_until(Duration::from_secs(1), || signalled.load(Ordering::Acquire)
+            == 2)
+        .await
+    );
     assert_eq!(logger.all().len(), 2);
 
     t.start_additional_requests();
-    assert!(poll_until(Duration::from_secs(1), || signalled.load(Ordering::Acquire) == 3).await);
+    assert!(
+        poll_until(Duration::from_secs(1), || signalled.load(Ordering::Acquire)
+            == 3)
+        .await
+    );
     assert_eq!(logger.all().len(), 3);
 
     t.start_additional_requests();
-    assert!(poll_until(Duration::from_secs(1), || signalled.load(Ordering::Acquire) == 4).await);
+    assert!(
+        poll_until(Duration::from_secs(1), || signalled.load(Ordering::Acquire)
+            == 4)
+        .await
+    );
     assert_eq!(logger.all().len(), 4);
 }
 
@@ -2312,30 +2731,50 @@ fn test_default_context_tracker() {
 
     for c in [&c1, &c2, &c3, &c4] {
         assert_eq!(
-            c.value::<TestContextKey, String>().as_deref().map(String::as_str),
+            c.value::<TestContextKey, String>()
+                .as_deref()
+                .map(String::as_str),
             Some("this-is-the-value-from-the-parent")
         );
         assert_eq!(c.err(), None);
     }
 
-    t.cancel_context_for(0, Some(Arc::new(CancellationError::new("instance 1 cancellation cause"))));
+    t.cancel_context_for(
+        0,
+        Some(Arc::new(CancellationError::new(
+            "instance 1 cancellation cause",
+        ))),
+    );
     assert_eq!(c1.err(), Some(ContextError::Canceled));
-    assert_eq!(c1.cause().unwrap().to_string(), "context canceled: instance 1 cancellation cause");
+    assert_eq!(
+        c1.cause().unwrap().to_string(),
+        "context canceled: instance 1 cancellation cause"
+    );
     for c in [&c2, &c3, &c4] {
         assert_eq!(c.err(), None);
     }
 
-    cancel2.cancel(Some(Arc::new(CancellationError::new("instance 2 cancellation cause"))));
+    cancel2.cancel(Some(Arc::new(CancellationError::new(
+        "instance 2 cancellation cause",
+    ))));
     assert_eq!(c2.err(), Some(ContextError::Canceled));
-    assert_eq!(c2.cause().unwrap().to_string(), "context canceled: instance 2 cancellation cause");
+    assert_eq!(
+        c2.cause().unwrap().to_string(),
+        "context canceled: instance 2 cancellation cause"
+    );
     for c in [&c3, &c4] {
         assert_eq!(c.err(), None);
     }
 
-    t.cancel_all_contexts(Some(Arc::new(CancellationError::new("remaining instances cancellation cause"))));
+    t.cancel_all_contexts(Some(Arc::new(CancellationError::new(
+        "remaining instances cancellation cause",
+    ))));
     for c in [&c3, &c4] {
         assert_eq!(c.err(), Some(ContextError::Canceled));
-        assert_eq!(c.cause().unwrap().to_string(), "context canceled: remaining instances cancellation cause");
+        assert_eq!(
+            c.cause().unwrap().to_string(),
+            "context canceled: remaining instances cancellation cause"
+        );
     }
 }
 
@@ -2474,7 +2913,9 @@ async fn test_zone_aware_result_tracker_start_all_requests() {
     t.start_all_requests();
 
     for idx in 0..6 {
-        t.await_start(&RingContext::background(), idx).await.unwrap();
+        t.await_start(&RingContext::background(), idx)
+            .await
+            .unwrap();
     }
     assert_eq!(logger.all().len(), 3);
     for z in ["zone-a", "zone-b", "zone-c"] {
@@ -2549,7 +2990,10 @@ async fn test_zone_aware_result_tracker_start_minimum_requests_no_failing() {
     let expected = (iterations as f64) * (2.0 / 3.0);
     for zc in &zone_counts {
         let v = zc.load(Ordering::Acquire) as f64;
-        assert!((v - expected).abs() <= expected * 0.25, "got {v}, expected ~{expected}");
+        assert!(
+            (v - expected).abs() <= expected * 0.25,
+            "got {v}, expected ~{expected}"
+        );
     }
 }
 
@@ -2598,14 +3042,20 @@ async fn test_zone_aware_result_tracker_failing_zones_less_than_max_single_failu
     assert_eq!(signalled.load(Ordering::Acquire), 4);
 
     let first_idx = released.lock()[0];
-    t.done(Some(first_idx), Some(&SimpleError("something went wrong".into())));
+    t.done(
+        Some(first_idx),
+        Some(&SimpleError("something went wrong".into())),
+    );
 
     assert!(poll_until(Duration::from_secs(1), || released.lock().len() == 6).await);
     assert_eq!(signalled.load(Ordering::Acquire), 6);
     assert!(logger.contains(
         "warn",
         "request to instance has failed, zone cannot contribute to quorum",
-        &[("zone", &instances[first_idx].zone), ("err", "something went wrong")]
+        &[
+            ("zone", &instances[first_idx].zone),
+            ("err", "something went wrong")
+        ]
     ));
 
     let rem: Vec<usize> = released.lock()[1..].to_vec();
@@ -2621,7 +3071,12 @@ async fn test_zone_aware_result_tracker_failing_zones_less_than_max_single_failu
 #[tokio::test]
 async fn test_zone_aware_result_tracker_failing_zones_less_than_max_multiple_failures_in_zone() {
     let instances = eight_zone_instances();
-    let t = Arc::new(ZoneAwareResultTracker::new(instances.clone(), 2, None, None));
+    let t = Arc::new(ZoneAwareResultTracker::new(
+        instances.clone(),
+        2,
+        None,
+        None,
+    ));
     t.start_minimum_requests();
 
     let released = Arc::new(Mutex::new(Vec::<usize>::new()));
@@ -2641,7 +3096,10 @@ async fn test_zone_aware_result_tracker_failing_zones_less_than_max_multiple_fai
 
     assert!(poll_until(Duration::from_secs(1), || released.lock().len() == 4).await);
     let failing_idx = released.lock()[0];
-    t.done(Some(failing_idx), Some(&SimpleError("something went wrong".into())));
+    t.done(
+        Some(failing_idx),
+        Some(&SimpleError("something went wrong".into())),
+    );
 
     assert!(poll_until(Duration::from_secs(1), || released.lock().len() == 6).await);
     assert_eq!(signalled.load(Ordering::Acquire), 6);
@@ -2652,7 +3110,10 @@ async fn test_zone_aware_result_tracker_failing_zones_less_than_max_multiple_fai
         .copied()
         .find(|&i| i != failing_idx && instances[i].zone == instances[failing_idx].zone)
         .unwrap();
-    t.done(Some(other_in_zone), Some(&SimpleError("something else went wrong".into())));
+    t.done(
+        Some(other_in_zone),
+        Some(&SimpleError("something else went wrong".into())),
+    );
 
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(released.lock().len(), 6);
@@ -2675,7 +3136,12 @@ async fn test_zone_aware_result_tracker_failing_zones_less_than_max_multiple_fai
 #[tokio::test]
 async fn test_zone_aware_result_tracker_failing_zones_equal_to_max() {
     let instances = eight_zone_instances();
-    let t = Arc::new(ZoneAwareResultTracker::new(instances.clone(), 2, None, None));
+    let t = Arc::new(ZoneAwareResultTracker::new(
+        instances.clone(),
+        2,
+        None,
+        None,
+    ));
     t.start_minimum_requests();
 
     let released = Arc::new(Mutex::new(Vec::<usize>::new()));
@@ -2755,7 +3221,10 @@ async fn test_zone_aware_result_tracker_max_unavailable_zones_is_num_zones() {
     t.start_minimum_requests();
 
     for idx in 0..2 {
-        let err = t.await_start(&RingContext::background(), idx).await.unwrap_err();
+        let err = t
+            .await_start(&RingContext::background(), idx)
+            .await
+            .unwrap_err();
         assert_eq!(err.to_string(), ErrResultNotNeeded.to_string());
     }
 }
@@ -2774,7 +3243,12 @@ async fn test_zone_aware_result_tracker_zone_sorting() {
         instances,
         2,
         Some(Arc::new(|_| {
-            vec!["zone-c".into(), "zone-a".into(), "zone-d".into(), "zone-b".into()]
+            vec![
+                "zone-c".into(),
+                "zone-a".into(),
+                "zone-d".into(),
+                "zone-b".into(),
+            ]
         })),
         None,
     ));
@@ -2784,16 +3258,30 @@ async fn test_zone_aware_result_tracker_zone_sorting() {
         let tc = Arc::clone(&t);
         let rel = Arc::clone(&released);
         tokio::spawn(async move {
-            tc.await_start(&RingContext::background(), idx).await.unwrap();
+            tc.await_start(&RingContext::background(), idx)
+                .await
+                .unwrap();
             rel.lock()[idx] = true;
         });
     }
 
-    assert!(poll_until(Duration::from_secs(1), || *released.lock() == [true, false, true, false]).await);
+    assert!(
+        poll_until(Duration::from_secs(1), || *released.lock()
+            == [true, false, true, false])
+        .await
+    );
     t.done(Some(0), Some(&SimpleError("zone A failed".into())));
-    assert!(poll_until(Duration::from_secs(1), || *released.lock() == [true, false, true, true]).await);
+    assert!(
+        poll_until(Duration::from_secs(1), || *released.lock()
+            == [true, false, true, true])
+        .await
+    );
     t.done(Some(3), Some(&SimpleError("zone D failed".into())));
-    assert!(poll_until(Duration::from_secs(1), || *released.lock() == [true, true, true, true]).await);
+    assert!(
+        poll_until(Duration::from_secs(1), || *released.lock()
+            == [true, true, true, true])
+        .await
+    );
 }
 
 // Upstream: github.com/grafana/dskit/ring/replication_set_tracker_test.go::TestZoneAwareResultTracker_StartAdditionalRequests
@@ -2801,7 +3289,12 @@ async fn test_zone_aware_result_tracker_zone_sorting() {
 async fn test_zone_aware_result_tracker_start_additional_requests() {
     let instances = eight_zone_instances();
     let logger = Arc::new(TestTrackerLogger::default());
-    let t = Arc::new(ZoneAwareResultTracker::new(instances.clone(), 2, None, Some(logger.clone())));
+    let t = Arc::new(ZoneAwareResultTracker::new(
+        instances.clone(),
+        2,
+        None,
+        Some(logger.clone()),
+    ));
     t.start_minimum_requests();
 
     let signalled = Arc::new(AtomicUsize::new(0));
@@ -2809,21 +3302,37 @@ async fn test_zone_aware_result_tracker_start_additional_requests() {
         let tc = Arc::clone(&t);
         let sig = Arc::clone(&signalled);
         tokio::spawn(async move {
-            if tc.await_start(&RingContext::background(), idx).await.is_ok() {
+            if tc
+                .await_start(&RingContext::background(), idx)
+                .await
+                .is_ok()
+            {
                 sig.fetch_add(1, Ordering::AcqRel);
             }
         });
     }
 
-    assert!(poll_until(Duration::from_secs(1), || signalled.load(Ordering::Acquire) == 4).await);
+    assert!(
+        poll_until(Duration::from_secs(1), || signalled.load(Ordering::Acquire)
+            == 4)
+        .await
+    );
     assert_eq!(logger.all().len(), 2);
 
     t.start_additional_requests();
-    assert!(poll_until(Duration::from_secs(1), || signalled.load(Ordering::Acquire) == 6).await);
+    assert!(
+        poll_until(Duration::from_secs(1), || signalled.load(Ordering::Acquire)
+            == 6)
+        .await
+    );
     assert_eq!(logger.all().len(), 3);
 
     t.start_additional_requests();
-    assert!(poll_until(Duration::from_secs(1), || signalled.load(Ordering::Acquire) == 8).await);
+    assert!(
+        poll_until(Duration::from_secs(1), || signalled.load(Ordering::Acquire)
+            == 8)
+        .await
+    );
     assert_eq!(logger.all().len(), 4);
 }
 
@@ -2851,31 +3360,51 @@ fn test_zone_aware_context_tracker() {
 
     for c in [&c0, &c1, &c2, &c3, &c4, &c5] {
         assert_eq!(
-            c.value::<TestContextKey, String>().as_deref().map(String::as_str),
+            c.value::<TestContextKey, String>()
+                .as_deref()
+                .map(String::as_str),
             Some("this-is-the-value-from-the-parent")
         );
         assert_eq!(c.err(), None);
     }
 
-    t.cancel_context_for(0, Some(Arc::new(CancellationError::new("instance 1 cancellation cause"))));
+    t.cancel_context_for(
+        0,
+        Some(Arc::new(CancellationError::new(
+            "instance 1 cancellation cause",
+        ))),
+    );
     assert_eq!(c0.err(), Some(ContextError::Canceled));
     assert_eq!(c1.err(), Some(ContextError::Canceled));
-    assert_eq!(c0.cause().unwrap().to_string(), "context canceled: instance 1 cancellation cause");
-    assert_eq!(c1.cause().unwrap().to_string(), "context canceled: instance 1 cancellation cause");
+    assert_eq!(
+        c0.cause().unwrap().to_string(),
+        "context canceled: instance 1 cancellation cause"
+    );
+    assert_eq!(
+        c1.cause().unwrap().to_string(),
+        "context canceled: instance 1 cancellation cause"
+    );
     for c in [&c2, &c3, &c4, &c5] {
         assert_eq!(c.err(), None);
     }
 
-    cancel2.cancel(Some(Arc::new(CancellationError::new("instance 3 cancellation cause"))));
+    cancel2.cancel(Some(Arc::new(CancellationError::new(
+        "instance 3 cancellation cause",
+    ))));
     assert_eq!(c2.err(), Some(ContextError::Canceled));
     for c in [&c3, &c4, &c5] {
         assert_eq!(c.err(), None);
     }
 
-    t.cancel_all_contexts(Some(Arc::new(CancellationError::new("remaining instances cancellation cause"))));
+    t.cancel_all_contexts(Some(Arc::new(CancellationError::new(
+        "remaining instances cancellation cause",
+    ))));
     for c in [&c3, &c4, &c5] {
         assert_eq!(c.err(), Some(ContextError::Canceled));
-        assert_eq!(c.cause().unwrap().to_string(), "context canceled: remaining instances cancellation cause");
+        assert_eq!(
+            c.cause().unwrap().to_string(),
+            "context canceled: remaining instances cancellation cause"
+        );
     }
 }
 
@@ -2884,7 +3413,10 @@ fn test_zone_aware_context_tracker() {
 fn test_inflight_instance_tracker() {
     let sets = vec![
         ReplicationSet {
-            instances: vec![inst_id_addr("instance-1", ""), inst_id_addr("instance-2", "")],
+            instances: vec![
+                inst_id_addr("instance-1", ""),
+                inst_id_addr("instance-2", ""),
+            ],
             ..Default::default()
         },
         ReplicationSet {

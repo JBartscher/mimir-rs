@@ -7,23 +7,23 @@ use std::sync::Arc;
 
 use mimir_compactor::bucket_compactor::{
     block_meta_from_tsdb_dir, convert_compaction_result_to_for_each_jobs, default_group_key,
-    verify_compacted_blocks_time_ranges, CompactorError, BucketCompactor, BucketCompactorMetrics, MetaSyncer,
-    NoCompactionMarkFilter, ShardAwareDeduplicateFilter, SplitAndMergePlannerAdapter,
+    verify_compacted_blocks_time_ranges, BucketCompactor, BucketCompactorMetrics, CompactorError,
+    MetaSyncer, NoCompactionMarkFilter, ShardAwareDeduplicateFilter, SplitAndMergePlannerAdapter,
     TsdbCompactor,
 };
 use mimir_compactor::job::Job;
+use mimir_storage::shipper::NoCompactReason;
 use mimir_storage::shipper::{
     BlockMeta, BlockMetaCompaction, ThanosDownsample, ThanosMeta, DELETION_MARK_FILENAME,
 };
 use mimir_storage::tsdb_blocks::block::fetcher::{MetaFetcher, MetadataFilter};
-use mimir_storage::shipper::NoCompactReason;
 use mimir_storage::BucketClient;
-use mimir_tsdb::compact::CompactError;
-use mimir_tsdb::index::IndexError;
 use mimir_tsdb::block::{Block, BlockMetaCompaction as TsdbCompaction};
 use mimir_tsdb::chunkenc::{EncodedChunk, Encoding, XorChunk};
 use mimir_tsdb::chunks_block::ChunkMeta;
+use mimir_tsdb::compact::CompactError;
 use mimir_tsdb::compact::{write_block_from_series, CompactionSeries};
+use mimir_tsdb::index::IndexError;
 use mimir_tsdb::labels::Labels;
 use prometheus::Counter;
 use ulid::Ulid;
@@ -225,7 +225,10 @@ async fn test_no_compaction_mark_filter() {
         .await
         .unwrap();
     bucket
-        .upload(&format!("markers/{b4}-no-compact-mark.json"), "invalid json")
+        .upload(
+            &format!("markers/{b4}-no-compact-mark.json"),
+            "invalid json",
+        )
         .await
         .unwrap();
     // Legacy per-block marker without a global markers/ copy must be ignored (matching Go v3.2.5).
@@ -671,8 +674,11 @@ type IndexErrorCase = (fn() -> CompactorError, NoCompactReason, &'static str);
 fn typed_index_errors() -> Vec<IndexErrorCase> {
     vec![
         (
-            (|| CompactorError::Compact(CompactError::Index(IndexError::PostingsOffsetTableTooLarge(1))))
-                as fn() -> CompactorError,
+            (|| {
+                CompactorError::Compact(CompactError::Index(
+                    IndexError::PostingsOffsetTableTooLarge(1),
+                ))
+            }) as fn() -> CompactorError,
             NoCompactReason::PostingsOffsetTableTooLarge,
             "postings-offset-table-too-large",
         ),
@@ -750,9 +756,18 @@ fn test_permanent_index_error_reason_typed_and_wrapped() {
     use mimir_compactor::bucket_compactor::permanent_index_error_reason;
     for (mk, reason, _) in typed_index_errors() {
         assert_eq!(permanent_index_error_reason(&mk()), Some(reason.clone()));
-        assert_eq!(permanent_index_error_reason(&wrap_group(mk())), Some(reason.clone()));
-        assert_eq!(permanent_index_error_reason(&wrap_multi(mk())), Some(reason.clone()));
-        assert_eq!(permanent_index_error_reason(&wrap_aggregate(mk())), Some(reason.clone()));
+        assert_eq!(
+            permanent_index_error_reason(&wrap_group(mk())),
+            Some(reason.clone())
+        );
+        assert_eq!(
+            permanent_index_error_reason(&wrap_multi(mk())),
+            Some(reason.clone())
+        );
+        assert_eq!(
+            permanent_index_error_reason(&wrap_aggregate(mk())),
+            Some(reason.clone())
+        );
         assert_eq!(
             permanent_index_error_reason(&wrap_group(wrap_aggregate(mk()))),
             Some(reason)
@@ -782,18 +797,27 @@ async fn test_handle_known_errors_permanent_index_errors_mark_older_half() {
                 .unwrap();
             for n in [1u64, 2] {
                 assert!(
-                    bucket.exists(&format!("{}/no-compact-mark.json", id(n))).await.unwrap(),
+                    bucket
+                        .exists(&format!("{}/no-compact-mark.json", id(n)))
+                        .await
+                        .unwrap(),
                     "{reason:?} block {n}"
                 );
             }
             for n in [3u64, 4] {
                 assert!(
-                    !bucket.exists(&format!("{}/no-compact-mark.json", id(n))).await.unwrap(),
+                    !bucket
+                        .exists(&format!("{}/no-compact-mark.json", id(n)))
+                        .await
+                        .unwrap(),
                     "{reason:?} block {n}"
                 );
             }
             assert_eq!(
-                metrics.blocks_marked_for_no_compact.with_label_values(&[label]).get(),
+                metrics
+                    .blocks_marked_for_no_compact
+                    .with_label_values(&[label])
+                    .get(),
                 2.0
             );
         }
@@ -811,12 +835,21 @@ async fn test_handle_known_errors_permanent_index_errors_canceled_writes_no_mark
         let res = compactor
             .handle_known_compaction_errors_with_cancel(&job, &mk(), &cancel)
             .await;
-        assert!(matches!(res, Err(CompactorError::ContextCanceled)), "{res:?}");
+        assert!(
+            matches!(res, Err(CompactorError::ContextCanceled)),
+            "{res:?}"
+        );
         for n in 1u64..=4 {
-            assert!(!bucket.exists(&format!("{}/no-compact-mark.json", id(n))).await.unwrap());
+            assert!(!bucket
+                .exists(&format!("{}/no-compact-mark.json", id(n)))
+                .await
+                .unwrap());
         }
         assert_eq!(
-            metrics.blocks_marked_for_no_compact.with_label_values(&[label]).get(),
+            metrics
+                .blocks_marked_for_no_compact
+                .with_label_values(&[label])
+                .get(),
             0.0
         );
     }
@@ -833,10 +866,16 @@ async fn test_handle_known_errors_permanent_index_errors_without_skip_unhealthy(
             .await
             .is_err());
         for n in 1u64..=4 {
-            assert!(!bucket.exists(&format!("{}/no-compact-mark.json", id(n))).await.unwrap());
+            assert!(!bucket
+                .exists(&format!("{}/no-compact-mark.json", id(n)))
+                .await
+                .unwrap());
         }
         assert_eq!(
-            metrics.blocks_marked_for_no_compact.with_label_values(&[label]).get(),
+            metrics
+                .blocks_marked_for_no_compact
+                .with_label_values(&[label])
+                .get(),
             0.0
         );
     }

@@ -473,7 +473,9 @@ pub mod prompb {
     }
 
     fn read_fixed64(input: &[u8], pos: &mut usize) -> Result<f64, String> {
-        let end = pos.checked_add(8).ok_or_else(|| "length overflow".to_string())?;
+        let end = pos
+            .checked_add(8)
+            .ok_or_else(|| "length overflow".to_string())?;
         if end > input.len() {
             return Err("unexpected EOF".to_string());
         }
@@ -620,9 +622,8 @@ pub mod prompb {
                             return Err("unexpected EOF".to_string());
                         }
                         for chunk in bytes.as_chunks::<8>().0 {
-                            self.negative_counts.push(f64::from_bits(u64::from_le_bytes(
-                                *chunk,
-                            )));
+                            self.negative_counts
+                                .push(f64::from_bits(u64::from_le_bytes(*chunk)));
                         }
                     }
                     11 => self.positive_spans.push(read_message(input, &mut pos)?),
@@ -644,9 +645,8 @@ pub mod prompb {
                             return Err("unexpected EOF".to_string());
                         }
                         for chunk in bytes.as_chunks::<8>().0 {
-                            self.positive_counts.push(f64::from_bits(u64::from_le_bytes(
-                                *chunk,
-                            )));
+                            self.positive_counts
+                                .push(f64::from_bits(u64::from_le_bytes(*chunk)));
                         }
                     }
                     14 => self.reset_hint = read_varint(input, &mut pos)? as i32,
@@ -657,9 +657,8 @@ pub mod prompb {
                             return Err("unexpected EOF".to_string());
                         }
                         for chunk in bytes.as_chunks::<8>().0 {
-                            self.custom_values.push(f64::from_bits(u64::from_le_bytes(
-                                *chunk,
-                            )));
+                            self.custom_values
+                                .push(f64::from_bits(u64::from_le_bytes(*chunk)));
                         }
                     }
                     _ => skip_field(input, &mut pos, wire)?,
@@ -996,9 +995,7 @@ impl RemoteReadSeries {
                 let value = match sample.value {
                     SampleValue::Float(value) => RemoteReadValue::Float(value),
                     SampleValue::Histogram(value) => RemoteReadValue::Histogram(value),
-                    SampleValue::FloatHistogram(value) => {
-                        RemoteReadValue::FloatHistogram(value)
-                    }
+                    SampleValue::FloatHistogram(value) => RemoteReadValue::FloatHistogram(value),
                 };
                 out.push(RemoteReadSample {
                     timestamp: sample.t,
@@ -1280,10 +1277,12 @@ impl RemoteReadCommand {
             path
         } else if !Path::new(&self.tsdb_path).exists() {
             std::fs::create_dir(&self.tsdb_path)?;
-            self.logger.info("created TSDB", &[("path", self.tsdb_path.clone())]);
+            self.logger
+                .info("created TSDB", &[("path", self.tsdb_path.clone())]);
             self.tsdb_path.clone()
         } else {
-            self.logger.info("using existing TSDB", &[("path", self.tsdb_path.clone())]);
+            self.logger
+                .info("using existing TSDB", &[("path", self.tsdb_path.clone())]);
             self.tsdb_path.clone()
         };
         self.tsdb_path = tsdb_path;
@@ -1427,8 +1426,8 @@ impl RemoteReadCommand {
     }
 
     pub fn print_blocks(&self, blocks: &[Ulid]) -> Result<()> {
-        let db = TsdbReadOnly::open(&self.tsdb_path, None)
-            .map_err(|err| anyhow!("open db: {err}"))?;
+        let db =
+            TsdbReadOnly::open(&self.tsdb_path, None).map_err(|err| anyhow!("open db: {err}"))?;
         let mut rows = Vec::new();
         for block in blocks {
             let block = db
@@ -1683,8 +1682,11 @@ impl ChunkedSeriesStream {
         let mut crc = [0u8; 4];
         read_frame_bytes(&mut self.reader, &mut crc)?;
         let mut payload = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::Read::take(&mut self.reader, size), &mut payload)
-            .map_err(|err| anyhow!("chunkedReader: {err}"))?;
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(&mut self.reader, size),
+            &mut payload,
+        )
+        .map_err(|err| anyhow!("chunkedReader: {err}"))?;
         if payload.len() as u64 != size {
             return Err(anyhow!("chunkedReader: unexpected EOF"));
         }
@@ -1845,7 +1847,10 @@ fn tabwriter_table(headers: &[&str], rows: &[Vec<String>]) -> String {
         }
         out.push('\n');
     };
-    let header_row = headers.iter().map(|value| (*value).to_string()).collect::<Vec<_>>();
+    let header_row = headers
+        .iter()
+        .map(|value| (*value).to_string())
+        .collect::<Vec<_>>();
     render(&header_row);
     for row in rows {
         render(row);
@@ -1921,7 +1926,10 @@ fn format_go_g(value: f64) -> String {
     if decimal <= 0 {
         format!("{sign}0.{}{digits}", "0".repeat((-decimal) as usize))
     } else if decimal as usize >= digits.len() {
-        format!("{sign}{digits}{}", "0".repeat(decimal as usize - digits.len()))
+        format!(
+            "{sign}{digits}{}",
+            "0".repeat(decimal as usize - digits.len())
+        )
     } else {
         let decimal = decimal as usize;
         format!("{sign}{}.{}", &digits[..decimal], &digits[decimal..])
@@ -1993,14 +2001,8 @@ pub fn create_block(
                 }
                 RemoteReadValue::Histogram(histogram) => {
                     series_ref = Some(
-                        app.append_histogram(
-                            series_ref,
-                            &pairs,
-                            0,
-                            sample.timestamp,
-                            *histogram,
-                        )
-                        .map_err(|err| anyhow!("append sample: {err}"))?,
+                        app.append_histogram(series_ref, &pairs, 0, sample.timestamp, *histogram)
+                            .map_err(|err| anyhow!("append sample: {err}"))?,
                     );
                 }
                 RemoteReadValue::FloatHistogram(histogram) => {
@@ -2181,9 +2183,7 @@ pub fn effective_timeout(timeout: Duration) -> Option<Duration> {
 }
 
 pub fn run(ctx: &KingpinContext, _env: &EnvVarNames) -> Result<()> {
-    let tsdb_path = {
-        ctx.flag("tsdb-path").to_string()
-    };
+    let tsdb_path = { ctx.flag("tsdb-path").to_string() };
     let mut cmd = RemoteReadCommand {
         address: ctx.flag("address").to_string(),
         remote_read_path: if ctx.flag("remote-read-path").is_empty() {
@@ -2242,12 +2242,10 @@ pub fn run(ctx: &KingpinContext, _env: &EnvVarNames) -> Result<()> {
             let blocks = cmd.export()?;
             cmd.print_blocks(&blocks)
         }
-        [_, command] if command == "dump" => {
-            cmd.dump_each(&mut |labels, timestamp, value| {
-                println!("{}", RemoteReadCommand::dump_line(labels, timestamp, value));
-                Ok(())
-            })
-        }
+        [_, command] if command == "dump" => cmd.dump_each(&mut |labels, timestamp, value| {
+            println!("{}", RemoteReadCommand::dump_line(labels, timestamp, value));
+            Ok(())
+        }),
         [_, command] if command == "stats" => {
             let stats = cmd.stats()?;
             for line in stats.lines() {
@@ -2268,8 +2266,14 @@ mod formatting_tests {
 
     #[test]
     fn duration_and_bytes_match_go_remote_read() {
-        assert_eq!(format_go_duration(Duration::from_millis(540_001)), "9m0.001s");
-        assert_eq!(format_stats_duration(Duration::from_millis(540_001)), "9m0.001s");
+        assert_eq!(
+            format_go_duration(Duration::from_millis(540_001)),
+            "9m0.001s"
+        );
+        assert_eq!(
+            format_stats_duration(Duration::from_millis(540_001)),
+            "9m0.001s"
+        );
         assert_eq!(format_go_duration(Duration::from_secs(0)), "0s");
         assert_eq!(format_go_duration(Duration::from_millis(250)), "250ms");
         assert_eq!(format_bytes(0), "0B");

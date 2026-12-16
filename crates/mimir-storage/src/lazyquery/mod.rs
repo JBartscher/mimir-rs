@@ -7,7 +7,6 @@ pub mod lazyquery;
 pub mod search_merge;
 
 pub use crate::concurrent_searchresult::ConcurrentSearchResultSet;
-pub use search_merge::merge_search_result_sets;
 pub use lazyquery::{
     concrete_series, concrete_series_set, copy_params, float_histogram_from_proto,
     histogram_from_proto, new_empty_search_result_set, new_err_search_result_set, new_lazy_querier,
@@ -17,3 +16,4 @@ pub use lazyquery::{
     Querier, Queryable, SearchFuzzAlg, SearchHints, SearchOrdering, SearchParams, SearchQuerier,
     SearchResult, SearchResultSet, SelectHints, VecSearchResultSet,
 };
+pub use search_merge::merge_search_result_sets;

@@ -670,9 +670,13 @@ async fn get_meta(
     let version_id = meta_version
         .map(|v| v.info.version_id.clone())
         .unwrap_or_default();
-    let bytes = bucket.versions.get(path, &version_id).await.map_err(|err| {
-        anyhow!("failed to get metadata at {path} with version {version_id}: {err}")
-    })?;
+    let bytes = bucket
+        .versions
+        .get(path, &version_id)
+        .await
+        .map_err(|err| {
+            anyhow!("failed to get metadata at {path} with version {version_id}: {err}")
+        })?;
     let meta = serde_json::from_slice(&bytes).map_err(|err| {
         anyhow!("failed to decode metadata at {path} with version {version_id}: {err}")
     })?;
@@ -770,13 +774,28 @@ mod tests {
         deleted_block(&mock, 5);
         assert!(mock.current(&format!("t/{BLOCK}/meta.json")).is_none());
         assert!(undelete(&mock, true, false).await.unwrap());
-        assert_eq!(Some(b"12345".to_vec()), mock.current(&format!("t/{BLOCK}/index")));
-        assert_eq!(Some(b"1234567".to_vec()), mock.current(&format!("t/{BLOCK}/chunks/000001")));
-        assert_eq!(Some(meta_json(5)), mock.current(&format!("t/{BLOCK}/meta.json")));
+        assert_eq!(
+            Some(b"12345".to_vec()),
+            mock.current(&format!("t/{BLOCK}/index"))
+        );
+        assert_eq!(
+            Some(b"1234567".to_vec()),
+            mock.current(&format!("t/{BLOCK}/chunks/000001"))
+        );
+        assert_eq!(
+            Some(meta_json(5)),
+            mock.current(&format!("t/{BLOCK}/meta.json"))
+        );
         let mutations = mock.mutations();
         assert_eq!(3, mutations.len(), "{mutations:?}");
-        assert!(mutations.iter().all(|m| m.starts_with("DELETE ")), "{mutations:?}");
-        assert!(mutations.last().unwrap().contains("meta.json"), "meta is restored last: {mutations:?}");
+        assert!(
+            mutations.iter().all(|m| m.starts_with("DELETE ")),
+            "{mutations:?}"
+        );
+        assert!(
+            mutations.last().unwrap().contains("meta.json"),
+            "meta is restored last: {mutations:?}"
+        );
     }
 
     #[tokio::test]
@@ -784,12 +803,24 @@ mod tests {
         let mock = MockS3::start("bkt", 0);
         deleted_block(&mock, 5);
         assert!(undelete(&mock, false, false).await.unwrap());
-        assert_eq!(Some(b"12345".to_vec()), mock.current(&format!("t/{BLOCK}/index")));
-        assert_eq!(Some(meta_json(5)), mock.current(&format!("t/{BLOCK}/meta.json")));
+        assert_eq!(
+            Some(b"12345".to_vec()),
+            mock.current(&format!("t/{BLOCK}/index"))
+        );
+        assert_eq!(
+            Some(meta_json(5)),
+            mock.current(&format!("t/{BLOCK}/meta.json"))
+        );
         let mutations = mock.mutations();
         assert_eq!(3, mutations.len(), "{mutations:?}");
-        assert!(mutations.iter().all(|m| m.starts_with("PUT ")), "{mutations:?}");
-        assert!(mutations.last().unwrap().contains("meta.json"), "{mutations:?}");
+        assert!(
+            mutations.iter().all(|m| m.starts_with("PUT ")),
+            "{mutations:?}"
+        );
+        assert!(
+            mutations.last().unwrap().contains("meta.json"),
+            "{mutations:?}"
+        );
     }
 
     #[tokio::test]
@@ -845,7 +876,9 @@ mod tests {
         mock.put("t/not-a-block/file", b"x", 10);
         assert!(mock.current(&format!("t/{BLOCK}/meta.json")).is_none());
         let bucket = bucket(&mock);
-        let blocks = get_blocks(&bucket.versions, &listing_config(&[], &[])).await.unwrap();
+        let blocks = get_blocks(&bucket.versions, &listing_config(&[], &[]))
+            .await
+            .unwrap();
         assert_eq!(
             BTreeMap::from([("t".to_string(), vec![Ulid::from_string(BLOCK).unwrap()])]),
             blocks
@@ -854,9 +887,18 @@ mod tests {
         assert!(bucket.bucket.iter_dir("").await.unwrap().is_empty());
 
         undelete_blocks(&bucket, blocks, true, false, &crate::log::Logger::default()).await;
-        assert_eq!(Some(b"12345".to_vec()), mock.current(&format!("t/{BLOCK}/index")));
-        assert_eq!(Some(b"1234567".to_vec()), mock.current(&format!("t/{BLOCK}/chunks/000001")));
-        assert_eq!(Some(meta_json(5)), mock.current(&format!("t/{BLOCK}/meta.json")));
+        assert_eq!(
+            Some(b"12345".to_vec()),
+            mock.current(&format!("t/{BLOCK}/index"))
+        );
+        assert_eq!(
+            Some(b"1234567".to_vec()),
+            mock.current(&format!("t/{BLOCK}/chunks/000001"))
+        );
+        assert_eq!(
+            Some(meta_json(5)),
+            mock.current(&format!("t/{BLOCK}/meta.json"))
+        );
     }
 
     #[tokio::test]
@@ -865,14 +907,33 @@ mod tests {
         deleted_block(&mock, 5);
         let mut bucket = bucket(&mock);
         bucket.versions = bucket.versions.with_max_single_copy_size(4);
-        let blocks = get_blocks(&bucket.versions, &listing_config(&[], &[])).await.unwrap();
-        undelete_blocks(&bucket, blocks, false, false, &crate::log::Logger::default()).await;
-        assert_eq!(Some(b"12345".to_vec()), mock.current(&format!("t/{BLOCK}/index")));
-        assert_eq!(Some(b"1234567".to_vec()), mock.current(&format!("t/{BLOCK}/chunks/000001")));
-        assert_eq!(Some(meta_json(5)), mock.current(&format!("t/{BLOCK}/meta.json")));
+        let blocks = get_blocks(&bucket.versions, &listing_config(&[], &[]))
+            .await
+            .unwrap();
+        undelete_blocks(
+            &bucket,
+            blocks,
+            false,
+            false,
+            &crate::log::Logger::default(),
+        )
+        .await;
+        assert_eq!(
+            Some(b"12345".to_vec()),
+            mock.current(&format!("t/{BLOCK}/index"))
+        );
+        assert_eq!(
+            Some(b"1234567".to_vec()),
+            mock.current(&format!("t/{BLOCK}/chunks/000001"))
+        );
+        assert_eq!(
+            Some(meta_json(5)),
+            mock.current(&format!("t/{BLOCK}/meta.json"))
+        );
         let log = mock.state.lock().unwrap().log.clone();
         assert!(
-            log.iter().any(|line| line.contains("part=2 range=bytes=4-4")),
+            log.iter()
+                .any(|line| line.contains("part=2 range=bytes=4-4")),
             "5 byte objects are copied in 4 byte parts: {log:?}"
         );
     }
@@ -886,7 +947,13 @@ mod tests {
         let tenants = |include: &[&str], exclude: &[&str]| {
             let config = listing_config(include, exclude);
             let versions = &bucket.versions;
-            async move { get_blocks(versions, &config).await.unwrap().into_keys().collect::<Vec<_>>() }
+            async move {
+                get_blocks(versions, &config)
+                    .await
+                    .unwrap()
+                    .into_keys()
+                    .collect::<Vec<_>>()
+            }
         };
         assert_eq!(vec!["other", "t"], tenants(&[], &[]).await);
         assert_eq!(vec!["t"], tenants(&["t"], &[]).await);

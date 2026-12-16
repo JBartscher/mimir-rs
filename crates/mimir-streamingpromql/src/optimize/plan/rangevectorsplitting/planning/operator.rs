@@ -12,7 +12,9 @@ use mimir_proto::querierpb;
 use super::cache::{Cache, CacheFactory, CacheStats, GetRange, GetResult, SplitCodec};
 use super::functions::{SplitCombineFunc, SplitGenerateFunc};
 use super::ranges::{query_time_range_for_split, Range};
-use crate::materialize::{materialize_node_with_sub_range, MaterializeContext, MaterializedOperator};
+use crate::materialize::{
+    materialize_node_with_sub_range, MaterializeContext, MaterializedOperator,
+};
 use crate::operators::functions::common::{
     AnnotationGenerator, EmitAnnotation, FunctionOverRangeVectorDefinition,
     RangeVectorSeriesValidationFunction,
@@ -108,7 +110,9 @@ pub fn new_splitting_function_over_range_vector<T: Clone + Send + Sync + 'static
         ));
     }
     let inner_node_expression_position = args.inner_node.expression_position().map_err(|err| {
-        Error::Message(format!("failed to get inner node expression position: {err}"))
+        Error::Message(format!(
+            "failed to get inner node expression position: {err}"
+        ))
     })?;
     let series_validation_func = func_def
         .series_validation_func_factory
@@ -123,7 +127,10 @@ pub fn new_splitting_function_over_range_vector<T: Clone + Send + Sync + 'static
         func_def,
         annotations: Annotations::new(),
         metric_names,
-        enable_delayed_name_removal: args.materialize_ctx.query_params.enable_delayed_name_removal,
+        enable_delayed_name_removal: args
+            .materialize_ctx
+            .query_params
+            .enable_delayed_name_removal,
         expression_position: args.expression_position,
         inner_node_expression_position,
         series_validation_func,
@@ -428,7 +435,8 @@ impl<T: Clone + Send + Sync + 'static> FunctionOverRangeVectorSplit<T> {
     fn store_results_in_cache(&mut self) -> Result<(), Error> {
         if self.stored_in_cache {
             return Err(Error::Message(
-                "should not call FunctionOverRangeVectorSplit.storeResultsInCache multiple times".into(),
+                "should not call FunctionOverRangeVectorSplit.storeResultsInCache multiple times"
+                    .into(),
             ));
         }
         if !self.finished_reading_called {
@@ -577,7 +585,10 @@ impl<T: Clone + Send + Sync + 'static> Operator for FunctionOverRangeVectorSplit
             let (range_stats, range_annotations) = split.finalize()?;
             // Created once the first split reports stats, so the subset count is known.
             if final_stats.is_none() {
-                let subset_count = range_stats.first().map(|s| s.get_subset_count()).unwrap_or(0);
+                let subset_count = range_stats
+                    .first()
+                    .map(|s| s.get_subset_count())
+                    .unwrap_or(0);
                 final_stats = Some(OperatorEvaluationStats::new_with_tracker(
                     self.query_time_range,
                     Arc::clone(&self.tracker),
@@ -642,7 +653,8 @@ impl<T: Clone + Send + Sync + 'static> InstantVectorOperator for FunctionOverRan
             return Err(EOS);
         }
 
-        let mut pieces: Vec<T> = Vec::with_capacity(self.series_to_splits[self.current_series_idx].len());
+        let mut pieces: Vec<T> =
+            Vec::with_capacity(self.series_to_splits[self.current_series_idx].len());
         {
             let series_ctx = SeriesContext {
                 metric_names: self.metric_names.as_ref(),
@@ -719,7 +731,11 @@ enum Split<T> {
 }
 
 impl<T: Clone> Split<T> {
-    fn prepare(&mut self, params: &PrepareParams, tracker: Arc<MemoryConsumptionTracker>) -> Result<(), Error> {
+    fn prepare(
+        &mut self,
+        params: &PrepareParams,
+        tracker: Arc<MemoryConsumptionTracker>,
+    ) -> Result<(), Error> {
         match self {
             Split::Cached(_) => Ok(()),
             Split::Uncached(split) => split.operator.prepare(params, tracker),
@@ -834,7 +850,8 @@ struct CachedSplit<T> {
 impl<T: Clone + Send + Sync + 'static> CachedSplit<T> {
     /// Go `NewCachedSplit`.
     fn new(cached: GetResult<T>, parent: &FunctionOverRangeVectorSplit<T>) -> Result<Self, Error> {
-        let mut series_metadata = get_series_metadata_slice(cached.series_metadata.len(), &parent.tracker)?;
+        let mut series_metadata =
+            get_series_metadata_slice(cached.series_metadata.len(), &parent.tracker)?;
         for entry in &cached.series_metadata {
             let series = decode_series_metadata(entry);
             parent
@@ -919,7 +936,11 @@ impl<T: Clone> UncachedSplit<T> {
 
     /// Go `ResultGetter.GetResultsAtIdx`: series before the requested one are buffered, each is
     /// read once.
-    fn get_results_at_idx(&mut self, split_series_idx: usize, ctx: &SeriesContext<'_, T>) -> Result<Vec<T>, Error> {
+    fn get_results_at_idx(
+        &mut self,
+        split_series_idx: usize,
+        ctx: &SeriesContext<'_, T>,
+    ) -> Result<Vec<T>, Error> {
         if split_series_idx < self.next_series_idx {
             return self.result_buffer.remove(&split_series_idx).ok_or_else(|| {
                 Error::Message(format!(
@@ -974,7 +995,8 @@ impl<T: Clone> UncachedSplit<T> {
     }
 
     fn finalize(&mut self) -> Result<(&[OperatorEvaluationStats], Annotations), Error> {
-        let (mut combined_stats_for_all_ranges, mut combined_annotations) = self.operator.finalize()?;
+        let (mut combined_stats_for_all_ranges, mut combined_annotations) =
+            self.operator.finalize()?;
         self.operator_annotations = combined_annotations.clone();
         if self.ranges.len() > 1 && !self.operator_annotations.is_empty() {
             // Annotations from the inner operator can't be attributed to individual ranges, so none
@@ -991,7 +1013,9 @@ impl<T: Clone> UncachedSplit<T> {
         }
         let mut stats = Vec::with_capacity(self.ranges.len());
         for range in &self.ranges {
-            match combined_stats_for_all_ranges.clone_single_step(QueryTimeRange::new_instant(range.end)) {
+            match combined_stats_for_all_ranges
+                .clone_single_step(QueryTimeRange::new_instant(range.end))
+            {
                 Ok(range_stats) => stats.push(range_stats),
                 Err(err) => {
                     combined_stats_for_all_ranges.close();
@@ -1016,7 +1040,8 @@ impl<T: Clone> UncachedSplit<T> {
             if !split_range.cacheable {
                 continue;
             }
-            let series_metadata: Vec<querierpb::SeriesMetadata> = self.range_series_metadata[range_idx]
+            let series_metadata: Vec<querierpb::SeriesMetadata> = self.range_series_metadata
+                [range_idx]
                 .iter()
                 .map(|&idx| self.series_metadata[idx].clone())
                 .collect();

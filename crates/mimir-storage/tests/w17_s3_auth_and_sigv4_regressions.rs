@@ -228,7 +228,10 @@ async fn bug_w17_s3_01_container_full_uri_host_and_scheme_allowlist() {
         .exists("obj")
         .await
         .expect_err("must reject file:// scheme");
-    assert!(err.to_string().contains("scheme"), "unexpected error: {err}");
+    assert!(
+        err.to_string().contains("scheme"),
+        "unexpected error: {err}"
+    );
 
     // Loopback http:// succeeds.
     let (creds_ep, creds_log) =
@@ -288,7 +291,9 @@ async fn bug_w17_s3_02_imds_v1_fallback_disabled_and_ipv6_mode() {
         assert!(bucket.exists("k").await.expect("fallback must succeed"));
         let log = imds_reqs.lock().unwrap();
         assert!(log[0].starts_with("PUT /latest/api/token"));
-        assert!(log.iter().any(|l| l.contains("security-credentials/my-role")));
+        assert!(log
+            .iter()
+            .any(|l| l.contains("security-credentials/my-role")));
     }
 
     // 2. HTTP 400 from PUT /latest/api/token must NOT fall back to IMDSv1.
@@ -353,7 +358,10 @@ async fn bug_w17_s3_02_imds_v1_fallback_disabled_and_ipv6_mode() {
         ]),
     )
     .expect("bucket");
-    let err = bucket.exists("k").await.expect_err("invalid mode must error");
+    let err = bucket
+        .exists("k")
+        .await
+        .expect_err("invalid mode must error");
     assert!(
         err.to_string().contains("must be either IPv6 or IPv4"),
         "{err}"
@@ -449,11 +457,13 @@ async fn bug_w17_s3_04_mixed_case_host_and_dot_segment_sigv4_wire_parity() {
         .expect("exists with dot segments");
     assert!(ok);
 
-    let req = s3_log.lock().unwrap().last().cloned().expect("recorded req");
-    assert_eq!(
-        req.request_line,
-        "HEAD /MyBucket/tenant/obj HTTP/1.1"
-    );
+    let req = s3_log
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("recorded req");
+    assert_eq!(req.request_line, "HEAD /MyBucket/tenant/obj HTTP/1.1");
 
     let wire_host = req
         .headers_raw
@@ -461,7 +471,10 @@ async fn bug_w17_s3_04_mixed_case_host_and_dot_segment_sigv4_wire_parity() {
         .find(|(k, _)| k.eq_ignore_ascii_case("host"))
         .map(|(_, v)| v.clone())
         .expect("host header");
-    assert_eq!(wire_host, s3_ep, "mixed-case Host must be preserved on wire");
+    assert_eq!(
+        wire_host, s3_ep,
+        "mixed-case Host must be preserved on wire"
+    );
 
     // Recompute SigV4 signature directly from the exact wire request-target and Host header!
     let auth = req
@@ -483,11 +496,7 @@ async fn bug_w17_s3_04_mixed_case_host_and_dot_segment_sigv4_wire_parity() {
         .map(|(_, v)| v.clone())
         .expect("x-amz-content-sha256");
 
-    let wire_path = req
-        .request_line
-        .split_whitespace()
-        .nth(1)
-        .expect("path");
+    let wire_path = req.request_line.split_whitespace().nth(1).expect("path");
     let canonical = format!(
         "HEAD\n{wire_path}\n\nhost:{wire_host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n\nhost;x-amz-content-sha256;x-amz-date\n{payload_hash}"
     );
@@ -503,7 +512,10 @@ async fn bug_w17_s3_04_mixed_case_host_and_dot_segment_sigv4_wire_parity() {
         ),
         yyyymmdd.as_bytes(),
     );
-    let k_region = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, k_date.as_ref()), b"us-east-1");
+    let k_region = hmac::sign(
+        &hmac::Key::new(hmac::HMAC_SHA256, k_date.as_ref()),
+        b"us-east-1",
+    );
     let k_service = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, k_region.as_ref()), b"s3");
     let k_signing = hmac::sign(
         &hmac::Key::new(hmac::HMAC_SHA256, k_service.as_ref()),

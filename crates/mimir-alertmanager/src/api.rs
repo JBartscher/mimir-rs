@@ -184,7 +184,9 @@ impl ConfigLimits for mimir_config::LimitsConfig {
     }
 
     fn alertmanager_receivers_block_cidr_networks(&self, _user: &str) -> Vec<String> {
-        self.alertmanager_receivers_firewall_block_cidr_networks.0.clone()
+        self.alertmanager_receivers_firewall_block_cidr_networks
+            .0
+            .clone()
     }
 
     fn alertmanager_receivers_block_private_addresses(&self, _user: &str) -> bool {
@@ -222,11 +224,15 @@ impl ConfigLimits for mimir_config::LimitsConfig {
 
 impl ConfigLimits for mimir_config::Overrides {
     fn alertmanager_max_config_size(&self, user: &str) -> usize {
-        self.for_tenant(user).alertmanager_max_config_size_bytes.max(0) as usize
+        self.for_tenant(user)
+            .alertmanager_max_config_size_bytes
+            .max(0) as usize
     }
 
     fn alertmanager_max_templates_count(&self, user: &str) -> usize {
-        self.for_tenant(user).alertmanager_max_templates_count.max(0) as usize
+        self.for_tenant(user)
+            .alertmanager_max_templates_count
+            .max(0) as usize
     }
 
     fn alertmanager_max_template_size(&self, user: &str) -> usize {
@@ -264,7 +270,10 @@ impl ConfigLimits for mimir_config::Overrides {
     }
 
     fn alertmanager_max_dispatcher_aggregation_groups(&self, user: &str) -> i32 {
-        clamp_i32(self.for_tenant(user).alertmanager_max_dispatcher_aggregation_groups)
+        clamp_i32(
+            self.for_tenant(user)
+                .alertmanager_max_dispatcher_aggregation_groups,
+        )
     }
 
     fn notification_rate_limit(&self, user: &str, integration: &str) -> f64 {
@@ -301,7 +310,10 @@ fn marshal_user_config(user: Option<&str>, cfg: &UserConfig) -> Result<String, S
     }
     mimir_config::yaml_v3_emit::sort_mapping_like_go(&mut files)?;
     let mut fields = Mapping::new();
-    fields.insert(Value::String("template_files".into()), Value::Mapping(files));
+    fields.insert(
+        Value::String("template_files".into()),
+        Value::Mapping(files),
+    );
     fields.insert(
         Value::String("alertmanager_config".into()),
         Value::String(cfg.alertmanager_config.clone()),
@@ -385,14 +397,12 @@ pub async fn list_all_configs(store: &dyn AlertStore) -> ApiResponse {
     let mut out = Vec::new();
     for user in users {
         match store.get_alert_config(&user).await {
-            Ok(cfg) => {
-                match marshal_user_config(Some(&user), &UserConfig::from_desc(&cfg)) {
-                    Ok(yaml) => out.extend(yaml.as_bytes()),
-                    Err(e) => {
-                        return ApiResponse::text(500, format!("{ERR_MARSHALLING_YAML}: {e}"));
-                    }
+            Ok(cfg) => match marshal_user_config(Some(&user), &UserConfig::from_desc(&cfg)) {
+                Ok(yaml) => out.extend(yaml.as_bytes()),
+                Err(e) => {
+                    return ApiResponse::text(500, format!("{ERR_MARSHALLING_YAML}: {e}"));
                 }
-            }
+            },
             Err(e) if crate::alertstore::is_not_found(&e) => {}
             Err(e) => return ApiResponse::text(500, e.to_string()),
         }
@@ -739,7 +749,10 @@ fn make_temp_dir(pattern: &str) -> Result<std::path::PathBuf, String> {
             Err(e) => return Err(format!("mkdirtemp {}: {e}", dir.display())),
         }
     }
-    Err(format!("mkdirtemp {}: too many attempts", base.join(pattern).display()))
+    Err(format!(
+        "mkdirtemp {}: too many attempts",
+        base.join(pattern).display()
+    ))
 }
 
 pub fn safe_template_filepath(dir: &Path, template_name: &str) -> Result<PathBuf, String> {

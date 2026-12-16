@@ -186,15 +186,13 @@ impl ContextShared {
         self.condvar.notify_all();
         self.notify.notify_waiters();
         if first {
-            let wakers = std::mem::take(
-                &mut *self.wakers.lock().unwrap_or_else(|err| err.into_inner()),
-            );
+            let wakers =
+                std::mem::take(&mut *self.wakers.lock().unwrap_or_else(|err| err.into_inner()));
             for waker in wakers.iter().filter_map(Weak::upgrade) {
                 waker.wake();
             }
-            let children = std::mem::take(
-                &mut *self.children.lock().unwrap_or_else(|err| err.into_inner()),
-            );
+            let children =
+                std::mem::take(&mut *self.children.lock().unwrap_or_else(|err| err.into_inner()));
             for child in children.iter().filter_map(Weak::upgrade) {
                 child.cancel_inner(cause.clone(), origin);
             }
@@ -538,10 +536,7 @@ impl StoreGatewayStreamReader {
         let Ok(guard) = guard else {
             return 0;
         };
-        match guard
-            .as_ref()
-            .map(|rx| rx.recv())
-        {
+        match guard.as_ref().map(|rx| rx.recv()) {
             Some(RecvOutcome::Value(estimate)) => estimate as usize,
             _ => 0,
         }
@@ -615,11 +610,9 @@ impl StoreGatewayStreamReader {
             }
         }
         match chunks {
-            PendingSeriesChunks::Raw(chunks) => Ok(chunks
-                .chunks
-                .into_iter()
-                .map(raw_into_aggr_chunk)
-                .collect()),
+            PendingSeriesChunks::Raw(chunks) => {
+                Ok(chunks.chunks.into_iter().map(raw_into_aggr_chunk).collect())
+            }
             PendingSeriesChunks::Owned(chunks) => Ok(chunks.chunks),
         }
     }
@@ -875,12 +868,8 @@ fn raw_message_type(message: Option<&RawSeriesResult>) -> &'static str {
     match message {
         Some(RawSeriesResult::Warning(_)) => "*storepb.SeriesResponse_Warning",
         Some(RawSeriesResult::Stats(_)) => "*storepb.SeriesResponse_Stats",
-        Some(RawSeriesResult::StreamingSeries { .. }) => {
-            "*storepb.SeriesResponse_StreamingSeries"
-        }
-        Some(RawSeriesResult::StreamingChunks(_)) => {
-            "*storepb.SeriesResponse_StreamingChunks"
-        }
+        Some(RawSeriesResult::StreamingSeries { .. }) => "*storepb.SeriesResponse_StreamingSeries",
+        Some(RawSeriesResult::StreamingChunks(_)) => "*storepb.SeriesResponse_StreamingChunks",
         Some(RawSeriesResult::StreamingChunksEstimate(_)) => {
             "*storepb.SeriesResponse_StreamingChunksEstimate"
         }
@@ -1159,12 +1148,7 @@ impl StreamContext {
         self.set_deadline_inner(deadline, Some(cause.into()), origin);
     }
 
-    fn set_deadline_inner(
-        &self,
-        deadline: std::time::Instant,
-        cause: Option<String>,
-        origin: u8,
-    ) {
+    fn set_deadline_inner(&self, deadline: std::time::Instant, cause: Option<String>, origin: u8) {
         let mut expired_now = None;
         let mut arm_dl = None;
         {
@@ -1223,7 +1207,10 @@ impl StreamContext {
         if let Some(handle) = handle {
             let weak = Arc::downgrade(&self.inner);
             let jh = handle.spawn(async move {
-                if weak.upgrade().is_none_or(|inner| inner.lock_state().canceled) {
+                if weak
+                    .upgrade()
+                    .is_none_or(|inner| inner.lock_state().canceled)
+                {
                     return;
                 }
                 tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
@@ -1452,13 +1439,19 @@ mod stream_context_deadline_tests {
         // Looser or equal deadline must NOT replace or spawn a second timer.
         ctx.set_deadline(dl1 + Duration::from_secs(600));
         ctx.set_deadline(dl1);
-        assert!(!timer1.is_finished(), "unchanged effective deadline must keep existing timer");
+        assert!(
+            !timer1.is_finished(),
+            "unchanged effective deadline must keep existing timer"
+        );
 
         // Tighter deadline replaces and aborts the old timer.
         let dl2 = now_instant() + Duration::from_secs(1800);
         ctx.set_deadline(dl2);
         tokio::task::yield_now().await;
-        assert!(timer1.is_finished(), "tightening deadline must abort old timer");
+        assert!(
+            timer1.is_finished(),
+            "tightening deadline must abort old timer"
+        );
         let timer2 = ctx
             .inner
             .lock_state()
@@ -1470,7 +1463,10 @@ mod stream_context_deadline_tests {
         // Canceling aborts the active timer immediately.
         ctx.cancel();
         tokio::task::yield_now().await;
-        assert!(timer2.is_finished(), "cancel must abort active deadline timer");
+        assert!(
+            timer2.is_finished(),
+            "cancel must abort active deadline timer"
+        );
         assert!(ctx.inner.lock_state().deadline_timer.is_none());
 
         // Dropping the last handle to a bounded context aborts its timer immediately.
@@ -1486,7 +1482,10 @@ mod stream_context_deadline_tests {
             handle
         };
         tokio::task::yield_now().await;
-        assert!(timer_drop.is_finished(), "dropping StreamContext must abort its timer");
+        assert!(
+            timer_drop.is_finished(),
+            "dropping StreamContext must abort its timer"
+        );
     }
 
     #[test]
@@ -1494,7 +1493,11 @@ mod stream_context_deadline_tests {
         // Run completely outside any Tokio runtime so only synchronous check_deadline observes expiry.
         let parent = StreamContext::background();
         let soon = std::time::Instant::now() + Duration::from_millis(25);
-        parent.set_deadline_with_cause_and_origin(soon, "context deadline exceeded: query timed out", 1);
+        parent.set_deadline_with_cause_and_origin(
+            soon,
+            "context deadline exceeded: query timed out",
+            1,
+        );
 
         let child = parent.child();
         // Applying a looser deadline to the child must preserve the parent's winning cause & origin.

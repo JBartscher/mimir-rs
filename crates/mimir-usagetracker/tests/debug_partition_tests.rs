@@ -364,7 +364,10 @@ fn test_usage_tracker_pages_close_script_tags() {
     for (page, scripts) in [(partitions, 1), (partition, 2)] {
         assert!(!page.contains("<\\/script>"), "{page}");
         let opened = page.matches("<script").count();
-        assert_eq!(scripts, opened, "bootstrap (and inline) script expected: {page}");
+        assert_eq!(
+            scripts, opened,
+            "bootstrap (and inline) script expected: {page}"
+        );
         assert_eq!(
             opened,
             page.matches("</script>").count(),

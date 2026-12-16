@@ -77,10 +77,8 @@ mod tests {
     }
 
     fn tempfile_dir() -> PathBuf {
-        let p = std::env::temp_dir().join(format!(
-            "mimir-shutdownmarker-test-{}",
-            std::process::id()
-        ));
+        let p =
+            std::env::temp_dir().join(format!("mimir-shutdownmarker-test-{}", std::process::id()));
         fs::create_dir_all(&p).unwrap();
         p
     }

@@ -564,10 +564,7 @@ pub mod fileutil {
 
     pub use linux_dio::{enable_direct_io, file_direct_io_rqmts};
 
-    fn check_initial_unaligned_offset(
-        f: &mut File,
-        rqmts: &DirectIORqmts,
-    ) -> io::Result<usize> {
+    fn check_initial_unaligned_offset(f: &mut File, rqmts: &DirectIORqmts) -> io::Result<usize> {
         let offset = current_file_offset(f)?;
         let alignment = rqmts.offset_align;
         let gap = (alignment - (offset % alignment)) % alignment;
@@ -694,7 +691,9 @@ pub mod fileutil {
                         if let Err(seek_err) = f.seek(SeekFrom::Current(-written_padding)) {
                             let wrapped = io::Error::new(
                                 seek_err.kind(),
-                                format!("seek to discard written padding {written_padding}: {seek_err}"),
+                                format!(
+                                    "seek to discard written padding {written_padding}: {seek_err}"
+                                ),
                             );
                             if writer_err.is_none() {
                                 *writer_err = Some(wrapped);
@@ -734,7 +733,10 @@ pub mod fileutil {
 
         fn flush_internal(&mut self) -> io::Result<()> {
             if self.invalid {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, ERR_WRITER_INVALID));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    ERR_WRITER_INVALID,
+                ));
             }
             if let Some(ref e) = self.err {
                 return Err(Self::clone_err(e));
@@ -774,7 +776,10 @@ pub mod fileutil {
 
         pub fn write_bytes(&mut self, mut p: &[u8]) -> io::Result<usize> {
             if self.invalid {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, ERR_WRITER_INVALID));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    ERR_WRITER_INVALID,
+                ));
             }
             let mut nn = 0usize;
             while p.len() > self.available() && self.err.is_none() {
@@ -874,8 +879,18 @@ pub mod fileutil {
             let dir = tempfile::tempdir().unwrap();
             let p1 = dir.path().join("f1");
             let p2 = dir.path().join("f2");
-            let f1 = OpenOptions::new().create(true).write(true).truncate(true).open(&p1).unwrap();
-            let f2 = OpenOptions::new().create(true).write(true).truncate(true).open(&p2).unwrap();
+            let f1 = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&p1)
+                .unwrap();
+            let f2 = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&p2)
+                .unwrap();
 
             let small_rqmts = DirectIORqmts {
                 memory_align: 512,

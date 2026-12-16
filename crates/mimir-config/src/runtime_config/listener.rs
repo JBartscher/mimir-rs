@@ -25,7 +25,10 @@ pub(super) fn channel<T>(capacity: usize) -> (Sender<T>, RuntimeConfigListener<T
         (Sender::Rendezvous(waiter), RuntimeConfigListener(rx))
     } else {
         let (tx, rx) = mpsc::channel(capacity);
-        (Sender::Buffered(tx), RuntimeConfigListener(Receiver::Buffered(rx)))
+        (
+            Sender::Buffered(tx),
+            RuntimeConfigListener(Receiver::Buffered(rx)),
+        )
     }
 }
 
@@ -33,7 +36,10 @@ impl<T> Sender<T> {
     /// Returns false once the receiver has been dropped.
     pub(super) fn notify(&self, value: T) -> bool {
         match self {
-            Self::Buffered(tx) => !matches!(tx.try_send(value), Err(mpsc::error::TrySendError::Closed(_))),
+            Self::Buffered(tx) => !matches!(
+                tx.try_send(value),
+                Err(mpsc::error::TrySendError::Closed(_))
+            ),
             Self::Rendezvous(slot) => {
                 if let Some(waiter) = slot.lock().take() {
                     let _ = waiter.send(value);
@@ -68,7 +74,9 @@ impl<T> RuntimeConfigListener<T> {
     pub fn try_recv(&mut self) -> Result<T, mpsc::error::TryRecvError> {
         match &mut self.0 {
             Receiver::Buffered(rx) => rx.try_recv(),
-            Receiver::Rendezvous(slot) if slot.strong_count() == 0 => Err(mpsc::error::TryRecvError::Disconnected),
+            Receiver::Rendezvous(slot) if slot.strong_count() == 0 => {
+                Err(mpsc::error::TryRecvError::Disconnected)
+            }
             Receiver::Rendezvous(_) => Err(mpsc::error::TryRecvError::Empty),
         }
     }
@@ -84,7 +92,10 @@ mod tests {
     fn zero_capacity_only_notifies_pending_receives() {
         let (tx, mut rx) = channel(0);
         assert!(tx.notify(1));
-        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
         let mut cx = Context::from_waker(Waker::noop());
         let mut recv = Box::pin(rx.recv());
         assert!(recv.as_mut().poll(&mut cx).is_pending());
@@ -92,7 +103,10 @@ mod tests {
         assert!(tx.notify(3));
         assert_eq!(recv.as_mut().poll(&mut cx), Poll::Ready(Some(2)));
         drop(recv);
-        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
         let mut recv = Box::pin(rx.recv());
         assert!(recv.as_mut().poll(&mut cx).is_pending());
         drop(tx);

@@ -555,7 +555,9 @@ async fn tenant_pools_use_one_delegated_gate_across_loads() {
     tokio::time::timeout(Duration::from_secs(2), started.notified())
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), gate.1.notified()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), gate.1.notified())
+        .await
+        .unwrap();
     let second = tokio::spawn({
         let reader = readers[1].clone();
         async move { reader.index_version().await }

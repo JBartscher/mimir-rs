@@ -136,7 +136,12 @@ fn search_label_names_charges_series_limiter() {
     assert!(err.contains("Code(422)"), "{err}");
     assert!(err.contains("(limit: 1 series)"), "{err}");
     assert!(
-        store.metrics.queries_dropped.with_label_values(&["series"]).get() >= 1.0,
+        store
+            .metrics
+            .queries_dropped
+            .with_label_values(&["series"])
+            .get()
+            >= 1.0,
         "{err}"
     );
 }
@@ -303,7 +308,12 @@ fn search_label_names_cache_distinguishes_colliding_matcher_keys() {
     }
 }
 
-fn cancel_after(checks: usize) -> (Arc<std::sync::atomic::AtomicUsize>, impl Fn() -> bool + Sync) {
+fn cancel_after(
+    checks: usize,
+) -> (
+    Arc<std::sync::atomic::AtomicUsize>,
+    impl Fn() -> bool + Sync,
+) {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = Arc::clone(&calls);
     (calls, move || {
@@ -314,7 +324,10 @@ fn cancel_after(checks: usize) -> (Arc<std::sync::atomic::AtomicUsize>, impl Fn(
 #[test]
 fn searches_stop_when_canceled_inside_a_block() {
     let (_stage, store) = search_store();
-    for matchers in [vec![eq_matcher("job", "api")], vec![re_matcher("job", "a.*")]] {
+    for matchers in [
+        vec![eq_matcher("job", "api")],
+        vec![re_matcher("job", "a.*")],
+    ] {
         let (calls, canceled) = cancel_after(2);
         let err = store
             .search_label_names_cancelable(&names_request(matchers.clone()), &canceled)
@@ -479,9 +492,7 @@ fn transient_bucket_index_error_keeps_loaded_blocks() {
     let user_bucket = bucket.for_user("user-1");
     let sync_dir = tempfile::tempdir().unwrap();
     let dir = sync_dir.path().to_string_lossy().into_owned();
-    let metrics = Arc::new(mimir_storegateway::bucket_store_metrics::BucketStoreMetrics::new(
-        None,
-    ));
+    let metrics = Arc::new(mimir_storegateway::bucket_store_metrics::BucketStoreMetrics::new(None));
     let mut cfg = mimir_storage::indexheader::Config::default();
     cfg.lazy_loading_enabled = false;
     let pool = mimir_storage::indexheader::ReaderPool::new(

@@ -12,9 +12,9 @@ use mimir_proto::compat::{
     marshal_float_sample_json, marshal_sample_histogram_pair_json,
     metric_metadata_metric_type_to_metric_type, non_stable_hash, set_json_testing_mode,
     unmarshal_float_sample_json, unmarshal_sample_histogram_pair_json, CounterResetHint,
-    LabelAdapter, ModelMetricType, PreallocatingMetric, PromFPoint, PromFloatHistogram,
-    PromHPoint, PromHistogram, PromHistogramBucket, PromLabel, PromLabels, PromSampleHistogram,
-    PromSpan, NON_STABLE_HASH_FAST_PATH_CAP,
+    LabelAdapter, ModelMetricType, PreallocatingMetric, PromFPoint, PromFloatHistogram, PromHPoint,
+    PromHistogram, PromHistogramBucket, PromLabel, PromLabels, PromSampleHistogram, PromSpan,
+    NON_STABLE_HASH_FAST_PATH_CAP,
 };
 use mimir_proto::cortexpb;
 use mimir_proto::grpcutilpb::{
@@ -85,7 +85,12 @@ fn generate_test_float_histogram(i: i64) -> PromFloatHistogram {
                 length: 2,
             },
         ],
-        positive_buckets: vec![(i + 1) as f64, (i + 2) as f64, (i + 1) as f64, (i + 1) as f64],
+        positive_buckets: vec![
+            (i + 1) as f64,
+            (i + 2) as f64,
+            (i + 1) as f64,
+            (i + 1) as f64,
+        ],
         negative_spans: vec![
             PromSpan {
                 offset: 0,
@@ -96,7 +101,12 @@ fn generate_test_float_histogram(i: i64) -> PromFloatHistogram {
                 length: 2,
             },
         ],
-        negative_buckets: vec![(i + 1) as f64, (i + 2) as f64, (i + 1) as f64, (i + 1) as f64],
+        negative_buckets: vec![
+            (i + 1) as f64,
+            (i + 2) as f64,
+            (i + 1) as f64,
+            (i + 1) as f64,
+        ],
         custom_values: Vec::new(),
         counter_reset_hint: 0,
     }
@@ -274,8 +284,14 @@ fn histogram_buckets_at_zero_threshold() {
         let h = PromFloatHistogram {
             zero_threshold: 0.75,
             zero_count,
-            positive_spans: vec![PromSpan { offset: 0, length: 1 }],
-            negative_spans: vec![PromSpan { offset: 0, length: 1 }],
+            positive_spans: vec![PromSpan {
+                offset: 0,
+                length: 1,
+            }],
+            negative_spans: vec![PromSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![1.0],
             negative_buckets: vec![1.0],
             ..Default::default()
@@ -297,15 +313,30 @@ fn histogram_precomputed_boundary_bits() {
             positive_buckets: vec![1.0],
             ..Default::default()
         };
-        assert_eq!(from_float_histogram_to_prom_histogram(&h).buckets[0].upper.to_bits(), 0x3ff6_a09e_667f_3bcc);
+        assert_eq!(
+            from_float_histogram_to_prom_histogram(&h).buckets[0]
+                .upper
+                .to_bits(),
+            0x3ff6_a09e_667f_3bcc
+        );
     }
 }
 
 #[test]
 fn histogram_pair_decimal_milliseconds() {
-    for (token, expected) in [("1.001", 1001), ("-0.0019", -1), ("10000000000000.123", 10_000_000_000_000_123), ("2.5", 2500)] {
+    for (token, expected) in [
+        ("1.001", 1001),
+        ("-0.0019", -1),
+        ("10000000000000.123", 10_000_000_000_000_123),
+        ("2.5", 2500),
+    ] {
         let json = format!(r#"[{token},{{"count":"0","sum":"0","buckets":[]}}]"#);
-        assert_eq!(unmarshal_sample_histogram_pair_json(json.as_bytes()).unwrap().timestamp, expected);
+        assert_eq!(
+            unmarshal_sample_histogram_pair_json(json.as_bytes())
+                .unwrap()
+                .timestamp,
+            expected
+        );
     }
 }
 
@@ -316,7 +347,10 @@ fn histogram_pair_empty_buckets() {
         let pair = unmarshal_sample_histogram_pair_json(json.as_bytes()).unwrap();
         assert!(pair.histogram.unwrap().buckets.is_empty());
     }
-    assert!(unmarshal_sample_histogram_pair_json(br#"[1,{"count":"0","sum":"0","buckets":{}}]"#).is_err());
+    assert!(
+        unmarshal_sample_histogram_pair_json(br#"[1,{"count":"0","sum":"0","buckets":{}}]"#)
+            .is_err()
+    );
 }
 
 // Upstream: pkg/mimirpb/compat_test.go::TestMetricMetadataToMetricTypeToMetricType
@@ -572,7 +606,10 @@ fn test_counter_reset_hint() {
     assert_eq!(ResetHint::Yes as i32, 1);
     assert_eq!(ResetHint::No as i32, 2);
     assert_eq!(ResetHint::Gauge as i32, 3);
-    assert_eq!(ResetHint::from_str_name("UNKNOWN"), Some(ResetHint::Unknown));
+    assert_eq!(
+        ResetHint::from_str_name("UNKNOWN"),
+        Some(ResetHint::Unknown)
+    );
     assert_eq!(ResetHint::from_str_name("YES"), Some(ResetHint::Yes));
     assert_eq!(ResetHint::from_str_name("NO"), Some(ResetHint::No));
     assert_eq!(ResetHint::from_str_name("GAUGE"), Some(ResetHint::Gauge));
@@ -622,7 +659,10 @@ fn test_from_histogram_to_histogram_proto() {
     assert_eq!(from_histogram_proto_to_histogram(&p), h);
 
     let wire = p.encode_to_vec();
-    assert_eq!(cortexpb::Histogram::decode(wire.as_slice()).unwrap(), expected);
+    assert_eq!(
+        cortexpb::Histogram::decode(wire.as_slice()).unwrap(),
+        expected
+    );
 }
 
 // Upstream: pkg/mimirpb/compat_test.go::TestFromFloatHistogramToHistogramProto
@@ -669,7 +709,10 @@ fn test_from_float_histogram_to_histogram_proto() {
     assert_eq!(from_float_histogram_proto_to_float_histogram(&p), h);
 
     let wire = p.encode_to_vec();
-    assert_eq!(cortexpb::Histogram::decode(wire.as_slice()).unwrap(), expected);
+    assert_eq!(
+        cortexpb::Histogram::decode(wire.as_slice()).unwrap(),
+        expected
+    );
 }
 
 // Upstream: pkg/mimirpb/compat_test.go::TestFromFloatHistogramToPromHistogram
@@ -878,12 +921,48 @@ fn test_compare_label_adapters() {
         LabelAdapter::new("bbb", "222"),
     ];
     let tests = [
-        (vec![LabelAdapter::new("aaa", "110"), LabelAdapter::new("bbb", "222")], 1),
-        (vec![LabelAdapter::new("aaa", "111"), LabelAdapter::new("bbb", "233")], -1),
-        (vec![LabelAdapter::new("aaa", "111"), LabelAdapter::new("bar", "222")], 1),
-        (vec![LabelAdapter::new("aaa", "111"), LabelAdapter::new("bbc", "222")], -1),
-        (vec![LabelAdapter::new("aaa", "111"), LabelAdapter::new("bb", "222")], 1),
-        (vec![LabelAdapter::new("aaa", "111"), LabelAdapter::new("bbbb", "222")], -1),
+        (
+            vec![
+                LabelAdapter::new("aaa", "110"),
+                LabelAdapter::new("bbb", "222"),
+            ],
+            1,
+        ),
+        (
+            vec![
+                LabelAdapter::new("aaa", "111"),
+                LabelAdapter::new("bbb", "233"),
+            ],
+            -1,
+        ),
+        (
+            vec![
+                LabelAdapter::new("aaa", "111"),
+                LabelAdapter::new("bar", "222"),
+            ],
+            1,
+        ),
+        (
+            vec![
+                LabelAdapter::new("aaa", "111"),
+                LabelAdapter::new("bbc", "222"),
+            ],
+            -1,
+        ),
+        (
+            vec![
+                LabelAdapter::new("aaa", "111"),
+                LabelAdapter::new("bb", "222"),
+            ],
+            1,
+        ),
+        (
+            vec![
+                LabelAdapter::new("aaa", "111"),
+                LabelAdapter::new("bbbb", "222"),
+            ],
+            -1,
+        ),
         (vec![LabelAdapter::new("aaa", "111")], 1),
         (
             vec![
@@ -894,7 +973,13 @@ fn test_compare_label_adapters() {
             ],
             -2,
         ),
-        (vec![LabelAdapter::new("aaa", "111"), LabelAdapter::new("bbb", "222")], 0),
+        (
+            vec![
+                LabelAdapter::new("aaa", "111"),
+                LabelAdapter::new("bbb", "222"),
+            ],
+            0,
+        ),
         (vec![], 1),
     ];
 
@@ -941,8 +1026,14 @@ fn test_non_stable_hash() {
     assert_eq!(serialized_hash(&big), non_stable_hash(&big));
     assert_eq!(non_stable_hash(&[]), serialized_hash(&[]));
 
-    let a = vec![LabelAdapter::new("__name__", "metric"), LabelAdapter::new("lbl", "a")];
-    let b = vec![LabelAdapter::new("__name__", "metric"), LabelAdapter::new("lbl", "b")];
+    let a = vec![
+        LabelAdapter::new("__name__", "metric"),
+        LabelAdapter::new("lbl", "a"),
+    ];
+    let b = vec![
+        LabelAdapter::new("__name__", "metric"),
+        LabelAdapter::new("lbl", "b"),
+    ];
     assert_ne!(non_stable_hash(&a), non_stable_hash(&b));
 
     let o1 = vec![LabelAdapter::new("a", "1"), LabelAdapter::new("b", "2")];
@@ -1139,7 +1230,10 @@ fn test_rw2_unmarshal() {
         let mut syms = FastSymbolsTable::new(100);
         let req = cortexpb::WriteRequest {
             timeseries_rw2: vec![cortexpb::TimeSeriesRw2 {
-                labels_refs: vec![syms.symbolize("__name__"), syms.symbolize("test_metric_total")],
+                labels_refs: vec![
+                    syms.symbolize("__name__"),
+                    syms.symbolize("test_metric_total"),
+                ],
                 metadata: Some(cortexpb::MetadataRw2 {
                     r#type: rw2_type as i32,
                     help_ref: syms.symbolize("test_metric_help"),
@@ -1158,7 +1252,10 @@ fn test_rw2_unmarshal() {
         received.unmarshal(&data).unwrap();
         assert_eq!(received.write_request.metadata.len(), 1);
         assert_eq!(received.write_request.metadata[0].r#type, rw1_type as i32);
-        assert_eq!(received.write_request.metadata[0].metric_family_name, "test_metric_total");
+        assert_eq!(
+            received.write_request.metadata[0].metric_family_name,
+            "test_metric_total"
+        );
     }
 
     // 4 & 5. metadata metric family name normalization & skip_normalize
@@ -1198,9 +1295,18 @@ fn test_rw2_unmarshal() {
         received.unmarshal(&data).unwrap();
         assert_eq!(received.write_request.timeseries.len(), 8);
         assert_eq!(received.write_request.metadata.len(), 3);
-        assert_eq!(received.write_request.metadata[0].metric_family_name, "test_metric_summary");
-        assert_eq!(received.write_request.metadata[1].metric_family_name, "test_metric_histogram");
-        assert_eq!(received.write_request.metadata[2].metric_family_name, "test_metric_gaugehistogram");
+        assert_eq!(
+            received.write_request.metadata[0].metric_family_name,
+            "test_metric_summary"
+        );
+        assert_eq!(
+            received.write_request.metadata[1].metric_family_name,
+            "test_metric_histogram"
+        );
+        assert_eq!(
+            received.write_request.metadata[2].metric_family_name,
+            "test_metric_gaugehistogram"
+        );
 
         let mut received_no_norm = PreallocWriteRequest {
             unmarshal_from_rw2: true,
@@ -1393,7 +1499,10 @@ fn test_rw2_unmarshal() {
             ..Default::default()
         };
         let err = received.unmarshal(&data).unwrap_err().to_string();
-        assert!(err.contains("symbols must start with empty string"), "unexpected err: {err}");
+        assert!(
+            err.contains("symbols must start with empty string"),
+            "unexpected err: {err}"
+        );
     }
 
     // 13. metadata order is deterministic
@@ -1436,10 +1545,22 @@ fn test_rw2_unmarshal() {
         };
         received.unmarshal(&data).unwrap();
         assert_eq!(received.write_request.metadata.len(), 3);
-        assert_eq!(received.write_request.metadata[0].metric_family_name, "test_metric_total");
-        assert_eq!(received.write_request.metadata[1].metric_family_name, "metric_2");
-        assert_eq!(received.write_request.metadata[2].metric_family_name, "metric_3");
-        assert_eq!(received.write_request.metadata[1].help, "metric_2 help text.");
+        assert_eq!(
+            received.write_request.metadata[0].metric_family_name,
+            "test_metric_total"
+        );
+        assert_eq!(
+            received.write_request.metadata[1].metric_family_name,
+            "metric_2"
+        );
+        assert_eq!(
+            received.write_request.metadata[2].metric_family_name,
+            "metric_3"
+        );
+        assert_eq!(
+            received.write_request.metadata[1].help,
+            "metric_2 help text."
+        );
     }
 
     // 14. conflicting metadata: first wins by default, skipDeduplicateMetadata preserves both
@@ -1483,7 +1604,10 @@ fn test_rw2_unmarshal() {
         };
         received.unmarshal(&data).unwrap();
         assert_eq!(received.write_request.metadata.len(), 1);
-        assert_eq!(received.write_request.metadata[0].help, "It's a cool series, but old description.");
+        assert_eq!(
+            received.write_request.metadata[0].help,
+            "It's a cool series, but old description."
+        );
 
         let mut received_no_dedup = PreallocWriteRequest {
             unmarshal_from_rw2: true,
@@ -1492,8 +1616,14 @@ fn test_rw2_unmarshal() {
         };
         received_no_dedup.unmarshal(&data).unwrap();
         assert_eq!(received_no_dedup.write_request.metadata.len(), 2);
-        assert_eq!(received_no_dedup.write_request.metadata[0].help, "It's a cool series, but old description.");
-        assert_eq!(received_no_dedup.write_request.metadata[1].help, "It's a cool series, but new description.");
+        assert_eq!(
+            received_no_dedup.write_request.metadata[0].help,
+            "It's a cool series, but old description."
+        );
+        assert_eq!(
+            received_no_dedup.write_request.metadata[1].help,
+            "It's a cool series, but new description."
+        );
     }
 }
 
@@ -1506,7 +1636,11 @@ fn test_is_client_error() {
             message: "this is an error".to_string(),
             details: Vec::new(),
         };
-        tonic::Status::with_details(tonic::Code::Unknown, "this is an error", rpc_status.encode_to_vec().into())
+        tonic::Status::with_details(
+            tonic::Code::Unknown,
+            "this is an error",
+            rpc_status.encode_to_vec().into(),
+        )
     };
 
     let cases = [
@@ -1534,7 +1668,11 @@ fn test_is_client_error() {
             false,
         ),
         ("grpc 503", status_with_raw_code(503), false),
-        ("grpc Internal", tonic::Status::internal("this is an error"), false),
+        (
+            "grpc Internal",
+            tonic::Status::internal("this is an error"),
+            false,
+        ),
         (
             "BAD_DATA details",
             status_with_cortex_error_details(
@@ -1583,7 +1721,8 @@ fn test_is_client_error() {
 
 fn extract_prometheus_strings(pattern: &str) -> Vec<String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let api_go = manifest_dir.join("../../.ref/mimir/vendor/github.com/prometheus/prometheus/web/api/v1/api.go");
+    let api_go = manifest_dir
+        .join("../../.ref/mimir/vendor/github.com/prometheus/prometheus/web/api/v1/api.go");
     let contents = std::fs::read_to_string(&api_go).expect("read prometheus api.go");
     let re = regex::Regex::new(pattern).unwrap();
     let out: Vec<String> = re
@@ -1608,7 +1747,8 @@ fn test_all_prometheus_status_values() {
 // Upstream: pkg/mimirpb/query_response_extra_test.go::TestAllPrometheusErrorTypeValues
 #[test]
 fn test_all_prometheus_error_type_values() {
-    let error_type_strings = extract_prometheus_strings(r#"(?m)^\s*\S+\s+=\s+errorType\{[^,]+,\s+"([^"]*)"\}"#);
+    let error_type_strings =
+        extract_prometheus_strings(r#"(?m)^\s*\S+\s+=\s+errorType\{[^,]+,\s+"([^"]*)"\}"#);
     for s in error_type_strings {
         let et = cortexpb::QueryErrorType::from_prometheus_string(&s).unwrap();
         let actual = et.to_prometheus_string().unwrap();
@@ -1627,8 +1767,14 @@ fn test_float_histogram_protobuf_type_remains_in_sync_with_prometheus() {
         zero_count: 1.5,
         count: 5.5,
         sum: 12.25,
-        positive_spans: vec![PromSpan { offset: 0, length: 1 }],
-        negative_spans: vec![PromSpan { offset: 1, length: 1 }],
+        positive_spans: vec![PromSpan {
+            offset: 0,
+            length: 1,
+        }],
+        negative_spans: vec![PromSpan {
+            offset: 1,
+            length: 1,
+        }],
         positive_buckets: vec![2.5],
         negative_buckets: vec![1.5],
         custom_values: vec![0.1, 0.2],
@@ -1648,27 +1794,80 @@ fn test_float_histogram_protobuf_to_prometheus() {
         count: 6.844444444444443,
         sum: 0.00872226031111156,
         positive_spans: vec![
-            cortexpb::BucketSpan { offset: -134, length: 10 },
-            cortexpb::BucketSpan { offset: 1, length: 2 },
-            cortexpb::BucketSpan { offset: 2, length: 4 },
-            cortexpb::BucketSpan { offset: 2, length: 2 },
-            cortexpb::BucketSpan { offset: 5, length: 1 },
-            cortexpb::BucketSpan { offset: 43, length: 1 },
-            cortexpb::BucketSpan { offset: 3, length: 2 },
-            cortexpb::BucketSpan { offset: 3, length: 1 },
-            cortexpb::BucketSpan { offset: 21, length: 1 },
-            cortexpb::BucketSpan { offset: 1, length: 2 },
-            cortexpb::BucketSpan { offset: 4, length: 1 },
+            cortexpb::BucketSpan {
+                offset: -134,
+                length: 10,
+            },
+            cortexpb::BucketSpan {
+                offset: 1,
+                length: 2,
+            },
+            cortexpb::BucketSpan {
+                offset: 2,
+                length: 4,
+            },
+            cortexpb::BucketSpan {
+                offset: 2,
+                length: 2,
+            },
+            cortexpb::BucketSpan {
+                offset: 5,
+                length: 1,
+            },
+            cortexpb::BucketSpan {
+                offset: 43,
+                length: 1,
+            },
+            cortexpb::BucketSpan {
+                offset: 3,
+                length: 2,
+            },
+            cortexpb::BucketSpan {
+                offset: 3,
+                length: 1,
+            },
+            cortexpb::BucketSpan {
+                offset: 21,
+                length: 1,
+            },
+            cortexpb::BucketSpan {
+                offset: 1,
+                length: 2,
+            },
+            cortexpb::BucketSpan {
+                offset: 4,
+                length: 1,
+            },
         ],
         negative_spans: Vec::new(),
         positive_buckets: vec![
-            0.02222222222222222, 0.9999999999999998, 1.2, 1.0666666666666667,
-            0.9777777777777776, 1.1777777777777776, 0.42222222222222217, 0.2444444444444444,
-            0.1333333333333333, 0.17777777777777776, 0.04444444444444444, 0.02222222222222222,
-            0.04444444444444444, 0.02222222222222222, 0.02222222222222222, 0.02222222222222222,
-            0.02222222222222222, 0.02222222222222222, 0.02222222222222222, 0.02222222222222222,
-            0.02222222222222222, 0.02222222222222222, 0.02222222222222222, 0.02222222222222222,
-            0.02222222222222222, 0.02222222222222222, 0.02222222222222222,
+            0.02222222222222222,
+            0.9999999999999998,
+            1.2,
+            1.0666666666666667,
+            0.9777777777777776,
+            1.1777777777777776,
+            0.42222222222222217,
+            0.2444444444444444,
+            0.1333333333333333,
+            0.17777777777777776,
+            0.04444444444444444,
+            0.02222222222222222,
+            0.04444444444444444,
+            0.02222222222222222,
+            0.02222222222222222,
+            0.02222222222222222,
+            0.02222222222222222,
+            0.02222222222222222,
+            0.02222222222222222,
+            0.02222222222222222,
+            0.02222222222222222,
+            0.02222222222222222,
+            0.02222222222222222,
+            0.02222222222222222,
+            0.02222222222222222,
+            0.02222222222222222,
+            0.02222222222222222,
         ],
         negative_buckets: Vec::new(),
         custom_values: Vec::new(),
@@ -1682,17 +1881,50 @@ fn test_float_histogram_protobuf_to_prometheus() {
         count: 6.844444444444443,
         sum: 0.00872226031111156,
         positive_spans: vec![
-            PromSpan { offset: -134, length: 10 },
-            PromSpan { offset: 1, length: 2 },
-            PromSpan { offset: 2, length: 4 },
-            PromSpan { offset: 2, length: 2 },
-            PromSpan { offset: 5, length: 1 },
-            PromSpan { offset: 43, length: 1 },
-            PromSpan { offset: 3, length: 2 },
-            PromSpan { offset: 3, length: 1 },
-            PromSpan { offset: 21, length: 1 },
-            PromSpan { offset: 1, length: 2 },
-            PromSpan { offset: 4, length: 1 },
+            PromSpan {
+                offset: -134,
+                length: 10,
+            },
+            PromSpan {
+                offset: 1,
+                length: 2,
+            },
+            PromSpan {
+                offset: 2,
+                length: 4,
+            },
+            PromSpan {
+                offset: 2,
+                length: 2,
+            },
+            PromSpan {
+                offset: 5,
+                length: 1,
+            },
+            PromSpan {
+                offset: 43,
+                length: 1,
+            },
+            PromSpan {
+                offset: 3,
+                length: 2,
+            },
+            PromSpan {
+                offset: 3,
+                length: 1,
+            },
+            PromSpan {
+                offset: 21,
+                length: 1,
+            },
+            PromSpan {
+                offset: 1,
+                length: 2,
+            },
+            PromSpan {
+                offset: 4,
+                length: 1,
+            },
         ],
         negative_spans: Vec::new(),
         positive_buckets: fh.positive_buckets.clone(),
@@ -1722,13 +1954,18 @@ fn test_labels_are_sorted() {
         LabelAdapter::new("b", "y"),
         LabelAdapter::new("c", "x"),
     ]));
-    assert!(are_label_names_sorted_and_unique(&[LabelAdapter::new("a", "z")]));
+    assert!(are_label_names_sorted_and_unique(&[LabelAdapter::new(
+        "a", "z"
+    )]));
     assert!(are_label_names_sorted_and_unique(&[]));
 }
 
 #[test]
 fn w18_wpe_03_go_quote_escapes_control_chars_and_empty_labels() {
-    assert_eq!(mimir_proto::compat::from_label_adapters_to_string(&[]), "{}");
+    assert_eq!(
+        mimir_proto::compat::from_label_adapters_to_string(&[]),
+        "{}"
+    );
     assert_eq!(
         mimir_proto::compat::from_label_adapters_to_string(&[LabelAdapter::new("__name__", "")]),
         "{}"

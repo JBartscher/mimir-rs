@@ -146,7 +146,10 @@ const fn next_ooo_cap(cur_cap: usize) -> usize {
         12..=15 => 16,
         16..=23 => 24,
         24..=31 => 32,
-        n => { let step = n / 2; n + if step > 8 { step } else { 8 } },
+        n => {
+            let step = n / 2;
+            n + if step > 8 { step } else { 8 }
+        }
     }
 }
 
@@ -530,81 +533,82 @@ impl OooChunk {
             },
         }
 
-        let flush_active = |active: &mut Active, out: &mut Vec<CutChunk>| {
-            match std::mem::replace(active, Active::None) {
-                Active::None => {}
-                Active::Xor {
-                    cmint,
-                    cmaxt,
-                    chunk,
-                    ..
-                } => {
-                    out.push(CutChunk {
-                        min_time: cmint,
-                        max_time: cmaxt,
-                        chunk: EncodedChunk::Xor(chunk),
-                    });
-                }
-                Active::Xor2 {
-                    cmint,
-                    cmaxt,
-                    chunk,
-                    ..
-                } => {
-                    out.push(CutChunk {
-                        min_time: cmint,
-                        max_time: cmaxt,
-                        chunk: EncodedChunk::Xor2(chunk),
-                    });
-                }
-                Active::Hist {
-                    cmint,
-                    cmaxt,
-                    chunk,
-                    ..
-                } => {
-                    out.push(CutChunk {
-                        min_time: cmint,
-                        max_time: cmaxt,
-                        chunk: EncodedChunk::Histogram(chunk),
-                    });
-                }
-                Active::HistSt {
-                    cmint,
-                    cmaxt,
-                    chunk,
-                    ..
-                } => {
-                    out.push(CutChunk {
-                        min_time: cmint,
-                        max_time: cmaxt,
-                        chunk: EncodedChunk::HistogramSt(chunk),
-                    });
-                }
-                Active::FloatHist {
-                    cmint,
-                    cmaxt,
-                    chunk,
-                    ..
-                } => {
-                    out.push(CutChunk {
-                        min_time: cmint,
-                        max_time: cmaxt,
-                        chunk: EncodedChunk::FloatHistogram(chunk),
-                    });
-                }
-                Active::FloatHistSt {
-                    cmint,
-                    cmaxt,
-                    chunk,
-                    ..
-                } => {
-                    out.push(CutChunk {
-                        min_time: cmint,
-                        max_time: cmaxt,
-                        chunk: EncodedChunk::FloatHistogramSt(chunk),
-                    });
-                }
+        let flush_active = |active: &mut Active, out: &mut Vec<CutChunk>| match std::mem::replace(
+            active,
+            Active::None,
+        ) {
+            Active::None => {}
+            Active::Xor {
+                cmint,
+                cmaxt,
+                chunk,
+                ..
+            } => {
+                out.push(CutChunk {
+                    min_time: cmint,
+                    max_time: cmaxt,
+                    chunk: EncodedChunk::Xor(chunk),
+                });
+            }
+            Active::Xor2 {
+                cmint,
+                cmaxt,
+                chunk,
+                ..
+            } => {
+                out.push(CutChunk {
+                    min_time: cmint,
+                    max_time: cmaxt,
+                    chunk: EncodedChunk::Xor2(chunk),
+                });
+            }
+            Active::Hist {
+                cmint,
+                cmaxt,
+                chunk,
+                ..
+            } => {
+                out.push(CutChunk {
+                    min_time: cmint,
+                    max_time: cmaxt,
+                    chunk: EncodedChunk::Histogram(chunk),
+                });
+            }
+            Active::HistSt {
+                cmint,
+                cmaxt,
+                chunk,
+                ..
+            } => {
+                out.push(CutChunk {
+                    min_time: cmint,
+                    max_time: cmaxt,
+                    chunk: EncodedChunk::HistogramSt(chunk),
+                });
+            }
+            Active::FloatHist {
+                cmint,
+                cmaxt,
+                chunk,
+                ..
+            } => {
+                out.push(CutChunk {
+                    min_time: cmint,
+                    max_time: cmaxt,
+                    chunk: EncodedChunk::FloatHistogram(chunk),
+                });
+            }
+            Active::FloatHistSt {
+                cmint,
+                cmaxt,
+                chunk,
+                ..
+            } => {
+                out.push(CutChunk {
+                    min_time: cmint,
+                    max_time: cmaxt,
+                    chunk: EncodedChunk::FloatHistogramSt(chunk),
+                });
             }
         };
 
@@ -721,7 +725,10 @@ impl OooChunk {
                 }
                 (
                     Active::Xor2 {
-                        cmaxt, chunk, state, ..
+                        cmaxt,
+                        chunk,
+                        state,
+                        ..
                     },
                     CompactOooValue::Float(v),
                 ) => {
@@ -796,8 +803,8 @@ impl OooChunk {
                     },
                     CompactOooValue::FloatHistogram(fh),
                 ) => {
-                    let outcome = chunk
-                        .append_with_state_prev(state, prev_state.as_ref(), s.st, s.t, fh)?;
+                    let outcome =
+                        chunk.append_with_state_prev(state, prev_state.as_ref(), s.st, s.t, fh)?;
                     match outcome {
                         AppendFloatHistogramOutcome::Appended { .. } => {
                             *cmaxt = s.t;
@@ -825,8 +832,8 @@ impl OooChunk {
                     },
                     CompactOooValue::FloatHistogram(fh),
                 ) => {
-                    let outcome = chunk
-                        .append_with_state_prev(state, prev_state.as_ref(), s.st, s.t, fh)?;
+                    let outcome =
+                        chunk.append_with_state_prev(state, prev_state.as_ref(), s.st, s.t, fh)?;
                     match outcome {
                         AppendFloatHistogramStOutcome::Appended { .. } => {
                             *cmaxt = s.t;
@@ -920,7 +927,9 @@ mod tests {
         assert!(ooo.has_equal_sample(2000, &OooSampleValue::Float(2.0)));
         assert!(!ooo.has_equal_sample(2000, &OooSampleValue::Float(99.0)));
 
-        let cut = ooo.to_encoded_chunks(i64::MIN, i64::MAX, false, false).unwrap();
+        let cut = ooo
+            .to_encoded_chunks(i64::MIN, i64::MAX, false, false)
+            .unwrap();
         assert_eq!(cut.len(), 1);
         assert_eq!(cut[0].min_time, 1000);
         assert_eq!(cut[0].max_time, 3000);
@@ -943,7 +952,9 @@ mod tests {
         let mut ooo_f = OooChunk::new();
         assert!(ooo_f.insert_float(900, 2000, 2.5));
         assert!(ooo_f.insert_float(900, 1000, 1.5));
-        let cut_f = ooo_f.to_encoded_chunks(i64::MIN, i64::MAX, true, true).unwrap();
+        let cut_f = ooo_f
+            .to_encoded_chunks(i64::MIN, i64::MAX, true, true)
+            .unwrap();
         assert_eq!(cut_f.len(), 1);
         assert_eq!(cut_f[0].chunk.encoding(), Encoding::Xor2);
         let EncodedChunk::Xor2(ref x2) = cut_f[0].chunk else {
@@ -961,7 +972,10 @@ mod tests {
             schema: 0,
             count: 2,
             sum: 3.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![2],
             ..Histogram::default()
         };
@@ -971,7 +985,9 @@ mod tests {
         h2.positive_buckets = vec![4];
         assert!(ooo_h.insert_histogram(500, 2000, h2.clone()));
         assert!(ooo_h.insert_histogram(500, 1000, h1.clone()));
-        let cut_h = ooo_h.to_encoded_chunks(i64::MIN, i64::MAX, true, true).unwrap();
+        let cut_h = ooo_h
+            .to_encoded_chunks(i64::MIN, i64::MAX, true, true)
+            .unwrap();
         assert_eq!(cut_h.len(), 1);
         assert_eq!(cut_h[0].chunk.encoding(), Encoding::HistogramSt);
 
@@ -980,7 +996,10 @@ mod tests {
             schema: 0,
             count: 2.0,
             sum: 3.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![2.0],
             ..FloatHistogram::default()
         };

@@ -107,7 +107,9 @@ fn build_dns_response(req: &[u8], q_end: usize, action: DnsAction) -> Option<Vec
     Some(resp)
 }
 
-async fn spawn_mock_dns_server<F>(handler: F) -> (u16, Arc<AtomicUsize>, tokio::task::JoinHandle<()>)
+async fn spawn_mock_dns_server<F>(
+    handler: F,
+) -> (u16, Arc<AtomicUsize>, tokio::task::JoinHandle<()>)
 where
     F: Fn(u16) -> DnsAction + Send + Sync + 'static,
 {
@@ -187,9 +189,12 @@ async fn w19_rkn_01_servfail_on_a_not_masked_by_fast_aaaa_nodata_and_preserves_c
         1,
         vec![],
     )));
-    let sd: Arc<dyn Resolver> = Arc::new(DnsSd::new(Arc::clone(&godns) as Arc<dyn IpLookupResolver>));
+    let sd: Arc<dyn Resolver> =
+        Arc::new(DnsSd::new(Arc::clone(&godns) as Arc<dyn IpLookupResolver>));
     let reg = Registry::new();
-    let provider = Provider::with_resolver(sd, Some(&reg), "cortex_", std::collections::HashMap::new()).unwrap();
+    let provider =
+        Provider::with_resolver(sd, Some(&reg), "cortex_", std::collections::HashMap::new())
+            .unwrap();
     let addrs = vec!["dns+my-svc.cluster.local.:7946".to_string()];
 
     // Phase 1: healthy lookup
@@ -203,7 +208,10 @@ async fn w19_rkn_01_servfail_on_a_not_masked_by_fast_aaaa_nodata_and_preserves_c
         .lookup_ip_addr("my-svc.cluster.local.")
         .await
         .unwrap_err();
-    assert!(!godns.is_not_found(err.as_ref()), "SERVFAIL must not be NotFound: {err}");
+    assert!(
+        !godns.is_not_found(err.as_ref()),
+        "SERVFAIL must not be NotFound: {err}"
+    );
     let prov_err = provider.resolve(&addrs).await.unwrap_err();
     assert!(!prov_err.to_string().is_empty());
     assert_eq!(counter_value(&reg, "cortex_dns_failures_total"), 1.0);
@@ -219,7 +227,10 @@ async fn w19_rkn_01_servfail_on_a_not_masked_by_fast_aaaa_nodata_and_preserves_c
         .lookup_ip_addr("my-svc.cluster.local.")
         .await
         .unwrap_err();
-    assert!(!godns.is_not_found(err.as_ref()), "Timeout must not be NotFound: {err}");
+    assert!(
+        !godns.is_not_found(err.as_ref()),
+        "Timeout must not be NotFound: {err}"
+    );
     provider.resolve(&addrs).await.unwrap_err();
     assert_eq!(counter_value(&reg, "cortex_dns_failures_total"), 2.0);
     assert_eq!(
@@ -234,7 +245,10 @@ async fn w19_rkn_01_servfail_on_a_not_masked_by_fast_aaaa_nodata_and_preserves_c
         .lookup_ip_addr("my-svc.cluster.local.")
         .await
         .unwrap_err();
-    assert!(godns.is_not_found(err.as_ref()), "NODATA+NXDOMAIN must be NotFound: {err}");
+    assert!(
+        godns.is_not_found(err.as_ref()),
+        "NODATA+NXDOMAIN must be NotFound: {err}"
+    );
     provider.resolve(&addrs).await.unwrap();
     assert_eq!(counter_value(&reg, "cortex_dns_failures_total"), 2.0);
     assert!(provider.addresses().is_empty());
@@ -294,5 +308,8 @@ fn w19_rkn_02_load_tokens_from_file_accepts_go_null_empty_and_capitalized_tokens
 
     let p_cap_null = dir.path().join("cap_null.json");
     std::fs::write(&p_cap_null, br#"{"Tokens":null}"#).unwrap();
-    assert_eq!(load_tokens_from_file(&p_cap_null).unwrap(), Vec::<u32>::new());
+    assert_eq!(
+        load_tokens_from_file(&p_cap_null).unwrap(),
+        Vec::<u32>::new()
+    );
 }

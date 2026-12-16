@@ -92,7 +92,11 @@ impl TraceContext {
         } else {
             flags &= !0x01;
         }
-        format!("00-{}-{}-{flags:02x}", self.trace_id_hex(), self.span_id_hex())
+        format!(
+            "00-{}-{}-{flags:02x}",
+            self.trace_id_hex(),
+            self.span_id_hex()
+        )
     }
 
     /// Formats `uber-trace-id` matching `go.opentelemetry.io/contrib/propagators/jaeger`:
@@ -339,10 +343,7 @@ impl ExportedSpan {
     pub fn regular_attributes(&self) -> impl Iterator<Item = &SpanAttribute> {
         self.attributes.iter().filter(|a| {
             a.key != INTERNAL_SPAN_TRACE_STATE_KEY
-                && !matches!(
-                    a.value,
-                    SpanAttrValue::Links(_) | SpanAttrValue::Events(_)
-                )
+                && !matches!(a.value, SpanAttrValue::Links(_) | SpanAttrValue::Events(_))
         })
     }
 
@@ -712,7 +713,10 @@ pub fn build_tracing_runtime_from_env(
                 ("detected_env_var", env_key),
             ],
         );
-        logger.log(LogLevel::Info, &[("msg", "initialising OpenTelemetry tracer")]);
+        logger.log(
+            LogLevel::Info,
+            &[("msg", "initialising OpenTelemetry tracer")],
+        );
         validate_otel_exporter_env()?;
         let sampler = parse_otel_sampler_from_env()?;
         let resource_attributes = otel_resource_attributes_from_env();
@@ -832,7 +836,9 @@ fn parse_otel_sampler_from_env() -> Result<SamplerKind, String> {
 fn parse_jaeger_config_from_env() -> Result<(SamplerKind, Vec<SpanAttribute>), String> {
     if let Ok(ep) = std::env::var("JAEGER_ENDPOINT") {
         if !ep.is_empty() && !ep.contains("://") {
-            return Err(format!("cannot parse env var JAEGER_ENDPOINT={ep}: invalid URI"));
+            return Err(format!(
+                "cannot parse env var JAEGER_ENDPOINT={ep}: invalid URI"
+            ));
         }
     }
     if let Ok(port_s) = std::env::var("JAEGER_AGENT_PORT") {
@@ -841,7 +847,9 @@ fn parse_jaeger_config_from_env() -> Result<(SamplerKind, Vec<SpanAttribute>), S
         }
     }
     let mut stype = std::env::var("JAEGER_SAMPLER_TYPE").unwrap_or_default();
-    let param_set = std::env::var("JAEGER_SAMPLER_PARAM").ok().filter(|s| !s.is_empty());
+    let param_set = std::env::var("JAEGER_SAMPLER_PARAM")
+        .ok()
+        .filter(|s| !s.is_empty());
     let param = match param_set {
         Some(ref s) => s
             .parse::<f64>()
@@ -1067,8 +1075,9 @@ pub fn parse_tracestate(raw: &str) -> Option<String> {
     const MAX_LIST_MEMBERS: usize = 32;
     let is_lcalpha_digit = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     let check_key_remain = |s: &str| {
-        s.bytes()
-            .all(|b| b.is_ascii() && (is_lcalpha_digit(b) || matches!(b, b'_' | b'-' | b'*' | b'/')))
+        s.bytes().all(|b| {
+            b.is_ascii() && (is_lcalpha_digit(b) || matches!(b, b'_' | b'-' | b'*' | b'/'))
+        })
     };
     let check_key_part = |key: &str, max_remain: usize| -> bool {
         let bytes = key.as_bytes();
@@ -1149,8 +1158,20 @@ fn parse_baggage_entries(raw: &str) -> Vec<(String, String)> {
         b.is_ascii_alphanumeric()
             || matches!(
                 b,
-                b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^'
-                    | b'_' | b'`' | b'|' | b'~'
+                b'!' | b'#'
+                    | b'$'
+                    | b'%'
+                    | b'&'
+                    | b'\''
+                    | b'*'
+                    | b'+'
+                    | b'-'
+                    | b'.'
+                    | b'^'
+                    | b'_'
+                    | b'`'
+                    | b'|'
+                    | b'~'
             )
     }
 
@@ -1637,7 +1658,10 @@ pub fn start_server_span_context_with_runtime(
             .jaeger_debugging_enabled()
             .then(|| effective_parent.jaeger_debug_id.clone())
             .flatten();
-        let tracestate = effective_parent.tracestate.clone().filter(|s| !s.is_empty());
+        let tracestate = effective_parent
+            .tracestate
+            .clone()
+            .filter(|s| !s.is_empty());
         if tracestate.is_some() || jaeger_debug_id.is_some() {
             record_started_span_meta(trace_id, span_id, tracestate, jaeger_debug_id);
         }
@@ -1948,8 +1972,7 @@ pub fn jaeger_target_from_env() -> Result<Option<JaegerTarget>, String> {
     if has_agent_env {
         let host =
             non_empty_trimmed_env("JAEGER_AGENT_HOST").unwrap_or_else(|| "localhost".to_string());
-        let port =
-            non_empty_trimmed_env("JAEGER_AGENT_PORT").unwrap_or_else(|| "6831".to_string());
+        let port = non_empty_trimmed_env("JAEGER_AGENT_PORT").unwrap_or_else(|| "6831".to_string());
         if port.parse::<u16>().is_err() {
             return Err(format!("invalid JAEGER_AGENT_PORT={port:?}"));
         }
@@ -2067,7 +2090,20 @@ fn is_http_token_char(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(
             b,
-            b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
         )
 }
 
@@ -2701,7 +2737,8 @@ impl ThriftCompactWriter {
     fn write_field_header_internal(&mut self, compact_t: u8, id: i16) {
         let delta = id - self.last_field_id;
         if delta > 0 && delta <= 15 {
-            self.buf.push((((delta as u8) << 4) & 0xf0) | (compact_t & 0x0f));
+            self.buf
+                .push((((delta as u8) << 4) & 0xf0) | (compact_t & 0x0f));
         } else {
             self.buf.push(compact_t & 0x0f);
             self.write_zigzag_i16(id);
@@ -2876,7 +2913,10 @@ fn write_jaeger_batch<W: ThriftProtoWriter>(
         w.write_i32(flags);
 
         let start_us = (span.start_time_unix_nano / 1000) as i64;
-        let dur_us = (span.end_time_unix_nano.saturating_sub(span.start_time_unix_nano) / 1000) as i64;
+        let dur_us = (span
+            .end_time_unix_nano
+            .saturating_sub(span.start_time_unix_nano)
+            / 1000) as i64;
         w.write_field_begin(ThriftType::I64, 8);
         w.write_i64(start_us);
         w.write_field_begin(ThriftType::I64, 9);
@@ -2998,12 +3038,14 @@ mod tests {
 
     #[test]
     fn parse_traceparent_and_uber_trace_id() {
-        let tp = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").unwrap();
+        let tp =
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").unwrap();
         assert_eq!(tp.trace_id_hex(), "4bf92f3577b34da6a3ce929d0e0e4736");
         assert_eq!(tp.span_id_hex(), "00f067aa0ba902b7");
         assert!(tp.is_sampled());
 
-        let tp_unsampled = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00").unwrap();
+        let tp_unsampled =
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00").unwrap();
         assert!(!tp_unsampled.is_sampled());
         assert_eq!(
             tp_unsampled.extract_sampled_trace_id(),
@@ -3028,34 +3070,53 @@ mod tests {
             "00-000000000000000048475050943e8e05-70e8b02d28e4337b-01"
         );
 
-        assert!(parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01").is_none());
+        assert!(
+            parse_traceparent("00-00000000000000000000000000000000-00f067aa0ba902b7-01").is_none()
+        );
         // Go OTel trace_context.go:108-114: version 00 rejects reserved flag bits (> 0x03),
         // while future versions (01..=fe) accept 00..=ff and mask to sampled|random (0x03).
-        assert!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-ff").is_none());
-        assert!(parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-04").is_none());
-        let tp_v1_ff = parse_traceparent("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-ff").unwrap();
+        assert!(
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-ff").is_none()
+        );
+        assert!(
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-04").is_none()
+        );
+        let tp_v1_ff =
+            parse_traceparent("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-ff").unwrap();
         assert!(tp_v1_ff.is_sampled());
         assert_eq!(tp_v1_ff.trace_flags, 0x03);
-        let tp_v1_04 = parse_traceparent("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-04").unwrap();
+        let tp_v1_04 =
+            parse_traceparent("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-04").unwrap();
         assert!(!tp_v1_04.is_sampled());
         assert_eq!(tp_v1_04.trace_flags, 0x00);
         assert!(parse_uber_trace_id("0:70e8b02d28e4337b:0:1").is_none());
 
-        let tp_random_sampled = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03").unwrap();
+        let tp_random_sampled =
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03").unwrap();
         assert!(tp_random_sampled.is_sampled());
         assert_eq!(tp_random_sampled.trace_flags, 0x03);
-        assert_eq!(tp_random_sampled.to_traceparent(), "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03");
+        assert_eq!(
+            tp_random_sampled.to_traceparent(),
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03"
+        );
 
-        let tp_random_unsampled = parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-02").unwrap();
+        let tp_random_unsampled =
+            parse_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-02").unwrap();
         assert!(!tp_random_unsampled.is_sampled());
         assert_eq!(tp_random_unsampled.trace_flags, 0x02);
-        assert_eq!(tp_random_unsampled.to_traceparent(), "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-02");
+        assert_eq!(
+            tp_random_unsampled.to_traceparent(),
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-02"
+        );
     }
 
     #[test]
     fn extract_preserves_tracestate_when_both_headers_match() {
         let headers = [
-            ("traceparent", "00-000000000000000048475050943e8e05-70e8b02d28e4337b-01"),
+            (
+                "traceparent",
+                "00-000000000000000048475050943e8e05-70e8b02d28e4337b-01",
+            ),
             ("tracestate", "congo=t61rcWkgMzE"),
             ("uber-trace-id", "48475050943e8e05:70e8b02d28e4337b:0:3"),
         ];
@@ -3068,7 +3129,10 @@ mod tests {
     #[test]
     fn jaeger_debug_id_forces_sampling_on_unsampled_parent() {
         let headers = [
-            ("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"),
+            (
+                "traceparent",
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00",
+            ),
             ("Jaeger-Debug-Id", "debug-123"),
         ];
         let extracted = extract_from_headers(headers.into_iter(), &PropagatorSet::default());
@@ -3277,7 +3341,10 @@ mod tests {
         let lower_http = [("jaeger-debug-id", "lower-http-id")];
         let ctx_lower_http =
             extract_from_headers(lower_http.into_iter(), &PropagatorSet::default());
-        assert_eq!(ctx_lower_http.jaeger_debug_id.as_deref(), Some("lower-http-id"));
+        assert_eq!(
+            ctx_lower_http.jaeger_debug_id.as_deref(),
+            Some("lower-http-id")
+        );
 
         let empty_first_dbg = [("Jaeger-Debug-Id", ""), ("Jaeger-Debug-Id", "later")];
         assert_eq!(
@@ -3298,7 +3365,11 @@ mod tests {
         // Under OTEL always_off, child span is NOT sampled, traceparent has -00,
         // uber-trace-id still carries :0:3, and no jaeger-debug-id attribute is stamped.
         let extracted_f3 = extract_from_headers(
-            [("uber-trace-id", "000000000000100100000000000000cd:1122334455667788:0:3")].into_iter(),
+            [(
+                "uber-trace-id",
+                "000000000000100100000000000000cd:1122334455667788:0:3",
+            )]
+            .into_iter(),
             &PropagatorSet::default(),
         );
         assert!(extracted_f3.jaeger_debug_flag());
@@ -3316,7 +3387,10 @@ mod tests {
         };
         let (child_f3, _) =
             start_server_span_context_with_runtime(&otel_always_off, &extracted_f3, false);
-        assert!(!child_f3.is_sampled(), "uber-trace-id flags=3 must not force sampling under always_off");
+        assert!(
+            !child_f3.is_sampled(),
+            "uber-trace-id flags=3 must not force sampling under always_off"
+        );
         assert!(child_f3.to_traceparent().ends_with("-00"));
         assert!(child_f3.to_uber_trace_id().ends_with(":0:3"));
 
@@ -3324,7 +3398,10 @@ mod tests {
         // (NEVER flags=3!), and stamps jaeger-debug-id on exported spans.
         let extracted_dbg = extract_from_headers(
             [
-                ("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"),
+                (
+                    "traceparent",
+                    "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00",
+                ),
                 ("tracestate", "vendor=p1"),
                 ("Jaeger-Debug-Id", "dbg-live-1"),
             ]
@@ -3364,7 +3441,8 @@ mod tests {
         assert_eq!(spans[0].trace_state(), Some("vendor=p1"));
         assert!(spans[0]
             .regular_attributes()
-            .any(|a| a.key == "jaeger-debug-id" && a.value == SpanAttrValue::String("dbg-live-1".to_string())));
+            .any(|a| a.key == "jaeger-debug-id"
+                && a.value == SpanAttrValue::String("dbg-live-1".to_string())));
 
         // Verify OTLP protobuf encodes trace_state at field 3 (tag 0x1a = (3<<3)|2).
         let pb = encode_otlp_trace_request_protobuf(&spans[0], &[]);
@@ -3444,7 +3522,10 @@ mod tests {
             &props,
         );
         assert!(partial.is_valid());
-        assert_eq!(partial.tracestate, None, "any invalid tracestate member invalidates whole tracestate");
+        assert_eq!(
+            partial.tracestate, None,
+            "any invalid tracestate member invalidates whole tracestate"
+        );
         assert_eq!(
             partial.baggage.as_deref(),
             Some("a=2,b=hello%20world;prop=1")
@@ -3606,7 +3687,10 @@ mod tests {
             a.key == "jaeger-debug-id" && a.value == SpanAttrValue::String("dbg-0".to_string())
         }));
         assert_eq!(spans[3].trace_state(), None);
-        assert!(!spans[3].attributes.iter().any(|a| a.key == "jaeger-debug-id"));
+        assert!(!spans[3]
+            .attributes
+            .iter()
+            .any(|a| a.key == "jaeger-debug-id"));
     }
 
     #[test]
@@ -3638,8 +3722,14 @@ mod tests {
             &PropagatorSet::default(),
         );
         let bag = multi.baggage.expect("multi baggage");
-        assert!(bag.split(',').any(|m| m == "a=new"), "expected a=new override, got {bag}");
-        assert!(!bag.split(',').any(|m| m == "a=old"), "a=old must be overwritten, got {bag}");
+        assert!(
+            bag.split(',').any(|m| m == "a=new"),
+            "expected a=new override, got {bag}"
+        );
+        assert!(
+            !bag.split(',').any(|m| m == "a=old"),
+            "a=old must be overwritten, got {bag}"
+        );
 
         // Aggregate raw byte budget includes empty baggage fields + comma separators.
         let empty_pad = " ".repeat(4100);

@@ -42,14 +42,11 @@ pub async fn send_query_stream(
     resp: ingesterpb::QueryStreamResponse,
     cancelled: &tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), tonic::Status> {
-    send_with_context_err_checking(
-        || *cancelled.borrow(),
-        async {
-            tx.send(Ok(resp))
-                .await
-                .map_err(|_| tonic::Status::unavailable("stream receiver dropped"))
-        },
-    )
+    send_with_context_err_checking(|| *cancelled.borrow(), async {
+        tx.send(Ok(resp))
+            .await
+            .map_err(|_| tonic::Status::unavailable("stream receiver dropped"))
+    })
     .await
 }
 
@@ -59,14 +56,11 @@ pub async fn send_label_names_and_values_response(
     resp: ingesterpb::LabelNamesAndValuesResponse,
     cancelled: &tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), tonic::Status> {
-    send_with_context_err_checking(
-        || *cancelled.borrow(),
-        async {
-            tx.send(Ok(resp))
-                .await
-                .map_err(|_| tonic::Status::unavailable("stream receiver dropped"))
-        },
-    )
+    send_with_context_err_checking(|| *cancelled.borrow(), async {
+        tx.send(Ok(resp))
+            .await
+            .map_err(|_| tonic::Status::unavailable("stream receiver dropped"))
+    })
     .await
 }
 
@@ -76,14 +70,11 @@ pub async fn send_label_values_cardinality_response(
     resp: ingesterpb::LabelValuesCardinalityResponse,
     cancelled: &tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), tonic::Status> {
-    send_with_context_err_checking(
-        || *cancelled.borrow(),
-        async {
-            tx.send(Ok(resp))
-                .await
-                .map_err(|_| tonic::Status::unavailable("stream receiver dropped"))
-        },
-    )
+    send_with_context_err_checking(|| *cancelled.borrow(), async {
+        tx.send(Ok(resp))
+            .await
+            .map_err(|_| tonic::Status::unavailable("stream receiver dropped"))
+    })
     .await
 }
 
@@ -93,19 +84,19 @@ pub async fn send_active_series_response(
     resp: ingesterpb::ActiveSeriesResponse,
     cancelled: &tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), tonic::Status> {
-    send_with_context_err_checking(
-        || *cancelled.borrow(),
-        async {
-            tx.send(Ok(resp))
-                .await
-                .map_err(|_| tonic::Status::unavailable("stream receiver dropped"))
-        },
-    )
+    send_with_context_err_checking(|| *cancelled.borrow(), async {
+        tx.send(Ok(resp))
+            .await
+            .map_err(|_| tonic::Status::unavailable("stream receiver dropped"))
+    })
     .await
 }
 
 /// Ported from `AccumulateChunks` in `pkg/ingester/client/mimir_util.go`.
-pub fn accumulate_chunks(mut a: Vec<ingesterpb::Chunk>, b: &[ingesterpb::Chunk]) -> Vec<ingesterpb::Chunk> {
+pub fn accumulate_chunks(
+    mut a: Vec<ingesterpb::Chunk>,
+    b: &[ingesterpb::Chunk],
+) -> Vec<ingesterpb::Chunk> {
     if a.is_empty() {
         return b.to_vec();
     }
@@ -147,8 +138,8 @@ pub fn parse_proto_reader<M: prost::Message + Default>(
     let body = match compression {
         CompressionType::NoCompression => bytes.to_vec(),
         CompressionType::RawSnappy => {
-            let dec_len = snap::raw::decompress_len(bytes)
-                .map_err(|e| format!("snappy decoded len: {e}"))?;
+            let dec_len =
+                snap::raw::decompress_len(bytes).map_err(|e| format!("snappy decoded len: {e}"))?;
             if dec_len > max_size {
                 return Err(format!(
                     "uncompressed message size {dec_len} exceeds limit {max_size}"

@@ -449,17 +449,35 @@ fn merged_extents_persist_annotations_and_coalesce_overlapping_streams() {
     let mut extents = Vec::new();
     for (start, end, note) in [(0, 20, "a"), (20, 40, "b")] {
         let req = request(start, end, STEP, "up");
-        let Response::Prometheus(mut response) = mk_api_response(start, end, STEP) else { unreachable!() };
+        let Response::Prometheus(mut response) = mk_api_response(start, end, STEP) else {
+            unreachable!()
+        };
         response.warnings = vec![format!("warning {note}"), "shared".into()];
         response.infos = vec![format!("info {note}")];
-        extents.push(CacheExtent::from_response(&req, &Response::Prometheus(response), 0, "").unwrap());
+        extents.push(
+            CacheExtent::from_response(&req, &Response::Prometheus(response), 0, "").unwrap(),
+        );
     }
-    let merged = merge_cache_extents_for_request(&request(0, 40, STEP, "up"), &PrometheusResponseExtractor, extents).unwrap();
+    let merged = merge_cache_extents_for_request(
+        &request(0, 40, STEP, "up"),
+        &PrometheusResponseExtractor,
+        extents,
+    )
+    .unwrap();
     assert_eq!(merged.len(), 1);
-    let Response::Prometheus(response) = merged[0].to_response().unwrap() else { unreachable!() };
+    let Response::Prometheus(response) = merged[0].to_response().unwrap() else {
+        unreachable!()
+    };
     assert_eq!(response.warnings, ["warning a", "shared", "warning b"]);
     assert_eq!(response.infos, ["info a", "info b"]);
     let streams = response.data.unwrap().result;
     assert_eq!(streams.len(), 1);
-    assert_eq!(streams[0].samples.iter().map(|s| s.timestamp_ms).collect::<Vec<_>>(), [0, 10, 20, 30, 40]);
+    assert_eq!(
+        streams[0]
+            .samples
+            .iter()
+            .map(|s| s.timestamp_ms)
+            .collect::<Vec<_>>(),
+        [0, 10, 20, 30, 40]
+    );
 }

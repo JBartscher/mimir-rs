@@ -105,7 +105,10 @@ impl StatusMessage {
             pair.push(("deleted".into(), GoJson::Bool(true)));
         }
         if p.update_time_millis != 0 {
-            pair.push(("update_time_millis".into(), GoJson::int(p.update_time_millis)));
+            pair.push((
+                "update_time_millis".into(),
+                GoJson::int(p.update_time_millis),
+            ));
         }
         GoJson::Object(vec![
             ("ID".into(), GoJson::int(self.id)),
@@ -127,7 +130,10 @@ fn node_to_go_json(n: &NodeState) -> Result<GoJson, String> {
         ("Name".into(), GoJson::str(n.name.as_str())),
         ("Addr".into(), GoJson::Str(addr)),
         ("Port".into(), GoJson::int(n.port)),
-        ("Meta".into(), GoJson::bytes(n.meta.as_deref().filter(|m| !m.is_empty()))),
+        (
+            "Meta".into(),
+            GoJson::bytes(n.meta.as_deref().filter(|m| !m.is_empty())),
+        ),
         ("State".into(), GoJson::int(n.state as u8)),
         ("PMin".into(), vsn(0)),
         ("PMax".into(), vsn(1)),
@@ -178,7 +184,10 @@ impl StatusPageData {
             total_store_size,
             message_history_buffer_bytes: cfg.message_history_buffer_bytes,
             sent_messages: sent.into_iter().map(StatusMessage::from_history).collect(),
-            received_messages: received.into_iter().map(StatusMessage::from_history).collect(),
+            received_messages: received
+                .into_iter()
+                .map(StatusMessage::from_history)
+                .collect(),
             zone_aware_routing: cfg.zone_aware_routing.clone(),
         }
     }
@@ -225,15 +234,24 @@ impl StatusPageData {
             ("SortedMembers".into(), GoJson::Array(members)),
             ("Store".into(), GoJson::Object(store)),
             ("StoreSizes".into(), GoJson::Object(store_sizes)),
-            ("TotalStoreSize".into(), GoJson::int(self.total_store_size as u64)),
-            ("MessageHistoryBufferBytes".into(), GoJson::int(self.message_history_buffer_bytes)),
+            (
+                "TotalStoreSize".into(),
+                GoJson::int(self.total_store_size as u64),
+            ),
+            (
+                "MessageHistoryBufferBytes".into(),
+                GoJson::int(self.message_history_buffer_bytes),
+            ),
             ("SentMessages".into(), messages(&self.sent_messages)),
             ("ReceivedMessages".into(), messages(&self.received_messages)),
             (
                 "ZoneAwareRouting".into(),
                 GoJson::Object(vec![
                     ("Enabled".into(), GoJson::Bool(zar.enabled)),
-                    ("Zone".into(), GoJson::str(zar.instance_availability_zone.as_str())),
+                    (
+                        "Zone".into(),
+                        GoJson::str(zar.instance_availability_zone.as_str()),
+                    ),
                     ("Role".into(), GoJson::str(zar.role.as_str())),
                 ]),
             ),
@@ -404,7 +422,11 @@ fn format_value(val: &dyn super::Mergeable, format: &str) -> StatusResponse {
 }
 
 /// dskit `downloadKey`.
-fn download_key(kv: &MemberlistKv, store: &HashMap<String, ValueDesc>, key: &str) -> StatusResponse {
+fn download_key(
+    kv: &MemberlistKv,
+    store: &HashMap<String, ValueDesc>,
+    key: &str,
+) -> StatusResponse {
     let Some(val) = store.get(key) else {
         return StatusResponse::error(404, "value not found");
     };
@@ -421,7 +443,10 @@ fn download_key(kv: &MemberlistKv, store: &HashMap<String, ValueDesc>, key: &str
             ("content-type", "application/octet-stream".to_string()),
             // Set content-length so that client knows whether it has received full response or not.
             ("content-length", encoded.len().to_string()),
-            ("content-disposition", format!("attachment; filename={}-{key}", val.version)),
+            (
+                "content-disposition",
+                format!("attachment; filename={}-{key}", val.version),
+            ),
         ],
         body: encoded,
     }
@@ -432,7 +457,10 @@ fn go_atoi(s: &str) -> Result<i64, String> {
     use std::num::IntErrorKind;
     let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("strconv.Atoi: parsing {}: invalid syntax", go_quote(s)));
+        return Err(format!(
+            "strconv.Atoi: parsing {}: invalid syntax",
+            go_quote(s)
+        ));
     }
     s.parse::<i64>().map_err(|e| match e.kind() {
         IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => {
@@ -531,12 +559,16 @@ pub fn url_query_escape(s: &str) -> String {
 
 /// `GetZoneFromMeta` template function.
 pub fn zone_from_meta(meta: Option<&[u8]>) -> String {
-    EncodedNodeMetadata(meta.unwrap_or_default()).zone().to_string()
+    EncodedNodeMetadata(meta.unwrap_or_default())
+        .zone()
+        .to_string()
 }
 
 /// `GetRoleFromMeta` template function.
 pub fn role_from_meta(meta: Option<&[u8]>) -> String {
-    EncodedNodeMetadata(meta.unwrap_or_default()).role().to_string()
+    EncodedNodeMetadata(meta.unwrap_or_default())
+        .role()
+        .to_string()
 }
 
 /// `{{ .State }}` of a `memberlist.Node` (`NodeStateType` has no `String` method).
@@ -577,7 +609,11 @@ pub fn render_default_page(d: &StatusPageData) -> String {
         r#"</li>
     <li>Zone-aware routing: "#,
     );
-    out.push_str(if d.zone_aware_routing.enabled { "enabled" } else { "disabled" });
+    out.push_str(if d.zone_aware_routing.enabled {
+        "enabled"
+    } else {
+        "disabled"
+    });
     out.push_str(
         r#"</li>
 </ul>

@@ -1007,9 +1007,8 @@ fn test_dispatcher_nodes_share_duplicate_from_go_encoded_plan() {
         enable_per_node_annotations: false,
     });
 
-    let storage =
-        mimir_streamingpromql::test_engine::load(fixture["data"].as_str().expect("data"))
-            .expect("storage");
+    let storage = mimir_streamingpromql::test_engine::load(fixture["data"].as_str().expect("data"))
+        .expect("storage");
     let queryable = Arc::new(CountingQueryable {
         inner: MemoryStorageQueryable { storage },
         queriers: std::sync::atomic::AtomicUsize::new(0),
@@ -1025,7 +1024,12 @@ fn test_dispatcher_nodes_share_duplicate_from_go_encoded_plan() {
         Arc::new(NoopExtractor),
         Arc::new(NopLogger),
     );
-    dispatcher.handle_protobuf(&tenant_context("tenant-1"), Some(&request), None, stream.clone());
+    dispatcher.handle_protobuf(
+        &tenant_context("tenant-1"),
+        Some(&request),
+        None,
+        stream.clone(),
+    );
 
     let actual = stream.messages();
     assert!(
@@ -1052,9 +1056,7 @@ fn test_dispatcher_nodes_share_duplicate_from_go_encoded_plan() {
     )));
     assert_eq!(
         1,
-        queryable
-            .queriers
-            .load(std::sync::atomic::Ordering::SeqCst)
+        queryable.queriers.load(std::sync::atomic::Ordering::SeqCst)
     );
 }
 
@@ -1317,7 +1319,11 @@ async fn test_dispatcher_query_timeout_aborts_a_stalled_storage_stream() {
     if entered.load(Ordering::SeqCst) == 0 {
         entered_wait.await;
     }
-    assert_eq!(1, entered.load(Ordering::SeqCst), "must enter stalled storage before deadline");
+    assert_eq!(
+        1,
+        entered.load(Ordering::SeqCst),
+        "must enter stalled storage before deadline"
+    );
     // Advance paused runtime clock past the 5s local deadline only after storage entry.
     let wall_before_advance = std::time::Instant::now();
     tokio::time::advance(Duration::from_secs(6)).await;
@@ -1328,7 +1334,11 @@ async fn test_dispatcher_query_timeout_aborts_a_stalled_storage_stream() {
         wall_before_advance.elapsed()
     );
     assert_eq!(1, entered.load(Ordering::SeqCst));
-    assert_eq!(1, exited.load(Ordering::SeqCst), "stalled storage stream must unwind cleanly");
+    assert_eq!(
+        1,
+        exited.load(Ordering::SeqCst),
+        "stalled storage stream must unwind cleanly"
+    );
     let messages = stream.messages();
     assert_eq!(1, messages.len(), "{messages:#?}");
     let Some(Data::Error(error)) = &messages[0].data else {
@@ -1408,7 +1418,11 @@ async fn test_dispatcher_storage_error_not_overwritten_when_local_timer_fires_du
         }
     }
     impl mimir_storage::lazyquery::Queryable for RacingErrorQueryable {
-        fn querier(&self, _: i64, _: i64) -> Result<Box<dyn mimir_storage::lazyquery::Querier>, String> {
+        fn querier(
+            &self,
+            _: i64,
+            _: i64,
+        ) -> Result<Box<dyn mimir_storage::lazyquery::Querier>, String> {
             Ok(Box::new(RacingErrorQuerier {
                 returned_notify: Arc::clone(&self.returned_notify),
                 allow_finish: Arc::clone(&self.allow_finish),
@@ -1426,7 +1440,9 @@ async fn test_dispatcher_storage_error_not_overwritten_when_local_timer_fires_du
             self.returned_notify.notify_one();
             tokio::runtime::Handle::current().block_on(self.allow_finish.notified());
             // Return an independent storage timeout error AFTER the local timer has fired.
-            Box::new(RacingErrSeriesSet("query timed out in storage select".to_string()))
+            Box::new(RacingErrSeriesSet(
+                "query timed out in storage select".to_string(),
+            ))
         }
         fn label_values(
             &self,
@@ -1536,7 +1552,11 @@ async fn test_dispatcher_storage_query_timeout_remains_timeout() {
         }
     }
     impl mimir_storage::lazyquery::Queryable for TimeoutStorageQueryable {
-        fn querier(&self, _: i64, _: i64) -> Result<Box<dyn mimir_storage::lazyquery::Querier>, String> {
+        fn querier(
+            &self,
+            _: i64,
+            _: i64,
+        ) -> Result<Box<dyn mimir_storage::lazyquery::Querier>, String> {
             Ok(Box::new(TimeoutStorageQuerier))
         }
     }
@@ -1764,7 +1784,12 @@ load 10s
         Arc::new(NoopExtractor),
         Arc::new(NopLogger),
     );
-    dispatcher.handle_protobuf(&tenant_context("tenant-1"), Some(&req), None, stream.clone());
+    dispatcher.handle_protobuf(
+        &tenant_context("tenant-1"),
+        Some(&req),
+        None,
+        stream.clone(),
+    );
 
     let messages = stream.messages();
     let last = messages.last().expect("messages");
@@ -1819,7 +1844,10 @@ load 10s
     let stats = Arc::new(SafeStats::default());
     dispatcher.handle_protobuf(&stats_context(Arc::clone(&stats)), Some(&req), None, stream);
 
-    assert!(stats.load_physical_samples_read() > 0, "physical samples read");
+    assert!(
+        stats.load_physical_samples_read() > 0,
+        "physical samples read"
+    );
     let seen = stats
         .load_seen_selector_cardinalities()
         .expect("the selector's cardinality must reach the worker stats");

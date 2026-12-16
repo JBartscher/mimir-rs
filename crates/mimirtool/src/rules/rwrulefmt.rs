@@ -7,7 +7,9 @@ use serde_yaml::Value;
 
 pub const MIMIR_BACKEND: &str = "mimir";
 
-pub fn marshal_namespace_yaml(namespace: &crate::rules::parser::RuleNamespace) -> Result<String, String> {
+pub fn marshal_namespace_yaml(
+    namespace: &crate::rules::parser::RuleNamespace,
+) -> Result<String, String> {
     let mut root = serde_yaml::Mapping::new();
     if !namespace.namespace.is_empty() {
         root.insert(key("namespace"), Value::String(namespace.namespace.clone()));
@@ -81,7 +83,13 @@ fn rule_group_value(group: &RuleGroup) -> Result<Value, String> {
     if !group.source_tenants.is_empty() {
         out.insert(
             key("source_tenants"),
-            Value::Sequence(group.source_tenants.iter().map(|tenant| key(tenant)).collect()),
+            Value::Sequence(
+                group
+                    .source_tenants
+                    .iter()
+                    .map(|tenant| key(tenant))
+                    .collect(),
+            ),
         );
     }
     if group.align_evaluation_time_on_interval {

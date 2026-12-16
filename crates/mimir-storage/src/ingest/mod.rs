@@ -5,6 +5,10 @@
 //! - github.com/grafana/mimir/pkg/ingester/offset_catalogue.go
 
 pub mod client_consumer;
+#[cfg(test)]
+mod coalescing_r3_tests;
+#[cfg(test)]
+mod coalescing_tests;
 pub mod compression;
 pub mod fetcher;
 pub mod fixture_generator;
@@ -19,27 +23,23 @@ pub mod kgo_metrics;
 pub mod kgo_producer_sink;
 pub mod kgo_retry;
 pub mod kprom;
-pub mod partitioner;
-pub mod record_formatter;
-pub mod ring;
 pub mod labeled_registry;
 pub mod offset_catalogue;
 pub mod offset_file;
 pub mod partition_offset_client;
 pub mod partition_offset_reader;
 pub mod partition_offset_watcher;
+pub mod partitioner;
 pub mod pusher;
 pub mod reader;
 pub mod reader_client;
+pub mod record_formatter;
+pub mod ring;
 pub mod transport;
 pub mod util;
 pub mod version;
 pub mod writer;
 pub mod writer_client;
-#[cfg(test)]
-mod coalescing_tests;
-#[cfg(test)]
-mod coalescing_r3_tests;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -58,9 +58,7 @@ pub use fetcher::{
     FetchWant, FetcherMetrics, KafkaFetchError, MetadataRefresher, OffsetRange, RangeErrorPolicy,
     CHOSEN_BROKER_DIED, FORCED_MIN_VALUE_FOR_MAX_BYTES, INITIAL_BYTES_PER_RECORD, UNKNOWN_BROKER,
 };
-pub use fixture_generator::{
-    FixtureConfig, FixtureGenerator, FixtureTenantClassConfig,
-};
+pub use fixture_generator::{FixtureConfig, FixtureGenerator, FixtureTenantClassConfig};
 pub use heap_merger::{
     merge_records_in_timestamp_order, HeapMerger, HeapMergerMetrics, MergeableRecord,
 };
@@ -93,13 +91,16 @@ pub use reader::{
     decode_fetched_record, AdmClient, DecodedKafkaRecord, KafkaAdmClient,
     MultiClusterPartitionReader, PartitionCommitter, ReaderError, ReaderMetrics, ReaderState,
     RecordBatchConsumer, RecordBatchConsumerFactory, SingleClusterPartitionReader,
-    StrongReadConsistencyMetrics,
-    ZeroCopyBatchConsumer, ZeroCopyRecordHandler, ERR_OFFSET_FILE_WRITE, READER_METRICS_PREFIX,
+    StrongReadConsistencyMetrics, ZeroCopyBatchConsumer, ZeroCopyRecordHandler,
+    ERR_OFFSET_FILE_WRITE, READER_METRICS_PREFIX,
 };
 pub use reader_client::{
     new_kafka_reader_client, new_kafka_reader_client_metrics, KafkaReaderClient,
     READER_BROKER_MAX_READ_BYTES, READER_FETCH_MAX_BYTES, READER_FETCH_MAX_PARTITION_BYTES,
     READER_FETCH_MIN_BYTES,
+};
+pub use transport::{
+    EstablishedConn, KafkaReadHalf, KafkaStream, KafkaTransport, KafkaWriteHalf, SaslAuthConfig,
 };
 pub use util::{
     base64_decode, base64_encode, create_topics, ingester_partition_id, request_json_from_socket,
@@ -107,9 +108,6 @@ pub use util::{
     KafkaClientExtendedMetrics, KafkaMskIamAuth, KafkaOauthbearerAuth, KafkaSaslSecretConfig,
     RecordedSpan, ResolvedSaslMechanism, ResultPromise, SampledOnlyPropagator, SampledOnlyTracer,
     ScramAlg, SpanRecorder, StaticSaslSecret, TraceSpanContext, TracedKafkaRecord,
-};
-pub use transport::{
-    EstablishedConn, KafkaReadHalf, KafkaStream, KafkaTransport, KafkaWriteHalf, SaslAuthConfig,
 };
 pub use version::{
     deserialize_record_content, parse_record_version, record_version_header,
@@ -122,8 +120,7 @@ pub use writer::{
     err_write_request_data_item_too_large_msg, is_write_request_empty,
     marshal_write_request_to_records, produce_results_err, successful_produce_records_stats,
     BorrowedPartitionSlice, IngestWriter, PartitionWriteRequest, PartitionWriteRequestWithRaw,
-    PreparedPartitionBatch, Writer,
-    WriterError, WriterMetrics, WriterOptions,
+    PreparedPartitionBatch, Writer, WriterError, WriterMetrics, WriterOptions,
     DEFAULT_MAX_INFLIGHT_PRODUCE_REQUESTS,
 };
 pub use writer_client::{
@@ -191,8 +188,7 @@ pub fn write_compartment_configs(
 ) -> Vec<KafkaConfig> {
     let fetch_concurrency_max = divide_budget(base.fetch_concurrency_max, num_compartments);
     let max_buffered_bytes = divide_budget(base.max_buffered_bytes, num_compartments);
-    let ingestion_concurrency_max =
-        divide_budget(base.ingestion_concurrency_max, num_compartments);
+    let ingestion_concurrency_max = divide_budget(base.ingestion_concurrency_max, num_compartments);
 
     (0..num_compartments)
         .map(|i| {
@@ -346,9 +342,9 @@ impl PartitionTokenTable {
         }
 
         let max_id = (partitions - 1) as usize;
-        let token_distance = ((TOTAL_TOKENS_COUNT / OPTIMAL_TOKENS_PER_PARTITION as u64
-            / MAX_ZONES_COUNT as u64)
-            * MAX_ZONES_COUNT as u64) as u32;
+        let token_distance =
+            ((TOTAL_TOKENS_COUNT / OPTIMAL_TOKENS_PER_PARTITION as u64 / MAX_ZONES_COUNT as u64)
+                * MAX_ZONES_COUNT as u64) as u32;
         let mut first_tokens = Vec::with_capacity(OPTIMAL_TOKENS_PER_PARTITION);
         for i in 0..OPTIMAL_TOKENS_PER_PARTITION {
             first_tokens.push((i as u32).wrapping_mul(token_distance));
@@ -377,9 +373,8 @@ impl PartitionTokenTable {
 
             let mut inst_owns: Vec<(usize, f64)> = vec![(0, first_own)];
             let max_zones = MAX_ZONES_COUNT as u32;
-            let max_token_value =
-                (((TOTAL_TOKENS_COUNT / MAX_ZONES_COUNT as u64) - 1) * MAX_ZONES_COUNT as u64)
-                    as u32;
+            let max_token_value = (((TOTAL_TOKENS_COUNT / MAX_ZONES_COUNT as u64) - 1)
+                * MAX_ZONES_COUNT as u64) as u32;
 
             for (i, slot) in tokens_by_id.iter_mut().enumerate().take(max_id + 1).skip(1) {
                 let optimal_inst_own = (TOTAL_TOKENS_COUNT as f64) / ((i + 1) as f64);
@@ -398,11 +393,7 @@ impl PartitionTokenTable {
                     let best_pos = inst_owns
                         .iter()
                         .enumerate()
-                        .max_by(|a, b| {
-                            a.1 .1
-                                .total_cmp(&b.1 .1)
-                                .then_with(|| b.1 .0.cmp(&a.1 .0))
-                        })
+                        .max_by(|a, b| a.1 .1.total_cmp(&b.1 .1).then_with(|| b.1 .0.cmp(&a.1 .0)))
                         .map(|(p, _)| p)
                         .ok_or_else(|| "no instance available".to_string())?;
 
@@ -554,9 +545,9 @@ impl PartitionRingSnapshot {
         match part.token_scheme() {
             PartitionTokenScheme::PartitionTokensStored => Ok(&part.tokens),
             PartitionTokenScheme::PartitionTokensSmt512 => {
-                let tbl = token_table
-                    .as_ref()
-                    .ok_or_else(|| format!("cannot resolve tokens for partition {id}: no token generator"))?;
+                let tbl = token_table.as_ref().ok_or_else(|| {
+                    format!("cannot resolve tokens for partition {id}: no token generator")
+                })?;
                 tbl.tokens_for(id)
             }
         }
@@ -701,9 +692,12 @@ impl PartitionRingWatcher {
         max_derived_partition_id.set(-1.0);
 
         if let Some(r) = reg {
-            r.register(Box::new(num_partitions.clone())).expect("register partition_ring_partitions without collision");
-            r.register(Box::new(max_partition_id.clone())).expect("register partition_ring_max_partition_id without collision");
-            r.register(Box::new(max_derived_partition_id.clone())).expect("register partition_ring_max_derived_partition_id without collision");
+            r.register(Box::new(num_partitions.clone()))
+                .expect("register partition_ring_partitions without collision");
+            r.register(Box::new(max_partition_id.clone()))
+                .expect("register partition_ring_max_partition_id without collision");
+            r.register(Box::new(max_derived_partition_id.clone()))
+                .expect("register partition_ring_max_derived_partition_id without collision");
         }
 
         let empty = Arc::new(
@@ -854,7 +848,13 @@ impl PartitionRingWatchers {
                 .map(|c| {
                     let name = with_read_compartment_suffix(ring_name, c);
                     let key = with_read_compartment_suffix(ring_key, c);
-                    PartitionRingWatcher::new(&name, &key, Arc::clone(&kv), token_table.clone(), reg)
+                    PartitionRingWatcher::new(
+                        &name,
+                        &key,
+                        Arc::clone(&kv),
+                        token_table.clone(),
+                        reg,
+                    )
                 })
                 .collect()
         };

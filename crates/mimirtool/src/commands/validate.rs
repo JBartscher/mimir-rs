@@ -235,8 +235,10 @@ pub fn run(ctx: &crate::kingpin::Context, _env: &EnvVarNames) -> Result<()> {
                 return Err(anyhow::anyhow!("detected {failures} failures"));
             }
             if failures > 0 {
-                println!("
-Detected {failures} failures");
+                println!(
+                    "
+Detected {failures} failures"
+                );
             }
             Ok(())
         }

@@ -121,7 +121,11 @@ activity_tracker:
     assert!(metric_value(&body, "mimir_rs_tokio_alive_tasks{runtime=\"main\"}").is_some());
     assert!(metric_value(&body, "mimir_rs_tokio_alive_tasks{runtime=\"rpc\"}").is_some());
     assert!(metric_value(&body, "mimir_rs_tokio_global_queue_depth{runtime=\"main\"}").is_some());
-    assert!(metric_value(&body, "mimir_rs_tokio_worker_busy_seconds_total{runtime=\"main\"}").is_some());
+    assert!(metric_value(
+        &body,
+        "mimir_rs_tokio_worker_busy_seconds_total{runtime=\"main\"}"
+    )
+    .is_some());
     assert!(metric_value(&body, "mimir_rs_tokio_worker_park_total{runtime=\"rpc\"}").is_some());
 
     // Off-heap NanosSlab & ScopedWorkerPool gauges/counters.
@@ -140,10 +144,19 @@ activity_tracker:
         let mapped = metric_value(&body, "mimir_rs_jemalloc_mapped_bytes").unwrap_or(0.0);
         let metadata = metric_value(&body, "mimir_rs_jemalloc_metadata_bytes").unwrap_or(0.0);
         assert!(alloc > 0.0, "expected jemalloc allocated > 0, got {alloc}");
-        assert!(active >= alloc, "expected jemalloc active ({active}) >= allocated ({alloc})");
-        assert!(resident > 0.0, "expected jemalloc resident > 0, got {resident}");
+        assert!(
+            active >= alloc,
+            "expected jemalloc active ({active}) >= allocated ({alloc})"
+        );
+        assert!(
+            resident > 0.0,
+            "expected jemalloc resident > 0, got {resident}"
+        );
         assert!(mapped > 0.0, "expected jemalloc mapped > 0, got {mapped}");
-        assert!(metadata > 0.0, "expected jemalloc metadata > 0, got {metadata}");
+        assert!(
+            metadata > 0.0,
+            "expected jemalloc metadata > 0, got {metadata}"
+        );
         assert!(metric_value(&body, "mimir_rs_jemalloc_retained_bytes").is_some());
         assert!(metric_value(&body, "mimir_rs_jemalloc_arena_purges_total").is_some());
 

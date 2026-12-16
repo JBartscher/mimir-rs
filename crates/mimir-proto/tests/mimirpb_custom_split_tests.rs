@@ -35,13 +35,25 @@ fn generate_test_histogram(i: i64) -> PromHistogram {
         sum: 18.4 * ((i + 1) as f64),
         schema: 1,
         positive_spans: vec![
-            PromSpan { offset: 0, length: 2 },
-            PromSpan { offset: 1, length: 2 },
+            PromSpan {
+                offset: 0,
+                length: 2,
+            },
+            PromSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![i + 1, 1, -1, 0],
         negative_spans: vec![
-            PromSpan { offset: 0, length: 2 },
-            PromSpan { offset: 1, length: 2 },
+            PromSpan {
+                offset: 0,
+                length: 2,
+            },
+            PromSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         negative_buckets: vec![i + 1, 1, -1, 0],
         custom_values: Vec::new(),
@@ -57,15 +69,37 @@ fn generate_test_float_histogram(i: i64) -> PromFloatHistogram {
         sum: 18.4 * ((i + 1) as f64),
         schema: 1,
         positive_spans: vec![
-            PromSpan { offset: 0, length: 2 },
-            PromSpan { offset: 1, length: 2 },
+            PromSpan {
+                offset: 0,
+                length: 2,
+            },
+            PromSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
-        positive_buckets: vec![(i + 1) as f64, (i + 2) as f64, (i + 1) as f64, (i + 1) as f64],
+        positive_buckets: vec![
+            (i + 1) as f64,
+            (i + 2) as f64,
+            (i + 1) as f64,
+            (i + 1) as f64,
+        ],
         negative_spans: vec![
-            PromSpan { offset: 0, length: 2 },
-            PromSpan { offset: 1, length: 2 },
+            PromSpan {
+                offset: 0,
+                length: 2,
+            },
+            PromSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
-        negative_buckets: vec![(i + 1) as f64, (i + 2) as f64, (i + 1) as f64, (i + 1) as f64],
+        negative_buckets: vec![
+            (i + 1) as f64,
+            (i + 2) as f64,
+            (i + 1) as f64,
+            (i + 1) as f64,
+        ],
         custom_values: Vec::new(),
         counter_reset_hint: 0,
     }
@@ -76,9 +110,18 @@ fn generate_test_float_histogram(i: i64) -> PromFloatHistogram {
 fn test_write_request_min_timestamp() {
     let req = cortexpb::WriteRequest {
         timeseries: vec![cortexpb::TimeSeries {
-            samples: vec![cortexpb::Sample { timestamp_ms: 10, ..Default::default() }],
-            exemplars: vec![cortexpb::Exemplar { timestamp_ms: 20, ..Default::default() }],
-            histograms: vec![cortexpb::Histogram { timestamp: 30, ..Default::default() }],
+            samples: vec![cortexpb::Sample {
+                timestamp_ms: 10,
+                ..Default::default()
+            }],
+            exemplars: vec![cortexpb::Exemplar {
+                timestamp_ms: 20,
+                ..Default::default()
+            }],
+            histograms: vec![cortexpb::Histogram {
+                timestamp: 30,
+                ..Default::default()
+            }],
             ..Default::default()
         }],
         ..Default::default()
@@ -87,9 +130,18 @@ fn test_write_request_min_timestamp() {
 
     let req = cortexpb::WriteRequest {
         timeseries: vec![cortexpb::TimeSeries {
-            samples: vec![cortexpb::Sample { timestamp_ms: 20, ..Default::default() }],
-            exemplars: vec![cortexpb::Exemplar { timestamp_ms: 10, ..Default::default() }],
-            histograms: vec![cortexpb::Histogram { timestamp: 30, ..Default::default() }],
+            samples: vec![cortexpb::Sample {
+                timestamp_ms: 20,
+                ..Default::default()
+            }],
+            exemplars: vec![cortexpb::Exemplar {
+                timestamp_ms: 10,
+                ..Default::default()
+            }],
+            histograms: vec![cortexpb::Histogram {
+                timestamp: 30,
+                ..Default::default()
+            }],
             ..Default::default()
         }],
         ..Default::default()
@@ -98,9 +150,18 @@ fn test_write_request_min_timestamp() {
 
     let req = cortexpb::WriteRequest {
         timeseries: vec![cortexpb::TimeSeries {
-            samples: vec![cortexpb::Sample { timestamp_ms: 20, ..Default::default() }],
-            exemplars: vec![cortexpb::Exemplar { timestamp_ms: 30, ..Default::default() }],
-            histograms: vec![cortexpb::Histogram { timestamp: 10, ..Default::default() }],
+            samples: vec![cortexpb::Sample {
+                timestamp_ms: 20,
+                ..Default::default()
+            }],
+            exemplars: vec![cortexpb::Exemplar {
+                timestamp_ms: 30,
+                ..Default::default()
+            }],
+            histograms: vec![cortexpb::Histogram {
+                timestamp: 10,
+                ..Default::default()
+            }],
             ..Default::default()
         }],
         ..Default::default()
@@ -113,7 +174,10 @@ fn test_write_request_min_timestamp() {
 fn test_write_request_is_empty() {
     let both = cortexpb::WriteRequest {
         timeseries: vec![cortexpb::TimeSeries {
-            samples: vec![cortexpb::Sample { timestamp_ms: 20, ..Default::default() }],
+            samples: vec![cortexpb::Sample {
+                timestamp_ms: 20,
+                ..Default::default()
+            }],
             ..Default::default()
         }],
         metadata: vec![cortexpb::MetricMetadata {
@@ -151,9 +215,18 @@ fn test_write_request_is_empty() {
 fn test_write_request_field_size() {
     let req = cortexpb::WriteRequest {
         timeseries: vec![cortexpb::TimeSeries {
-            samples: vec![cortexpb::Sample { timestamp_ms: 20, ..Default::default() }],
-            exemplars: vec![cortexpb::Exemplar { timestamp_ms: 30, ..Default::default() }],
-            histograms: vec![cortexpb::Histogram { timestamp: 10, ..Default::default() }],
+            samples: vec![cortexpb::Sample {
+                timestamp_ms: 20,
+                ..Default::default()
+            }],
+            exemplars: vec![cortexpb::Exemplar {
+                timestamp_ms: 30,
+                ..Default::default()
+            }],
+            histograms: vec![cortexpb::Histogram {
+                timestamp: 10,
+                ..Default::default()
+            }],
             ..Default::default()
         }],
         metadata: vec![cortexpb::MetricMetadata {
@@ -190,9 +263,18 @@ fn test_write_request_field_size() {
         ],
         timeseries_rw2: vec![cortexpb::TimeSeriesRw2 {
             labels_refs: vec![1, 2, 3, 4],
-            samples: vec![cortexpb::Sample { timestamp_ms: 20, ..Default::default() }],
-            exemplars: vec![cortexpb::ExemplarRw2 { timestamp: 30, ..Default::default() }],
-            histograms: vec![cortexpb::Histogram { timestamp: 10, ..Default::default() }],
+            samples: vec![cortexpb::Sample {
+                timestamp_ms: 20,
+                ..Default::default()
+            }],
+            exemplars: vec![cortexpb::ExemplarRw2 {
+                timestamp: 30,
+                ..Default::default()
+            }],
+            histograms: vec![cortexpb::Histogram {
+                timestamp: 10,
+                ..Default::default()
+            }],
             ..Default::default()
         }],
         ..Default::default()
@@ -225,9 +307,18 @@ fn test_is_float_histogram() {
             zero_threshold: 0.001,
             schema: 2,
             positive_spans: vec![
-                PromSpan { offset: 0, length: 1 },
-                PromSpan { offset: 3, length: 1 },
-                PromSpan { offset: 2, length: 2 },
+                PromSpan {
+                    offset: 0,
+                    length: 1,
+                },
+                PromSpan {
+                    offset: 3,
+                    length: 1,
+                },
+                PromSpan {
+                    offset: 2,
+                    length: 2,
+                },
             ],
             positive_buckets: vec![0, 0, 0, 0],
             ..Default::default()
@@ -243,9 +334,18 @@ fn test_is_float_histogram() {
             zero_threshold: 0.001,
             schema: 2,
             positive_spans: vec![
-                PromSpan { offset: 0, length: 1 },
-                PromSpan { offset: 3, length: 1 },
-                PromSpan { offset: 2, length: 2 },
+                PromSpan {
+                    offset: 0,
+                    length: 1,
+                },
+                PromSpan {
+                    offset: 3,
+                    length: 1,
+                },
+                PromSpan {
+                    offset: 2,
+                    length: 2,
+                },
             ],
             positive_buckets: vec![0.0, 0.0, 0.0, 0.0],
             ..Default::default()
@@ -276,7 +376,8 @@ fn test_histogram_buckets_count() {
         8
     );
     assert_eq!(
-        from_float_histogram_to_histogram_proto(0, &generate_test_float_histogram(0)).bucket_count(),
+        from_float_histogram_to_histogram_proto(0, &generate_test_float_histogram(0))
+            .bucket_count(),
         8
     );
 }
@@ -382,8 +483,14 @@ fn test_write_request_rw2_conversion() {
     // CreatedTimestamp preserved
     let r = cortexpb::WriteRequest {
         timeseries: vec![
-            cortexpb::TimeSeries { created_timestamp: 1234567890, ..Default::default() },
-            cortexpb::TimeSeries { created_timestamp: 1234567900, ..Default::default() },
+            cortexpb::TimeSeries {
+                created_timestamp: 1234567890,
+                ..Default::default()
+            },
+            cortexpb::TimeSeries {
+                created_timestamp: 1234567900,
+                ..Default::default()
+            },
         ],
         ..Default::default()
     };
@@ -401,8 +508,14 @@ fn test_write_request_rw2_conversion() {
                     cortexpb::LabelPair::from_static("job", "foo/bar"),
                 ],
                 samples: vec![
-                    cortexpb::Sample { value: 123.0, timestamp_ms: 1234567890 },
-                    cortexpb::Sample { value: 456.0, timestamp_ms: 1234567900 },
+                    cortexpb::Sample {
+                        value: 123.0,
+                        timestamp_ms: 1234567890,
+                    },
+                    cortexpb::Sample {
+                        value: 456.0,
+                        timestamp_ms: 1234567900,
+                    },
                 ],
                 ..Default::default()
             },
@@ -412,8 +525,14 @@ fn test_write_request_rw2_conversion() {
                     cortexpb::LabelPair::from_static("job", "asdf/jkl"),
                 ],
                 samples: vec![
-                    cortexpb::Sample { value: 135.0, timestamp_ms: 1234567890 },
-                    cortexpb::Sample { value: 246.0, timestamp_ms: 1234567900 },
+                    cortexpb::Sample {
+                        value: 135.0,
+                        timestamp_ms: 1234567890,
+                    },
+                    cortexpb::Sample {
+                        value: 246.0,
+                        timestamp_ms: 1234567900,
+                    },
                 ],
                 ..Default::default()
             },
@@ -423,8 +542,14 @@ fn test_write_request_rw2_conversion() {
                     cortexpb::LabelPair::from_static("job", "foo/bar"),
                 ],
                 samples: vec![
-                    cortexpb::Sample { value: 112.0, timestamp_ms: 1234567890 },
-                    cortexpb::Sample { value: 358.0, timestamp_ms: 1234567900 },
+                    cortexpb::Sample {
+                        value: 112.0,
+                        timestamp_ms: 1234567890,
+                    },
+                    cortexpb::Sample {
+                        value: 358.0,
+                        timestamp_ms: 1234567900,
+                    },
                 ],
                 ..Default::default()
             },
@@ -435,7 +560,15 @@ fn test_write_request_rw2_conversion() {
     assert!(rw2.timeseries.is_empty());
     assert_eq!(
         rw2.symbols_rw2,
-        vec!["", "__name__", "my_cool_series", "job", "foo/bar", "asdf/jkl", "my_other_cool_series"]
+        vec![
+            "",
+            "__name__",
+            "my_cool_series",
+            "job",
+            "foo/bar",
+            "asdf/jkl",
+            "my_other_cool_series"
+        ]
     );
     assert_eq!(rw2.timeseries_rw2[0].labels_refs, vec![1, 2, 3, 4]);
     assert_eq!(rw2.timeseries_rw2[1].labels_refs, vec![1, 2, 3, 5]);
@@ -448,7 +581,10 @@ fn test_write_request_rw2_conversion() {
                 cortexpb::LabelPair::from_static("__name__", "my_cool_series"),
                 cortexpb::LabelPair::from_static("job", "foo/bar"),
             ],
-            samples: vec![cortexpb::Sample { value: 123.0, timestamp_ms: 1234567890 }],
+            samples: vec![cortexpb::Sample {
+                value: 123.0,
+                timestamp_ms: 1234567890,
+            }],
             ..Default::default()
         }],
         metadata: vec![
@@ -482,9 +618,18 @@ fn test_write_request_rw2_conversion() {
     let rw2 = from_write_request_to_rw2(&r, 0, None).unwrap();
     assert!(rw2.metadata.is_empty());
     assert_eq!(rw2.timeseries_rw2.len(), 3);
-    assert_eq!(rw2.timeseries_rw2[0].metadata.unwrap().r#type, Rw2Type::Counter as i32);
-    assert_eq!(rw2.timeseries_rw2[1].metadata.unwrap().r#type, Rw2Type::Gauge as i32);
-    assert_eq!(rw2.timeseries_rw2[2].metadata.unwrap().r#type, Rw2Type::Unspecified as i32);
+    assert_eq!(
+        rw2.timeseries_rw2[0].metadata.unwrap().r#type,
+        Rw2Type::Counter as i32
+    );
+    assert_eq!(
+        rw2.timeseries_rw2[1].metadata.unwrap().r#type,
+        Rw2Type::Gauge as i32
+    );
+    assert_eq!(
+        rw2.timeseries_rw2[2].metadata.unwrap().r#type,
+        Rw2Type::Unspecified as i32
+    );
 }
 
 // Upstream: pkg/mimirpb/prealloc_rw2_test.go::TestExemplarConversion
@@ -545,7 +690,10 @@ fn test_metric_metadata_conversion() {
     let rw2 = from_write_request_to_rw2(&req, 0, None).unwrap();
     assert_eq!(rw2.timeseries_rw2.len(), 2);
     let m1 = rw2.timeseries_rw2[0].metadata.unwrap();
-    assert_eq!(m1.r#type, cortexpb::metadata_rw2::MetricType::Counter as i32);
+    assert_eq!(
+        m1.r#type,
+        cortexpb::metadata_rw2::MetricType::Counter as i32
+    );
     assert_eq!(rw2.symbols_rw2[m1.help_ref as usize], "help text");
     assert_eq!(rw2.symbols_rw2[m1.unit_ref as usize], "unit text");
 
@@ -576,7 +724,10 @@ fn test_write_request_rw2_conversion_write_request_has_changed() {
     let rw2 = from_write_request_to_rw2(&rw1, 0, None).unwrap();
     assert_eq!(rw2.source, rw1.source);
     assert_eq!(rw2.skip_label_validation, rw1.skip_label_validation);
-    assert_eq!(rw2.skip_label_count_validation, rw1.skip_label_count_validation);
+    assert_eq!(
+        rw2.skip_label_count_validation,
+        rw1.skip_label_count_validation
+    );
     assert!(!rw2.symbols_rw2.is_empty());
     assert!(!rw2.timeseries_rw2.is_empty());
 }
@@ -626,7 +777,10 @@ fn test_instrument_ref_leaks() {
         .copied()
         .or_else(|| panic_payload.downcast_ref::<String>().map(String::as_str))
         .unwrap_or("");
-    assert_eq!(msg, "runtime error: invalid memory address or nil pointer dereference");
+    assert_eq!(
+        msg,
+        "runtime error: invalid memory address or nil pointer dereference"
+    );
 
     assert_eq!(codec.tracker().instrumented_buffers_total(), 1.0);
     assert_eq!(codec.tracker().inflight_instrumented_bytes(), 0.0);
@@ -659,9 +813,18 @@ fn test_req_v2_static() -> cortexpb::WriteRequest {
         timeseries_rw2: vec![
             cortexpb::TimeSeriesRw2 {
                 labels_refs: vec![1, 2, 3, 4],
-                samples: vec![cortexpb::Sample { timestamp_ms: 20, ..Default::default() }],
-                exemplars: vec![cortexpb::ExemplarRw2 { timestamp: 30, ..Default::default() }],
-                histograms: vec![cortexpb::Histogram { timestamp: 10, ..Default::default() }],
+                samples: vec![cortexpb::Sample {
+                    timestamp_ms: 20,
+                    ..Default::default()
+                }],
+                exemplars: vec![cortexpb::ExemplarRw2 {
+                    timestamp: 30,
+                    ..Default::default()
+                }],
+                histograms: vec![cortexpb::Histogram {
+                    timestamp: 10,
+                    ..Default::default()
+                }],
                 metadata: Some(cortexpb::MetadataRw2 {
                     r#type: cortexpb::metadata_rw2::MetricType::Counter as i32,
                     help_ref: 5,
@@ -671,7 +834,10 @@ fn test_req_v2_static() -> cortexpb::WriteRequest {
             },
             cortexpb::TimeSeriesRw2 {
                 labels_refs: vec![1, 6, 3, 4],
-                samples: vec![cortexpb::Sample { timestamp_ms: 30, ..Default::default() }],
+                samples: vec![cortexpb::Sample {
+                    timestamp_ms: 30,
+                    ..Default::default()
+                }],
                 metadata: Some(cortexpb::MetadataRw2 {
                     r#type: cortexpb::metadata_rw2::MetricType::Counter as i32,
                     help_ref: 7,
@@ -750,7 +916,10 @@ fn generate_write_request(
     let mut timeseries = Vec::with_capacity(num_series);
     for i in 0..num_series {
         let mut labels = Vec::with_capacity(num_labels_per_series);
-        labels.push(cortexpb::LabelPair::from_strs("__name__", format!("series_{i}")));
+        labels.push(cortexpb::LabelPair::from_strs(
+            "__name__",
+            format!("series_{i}"),
+        ));
         for l in 1..num_labels_per_series {
             labels.push(cortexpb::LabelPair::from_strs(
                 format!("label_{l}"),
@@ -807,9 +976,18 @@ fn test_split_write_request_by_max_marshal_size() {
                     cortexpb::LabelPair::from_static("__name__", "series_1"),
                     cortexpb::LabelPair::from_static("pod", "test-application-123456"),
                 ],
-                samples: vec![cortexpb::Sample { timestamp_ms: 20, ..Default::default() }],
-                exemplars: vec![cortexpb::Exemplar { timestamp_ms: 30, ..Default::default() }],
-                histograms: vec![cortexpb::Histogram { timestamp: 10, ..Default::default() }],
+                samples: vec![cortexpb::Sample {
+                    timestamp_ms: 20,
+                    ..Default::default()
+                }],
+                exemplars: vec![cortexpb::Exemplar {
+                    timestamp_ms: 30,
+                    ..Default::default()
+                }],
+                histograms: vec![cortexpb::Histogram {
+                    timestamp: 10,
+                    ..Default::default()
+                }],
                 ..Default::default()
             },
             cortexpb::TimeSeries {
@@ -817,7 +995,10 @@ fn test_split_write_request_by_max_marshal_size() {
                     cortexpb::LabelPair::from_static("__name__", "series_2"),
                     cortexpb::LabelPair::from_static("pod", "test-application-123456"),
                 ],
-                samples: vec![cortexpb::Sample { timestamp_ms: 30, ..Default::default() }],
+                samples: vec![cortexpb::Sample {
+                    timestamp_ms: 30,
+                    ..Default::default()
+                }],
                 ..Default::default()
             },
         ],
@@ -849,14 +1030,21 @@ fn test_split_write_request_by_max_marshal_size() {
     assert_eq!(partials, vec![reqv1.clone()]);
 
     let reqv2 = test_req_v2_static();
-    let partials = split_write_request_by_max_marshal_size_rw2(&reqv2, reqv2.encoded_len(), 100_000, 0, None);
+    let partials =
+        split_write_request_by_max_marshal_size_rw2(&reqv2, reqv2.encoded_len(), 100_000, 0, None);
     assert_eq!(partials, vec![reqv2.clone()]);
 
     // Non-positive limit -> returns single request
     for limit in [0isize, -1] {
         let p1 = split_write_request_by_max_marshal_size(&reqv1, reqv1.encoded_len(), limit);
         assert_eq!(p1, vec![reqv1.clone()]);
-        let p2 = split_write_request_by_max_marshal_size_rw2(&reqv2, reqv2.encoded_len(), limit, 0, None);
+        let p2 = split_write_request_by_max_marshal_size_rw2(
+            &reqv2,
+            reqv2.encoded_len(),
+            limit,
+            0,
+            None,
+        );
         assert_eq!(p2, vec![reqv2.clone()]);
     }
 
@@ -872,23 +1060,32 @@ fn test_split_write_request_by_max_marshal_size() {
     }
 
     // Split honoring size limit (RW2)
-    let partials = split_write_request_by_max_marshal_size_rw2(&reqv2, reqv2.encoded_len(), 150, 0, None);
+    let partials =
+        split_write_request_by_max_marshal_size_rw2(&reqv2, reqv2.encoded_len(), 150, 0, None);
     assert_eq!(partials.len(), 3);
     for p in &partials {
         assert!(p.encoded_len() <= 150);
     }
 
     // Bin-packing RW2
-    let partials = split_write_request_by_max_marshal_size_rw2(&reqv2, reqv2.encoded_len(), 220, 0, None);
+    let partials =
+        split_write_request_by_max_marshal_size_rw2(&reqv2, reqv2.encoded_len(), 220, 0, None);
     assert_eq!(partials.len(), 2);
-    assert_eq!(partials[0].timeseries_rw2.len().max(partials[1].timeseries_rw2.len()), 2);
+    assert_eq!(
+        partials[0]
+            .timeseries_rw2
+            .len()
+            .max(partials[1].timeseries_rw2.len()),
+        2
+    );
     for p in &partials {
         assert!(p.encoded_len() <= 220);
     }
     assert_eq!(reqv2.encode_to_vec(), merge_rw2s(&partials).encode_to_vec());
 
     // Limit < size(symbols)
-    let partials = split_write_request_by_max_marshal_size_rw2(&reqv2, reqv2.encoded_len(), 50, 0, None);
+    let partials =
+        split_write_request_by_max_marshal_size_rw2(&reqv2, reqv2.encoded_len(), 50, 0, None);
     assert_eq!(partials.len(), 3);
     for p in &partials {
         assert!(p.encoded_len() > 50);
@@ -959,7 +1156,13 @@ fn test_split_write_request_by_max_marshal_size() {
     // Does not mutate input
     let orig_rw2 = test_req_v2_static();
     let mut_check = test_req_v2_static();
-    let _ = split_write_request_by_max_marshal_size_rw2(&mut_check, mut_check.encoded_len(), 220, 0, None);
+    let _ = split_write_request_by_max_marshal_size_rw2(
+        &mut_check,
+        mut_check.encoded_len(),
+        220,
+        0,
+        None,
+    );
     assert_eq!(mut_check, orig_rw2);
 }
 
@@ -1036,7 +1239,10 @@ fn test_split_write_request_by_max_marshal_size_write_request_has_changed() {
     for p in partials {
         assert_eq!(p.source, req.source);
         assert_eq!(p.skip_label_validation, req.skip_label_validation);
-        assert_eq!(p.skip_label_count_validation, req.skip_label_count_validation);
+        assert_eq!(
+            p.skip_label_count_validation,
+            req.skip_label_count_validation
+        );
     }
 }
 
@@ -1046,7 +1252,13 @@ fn test_rw2_symbol_splitting() {
     // 1. symbols size matches proto size
     {
         let syms: Vec<String> = vec![
-            "", "__name__", "series_1", "pod", "test-application-123456", "trace_id", "12345",
+            "",
+            "__name__",
+            "series_1",
+            "pod",
+            "test-application-123456",
+            "trace_id",
+            "12345",
             "Help Text",
         ]
         .into_iter()
@@ -1054,13 +1266,19 @@ fn test_rw2_symbol_splitting() {
         .collect();
         let ts = cortexpb::TimeSeriesRw2 {
             labels_refs: vec![1, 2, 3, 4],
-            samples: vec![cortexpb::Sample { timestamp_ms: 20, ..Default::default() }],
+            samples: vec![cortexpb::Sample {
+                timestamp_ms: 20,
+                ..Default::default()
+            }],
             exemplars: vec![cortexpb::ExemplarRw2 {
                 timestamp: 30,
                 labels_refs: vec![5, 6],
                 ..Default::default()
             }],
-            histograms: vec![cortexpb::Histogram { timestamp: 10, ..Default::default() }],
+            histograms: vec![cortexpb::Histogram {
+                timestamp: 10,
+                ..Default::default()
+            }],
             metadata: Some(cortexpb::MetadataRw2 {
                 r#type: cortexpb::metadata_rw2::MetricType::Counter as i32,
                 help_ref: 7,
@@ -1079,21 +1297,36 @@ fn test_rw2_symbol_splitting() {
     // 2. symbols size only considers referenced symbols
     {
         let syms: Vec<String> = vec![
-            "", "__name__", "series_1", "series_2", "series_3", "pod", "test-application-123456",
-            "trace_id", "12345", "Help Text", "unrelated text",
+            "",
+            "__name__",
+            "series_1",
+            "series_2",
+            "series_3",
+            "pod",
+            "test-application-123456",
+            "trace_id",
+            "12345",
+            "Help Text",
+            "unrelated text",
         ]
         .into_iter()
         .map(String::from)
         .collect();
         let ts = cortexpb::TimeSeriesRw2 {
             labels_refs: vec![1, 4, 5, 6],
-            samples: vec![cortexpb::Sample { timestamp_ms: 20, ..Default::default() }],
+            samples: vec![cortexpb::Sample {
+                timestamp_ms: 20,
+                ..Default::default()
+            }],
             exemplars: vec![cortexpb::ExemplarRw2 {
                 timestamp: 30,
                 labels_refs: vec![7, 8],
                 ..Default::default()
             }],
-            histograms: vec![cortexpb::Histogram { timestamp: 10, ..Default::default() }],
+            histograms: vec![cortexpb::Histogram {
+                timestamp: 10,
+                ..Default::default()
+            }],
             metadata: Some(cortexpb::MetadataRw2 {
                 r#type: cortexpb::metadata_rw2::MetricType::Counter as i32,
                 help_ref: 9,
@@ -1121,7 +1354,13 @@ fn test_rw2_symbol_splitting() {
     // 3. upper bound grows with possible symbol magnitude
     {
         let syms: Vec<String> = vec![
-            "", "__name__", "series_1", "pod", "test-application-123456", "trace_id", "12345",
+            "",
+            "__name__",
+            "series_1",
+            "pod",
+            "test-application-123456",
+            "trace_id",
+            "12345",
             "Help Text",
         ]
         .into_iter()
@@ -1129,13 +1368,19 @@ fn test_rw2_symbol_splitting() {
         .collect();
         let ts = cortexpb::TimeSeriesRw2 {
             labels_refs: vec![1, 2, 3, 4],
-            samples: vec![cortexpb::Sample { timestamp_ms: 20, ..Default::default() }],
+            samples: vec![cortexpb::Sample {
+                timestamp_ms: 20,
+                ..Default::default()
+            }],
             exemplars: vec![cortexpb::ExemplarRw2 {
                 timestamp: 30,
                 labels_refs: vec![5, 6],
                 ..Default::default()
             }],
-            histograms: vec![cortexpb::Histogram { timestamp: 10, ..Default::default() }],
+            histograms: vec![cortexpb::Histogram {
+                timestamp: 10,
+                ..Default::default()
+            }],
             metadata: Some(cortexpb::MetadataRw2 {
                 r#type: cortexpb::metadata_rw2::MetricType::Counter as i32,
                 help_ref: 7,
@@ -1157,21 +1402,36 @@ fn test_rw2_symbol_splitting() {
     {
         let mut new_table = FastSymbolsTable::new(100);
         let syms: Vec<String> = vec![
-            "", "unrelated1", "unrelated2", "unrelated3", "__name__", "series_1", "pod",
-            "test-application-123456", "trace_id", "12345", "Help Text",
+            "",
+            "unrelated1",
+            "unrelated2",
+            "unrelated3",
+            "__name__",
+            "series_1",
+            "pod",
+            "test-application-123456",
+            "trace_id",
+            "12345",
+            "Help Text",
         ]
         .into_iter()
         .map(String::from)
         .collect();
         let ts = cortexpb::TimeSeriesRw2 {
             labels_refs: vec![4, 5, 6, 7],
-            samples: vec![cortexpb::Sample { timestamp_ms: 20, ..Default::default() }],
+            samples: vec![cortexpb::Sample {
+                timestamp_ms: 20,
+                ..Default::default()
+            }],
             exemplars: vec![cortexpb::ExemplarRw2 {
                 timestamp: 30,
                 labels_refs: vec![8, 9],
                 ..Default::default()
             }],
-            histograms: vec![cortexpb::Histogram { timestamp: 10, ..Default::default() }],
+            histograms: vec![cortexpb::Histogram {
+                timestamp: 10,
+                ..Default::default()
+            }],
             metadata: Some(cortexpb::MetadataRw2 {
                 r#type: cortexpb::metadata_rw2::MetricType::Counter as i32,
                 help_ref: 10,
@@ -1196,7 +1456,10 @@ fn test_rw2_symbol_splitting() {
         assert_eq!(resym.labels_refs, vec![1, 2, 3, 4]);
         assert_eq!(resym.exemplars[0].labels_refs, vec![5, 6]);
         assert_eq!(resym.metadata.unwrap().help_ref, 7);
-        assert_eq!(embedded_message_field_size(ts.encoded_len()), embedded_message_field_size(resym.encoded_len()));
+        assert_eq!(
+            embedded_message_field_size(ts.encoded_len()),
+            embedded_message_field_size(resym.encoded_len())
+        );
     }
 }
 
@@ -1206,11 +1469,17 @@ fn test_timeseries_from_pool() {
     let pool = TimeSeriesPool::new();
     let first = pool.timeseries_from_pool();
     let second = pool.timeseries_from_pool();
-    assert_ne!(&*first as *const PoolTimeSeries, &*second as *const PoolTimeSeries);
+    assert_ne!(
+        &*first as *const PoolTimeSeries,
+        &*second as *const PoolTimeSeries
+    );
 
     let mut ts = pool.timeseries_from_pool();
     ts.labels.push(LabelAdapter::new("foo", "bar"));
-    ts.samples.push(cortexpb::Sample { value: 1.0, timestamp_ms: 2 });
+    ts.samples.push(cortexpb::Sample {
+        value: 1.0,
+        timestamp_ms: 2,
+    });
     pool.reuse_timeseries(ts);
     let reused = pool.timeseries_from_pool();
     assert!(reused.labels.is_empty());
@@ -1222,15 +1491,25 @@ fn test_timeseries_from_pool() {
             ..PoolTimeSeries::new()
         },
         PoolTimeSeries {
-            samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: 2 }],
+            samples: vec![cortexpb::Sample {
+                value: 1.0,
+                timestamp_ms: 2,
+            }],
             ..PoolTimeSeries::new()
         },
         PoolTimeSeries {
-            histograms: vec![cortexpb::Histogram { sum: 1.0, ..Default::default() }],
+            histograms: vec![cortexpb::Histogram {
+                sum: 1.0,
+                ..Default::default()
+            }],
             ..PoolTimeSeries::new()
         },
         PoolTimeSeries {
-            exemplars: vec![PoolExemplar { value: 1.0, timestamp_ms: 2, labels: Vec::new() }],
+            exemplars: vec![PoolExemplar {
+                value: 1.0,
+                timestamp_ms: 2,
+                labels: Vec::new(),
+            }],
             ..PoolTimeSeries::new()
         },
         PoolTimeSeries {
@@ -1308,8 +1587,14 @@ fn test_deep_copy_timeseries() {
             LabelAdapter::new("sampleLabel2", "sampleValue2"),
         ],
         samples: vec![
-            cortexpb::Sample { value: 1.0, timestamp_ms: 2 },
-            cortexpb::Sample { value: 3.0, timestamp_ms: 4 },
+            cortexpb::Sample {
+                value: 1.0,
+                timestamp_ms: 2,
+            },
+            cortexpb::Sample {
+                value: 3.0,
+                timestamp_ms: 4,
+            },
         ],
         histograms: vec![cortexpb::Histogram {
             count: Some(cortexpb::histogram::Count::CountInt(35)),
@@ -1318,14 +1603,26 @@ fn test_deep_copy_timeseries() {
             zero_threshold: 0.01,
             zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(2)),
             negative_spans: vec![
-                cortexpb::BucketSpan { offset: -1, length: 1 },
-                cortexpb::BucketSpan { offset: -2, length: 1 },
+                cortexpb::BucketSpan {
+                    offset: -1,
+                    length: 1,
+                },
+                cortexpb::BucketSpan {
+                    offset: -2,
+                    length: 1,
+                },
             ],
             negative_deltas: vec![7, 3],
             negative_counts: vec![8.0, 9.0],
             positive_spans: vec![
-                cortexpb::BucketSpan { offset: 0, length: 1 },
-                cortexpb::BucketSpan { offset: 2, length: 1 },
+                cortexpb::BucketSpan {
+                    offset: 0,
+                    length: 1,
+                },
+                cortexpb::BucketSpan {
+                    offset: 2,
+                    length: 1,
+                },
             ],
             positive_deltas: vec![2, 21],
             positive_counts: vec![6.0, 7.0],
@@ -1370,8 +1667,14 @@ fn test_deep_copy_timeseries_exemplars() {
             LabelAdapter::new("sampleLabel2", "sampleValue2"),
         ],
         samples: vec![
-            cortexpb::Sample { value: 1.0, timestamp_ms: 2 },
-            cortexpb::Sample { value: 3.0, timestamp_ms: 4 },
+            cortexpb::Sample {
+                value: 1.0,
+                timestamp_ms: 2,
+            },
+            cortexpb::Sample {
+                value: 3.0,
+                timestamp_ms: 4,
+            },
         ],
         ..PoolTimeSeries::new()
     };
@@ -1388,7 +1691,9 @@ fn test_deep_copy_timeseries_exemplars() {
     let src = PreallocTimeseries::from_timeseries(ts);
     let dst1 = deep_copy_timeseries(PreallocTimeseries::default(), &src, false, false);
     let dst2 = deep_copy_timeseries(PreallocTimeseries::default(), &src, false, true);
-    assert!(dst1.yolo_slice.as_ref().unwrap().capacity() < dst2.yolo_slice.as_ref().unwrap().capacity());
+    assert!(
+        dst1.yolo_slice.as_ref().unwrap().capacity() < dst2.yolo_slice.as_ref().unwrap().capacity()
+    );
 }
 
 // Upstream: pkg/mimirpb/timeseries_test.go::TestDeepCopyTimeseriesCopiesAllFields
@@ -1396,7 +1701,10 @@ fn test_deep_copy_timeseries_exemplars() {
 fn test_deep_copy_timeseries_copies_all_fields() {
     let src = PreallocTimeseries::from_timeseries(PoolTimeSeries {
         labels: vec![LabelAdapter::new("label1", "value1")],
-        samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: 2 }],
+        samples: vec![cortexpb::Sample {
+            value: 1.0,
+            timestamp_ms: 2,
+        }],
         exemplars: vec![PoolExemplar {
             value: 1.0,
             timestamp_ms: 2,
@@ -1408,10 +1716,16 @@ fn test_deep_copy_timeseries_copies_all_fields() {
             schema: 1,
             zero_threshold: 0.01,
             zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(2)),
-            negative_spans: vec![cortexpb::BucketSpan { offset: 1, length: 2 }],
+            negative_spans: vec![cortexpb::BucketSpan {
+                offset: 1,
+                length: 2,
+            }],
             negative_deltas: vec![1, 2],
             negative_counts: vec![1.0, 2.0],
-            positive_spans: vec![cortexpb::BucketSpan { offset: 3, length: 4 }],
+            positive_spans: vec![cortexpb::BucketSpan {
+                offset: 3,
+                length: 4,
+            }],
             positive_deltas: vec![3, 4],
             positive_counts: vec![3.0, 4.0],
             reset_hint: cortexpb::histogram::ResetHint::Yes as i32,
@@ -1435,8 +1749,14 @@ fn test_prealloc_timeseries_unmarshal() {
             LabelAdapter::new("sampleLabel2", "sampleValue2"),
         ],
         samples: vec![
-            cortexpb::Sample { value: 1.0, timestamp_ms: 2 },
-            cortexpb::Sample { value: 3.0, timestamp_ms: 4 },
+            cortexpb::Sample {
+                value: 1.0,
+                timestamp_ms: 2,
+            },
+            cortexpb::Sample {
+                value: 3.0,
+                timestamp_ms: 4,
+            },
         ],
         ..PoolTimeSeries::new()
     });
@@ -1512,7 +1832,11 @@ fn test_prealloc_timeseries_sort_labels_if_needed() {
         ..Default::default()
     };
     unsorted.sort_labels_if_needed();
-    assert!(unsorted.ts().labels.windows(2).all(|w| w[0].name <= w[1].name));
+    assert!(unsorted
+        .ts()
+        .labels
+        .windows(2)
+        .all(|w| w[0].name <= w[1].name));
     assert!(unsorted.marshalled_data.is_none());
 }
 
@@ -1652,12 +1976,18 @@ fn test_clear_exemplars() {
     let mut ts = PoolTimeSeries {
         exemplars: vec![
             PoolExemplar {
-                labels: vec![LabelAdapter::new("trace", "1"), LabelAdapter::new("service", "A")],
+                labels: vec![
+                    LabelAdapter::new("trace", "1"),
+                    LabelAdapter::new("service", "A"),
+                ],
                 value: 1.0,
                 timestamp_ms: 2,
             },
             PoolExemplar {
-                labels: vec![LabelAdapter::new("trace", "2"), LabelAdapter::new("service", "B")],
+                labels: vec![
+                    LabelAdapter::new("trace", "2"),
+                    LabelAdapter::new("service", "B"),
+                ],
                 value: 2.0,
                 timestamp_ms: 3,
             },
@@ -1671,7 +2001,10 @@ fn test_clear_exemplars() {
     let mut ts_large = PoolTimeSeries {
         exemplars: (0..11)
             .map(|_| PoolExemplar {
-                labels: vec![LabelAdapter::new("trace", "1"), LabelAdapter::new("service", "A")],
+                labels: vec![
+                    LabelAdapter::new("trace", "1"),
+                    LabelAdapter::new("service", "A"),
+                ],
                 value: 1.0,
                 timestamp_ms: 2,
             })
@@ -1690,12 +2023,18 @@ fn test_sort_exemplars() {
         timeseries: Some(Box::new(PoolTimeSeries {
             exemplars: vec![
                 PoolExemplar {
-                    labels: vec![LabelAdapter::new("trace", "1"), LabelAdapter::new("service", "A")],
+                    labels: vec![
+                        LabelAdapter::new("trace", "1"),
+                        LabelAdapter::new("service", "A"),
+                    ],
                     value: 1.0,
                     timestamp_ms: 3,
                 },
                 PoolExemplar {
-                    labels: vec![LabelAdapter::new("trace", "2"), LabelAdapter::new("service", "B")],
+                    labels: vec![
+                        LabelAdapter::new("trace", "2"),
+                        LabelAdapter::new("service", "B"),
+                    ],
                     value: 2.0,
                     timestamp_ms: 2,
                 },

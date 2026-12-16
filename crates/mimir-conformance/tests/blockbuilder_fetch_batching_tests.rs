@@ -16,7 +16,9 @@ use std::time::Duration;
 use mimir_blockbuilder::blockbuilder::{BlockBuilder, SchedulerClientTrait};
 use mimir_blockbuilder::config::{BlockBuilderConfig, CompartmentsConfig, WriteCompartmentConfig};
 use mimir_blockbuilder::schedulerpb::{JobKey, JobSpec, OffsetRange};
-use mimir_config::{GoDuration, KafkaConfig, LimitsConfig, ModelDuration, Overrides, StringSliceCSV};
+use mimir_config::{
+    GoDuration, KafkaConfig, LimitsConfig, ModelDuration, Overrides, StringSliceCSV,
+};
 
 mod common;
 use common::*;
@@ -95,8 +97,7 @@ async fn produce_newest_first(
         let req = mimir_proto::cortexpb::WriteRequest {
             timeseries: vec![mimir_proto::cortexpb::TimeSeries {
                 labels: vec![mimir_proto::cortexpb::LabelPair::from_strs(
-                    "__name__",
-                    series,
+                    "__name__", series,
                 )],
                 samples: (start_s..start_s + SAMPLES_PER_RECORD)
                     .map(|s| mimir_proto::cortexpb::Sample {
@@ -158,9 +159,7 @@ fn discarded_samples(reg: &prometheus::Registry) -> f64 {
 fn records_processing_observations(reg: &prometheus::Registry) -> u64 {
     reg.gather()
         .iter()
-        .filter(|f| {
-            f.get_name() == "cortex_ingest_storage_reader_records_processing_time_seconds"
-        })
+        .filter(|f| f.get_name() == "cortex_ingest_storage_reader_records_processing_time_seconds")
         .flat_map(|f| f.get_metric())
         .map(|m| m.get_histogram().get_sample_count())
         .sum()
@@ -267,7 +266,10 @@ fn single_range_job_consumes_every_poll_separately() {
     let one_poll = single_range_outcome(None);
     let polls = single_range_outcome(Some(1));
     assert_eq!(polls.consumes, RECORDS as u64);
-    assert_eq!(polls.stored + polls.discarded as u64, one_poll.stored + one_poll.discarded as u64);
+    assert_eq!(
+        polls.stored + polls.discarded as u64,
+        one_poll.stored + one_poll.discarded as u64
+    );
     assert_ne!(polls.stored, one_poll.stored);
 }
 
@@ -292,7 +294,11 @@ fn free_compartment_prefix() -> u16 {
     panic!("no free consecutive compartment broker ports in 32000..32700");
 }
 
-fn compartments_config(data_dir: &std::path::Path, bucket_dir: &std::path::Path, prefix: u16) -> BlockBuilderConfig {
+fn compartments_config(
+    data_dir: &std::path::Path,
+    bucket_dir: &std::path::Path,
+    prefix: u16,
+) -> BlockBuilderConfig {
     let mut cfg = config(
         &data_dir.to_string_lossy(),
         &bucket_dir.to_string_lossy(),
@@ -352,7 +358,10 @@ fn single_active_compartment_is_consumed_directly_per_poll() {
     });
     assert_eq!(records_processing_observations(&reg), RECORDS as u64);
     let reference = single_range_outcome(Some(1));
-    assert_eq!(stored_samples(bucket_dir.path(), "tenant"), reference.stored);
+    assert_eq!(
+        stored_samples(bucket_dir.path(), "tenant"),
+        reference.stored
+    );
     assert_eq!(discarded_samples(&reg), reference.discarded);
 }
 
@@ -389,5 +398,8 @@ fn merged_job_batches_records_independent_of_fetch_size() {
     });
     assert_eq!(records_processing_observations(&reg), 1);
     assert_eq!(discarded_samples(&reg), expected_discarded(2));
-    assert_eq!(stored_samples(bucket_dir.path(), "tenant"), expected_stored(2));
+    assert_eq!(
+        stored_samples(bucket_dir.path(), "tenant"),
+        expected_stored(2)
+    );
 }

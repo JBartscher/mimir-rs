@@ -35,11 +35,11 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use mimir_common::grpc_deadline;
 use mimir_common::grpc_log::{GrpcErrorLog, GrpcErrorLogEntry};
 use mimir_common::logging::{LogLevel, LogValue, Logger};
+use mimir_common::native_histogram::Histogram;
 use mimir_common::tracing::{
     export_span, extract_from_http_headers, global_tracing, grpc_span_attributes, now_unix_nanos,
     start_server_span_context, with_trace_context, ExportedSpan, SpanAttribute, TraceContext,
 };
-use mimir_common::native_histogram::Histogram;
 use mimir_config::GoDuration;
 use parking_lot::Mutex;
 use rand::Rng;
@@ -267,39 +267,56 @@ impl GrpcMetricsCache {
     #[inline]
     fn recv_size(&self, known: Option<KnownGrpcMethod>, method: &str) -> Arc<Histogram> {
         match known {
-            Some(k) => Arc::clone(
-                self.slots[k as usize]
-                    .recv_size
-                    .get_or_init(|| self.metrics.received_message_size.with_label_values(&["gRPC", k.path()])),
-            ),
-            None => self.metrics.received_message_size.with_label_values(&["gRPC", method]),
+            Some(k) => Arc::clone(self.slots[k as usize].recv_size.get_or_init(|| {
+                self.metrics
+                    .received_message_size
+                    .with_label_values(&["gRPC", k.path()])
+            })),
+            None => self
+                .metrics
+                .received_message_size
+                .with_label_values(&["gRPC", method]),
         }
     }
 
     #[inline]
     fn sent_size(&self, known: Option<KnownGrpcMethod>, method: &str) -> Arc<Histogram> {
         match known {
-            Some(k) => Arc::clone(
-                self.slots[k as usize]
-                    .sent_size
-                    .get_or_init(|| self.metrics.sent_message_size.with_label_values(&["gRPC", k.path()])),
-            ),
-            None => self.metrics.sent_message_size.with_label_values(&["gRPC", method]),
+            Some(k) => Arc::clone(self.slots[k as usize].sent_size.get_or_init(|| {
+                self.metrics
+                    .sent_message_size
+                    .with_label_values(&["gRPC", k.path()])
+            })),
+            None => self
+                .metrics
+                .sent_message_size
+                .with_label_values(&["gRPC", method]),
         }
     }
 
     #[inline]
-    fn inc_inflight(&self, known: Option<KnownGrpcMethod>, method: &str) -> Option<prometheus::Gauge> {
+    fn inc_inflight(
+        &self,
+        known: Option<KnownGrpcMethod>,
+        method: &str,
+    ) -> Option<prometheus::Gauge> {
         match known {
             Some(k) => {
                 self.slots[k as usize]
                     .inflight
-                    .get_or_init(|| self.metrics.inflight_requests.with_label_values(&["gRPC", k.path()]))
+                    .get_or_init(|| {
+                        self.metrics
+                            .inflight_requests
+                            .with_label_values(&["gRPC", k.path()])
+                    })
                     .inc();
                 None
             }
             None => {
-                let g = self.metrics.inflight_requests.with_label_values(&["gRPC", method]);
+                let g = self
+                    .metrics
+                    .inflight_requests
+                    .with_label_values(&["gRPC", method]);
                 g.inc();
                 Some(g)
             }
@@ -331,13 +348,20 @@ impl GrpcMetricsCache {
     ) {
         if let Some(k) = known {
             if label_code == 0 {
-                let ok_label = if self.report_grpc_status { "OK" } else { "success" };
+                let ok_label = if self.report_grpc_status {
+                    "OK"
+                } else {
+                    "success"
+                };
                 self.slots[k as usize]
                     .duration_ok
                     .get_or_init(|| {
-                        self.metrics
-                            .request_duration
-                            .with_label_values(&["gRPC", k.path(), ok_label, "false"])
+                        self.metrics.request_duration.with_label_values(&[
+                            "gRPC",
+                            k.path(),
+                            ok_label,
+                            "false",
+                        ])
                     })
                     .observe(secs);
                 return;
@@ -351,9 +375,12 @@ impl GrpcMetricsCache {
                 self.slots[k as usize]
                     .duration_canceled
                     .get_or_init(|| {
-                        self.metrics
-                            .request_duration
-                            .with_label_values(&["gRPC", k.path(), cancel_label, "false"])
+                        self.metrics.request_duration.with_label_values(&[
+                            "gRPC",
+                            k.path(),
+                            cancel_label,
+                            "false",
+                        ])
                     })
                     .observe(secs);
                 return;
@@ -411,7 +438,15 @@ pub async fn serve(
     ctx: GrpcContext,
     shutdown: watch::Receiver<bool>,
 ) {
-    serve_with_shutdown_timeout(acceptor, cfg, routes, ctx, shutdown, Duration::from_secs(30)).await;
+    serve_with_shutdown_timeout(
+        acceptor,
+        cfg,
+        routes,
+        ctx,
+        shutdown,
+        Duration::from_secs(30),
+    )
+    .await;
 }
 
 /// Like [`serve`], with open connections drained for at most `graceful_shutdown_timeout`
@@ -502,7 +537,10 @@ pub async fn serve_with_shutdown_timeout(
     // connections (matching grpc-go Server.GracefulStop).
     drop(acceptor);
     let drain = async { while conns.join_next().await.is_some() {} };
-    if tokio::time::timeout(graceful_shutdown_timeout, drain).await.is_err() {
+    if tokio::time::timeout(graceful_shutdown_timeout, drain)
+        .await
+        .is_err()
+    {
         conns.abort_all();
     }
 }
@@ -594,7 +632,9 @@ async fn serve_conn<T>(
         // adaptive_window couples the conn window to a 64 KiB stream window, so paused streaming RPCs
         // starve sibling RPCs; explicit 1 MiB stream + 256 MiB conn windows avoid that without upfront allocation.
         .initial_stream_window_size(1024 * 1024)
-        .initial_connection_window_size(mimir_common::grpc::EFFECTIVE_DEFAULT_CONNECTION_WINDOW_SIZE)
+        .initial_connection_window_size(
+            mimir_common::grpc::EFFECTIVE_DEFAULT_CONNECTION_WINDOW_SIZE,
+        )
         .keep_alive_interval(cfg.keepalive_time)
         .keep_alive_timeout(cfg.keepalive_timeout);
     let conn = b.serve_connection(TokioIo::new(io), svc);
@@ -842,7 +882,11 @@ impl RpcGuard {
             };
             if keep {
                 let dur = GoDuration(elapsed.as_nanos() as i64).to_string();
-                let level = if code == 1 { LogLevel::Debug } else { LogLevel::Warn };
+                let level = if code == 1 {
+                    LogLevel::Debug
+                } else {
+                    LogLevel::Warn
+                };
                 self.cache.logger.log(
                     level,
                     &[
@@ -942,7 +986,8 @@ fn unavailable_tap_response(err: impl std::fmt::Display) -> GrpcResponse {
         "grpc-accept-encoding",
         http::HeaderValue::from_static("snappy,s2,gzip,identity"),
     );
-    resp.extensions_mut().insert(mimir_ingester::grpc::TapRejected);
+    resp.extensions_mut()
+        .insert(mimir_ingester::grpc::TapRejected);
     resp
 }
 
@@ -966,7 +1011,11 @@ where
     let deadline = match req.headers().get("grpc-timeout") {
         None => None,
         Some(v) => {
-            match v.to_str().map_err(|e| e.to_string()).and_then(grpc_deadline::decode_timeout) {
+            match v
+                .to_str()
+                .map_err(|e| e.to_string())
+                .and_then(grpc_deadline::decode_timeout)
+            {
                 Err(e) => {
                     return Ok(early_abort(
                         tonic::Status::internal(format!("malformed grpc-timeout: {e}")),
@@ -1040,8 +1089,8 @@ where
     let auth_rejection = (compressor_rejection.is_none()
         && cfg.multitenancy_enabled
         && known_method != Some(KnownGrpcMethod::IngesterPush))
-        .then(|| check_org_id_known(req.headers(), known_method, &method))
-        .flatten();
+    .then(|| check_org_id_known(req.headers(), known_method, &method))
+    .flatten();
     let push_auth_would_reject = compressor_rejection.is_none()
         && cfg.multitenancy_enabled
         && known_method == Some(KnownGrpcMethod::IngesterPush)
@@ -1123,18 +1172,19 @@ where
         suppressed: false,
         done: false,
     };
-    req.extensions_mut().insert(tonic::transport::server::TcpConnectInfo {
-        local_addr: guard.conn.local_addr,
-        remote_addr: Some(remote),
-    });
+    req.extensions_mut()
+        .insert(tonic::transport::server::TcpConnectInfo {
+            local_addr: guard.conn.local_addr,
+            remote_addr: Some(remote),
+        });
     req.extensions_mut().insert(error_log);
-    let deadline_ctx = mimir_ingester::grpc::RpcDeadlineContext::new(
-        deadline.map(tokio::time::Instant::into_std),
-    );
+    let deadline_ctx =
+        mimir_ingester::grpc::RpcDeadlineContext::new(deadline.map(tokio::time::Instant::into_std));
     req.extensions_mut().insert(Arc::clone(&deadline_ctx));
 
     let compressor_rejected = compressor_rejection.is_some();
-    let rejection: Option<GrpcResponse> = compressor_rejection.or_else(|| rejection.map(tonic::Status::into_http));
+    let rejection: Option<GrpcResponse> =
+        compressor_rejection.or_else(|| rejection.map(tonic::Status::into_http));
     if rejection.is_none() {
         if let Some(tap) = pre_tap.as_ref() {
             req.extensions_mut().insert(tap.clone());
@@ -1329,7 +1379,9 @@ fn check_cluster(
     };
     let client_addr = remote.to_string();
     let tenant_id = if multitenancy_enabled {
-        let mut orgs = headers.get_all(mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME).iter();
+        let mut orgs = headers
+            .get_all(mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME)
+            .iter();
         match (orgs.next(), orgs.next()) {
             (Some(v), None) => v.to_str().ok().map(str::to_owned),
             _ => None,
@@ -1341,7 +1393,10 @@ fn check_cluster(
     let log = |extra: &[(&str, &str)]| {
         let mut kvs: Vec<(&str, LogValue<'_>)> = vec![
             ("method", LogValue::from(method)),
-            ("cluster_validation_labels", LogValue::from(expected.as_str())),
+            (
+                "cluster_validation_labels",
+                LogValue::from(expected.as_str()),
+            ),
             ("soft_validation", LogValue::Bool(cv.soft)),
         ];
         if let Some(ref tid) = tenant_id {
@@ -1366,7 +1421,13 @@ fn check_cluster(
             .invalid_cluster_requests
             .with_label_values(&["grpc", method, first, ""])
             .inc();
-        log(&[("msg", "detected error during cluster validation label extraction"), ("err", &msg)]);
+        log(&[
+            (
+                "msg",
+                "detected error during cluster validation label extraction",
+            ),
+            ("err", &msg),
+        ]);
         return (!cv.soft).then(|| reject(format!("rejected request: {msg}")));
     }
     match values.first().copied().filter(|v| !v.is_empty()) {
@@ -1519,7 +1580,8 @@ mod tests {
             &self,
             path: &str,
             headers: &[(&str, &str)],
-        ) -> impl Future<Output = Result<GrpcResponse, std::convert::Infallible>> + Send + 'static {
+        ) -> impl Future<Output = Result<GrpcResponse, std::convert::Infallible>> + Send + 'static
+        {
             let mut b = http::Request::builder()
                 .method("POST")
                 .uri(path)
@@ -1543,9 +1605,12 @@ mod tests {
         }
 
         fn duration_count(&self, route: &str, status: &str) -> f64 {
-            self.sample("cortex_request_duration_seconds", route, Some(status), |m| {
-                m.get_histogram().get_sample_count() as f64
-            })
+            self.sample(
+                "cortex_request_duration_seconds",
+                route,
+                Some(status),
+                |m| m.get_histogram().get_sample_count() as f64,
+            )
         }
 
         fn histogram_sample_count(&self, name: &str, route: &str) -> Option<u64> {
@@ -1555,7 +1620,9 @@ mod tests {
                 }
                 for m in mf.get_metric() {
                     let has = |k: &str, v: &str| {
-                        m.get_label().iter().any(|l| l.get_name() == k && l.get_value() == v)
+                        m.get_label()
+                            .iter()
+                            .any(|l| l.get_name() == k && l.get_value() == v)
                     };
                     if has("method", "gRPC") && has("route", route) {
                         return Some(m.get_histogram().get_sample_count());
@@ -1578,7 +1645,9 @@ mod tests {
                 }
                 for m in mf.get_metric() {
                     let has = |k: &str, v: &str| {
-                        m.get_label().iter().any(|l| l.get_name() == k && l.get_value() == v)
+                        m.get_label()
+                            .iter()
+                            .any(|l| l.get_name() == k && l.get_value() == v)
                     };
                     if has("route", route) && status.is_none_or(|s| has("status_code", s)) {
                         return f(m);
@@ -1591,7 +1660,10 @@ mod tests {
 
     async fn drain(resp: GrpcResponse) -> Option<String> {
         use http_body_util::BodyExt;
-        let header = resp.headers().get("grpc-status").map(|v| v.to_str().unwrap().to_string());
+        let header = resp
+            .headers()
+            .get("grpc-status")
+            .map(|v| v.to_str().unwrap().to_string());
         let collected = resp.into_body().collect().await.ok()?;
         header.or_else(|| {
             collected
@@ -1728,10 +1800,14 @@ mod tests {
             assert_eq!(resp.headers().get("grpc-status").unwrap(), "12", "{enc}");
             assert_eq!(
                 resp.headers().get("grpc-message").unwrap().as_bytes(),
-                format!("grpc: Decompressor is not installed for grpc-encoding \"{enc}\"").as_bytes(),
+                format!("grpc: Decompressor is not installed for grpc-encoding \"{enc}\"")
+                    .as_bytes(),
                 "{enc}"
             );
-            assert!(resp.headers().get("grpc-accept-encoding").is_none(), "{enc}");
+            assert!(
+                resp.headers().get("grpc-accept-encoding").is_none(),
+                "{enc}"
+            );
             assert_eq!(drain(resp).await.as_deref(), Some("12"));
         }
         assert_eq!(fx.duration_count(route, "Unimplemented"), 0.0);
@@ -1764,7 +1840,10 @@ mod tests {
         for path in known {
             let (kind, cow) = classify_grpc_method(path);
             assert!(kind.is_some(), "expected KnownGrpcMethod for {path}");
-            assert!(matches!(cow, Cow::Borrowed(_)), "expected Borrowed for {path}");
+            assert!(
+                matches!(cow, Cow::Borrowed(_)),
+                "expected Borrowed for {path}"
+            );
             assert_eq!(cow.as_ref(), path);
         }
         let (kind, cow) = classify_grpc_method("/custom.Svc/Unknown");
@@ -1783,9 +1862,8 @@ mod tests {
         impl tower::Service<http::Request<tonic::body::BoxBody>> for EchoIngesterSvc {
             type Response = http::Response<tonic::body::BoxBody>;
             type Error = std::convert::Infallible;
-            type Future = Pin<
-                Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>,
-            >;
+            type Future =
+                Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>>;
             fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
                 Poll::Ready(Ok(()))
             }
@@ -1888,15 +1966,35 @@ mod tests {
             .iter()
             .find(|mf| mf.get_name() == "cortex_request_message_bytes")
             .unwrap();
-        assert_eq!(req_bytes_mf.get_metric()[0].get_histogram().get_sample_count(), 3);
-        assert_eq!(req_bytes_mf.get_metric()[0].get_histogram().get_sample_sum(), 21.0);
+        assert_eq!(
+            req_bytes_mf.get_metric()[0]
+                .get_histogram()
+                .get_sample_count(),
+            3
+        );
+        assert_eq!(
+            req_bytes_mf.get_metric()[0]
+                .get_histogram()
+                .get_sample_sum(),
+            21.0
+        );
 
         let resp_bytes_mf = mfs
             .iter()
             .find(|mf| mf.get_name() == "cortex_response_message_bytes")
             .unwrap();
-        assert_eq!(resp_bytes_mf.get_metric()[0].get_histogram().get_sample_count(), 3);
-        assert_eq!(resp_bytes_mf.get_metric()[0].get_histogram().get_sample_sum(), 24.0);
+        assert_eq!(
+            resp_bytes_mf.get_metric()[0]
+                .get_histogram()
+                .get_sample_count(),
+            3
+        );
+        assert_eq!(
+            resp_bytes_mf.get_metric()[0]
+                .get_histogram()
+                .get_sample_sum(),
+            24.0
+        );
     }
 
     #[test]
@@ -1943,7 +2041,10 @@ mod tests {
             let p = read_cb.try_acquire_permit().unwrap().unwrap();
             p.finish(Duration::from_millis(25), true);
         }
-        assert_eq!(read_cb.state(), mimir_ingester::circuit_breaker::BreakerState::Open);
+        assert_eq!(
+            read_cb.state(),
+            mimir_ingester::circuit_breaker::BreakerState::Open
+        );
         std::thread::sleep(Duration::from_millis(30));
 
         fx.cfg.tap_ingester = Some(Arc::clone(&ing));
@@ -1955,7 +2056,9 @@ mod tests {
         // 1) Pre-handler auth rejection (missing x-scope-orgid) -> Unknown, HalfOpen unchanged.
         let resp = fx.call("/cortex.Ingester/LabelNames", &[]).await.unwrap();
         assert_eq!(
-            tonic::Status::from_header_map(resp.headers()).unwrap().code(),
+            tonic::Status::from_header_map(resp.headers())
+                .unwrap()
+                .code(),
             tonic::Code::Unknown
         );
         assert_eq!(
@@ -1976,7 +2079,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            tonic::Status::from_header_map(resp.headers()).unwrap().code(),
+            tonic::Status::from_header_map(resp.headers())
+                .unwrap()
+                .code(),
             tonic::Code::FailedPrecondition
         );
         assert_eq!(
@@ -1988,12 +2093,7 @@ mod tests {
 
     fn grpc_test_server(
         keepalive_timeout: Duration,
-    ) -> (
-        Acceptor,
-        GrpcServerConfig,
-        GrpcContext,
-        SocketAddr,
-    ) {
+    ) -> (Acceptor, GrpcServerConfig, GrpcContext, SocketAddr) {
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         std_listener.set_nonblocking(true).unwrap();
         let addr = std_listener.local_addr().unwrap();
@@ -2206,8 +2306,14 @@ mod tests {
                 }
             }
         }
-        assert!(refused, "gRPC listening port must close immediately on shutdown");
-        assert!(!srv.is_finished(), "gRPC server must wait for active RPC to finish");
+        assert!(
+            refused,
+            "gRPC listening port must close immediately on shutdown"
+        );
+        assert!(
+            !srv.is_finished(),
+            "gRPC server must wait for active RPC to finish"
+        );
 
         // Release active RPC -> response completes cleanly and server finishes draining.
         let _ = release_tx.send(());
@@ -2217,7 +2323,9 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), http::StatusCode::OK);
         assert_eq!(
-            tonic::Status::from_header_map(resp.headers()).unwrap().code(),
+            tonic::Status::from_header_map(resp.headers())
+                .unwrap()
+                .code(),
             tonic::Code::Ok
         );
         drop(client);
@@ -2279,7 +2387,11 @@ mod tests {
             .await
             .expect("frozen h2 client must close within bounded idle_grace")
             .unwrap();
-        assert!(start.elapsed() >= Duration::from_millis(90), "elapsed {:?}", start.elapsed());
+        assert!(
+            start.elapsed() >= Duration::from_millis(90),
+            "elapsed {:?}",
+            start.elapsed()
+        );
         assert!(start.elapsed() < Duration::from_secs(2));
     }
 
@@ -2297,9 +2409,8 @@ mod tests {
         impl tower::Service<http::Request<tonic::body::BoxBody>> for CaptureOrgSvc {
             type Response = GrpcResponse;
             type Error = std::convert::Infallible;
-            type Future = std::pin::Pin<
-                Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>,
-            >;
+            type Future =
+                std::pin::Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
 
             fn poll_ready(
                 &mut self,

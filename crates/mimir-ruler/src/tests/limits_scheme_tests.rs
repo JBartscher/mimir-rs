@@ -117,7 +117,11 @@ async fn api_rejects_utf8_names_for_legacy_resolution() {
         (Legacy, None),
     ] {
         let (status, body) = post_utf8_group(api(limits(default, tenant))).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{default:?}/{tenant:?}: {body}");
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{default:?}/{tenant:?}: {body}"
+        );
         assert!(body.contains("invalid recording rule name"), "{body}");
     }
 }

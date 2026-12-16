@@ -28,13 +28,25 @@ fn generate_test_histogram(i: i64) -> Histogram {
         sum: 18.4 * (i + 1) as f64,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![i + 1, 1, -1, 0],
         negative_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         negative_buckets: vec![i + 1, 1, -1, 0],
         ..Default::default()
@@ -59,8 +71,14 @@ fn generate_test_custom_buckets_histogram(i: i64) -> Histogram {
         sum: 18.4 * (i + 1) as f64,
         schema: CUSTOM_BUCKETS_SCHEMA,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![i + 1, 1, -1, 0],
         custom_values: vec![0.0, 1.0, 2.0, 3.0, 4.0],
@@ -92,38 +110,86 @@ fn assert_hist_sample_count(chunk: &HistogramChunk, exp: usize) {
 #[test]
 fn test_bucket_iterator() {
     let tests = [
-        (vec![HistogramSpan { offset: 0, length: 1 }], vec![0i64]),
+        (
+            vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
+            vec![0i64],
+        ),
         (
             vec![
-                HistogramSpan { offset: 0, length: 2 },
-                HistogramSpan { offset: 1, length: 1 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
             ],
             vec![0, 1, 3],
         ),
         (
             vec![
-                HistogramSpan { offset: 100, length: 4 },
-                HistogramSpan { offset: 8, length: 7 },
-                HistogramSpan { offset: 0, length: 1 },
+                HistogramSpan {
+                    offset: 100,
+                    length: 4,
+                },
+                HistogramSpan {
+                    offset: 8,
+                    length: 7,
+                },
+                HistogramSpan {
+                    offset: 0,
+                    length: 1,
+                },
             ],
             vec![100, 101, 102, 103, 112, 113, 114, 115, 116, 117, 118, 119],
         ),
         (
             vec![
-                HistogramSpan { offset: 0, length: 2 },
-                HistogramSpan { offset: 2, length: 1 },
-                HistogramSpan { offset: 3, length: 2 },
-                HistogramSpan { offset: 3, length: 1 },
-                HistogramSpan { offset: 1, length: 1 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
             ],
             vec![0, 1, 4, 8, 9, 13, 15],
         ),
         (
             vec![
-                HistogramSpan { offset: 0, length: 3 },
-                HistogramSpan { offset: 1, length: 1 },
-                HistogramSpan { offset: 1, length: 4 },
-                HistogramSpan { offset: 3, length: 3 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 4,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
             ],
             vec![0, 1, 2, 4, 6, 7, 8, 9, 13, 14, 15],
         ),
@@ -162,159 +228,339 @@ fn test_expand_spans_both_ways_and_insert() {
     let scenarios = [
         Scenario {
             description: "single prepend at the beginning",
-            spans_a: vec![HistogramSpan { offset: -10, length: 3 }],
-            spans_b: vec![HistogramSpan { offset: -11, length: 4 }],
+            spans_a: vec![HistogramSpan {
+                offset: -10,
+                length: 3,
+            }],
+            spans_b: vec![HistogramSpan {
+                offset: -11,
+                length: 4,
+            }],
             f_inserts: vec![ins(0, 1)],
             b_inserts: vec![],
             buckets_in: vec![6, -3, 0],
             buckets_out: vec![0, 6, -3, 0],
-            merged_spans: vec![HistogramSpan { offset: -11, length: 4 }],
+            merged_spans: vec![HistogramSpan {
+                offset: -11,
+                length: 4,
+            }],
         },
         Scenario {
             description: "single append at the end",
-            spans_a: vec![HistogramSpan { offset: -10, length: 3 }],
-            spans_b: vec![HistogramSpan { offset: -10, length: 4 }],
+            spans_a: vec![HistogramSpan {
+                offset: -10,
+                length: 3,
+            }],
+            spans_b: vec![HistogramSpan {
+                offset: -10,
+                length: 4,
+            }],
             f_inserts: vec![ins(3, 1)],
             b_inserts: vec![],
             buckets_in: vec![6, -3, 0],
             buckets_out: vec![6, -3, 0, -3],
-            merged_spans: vec![HistogramSpan { offset: -10, length: 4 }],
+            merged_spans: vec![HistogramSpan {
+                offset: -10,
+                length: 4,
+            }],
         },
         Scenario {
             description: "double prepend at the beginning",
-            spans_a: vec![HistogramSpan { offset: -10, length: 3 }],
-            spans_b: vec![HistogramSpan { offset: -12, length: 5 }],
+            spans_a: vec![HistogramSpan {
+                offset: -10,
+                length: 3,
+            }],
+            spans_b: vec![HistogramSpan {
+                offset: -12,
+                length: 5,
+            }],
             f_inserts: vec![ins(0, 2)],
             b_inserts: vec![],
             buckets_in: vec![6, -3, 0],
             buckets_out: vec![0, 0, 6, -3, 0],
-            merged_spans: vec![HistogramSpan { offset: -12, length: 5 }],
+            merged_spans: vec![HistogramSpan {
+                offset: -12,
+                length: 5,
+            }],
         },
         Scenario {
             description: "double append at the end",
-            spans_a: vec![HistogramSpan { offset: -10, length: 3 }],
-            spans_b: vec![HistogramSpan { offset: -10, length: 5 }],
+            spans_a: vec![HistogramSpan {
+                offset: -10,
+                length: 3,
+            }],
+            spans_b: vec![HistogramSpan {
+                offset: -10,
+                length: 5,
+            }],
             f_inserts: vec![ins(3, 2)],
             b_inserts: vec![],
             buckets_in: vec![6, -3, 0],
             buckets_out: vec![6, -3, 0, -3, 0],
-            merged_spans: vec![HistogramSpan { offset: -10, length: 5 }],
+            merged_spans: vec![HistogramSpan {
+                offset: -10,
+                length: 5,
+            }],
         },
         Scenario {
             description: "double prepend at the beginning and double append at the end",
-            spans_a: vec![HistogramSpan { offset: -10, length: 3 }],
-            spans_b: vec![HistogramSpan { offset: -12, length: 7 }],
+            spans_a: vec![HistogramSpan {
+                offset: -10,
+                length: 3,
+            }],
+            spans_b: vec![HistogramSpan {
+                offset: -12,
+                length: 7,
+            }],
             f_inserts: vec![ins(0, 2), ins(3, 2)],
             b_inserts: vec![],
             buckets_in: vec![6, -3, 0],
             buckets_out: vec![0, 0, 6, -3, 0, -3, 0],
-            merged_spans: vec![HistogramSpan { offset: -12, length: 7 }],
+            merged_spans: vec![HistogramSpan {
+                offset: -12,
+                length: 7,
+            }],
         },
         Scenario {
             description: "single removal of bucket at the start",
-            spans_a: vec![HistogramSpan { offset: -10, length: 4 }],
-            spans_b: vec![HistogramSpan { offset: -9, length: 3 }],
+            spans_a: vec![HistogramSpan {
+                offset: -10,
+                length: 4,
+            }],
+            spans_b: vec![HistogramSpan {
+                offset: -9,
+                length: 3,
+            }],
             f_inserts: vec![],
             b_inserts: vec![ins(0, 1)],
             buckets_in: vec![1, 2, -1, 2],
             buckets_out: vec![1, 2, -1, 2],
-            merged_spans: vec![HistogramSpan { offset: -10, length: 4 }],
+            merged_spans: vec![HistogramSpan {
+                offset: -10,
+                length: 4,
+            }],
         },
         Scenario {
             description: "single removal of bucket in the middle",
-            spans_a: vec![HistogramSpan { offset: -10, length: 4 }],
+            spans_a: vec![HistogramSpan {
+                offset: -10,
+                length: 4,
+            }],
             spans_b: vec![
-                HistogramSpan { offset: -10, length: 2 },
-                HistogramSpan { offset: 1, length: 1 },
+                HistogramSpan {
+                    offset: -10,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
             ],
             f_inserts: vec![],
             b_inserts: vec![ins(2, 1)],
             buckets_in: vec![1, 2, -1, 2],
             buckets_out: vec![1, 2, -1, 2],
-            merged_spans: vec![HistogramSpan { offset: -10, length: 4 }],
+            merged_spans: vec![HistogramSpan {
+                offset: -10,
+                length: 4,
+            }],
         },
         Scenario {
             description: "single removal of bucket at the end",
-            spans_a: vec![HistogramSpan { offset: -10, length: 4 }],
-            spans_b: vec![HistogramSpan { offset: -10, length: 3 }],
+            spans_a: vec![HistogramSpan {
+                offset: -10,
+                length: 4,
+            }],
+            spans_b: vec![HistogramSpan {
+                offset: -10,
+                length: 3,
+            }],
             f_inserts: vec![],
             b_inserts: vec![ins(3, 1)],
             buckets_in: vec![1, 2, -1, 2],
             buckets_out: vec![1, 2, -1, 2],
-            merged_spans: vec![HistogramSpan { offset: -10, length: 4 }],
+            merged_spans: vec![HistogramSpan {
+                offset: -10,
+                length: 4,
+            }],
         },
         Scenario {
             description: "as described in doc comment",
             spans_a: vec![
-                HistogramSpan { offset: 0, length: 2 },
-                HistogramSpan { offset: 2, length: 1 },
-                HistogramSpan { offset: 3, length: 2 },
-                HistogramSpan { offset: 3, length: 1 },
-                HistogramSpan { offset: 1, length: 1 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
             ],
             spans_b: vec![
-                HistogramSpan { offset: 0, length: 3 },
-                HistogramSpan { offset: 1, length: 1 },
-                HistogramSpan { offset: 1, length: 4 },
-                HistogramSpan { offset: 3, length: 3 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 4,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
             ],
             f_inserts: vec![ins(2, 1), ins(3, 2), ins(6, 1)],
             b_inserts: vec![],
             buckets_in: vec![6, -3, 0, -1, 2, 1, -4],
             buckets_out: vec![6, -3, -3, 3, -3, 0, 2, 2, 1, -5, 1],
             merged_spans: vec![
-                HistogramSpan { offset: 0, length: 3 },
-                HistogramSpan { offset: 1, length: 1 },
-                HistogramSpan { offset: 1, length: 4 },
-                HistogramSpan { offset: 3, length: 3 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 4,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
             ],
         },
         Scenario {
             description: "both forward and backward inserts, complex case",
             spans_a: vec![
-                HistogramSpan { offset: 0, length: 2 },
-                HistogramSpan { offset: 2, length: 1 },
-                HistogramSpan { offset: 3, length: 2 },
-                HistogramSpan { offset: 3, length: 1 },
-                HistogramSpan { offset: 1, length: 1 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
             ],
             spans_b: vec![
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 1, length: 1 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 1, length: 1 },
-                HistogramSpan { offset: 4, length: 1 },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 4,
+                    length: 1,
+                },
             ],
             f_inserts: vec![ins(2, 1), ins(3, 2), ins(6, 1)],
             b_inserts: vec![ins(0, 1), ins(5, 1), ins(6, 1), ins(7, 1)],
             buckets_in: vec![1, 2, -1, 2, 0, 3, 1],
             buckets_out: vec![1, 2, -3, 2, -2, 0, 4, 0, 3, -7, 8],
             merged_spans: vec![
-                HistogramSpan { offset: 0, length: 3 },
-                HistogramSpan { offset: 1, length: 1 },
-                HistogramSpan { offset: 1, length: 4 },
-                HistogramSpan { offset: 3, length: 3 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 4,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
             ],
         },
         Scenario {
             description: "inserts with gaps",
             spans_a: vec![
-                HistogramSpan { offset: -19, length: 2 },
-                HistogramSpan { offset: 1, length: 2 },
+                HistogramSpan {
+                    offset: -19,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
             ],
             spans_b: vec![
-                HistogramSpan { offset: -19, length: 1 },
-                HistogramSpan { offset: 4, length: 1 },
-                HistogramSpan { offset: 3, length: 1 },
+                HistogramSpan {
+                    offset: -19,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 4,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 1,
+                },
             ],
             f_inserts: vec![ins(4, 2)],
             b_inserts: vec![ins(1, 3)],
             buckets_in: vec![1, 2, -1, 1],
             buckets_out: vec![1, 2, -1, 1, -3, 0],
             merged_spans: vec![
-                HistogramSpan { offset: -19, length: 2 },
-                HistogramSpan { offset: 1, length: 3 },
-                HistogramSpan { offset: 3, length: 1 },
+                HistogramSpan {
+                    offset: -19,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 1,
+                },
             ],
         },
     ];
@@ -359,8 +605,14 @@ fn test_write_read_histogram_chunk_layout() {
             schema: 3,
             zero_threshold: 0.0,
             positive_spans: vec![
-                HistogramSpan { offset: -4, length: 3 },
-                HistogramSpan { offset: 2, length: 42 },
+                HistogramSpan {
+                    offset: -4,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 42,
+                },
             ],
             negative_spans: vec![],
             custom_values: vec![],
@@ -370,8 +622,14 @@ fn test_write_read_histogram_chunk_layout() {
             zero_threshold: 2.938735877055719e-39,
             positive_spans: vec![],
             negative_spans: vec![
-                HistogramSpan { offset: 2, length: 5 },
-                HistogramSpan { offset: 1, length: 34 },
+                HistogramSpan {
+                    offset: 2,
+                    length: 5,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 34,
+                },
             ],
             custom_values: vec![],
         },
@@ -386,14 +644,32 @@ fn test_write_read_histogram_chunk_layout() {
             schema: 6,
             zero_threshold: 1025.0,
             positive_spans: vec![
-                HistogramSpan { offset: 2, length: 5 },
-                HistogramSpan { offset: 1, length: 34 },
-                HistogramSpan { offset: 0, length: 0 },
+                HistogramSpan {
+                    offset: 2,
+                    length: 5,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 34,
+                },
+                HistogramSpan {
+                    offset: 0,
+                    length: 0,
+                },
             ],
             negative_spans: vec![
-                HistogramSpan { offset: -345, length: 4545 },
-                HistogramSpan { offset: 53_645_665, length: 345 },
-                HistogramSpan { offset: 945_995, length: 85_848 },
+                HistogramSpan {
+                    offset: -345,
+                    length: 4545,
+                },
+                HistogramSpan {
+                    offset: 53_645_665,
+                    length: 345,
+                },
+                HistogramSpan {
+                    offset: 945_995,
+                    length: 85_848,
+                },
             ],
             custom_values: vec![],
         },
@@ -407,20 +683,38 @@ fn test_write_read_histogram_chunk_layout() {
         LayoutCase {
             schema: 0,
             zero_threshold: ldexp_0_5(-242),
-            positive_spans: vec![HistogramSpan { offset: -4, length: 3 }],
+            positive_spans: vec![HistogramSpan {
+                offset: -4,
+                length: 3,
+            }],
             negative_spans: vec![
-                HistogramSpan { offset: 2, length: 5 },
-                HistogramSpan { offset: 1, length: 34 },
+                HistogramSpan {
+                    offset: 2,
+                    length: 5,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 34,
+                },
             ],
             custom_values: vec![],
         },
         LayoutCase {
             schema: 0,
             zero_threshold: ldexp_0_5(-243),
-            positive_spans: vec![HistogramSpan { offset: -4, length: 3 }],
+            positive_spans: vec![HistogramSpan {
+                offset: -4,
+                length: 3,
+            }],
             negative_spans: vec![
-                HistogramSpan { offset: 2, length: 5 },
-                HistogramSpan { offset: 1, length: 34 },
+                HistogramSpan {
+                    offset: 2,
+                    length: 5,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 34,
+                },
             ],
             custom_values: vec![],
         },
@@ -435,8 +729,14 @@ fn test_write_read_histogram_chunk_layout() {
             schema: CUSTOM_BUCKETS_SCHEMA,
             zero_threshold: 0.0,
             positive_spans: vec![
-                HistogramSpan { offset: -4, length: 3 },
-                HistogramSpan { offset: 2, length: 42 },
+                HistogramSpan {
+                    offset: -4,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 42,
+                },
             ],
             negative_spans: vec![],
             custom_values: vec![
@@ -448,8 +748,14 @@ fn test_write_read_histogram_chunk_layout() {
             schema: CUSTOM_BUCKETS_SCHEMA,
             zero_threshold: 0.0,
             positive_spans: vec![
-                HistogramSpan { offset: -4, length: 3 },
-                HistogramSpan { offset: 2, length: 42 },
+                HistogramSpan {
+                    offset: -4,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 42,
+                },
             ],
             negative_spans: vec![],
             custom_values: vec![
@@ -460,8 +766,14 @@ fn test_write_read_histogram_chunk_layout() {
             schema: CUSTOM_BUCKETS_SCHEMA,
             zero_threshold: 0.0,
             positive_spans: vec![
-                HistogramSpan { offset: -4, length: 3 },
-                HistogramSpan { offset: 2, length: 42 },
+                HistogramSpan {
+                    offset: -4,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 42,
+                },
             ],
             negative_spans: vec![],
             custom_values: vec![
@@ -473,8 +785,14 @@ fn test_write_read_histogram_chunk_layout() {
             schema: CUSTOM_BUCKETS_SCHEMA,
             zero_threshold: 0.0,
             positive_spans: vec![
-                HistogramSpan { offset: -4, length: 3 },
-                HistogramSpan { offset: 2, length: 42 },
+                HistogramSpan {
+                    offset: -4,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 42,
+                },
             ],
             negative_spans: vec![],
             custom_values: vec![1.001, 1.023, 2.01, 4.007, 4.095, 8.001, 8.19, 16.24],
@@ -511,92 +829,245 @@ fn test_spans_from_bidirectional_compare_spans() {
         (vec![], vec![], vec![]),
         (
             vec![
-                HistogramSpan { offset: 0, length: 3 },
-                HistogramSpan { offset: 3, length: 3 },
-                HistogramSpan { offset: 5, length: 3 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 5,
+                    length: 3,
+                },
             ],
             vec![
-                HistogramSpan { offset: 0, length: 2 },
-                HistogramSpan { offset: 2, length: 2 },
-                HistogramSpan { offset: 2, length: 3 },
-                HistogramSpan { offset: 3, length: 3 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
             ],
             vec![
-                HistogramSpan { offset: 0, length: 3 },
-                HistogramSpan { offset: 1, length: 7 },
-                HistogramSpan { offset: 3, length: 3 },
-            ],
-        ),
-        (
-            vec![
-                HistogramSpan { offset: 0, length: 3 },
-                HistogramSpan { offset: 3, length: 5 },
-                HistogramSpan { offset: 3, length: 3 },
-            ],
-            vec![
-                HistogramSpan { offset: 0, length: 2 },
-                HistogramSpan { offset: 5, length: 3 },
-                HistogramSpan { offset: 4, length: 3 },
-            ],
-            vec![
-                HistogramSpan { offset: 0, length: 3 },
-                HistogramSpan { offset: 3, length: 5 },
-                HistogramSpan { offset: 3, length: 3 },
-            ],
-        ),
-        (
-            vec![
-                HistogramSpan { offset: 0, length: 3 },
-                HistogramSpan { offset: 3, length: 3 },
-                HistogramSpan { offset: 5, length: 3 },
-            ],
-            vec![
-                HistogramSpan { offset: 3, length: 3 },
-                HistogramSpan { offset: 4, length: 2 },
-            ],
-            vec![
-                HistogramSpan { offset: 0, length: 9 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 2, length: 3 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 7,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
             ],
         ),
         (
             vec![
-                HistogramSpan { offset: 0, length: 3 },
-                HistogramSpan { offset: 3, length: 3 },
-                HistogramSpan { offset: 5, length: 3 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 5,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
+            ],
+            vec![
+                HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 5,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 4,
+                    length: 3,
+                },
+            ],
+            vec![
+                HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 5,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
+            ],
+        ),
+        (
+            vec![
+                HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 5,
+                    length: 3,
+                },
+            ],
+            vec![
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 4,
+                    length: 2,
+                },
+            ],
+            vec![
+                HistogramSpan {
+                    offset: 0,
+                    length: 9,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 3,
+                },
+            ],
+        ),
+        (
+            vec![
+                HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 5,
+                    length: 3,
+                },
             ],
             vec![],
             vec![
-                HistogramSpan { offset: 0, length: 3 },
-                HistogramSpan { offset: 3, length: 3 },
-                HistogramSpan { offset: 5, length: 3 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 5,
+                    length: 3,
+                },
             ],
         ),
         (
             vec![
-                HistogramSpan { offset: -5, length: 0 },
-                HistogramSpan { offset: 2, length: 0 },
-                HistogramSpan { offset: 3, length: 3 },
-                HistogramSpan { offset: 1, length: 0 },
-                HistogramSpan { offset: 2, length: 3 },
-                HistogramSpan { offset: 2, length: 0 },
-                HistogramSpan { offset: 2, length: 0 },
-                HistogramSpan { offset: 1, length: 3 },
-                HistogramSpan { offset: 4, length: 0 },
-                HistogramSpan { offset: 5, length: 0 },
+                HistogramSpan {
+                    offset: -5,
+                    length: 0,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 0,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 0,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 0,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 0,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 4,
+                    length: 0,
+                },
+                HistogramSpan {
+                    offset: 5,
+                    length: 0,
+                },
             ],
             vec![
-                HistogramSpan { offset: 0, length: 2 },
-                HistogramSpan { offset: 2, length: 2 },
-                HistogramSpan { offset: 1, length: 0 },
-                HistogramSpan { offset: 1, length: 3 },
-                HistogramSpan { offset: 3, length: 3 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 0,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
             ],
             vec![
-                HistogramSpan { offset: 0, length: 3 },
-                HistogramSpan { offset: 1, length: 7 },
-                HistogramSpan { offset: 3, length: 3 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 7,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 3,
+                },
             ],
         ),
     ];
@@ -650,7 +1121,10 @@ fn test_expand_int_or_float_spans_and_buckets() {
         },
         Case {
             name: "single bucket reset to none",
-            spans_a: vec![HistogramSpan { offset: 1, length: 1 }],
+            spans_a: vec![HistogramSpan {
+                offset: 1,
+                length: 1,
+            }],
             buckets_a: vec![1],
             spans_b: vec![],
             buckets_b: vec![],
@@ -663,9 +1137,15 @@ fn test_expand_int_or_float_spans_and_buckets() {
         },
         Case {
             name: "single bucket reset to lower",
-            spans_a: vec![HistogramSpan { offset: 1, length: 1 }],
+            spans_a: vec![HistogramSpan {
+                offset: 1,
+                length: 1,
+            }],
             buckets_a: vec![2],
-            spans_b: vec![HistogramSpan { offset: 1, length: 1 }],
+            spans_b: vec![HistogramSpan {
+                offset: 1,
+                length: 1,
+            }],
             buckets_b: vec![1],
             expect_reset: true,
             expect_f_inserts: vec![],
@@ -676,46 +1156,88 @@ fn test_expand_int_or_float_spans_and_buckets() {
         },
         Case {
             name: "single bucket increase",
-            spans_a: vec![HistogramSpan { offset: 1, length: 1 }],
+            spans_a: vec![HistogramSpan {
+                offset: 1,
+                length: 1,
+            }],
             buckets_a: vec![1],
-            spans_b: vec![HistogramSpan { offset: 1, length: 1 }],
+            spans_b: vec![HistogramSpan {
+                offset: 1,
+                length: 1,
+            }],
             buckets_b: vec![2],
             expect_reset: false,
             expect_f_inserts: vec![],
             expect_b_inserts: vec![],
-            expect_merged_spans: vec![HistogramSpan { offset: 1, length: 1 }],
+            expect_merged_spans: vec![HistogramSpan {
+                offset: 1,
+                length: 1,
+            }],
             expect_buckets_a: vec![1],
             expect_buckets_b: vec![2],
         },
         Case {
             name: "distinct new buckets and increase",
-            spans_a: vec![HistogramSpan { offset: 1, length: 1 }],
+            spans_a: vec![HistogramSpan {
+                offset: 1,
+                length: 1,
+            }],
             buckets_a: vec![1],
             spans_b: vec![
-                HistogramSpan { offset: -2, length: 2 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 3, length: 1 },
+                HistogramSpan {
+                    offset: -2,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 1,
+                },
             ],
             buckets_b: vec![2, 0, 0, 0, 0],
             expect_reset: false,
             expect_f_inserts: vec![i3(0, 2, -2), i3(1, 1, 2), i3(1, 1, 6)],
             expect_b_inserts: vec![],
             expect_merged_spans: vec![
-                HistogramSpan { offset: -2, length: 2 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 3, length: 1 },
+                HistogramSpan {
+                    offset: -2,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 1,
+                },
             ],
             expect_buckets_a: vec![0, 0, 1, -1, 0],
             expect_buckets_b: vec![2, 0, 0, 0, 0],
         },
         Case {
             name: "distinct new buckets but reset",
-            spans_a: vec![HistogramSpan { offset: 1, length: 1 }],
+            spans_a: vec![HistogramSpan {
+                offset: 1,
+                length: 1,
+            }],
             buckets_a: vec![2],
             spans_b: vec![
-                HistogramSpan { offset: -2, length: 2 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 3, length: 1 },
+                HistogramSpan {
+                    offset: -2,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 1,
+                },
             ],
             buckets_b: vec![1, 0, 0, 0, 0],
             expect_reset: true,
@@ -727,12 +1249,24 @@ fn test_expand_int_or_float_spans_and_buckets() {
         },
         Case {
             name: "distinct new buckets but missing",
-            spans_a: vec![HistogramSpan { offset: 1, length: 1 }],
+            spans_a: vec![HistogramSpan {
+                offset: 1,
+                length: 1,
+            }],
             buckets_a: vec![2],
             spans_b: vec![
-                HistogramSpan { offset: -2, length: 2 },
-                HistogramSpan { offset: 2, length: 1 },
-                HistogramSpan { offset: 3, length: 1 },
+                HistogramSpan {
+                    offset: -2,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 1,
+                },
             ],
             buckets_b: vec![1, 0, 0, 0],
             expect_reset: true,
@@ -744,16 +1278,28 @@ fn test_expand_int_or_float_spans_and_buckets() {
         },
         Case {
             name: "distinct new buckets and missing an empty bucket",
-            spans_a: vec![HistogramSpan { offset: 1, length: 1 }],
+            spans_a: vec![HistogramSpan {
+                offset: 1,
+                length: 1,
+            }],
             buckets_a: vec![0],
-            spans_b: vec![HistogramSpan { offset: 3, length: 1 }],
+            spans_b: vec![HistogramSpan {
+                offset: 3,
+                length: 1,
+            }],
             buckets_b: vec![1],
             expect_reset: false,
             expect_f_inserts: vec![i3(1, 1, 3)],
             expect_b_inserts: vec![i3(0, 1, 1)],
             expect_merged_spans: vec![
-                HistogramSpan { offset: 1, length: 1 },
-                HistogramSpan { offset: 1, length: 1 },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
             ],
             expect_buckets_a: vec![0, 0],
             expect_buckets_b: vec![0, 1],
@@ -761,22 +1307,49 @@ fn test_expand_int_or_float_spans_and_buckets() {
         Case {
             name: "distinct new buckets and missing multiple empty buckets",
             spans_a: vec![
-                HistogramSpan { offset: 1, length: 3 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 2, length: 1 },
-                HistogramSpan { offset: 2, length: 2 },
+                HistogramSpan {
+                    offset: 1,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 2,
+                },
             ],
             buckets_a: vec![0, 0, 0, 0, 0, 0, 0, 0],
-            spans_b: vec![HistogramSpan { offset: 8, length: 1 }],
+            spans_b: vec![HistogramSpan {
+                offset: 8,
+                length: 1,
+            }],
             buckets_b: vec![1],
             expect_reset: false,
             expect_f_inserts: vec![i3(5, 1, 8)],
             expect_b_inserts: vec![i3(0, 3, 1), i3(0, 2, 5), i3(1, 1, 9), i3(1, 2, 12)],
             expect_merged_spans: vec![
-                HistogramSpan { offset: 1, length: 3 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 2, length: 2 },
+                HistogramSpan {
+                    offset: 1,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 2,
+                },
             ],
             expect_buckets_a: vec![0, 0, 0, 0, 0, 0, 0, 0, 0],
             expect_buckets_b: vec![0, 0, 0, 0, 0, 1, -1, 0, 0],
@@ -784,49 +1357,110 @@ fn test_expand_int_or_float_spans_and_buckets() {
         Case {
             name: "overlap new buckets and missing multiple empty buckets",
             spans_a: vec![
-                HistogramSpan { offset: 1, length: 3 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 2, length: 2 },
+                HistogramSpan {
+                    offset: 1,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 2,
+                },
             ],
             buckets_a: vec![0, 0, 0, 0, 0, 1, -1, 0, 0],
-            spans_b: vec![HistogramSpan { offset: 8, length: 1 }],
+            spans_b: vec![HistogramSpan {
+                offset: 8,
+                length: 1,
+            }],
             buckets_b: vec![2],
             expect_reset: false,
             expect_f_inserts: vec![],
             expect_b_inserts: vec![i3(0, 3, 1), i3(0, 2, 5), i3(1, 1, 9), i3(1, 2, 12)],
             expect_merged_spans: vec![
-                HistogramSpan { offset: 1, length: 3 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 2, length: 2 },
+                HistogramSpan {
+                    offset: 1,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 2,
+                },
             ],
             expect_buckets_a: vec![0, 0, 0, 0, 0, 1, -1, 0, 0],
             expect_buckets_b: vec![0, 0, 0, 0, 0, 2, -2, 0, 0],
         },
         Case {
-            name: "overlap new buckets and missing multiple empty buckets with 0 length/offset spans",
+            name:
+                "overlap new buckets and missing multiple empty buckets with 0 length/offset spans",
             spans_a: vec![
-                HistogramSpan { offset: 1, length: 3 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 1, length: 0 },
-                HistogramSpan { offset: 1, length: 2 },
+                HistogramSpan {
+                    offset: 1,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 0,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
             ],
             buckets_a: vec![0, 0, 0, 0, 0, 1, -1, 0, 0],
             spans_b: vec![
-                HistogramSpan { offset: 1, length: 0 },
-                HistogramSpan { offset: 7, length: 1 },
+                HistogramSpan {
+                    offset: 1,
+                    length: 0,
+                },
+                HistogramSpan {
+                    offset: 7,
+                    length: 1,
+                },
             ],
             buckets_b: vec![2],
             expect_reset: false,
             expect_f_inserts: vec![],
             expect_b_inserts: vec![i3(0, 3, 1), i3(0, 2, 5), i3(1, 1, 9), i3(1, 2, 12)],
             expect_merged_spans: vec![
-                HistogramSpan { offset: 1, length: 3 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 1, length: 2 },
-                HistogramSpan { offset: 2, length: 2 },
+                HistogramSpan {
+                    offset: 1,
+                    length: 3,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 2,
+                },
             ],
             expect_buckets_a: vec![0, 0, 0, 0, 0, 1, -1, 0, 0],
             expect_buckets_b: vec![0, 0, 0, 0, 0, 2, -2, 0, 0],
@@ -834,24 +1468,51 @@ fn test_expand_int_or_float_spans_and_buckets() {
         Case {
             name: "new empty buckets between filled buckets",
             spans_a: vec![
-                HistogramSpan { offset: -51, length: 8 },
-                HistogramSpan { offset: 11, length: 1 },
-                HistogramSpan { offset: 14, length: 1 },
+                HistogramSpan {
+                    offset: -51,
+                    length: 8,
+                },
+                HistogramSpan {
+                    offset: 11,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 14,
+                    length: 1,
+                },
             ],
             buckets_a: vec![1, 0, 1, -1, 1, 1, 0, -1, -1, 0],
             spans_b: vec![
-                HistogramSpan { offset: -51, length: 9 },
-                HistogramSpan { offset: 9, length: 2 },
-                HistogramSpan { offset: 14, length: 1 },
+                HistogramSpan {
+                    offset: -51,
+                    length: 9,
+                },
+                HistogramSpan {
+                    offset: 9,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 14,
+                    length: 1,
+                },
             ],
             buckets_b: vec![1, 1, 0, 1, -1, 1, 0, -1, -1, 0, 0, 0],
             expect_reset: false,
             expect_f_inserts: vec![i3(8, 1, -43), i3(8, 1, -33)],
             expect_b_inserts: vec![],
             expect_merged_spans: vec![
-                HistogramSpan { offset: -51, length: 9 },
-                HistogramSpan { offset: 9, length: 2 },
-                HistogramSpan { offset: 14, length: 1 },
+                HistogramSpan {
+                    offset: -51,
+                    length: 9,
+                },
+                HistogramSpan {
+                    offset: 9,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 14,
+                    length: 1,
+                },
             ],
             expect_buckets_a: vec![1, 0, 1, -1, 1, 1, 0, -1, -2, 0, 1, 0],
             expect_buckets_b: vec![1, 1, 0, 1, -1, 1, 0, -1, -1, 0, 0, 0],
@@ -859,29 +1520,51 @@ fn test_expand_int_or_float_spans_and_buckets() {
         Case {
             name: "real example 1",
             spans_a: vec![
-                HistogramSpan { offset: -16, length: 1 },
-                HistogramSpan { offset: 2, length: 1 },
-                HistogramSpan { offset: 7, length: 1 },
+                HistogramSpan {
+                    offset: -16,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 7,
+                    length: 1,
+                },
             ],
             buckets_a: vec![0, 2, -2],
             spans_b: vec![
-                HistogramSpan { offset: -15, length: 4 },
-                HistogramSpan { offset: 5, length: 2 },
-                HistogramSpan { offset: 1, length: 1 },
+                HistogramSpan {
+                    offset: -15,
+                    length: 4,
+                },
+                HistogramSpan {
+                    offset: 5,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
             ],
             buckets_b: vec![0, 1, 2, -3, 0, 0, 0],
             expect_reset: false,
-            expect_f_inserts: vec![
-                i3(1, 2, -15),
-                i3(2, 1, -12),
-                i3(2, 1, -6),
-                i3(3, 1, -3),
-            ],
+            expect_f_inserts: vec![i3(1, 2, -15), i3(2, 1, -12), i3(2, 1, -6), i3(3, 1, -3)],
             expect_b_inserts: vec![i3(0, 1, -16)],
             expect_merged_spans: vec![
-                HistogramSpan { offset: -16, length: 5 },
-                HistogramSpan { offset: 5, length: 2 },
-                HistogramSpan { offset: 1, length: 1 },
+                HistogramSpan {
+                    offset: -16,
+                    length: 5,
+                },
+                HistogramSpan {
+                    offset: 5,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 1,
+                },
             ],
             expect_buckets_a: vec![0, 0, 0, 2, -2, 0, 0, 0],
             expect_buckets_b: vec![0, 0, 1, 2, -3, 0, 0, 0],
@@ -927,20 +1610,12 @@ fn test_expand_int_or_float_spans_and_buckets() {
                     tc.name
                 );
 
-                let got_a = insert_buckets(
-                    &tc.buckets_a,
-                    tc.expect_buckets_a.len(),
-                    &f_inserts,
-                    true,
-                );
+                let got_a =
+                    insert_buckets(&tc.buckets_a, tc.expect_buckets_a.len(), &f_inserts, true);
                 assert_eq!(got_a, tc.expect_buckets_a, "{}", tc.name);
 
-                let got_b = insert_buckets(
-                    &tc.buckets_b,
-                    tc.expect_buckets_b.len(),
-                    &b_inserts,
-                    true,
-                );
+                let got_b =
+                    insert_buckets(&tc.buckets_b, tc.expect_buckets_b.len(), &b_inserts, true);
                 assert_eq!(got_b, tc.expect_buckets_b, "{}", tc.name);
             }
         }
@@ -989,12 +1664,7 @@ fn test_expand_int_or_float_spans_and_buckets() {
                 assert_eq!(got_a, exp_a_floats, "{}", tc.name);
 
                 let exp_b_floats = make_float_buckets(&tc.expect_buckets_b);
-                let got_b = insert_buckets(
-                    &b_floats,
-                    exp_b_floats.len(),
-                    &b_inserts,
-                    false,
-                );
+                let got_b = insert_buckets(&b_floats, exp_b_floats.len(), &b_inserts, false);
                 assert_eq!(got_b, exp_b_floats, "{}", tc.name);
             }
         }
@@ -1150,14 +1820,20 @@ fn test_histogram_st_chunk_counter_reset() {
         sum: 18.4,
         zero_threshold: 1e-125,
         schema: 1,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         positive_buckets: vec![6, -3],
         ..Default::default()
     };
     {
         let mut app = c.appender().unwrap();
         let out = app.append_histogram(None, 100, 1000, &h1, false).unwrap();
-        assert!(matches!(out, AppendHistogramStOutcome::Appended { recoded: false }));
+        assert!(matches!(
+            out,
+            AppendHistogramStOutcome::Appended { recoded: false }
+        ));
     }
 
     let mut h2 = h1.clone();
@@ -1175,7 +1851,10 @@ fn test_histogram_st_chunk_counter_reset() {
         AppendHistogramStOutcome::NewChunk(nc) => nc,
         AppendHistogramStOutcome::Appended { .. } => panic!("expected new chunk"),
     };
-    assert_eq!(st_chunk.counter_reset_header(), CounterResetHeader::CounterReset);
+    assert_eq!(
+        st_chunk.counter_reset_header(),
+        CounterResetHeader::CounterReset
+    );
     assert_eq!(st_chunk.num_samples(), 1);
 
     {
@@ -1209,14 +1888,32 @@ fn test_histogram_st_chunk_recode() {
         zero_threshold: 1e-125,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6, -3, 0, -1, 2, 1, -4],
-        negative_spans: vec![HistogramSpan { offset: 1, length: 1 }],
+        negative_spans: vec![HistogramSpan {
+            offset: 1,
+            length: 1,
+        }],
         negative_buckets: vec![1],
         ..Default::default()
     };
@@ -1228,12 +1925,27 @@ fn test_histogram_st_chunk_recode() {
 
     let mut h2 = h1.clone();
     h2.positive_spans = vec![
-        HistogramSpan { offset: 0, length: 3 },
-        HistogramSpan { offset: 1, length: 1 },
-        HistogramSpan { offset: 1, length: 4 },
-        HistogramSpan { offset: 3, length: 3 },
+        HistogramSpan {
+            offset: 0,
+            length: 3,
+        },
+        HistogramSpan {
+            offset: 1,
+            length: 1,
+        },
+        HistogramSpan {
+            offset: 1,
+            length: 4,
+        },
+        HistogramSpan {
+            offset: 3,
+            length: 3,
+        },
     ];
-    h2.negative_spans = vec![HistogramSpan { offset: 0, length: 2 }];
+    h2.negative_spans = vec![HistogramSpan {
+        offset: 0,
+        length: 2,
+    }];
     h2.count = 35;
     h2.zero_count += 1;
     h2.sum = 30.0;
@@ -1284,7 +1996,10 @@ fn test_histogram_st_more_than_127_samples() {
         sum: 18.4,
         zero_threshold: 1e-125,
         schema: 1,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         positive_buckets: vec![6, -3],
         ..Default::default()
     };
@@ -1336,7 +2051,10 @@ fn test_histogram_st_more_than_127_samples() {
         assert_eq!(it2.at_st(), 0);
     }
     for i in 0..3 {
-        assert_eq!(it2.next_sample().unwrap(), Some(200_000 + (i as i64) * 1000));
+        assert_eq!(
+            it2.next_sample().unwrap(),
+            Some(200_000 + (i as i64) * 1000)
+        );
         assert_eq!(it2.at_st(), 100);
     }
     assert!(it2.next_sample().unwrap().is_none());
@@ -1409,9 +2127,7 @@ fn test_histogram_st_chunk_stale_samples() {
         let _ = app
             .append_histogram(None, 200, 2000, &stale1, false)
             .unwrap();
-        let _ = app
-            .append_histogram(None, 0, 3000, &stale2, false)
-            .unwrap();
+        let _ = app.append_histogram(None, 0, 3000, &stale2, false).unwrap();
     }
 
     let mut it = c.iter();
@@ -1498,11 +2214,26 @@ fn test_histogram_st_chunk_gauge() {
         zero_threshold: 1e-125,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6, -3, 0, -1, 2, 1, -4],
         ..Default::default()
@@ -1519,10 +2250,22 @@ fn test_histogram_st_chunk_gauge() {
     h2.zero_count += 1;
     h2.sum = 30.0;
     h2.positive_spans = vec![
-        HistogramSpan { offset: 0, length: 3 },
-        HistogramSpan { offset: 1, length: 1 },
-        HistogramSpan { offset: 1, length: 4 },
-        HistogramSpan { offset: 3, length: 3 },
+        HistogramSpan {
+            offset: 0,
+            length: 3,
+        },
+        HistogramSpan {
+            offset: 1,
+            length: 1,
+        },
+        HistogramSpan {
+            offset: 1,
+            length: 4,
+        },
+        HistogramSpan {
+            offset: 3,
+            length: 3,
+        },
     ];
     h2.positive_buckets = vec![7, -2, -4, 2, -2, -1, 2, 3, 0, -5, 1];
 
@@ -1654,7 +2397,10 @@ fn test_first_histogram_explicit_counter_reset() {
             .unwrap()
             .append_histogram(None, 0, 0, &h, false)
             .unwrap();
-        assert!(matches!(out, AppendHistogramOutcome::Appended { recoded: false }));
+        assert!(matches!(
+            out,
+            AppendHistogramOutcome::Appended { recoded: false }
+        ));
         assert_eq!(chk.counter_reset_header(), exp_header);
         assert_first_int_histogram_sample_hint(&chk, exp_hint);
     }
@@ -1675,13 +2421,25 @@ fn test_histogram_chunk_same_buckets() {
         zero_threshold: 1e-100,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![1, 1, -1, 0],
         negative_spans: vec![
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 2, length: 3 },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 3,
+            },
         ],
         negative_buckets: vec![2, 1, -1, -1],
         ..Default::default()
@@ -1791,14 +2549,32 @@ fn test_histogram_chunk_bucket_changes() {
         zero_threshold: 1e-125,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6, -3, 0, -1, 2, 1, -4],
-        negative_spans: vec![HistogramSpan { offset: 1, length: 1 }],
+        negative_spans: vec![HistogramSpan {
+            offset: 1,
+            length: 1,
+        }],
         negative_buckets: vec![1],
         ..Default::default()
     };
@@ -1811,12 +2587,27 @@ fn test_histogram_chunk_bucket_changes() {
     let ts2 = ts1 + 16;
     let mut h2 = h1.clone();
     h2.positive_spans = vec![
-        HistogramSpan { offset: 0, length: 3 },
-        HistogramSpan { offset: 1, length: 1 },
-        HistogramSpan { offset: 1, length: 4 },
-        HistogramSpan { offset: 3, length: 3 },
+        HistogramSpan {
+            offset: 0,
+            length: 3,
+        },
+        HistogramSpan {
+            offset: 1,
+            length: 1,
+        },
+        HistogramSpan {
+            offset: 1,
+            length: 4,
+        },
+        HistogramSpan {
+            offset: 3,
+            length: 3,
+        },
     ];
-    h2.negative_spans = vec![HistogramSpan { offset: 0, length: 2 }];
+    h2.negative_spans = vec![HistogramSpan {
+        offset: 0,
+        length: 2,
+    }];
     h2.count = 35;
     h2.zero_count += 1;
     h2.sum = 30.0;
@@ -1832,7 +2623,8 @@ fn test_histogram_chunk_bucket_changes() {
         assert!(n_bwd.is_empty());
         assert!(ok);
         assert_eq!(cr, CounterResetHeader::NotCounterReset);
-        h_app.recode_chunk(&p_fwd, &n_fwd, &h2.positive_spans, &h2.negative_spans)
+        h_app
+            .recode_chunk(&p_fwd, &n_fwd, &h2.positive_spans, &h2.negative_spans)
             .unwrap();
         let out = h_app.append_histogram(None, 0, ts2, &h2, false).unwrap();
         assert!(matches!(out, AppendHistogramOutcome::Appended { .. }));
@@ -1870,11 +2662,26 @@ fn test_histogram_chunk_appendable() {
         zero_threshold: 1e-125,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6, -3, 0, -1, 2, 1, -4],
         ..Default::default()
@@ -1885,11 +2692,26 @@ fn test_histogram_chunk_appendable() {
         sum: 18.4,
         schema: CUSTOM_BUCKETS_SCHEMA,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6, -3, 0, -1, 2, 1, -4],
         custom_values: (1..=20).map(|i| i as f64).collect(),
@@ -1906,7 +2728,10 @@ fn test_histogram_chunk_appendable() {
             .unwrap();
         assert!(matches!(out, AppendHistogramOutcome::Appended { .. }));
         assert_eq!(c.num_samples(), 1);
-        assert_eq!(c.counter_reset_header(), CounterResetHeader::UnknownCounterReset);
+        assert_eq!(
+            c.counter_reset_header(),
+            CounterResetHeader::UnknownCounterReset
+        );
         (c, ts, h.clone())
     };
 
@@ -2002,10 +2827,22 @@ fn test_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.count += 9;
         h2.zero_count += 1;
@@ -2029,10 +2866,22 @@ fn test_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 5, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 5,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ];
         h2.sum = 21.0;
         h2.positive_buckets = vec![6, -3, -1, 2, 1, -4];
@@ -2059,11 +2908,26 @@ fn test_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&empty_h);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 1 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 4, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 4,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ];
         h2.positive_buckets = vec![7, -5, 1, 0, 1];
         {
@@ -2083,11 +2947,26 @@ fn test_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&empty_h);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 1 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 4, length: 1 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 4,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ];
         h2.positive_buckets = vec![7, -5, 1, 0, 1, 1];
         {
@@ -2127,10 +3006,22 @@ fn test_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.sum = 29.0;
         h2.positive_buckets = vec![7, -2, -4, 2, -2, -1, 2, 3, 0, -5, 0];
@@ -2149,12 +3040,30 @@ fn test_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: -3, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: -3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ];
         h2.sum = 26.0;
         h2.positive_buckets = vec![1, 1, 3, -2, 0, -1, 2, 1, -4];
@@ -2193,9 +3102,15 @@ fn test_histogram_chunk_appendable() {
             .unwrap()
             .append_histogram(Some(&h_app_state), 0, ts + 1, &h2, false)
             .unwrap();
-        assert!(matches!(out, AppendHistogramOutcome::Appended { recoded: false }));
+        assert!(matches!(
+            out,
+            AppendHistogramOutcome::Appended { recoded: false }
+        ));
         assert_hist_sample_count(&next_chunk, 1);
-        assert_eq!(next_chunk.counter_reset_header(), CounterResetHeader::NotCounterReset);
+        assert_eq!(
+            next_chunk.counter_reset_header(),
+            CounterResetHeader::NotCounterReset
+        );
         assert_first_int_histogram_sample_hint(&next_chunk, CounterResetHint::UnknownCounterReset);
     }
 
@@ -2211,9 +3126,15 @@ fn test_histogram_chunk_appendable() {
             .unwrap()
             .append_histogram(Some(&h_app_state), 0, ts + 1, &h2, false)
             .unwrap();
-        assert!(matches!(out, AppendHistogramOutcome::Appended { recoded: false }));
+        assert!(matches!(
+            out,
+            AppendHistogramOutcome::Appended { recoded: false }
+        ));
         assert_hist_sample_count(&next_chunk, 1);
-        assert_eq!(next_chunk.counter_reset_header(), CounterResetHeader::CounterReset);
+        assert_eq!(
+            next_chunk.counter_reset_header(),
+            CounterResetHeader::CounterReset
+        );
         assert_first_int_histogram_sample_hint(&next_chunk, CounterResetHint::UnknownCounterReset);
     }
 
@@ -2223,10 +3144,22 @@ fn test_histogram_chunk_appendable() {
         let h_app_state = c.appender().unwrap().into_state();
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.count += 9;
         h2.zero_count += 1;
@@ -2238,9 +3171,15 @@ fn test_histogram_chunk_appendable() {
             .unwrap()
             .append_histogram(Some(&h_app_state), 0, ts + 1, &h2, false)
             .unwrap();
-        assert!(matches!(out, AppendHistogramOutcome::Appended { recoded: false }));
+        assert!(matches!(
+            out,
+            AppendHistogramOutcome::Appended { recoded: false }
+        ));
         assert_hist_sample_count(&next_chunk, 1);
-        assert_eq!(next_chunk.counter_reset_header(), CounterResetHeader::NotCounterReset);
+        assert_eq!(
+            next_chunk.counter_reset_header(),
+            CounterResetHeader::NotCounterReset
+        );
         assert_first_int_histogram_sample_hint(&next_chunk, CounterResetHint::UnknownCounterReset);
     }
 
@@ -2316,10 +3255,22 @@ fn test_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&cbh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.count += 6;
         h2.sum = 30.0;
@@ -2367,9 +3318,18 @@ fn test_histogram_chunk_appendable() {
 #[test]
 fn test_histogram_chunk_appendable_with_empty_span() {
     let base_neg = vec![
-        HistogramSpan { offset: 1, length: 4 },
-        HistogramSpan { offset: 2, length: 0 },
-        HistogramSpan { offset: 2, length: 3 },
+        HistogramSpan {
+            offset: 1,
+            length: 4,
+        },
+        HistogramSpan {
+            offset: 2,
+            length: 0,
+        },
+        HistogramSpan {
+            offset: 2,
+            length: 3,
+        },
     ];
     let tests = [
         (
@@ -2380,9 +3340,18 @@ fn test_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 4,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 0, length: 0 },
-                    HistogramSpan { offset: 0, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1, 1, -1, 0, 0, 0, 0],
                 negative_spans: base_neg.clone(),
@@ -2396,9 +3365,18 @@ fn test_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 5,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 0, length: 0 },
-                    HistogramSpan { offset: 0, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1, 2, -2, 1, -1, 0, 0],
                 negative_spans: base_neg.clone(),
@@ -2414,9 +3392,18 @@ fn test_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 4,
                 positive_spans: vec![
-                    HistogramSpan { offset: 1, length: 0 },
-                    HistogramSpan { offset: 2, length: 4 },
-                    HistogramSpan { offset: 0, length: 3 },
+                    HistogramSpan {
+                        offset: 1,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 2,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1, 1, -1, 0, 0, 0, 0],
                 negative_spans: base_neg.clone(),
@@ -2430,8 +3417,14 @@ fn test_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 5,
                 positive_spans: vec![
-                    HistogramSpan { offset: 3, length: 4 },
-                    HistogramSpan { offset: 0, length: 3 },
+                    HistogramSpan {
+                        offset: 3,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1, 2, -2, 1, -1, 0, 0],
                 negative_spans: base_neg.clone(),
@@ -2447,8 +3440,14 @@ fn test_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 4,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 3, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 3,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1, 1, -1, 0, 0, 0, 0],
                 negative_spans: base_neg.clone(),
@@ -2462,9 +3461,18 @@ fn test_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 5,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 1, length: 0 },
-                    HistogramSpan { offset: 2, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 1,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 2,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1, 2, -2, 1, -1, 0, 0],
                 negative_spans: base_neg.clone(),
@@ -2480,10 +3488,22 @@ fn test_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 4,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 1, length: 0 },
-                    HistogramSpan { offset: 3, length: 0 },
-                    HistogramSpan { offset: 4, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 1,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 3,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 4,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1, 1, -1, 0, 0, 0, 0],
                 negative_spans: base_neg.clone(),
@@ -2497,10 +3517,22 @@ fn test_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 5,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 3, length: 0 },
-                    HistogramSpan { offset: 1, length: 0 },
-                    HistogramSpan { offset: 4, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 3,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 1,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 4,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1, 2, -2, 1, -1, 0, 0],
                 negative_spans: base_neg,
@@ -2514,9 +3546,18 @@ fn test_histogram_chunk_appendable_with_empty_span() {
                 count: 7,
                 sum: 1234.5,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 0, length: 0 },
-                    HistogramSpan { offset: 0, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1, 1, -1, 0, 0, 0, 0],
                 custom_values: (1..=10).map(|i| i as f64).collect(),
@@ -2527,9 +3568,18 @@ fn test_histogram_chunk_appendable_with_empty_span() {
                 count: 10,
                 sum: 2345.6,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 0, length: 0 },
-                    HistogramSpan { offset: 0, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1, 2, -2, 1, -1, 0, 0],
                 custom_values: (1..=10).map(|i| i as f64).collect(),
@@ -2556,14 +3606,32 @@ fn test_histogram_chunk_appendable_with_empty_span() {
 #[test]
 fn test_at_float_histogram() {
     let p_spans = vec![
-        HistogramSpan { offset: 0, length: 4 },
-        HistogramSpan { offset: 0, length: 0 },
-        HistogramSpan { offset: 0, length: 3 },
+        HistogramSpan {
+            offset: 0,
+            length: 4,
+        },
+        HistogramSpan {
+            offset: 0,
+            length: 0,
+        },
+        HistogramSpan {
+            offset: 0,
+            length: 3,
+        },
     ];
     let n_spans = vec![
-        HistogramSpan { offset: 1, length: 4 },
-        HistogramSpan { offset: 2, length: 0 },
-        HistogramSpan { offset: 2, length: 3 },
+        HistogramSpan {
+            offset: 1,
+            length: 4,
+        },
+        HistogramSpan {
+            offset: 2,
+            length: 0,
+        },
+        HistogramSpan {
+            offset: 2,
+            length: 3,
+        },
     ];
     let input = [
         Histogram {
@@ -2676,11 +3744,26 @@ fn test_histogram_chunk_appendable_gauge() {
         zero_threshold: 1e-125,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6, -3, 0, -1, 2, 1, -4],
         ..Default::default()
@@ -2692,11 +3775,26 @@ fn test_histogram_chunk_appendable_gauge() {
         sum: 18.4,
         schema: CUSTOM_BUCKETS_SCHEMA,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6, -3, 0, -1, 2, 1, -4],
         custom_values: (1..=20).map(|i| i as f64).collect(),
@@ -2786,10 +3884,22 @@ fn test_histogram_chunk_appendable_gauge() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.count += 9;
         h2.zero_count += 1;
@@ -2797,7 +3907,13 @@ fn test_histogram_chunk_appendable_gauge() {
         h2.positive_buckets = vec![7, -2, -4, 2, -2, -1, 2, 3, 0, -5, 1];
         {
             let g = c.appender().unwrap().appendable_gauge(&h2);
-            assert!(!g.p_fwd.is_empty() && g.n_fwd.is_empty() && g.p_bwd.is_empty() && g.n_bwd.is_empty() && g.ok_to_append);
+            assert!(
+                !g.p_fwd.is_empty()
+                    && g.n_fwd.is_empty()
+                    && g.p_bwd.is_empty()
+                    && g.n_bwd.is_empty()
+                    && g.ok_to_append
+            );
         }
         assert_recoded_gauge(&mut c, ts + 1, &h2);
     }
@@ -2807,18 +3923,39 @@ fn test_histogram_chunk_appendable_gauge() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 4, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 4,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ];
         h2.count -= 4;
         h2.sum -= 1.0;
         h2.positive_buckets = vec![6, -3, 0, -1, 3, -4];
         {
             let g = c.appender().unwrap().appendable_gauge(&h2);
-            assert!(g.p_fwd.is_empty() && g.n_fwd.is_empty() && !g.p_bwd.is_empty() && g.n_bwd.is_empty() && g.ok_to_append);
+            assert!(
+                g.p_fwd.is_empty()
+                    && g.n_fwd.is_empty()
+                    && !g.p_bwd.is_empty()
+                    && g.n_bwd.is_empty()
+                    && g.ok_to_append
+            );
         }
         assert_no_new_gauge(&mut c, ts + 1, &h2);
     }
@@ -2828,16 +3965,34 @@ fn test_histogram_chunk_appendable_gauge() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 5, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 5,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ];
         h2.sum = 21.0;
         h2.positive_buckets = vec![6, -3, -1, 2, 1, -4];
         {
             let g = c.appender().unwrap().appendable_gauge(&h2);
-            assert!(!g.p_fwd.is_empty() && !g.p_bwd.is_empty() && g.n_fwd.is_empty() && g.n_bwd.is_empty() && g.ok_to_append);
+            assert!(
+                !g.p_fwd.is_empty()
+                    && !g.p_bwd.is_empty()
+                    && g.n_fwd.is_empty()
+                    && g.n_bwd.is_empty()
+                    && g.ok_to_append
+            );
         }
         assert_recoded_gauge(&mut c, ts + 1, &h2);
     }
@@ -2850,7 +4005,13 @@ fn test_histogram_chunk_appendable_gauge() {
         h2.positive_buckets = vec![6, -4, 1, -1, 2, 1, -4];
         {
             let g = c.appender().unwrap().appendable_gauge(&h2);
-            assert!(g.p_fwd.is_empty() && g.n_fwd.is_empty() && g.p_bwd.is_empty() && g.n_bwd.is_empty() && g.ok_to_append);
+            assert!(
+                g.p_fwd.is_empty()
+                    && g.n_fwd.is_empty()
+                    && g.p_bwd.is_empty()
+                    && g.n_bwd.is_empty()
+                    && g.ok_to_append
+            );
         }
         assert_no_new_gauge(&mut c, ts + 1, &h2);
     }
@@ -2860,10 +4021,22 @@ fn test_histogram_chunk_appendable_gauge() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.sum = 29.0;
         h2.positive_buckets = vec![7, -2, -4, 2, -2, -1, 2, 3, 0, -5, 0];
@@ -2876,12 +4049,30 @@ fn test_histogram_chunk_appendable_gauge() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: -3, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: -3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ];
         h2.sum = 26.0;
         h2.positive_buckets = vec![1, 1, 3, -2, 0, -1, 2, 1, -4];
@@ -2922,10 +4113,22 @@ fn test_histogram_chunk_appendable_gauge() {
         let (mut c, ts, h1) = setup(&cbh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.count += 6;
         h2.sum = 30.0;
@@ -2944,7 +4147,10 @@ fn test_histogram_append_only_errors() {
         let h = generate_test_histogram(0);
         let mut app = c.appender().unwrap();
         let out = app.append_histogram(None, 0, 1, &h, true).unwrap();
-        assert!(matches!(out, AppendHistogramOutcome::Appended { recoded: false }));
+        assert!(matches!(
+            out,
+            AppendHistogramOutcome::Appended { recoded: false }
+        ));
         let mut h2 = h.clone();
         h2.schema += 1;
         let err = app.append_histogram(None, 0, 2, &h2, true).unwrap_err();
@@ -2956,7 +4162,10 @@ fn test_histogram_append_only_errors() {
         let h = generate_test_histogram(0);
         let mut app = c.appender().unwrap();
         let out = app.append_histogram(None, 0, 1, &h, true).unwrap();
-        assert!(matches!(out, AppendHistogramOutcome::Appended { recoded: false }));
+        assert!(matches!(
+            out,
+            AppendHistogramOutcome::Appended { recoded: false }
+        ));
         let mut h2 = h.clone();
         h2.counter_reset_hint = CounterResetHint::CounterReset;
         let err = app.append_histogram(None, 0, 2, &h2, true).unwrap_err();
@@ -2968,7 +4177,10 @@ fn test_histogram_append_only_errors() {
         let h = generate_test_custom_buckets_histogram(0);
         let mut app = c.appender().unwrap();
         let out = app.append_histogram(None, 0, 1, &h, true).unwrap();
-        assert!(matches!(out, AppendHistogramOutcome::Appended { recoded: false }));
+        assert!(matches!(
+            out,
+            AppendHistogramOutcome::Appended { recoded: false }
+        ));
         let mut h2 = h.clone();
         h2.custom_values = vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
         let err = app.append_histogram(None, 0, 2, &h2, true).unwrap_err();
@@ -2986,11 +4198,20 @@ fn test_histogram_unique_spans_after_next_with_at_histogram() {
         zero_count: 2,
         sum: 15.0,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![1, 2, 3, 4],
-        negative_spans: vec![HistogramSpan { offset: 1, length: 1 }],
+        negative_spans: vec![HistogramSpan {
+            offset: 1,
+            length: 1,
+        }],
         negative_buckets: vec![2],
         ..Default::default()
     };
@@ -3027,11 +4248,20 @@ fn test_histogram_unique_spans_after_next_with_at_float_histogram() {
         zero_count: 2,
         sum: 15.0,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![1, 2, 3, 4],
-        negative_spans: vec![HistogramSpan { offset: 1, length: 1 }],
+        negative_spans: vec![HistogramSpan {
+            offset: 1,
+            length: 1,
+        }],
         negative_buckets: vec![2],
         ..Default::default()
     };
@@ -3066,8 +4296,14 @@ fn test_histogram_custom_values_interned_after_next_with_at_histogram() {
         count: 10,
         sum: 15.0,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![1, 2, 3, 4],
         custom_values: vec![10.0, 11.0, 12.0, 13.0],
@@ -3103,8 +4339,14 @@ fn test_histogram_custom_values_interned_after_next_with_at_float_histogram() {
         count: 10,
         sum: 15.0,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![1, 2, 3, 4],
         custom_values: vec![10.0, 11.0, 12.0, 13.0],
@@ -3137,8 +4379,14 @@ fn test_histogram_custom_values_interned_after_next_with_at_float_histogram() {
 fn test_int_histogram_empty_buckets_with_gaps() {
     let h1 = Histogram {
         positive_spans: vec![
-            HistogramSpan { offset: -19, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: -19,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![0, 0, 0, 0],
         ..Default::default()
@@ -3151,9 +4399,18 @@ fn test_int_histogram_empty_buckets_with_gaps() {
         app.append_histogram(None, 0, 1, &h1, false).unwrap();
         let h2 = Histogram {
             positive_spans: vec![
-                HistogramSpan { offset: -19, length: 1 },
-                HistogramSpan { offset: 4, length: 1 },
-                HistogramSpan { offset: 3, length: 1 },
+                HistogramSpan {
+                    offset: -19,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 4,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 1,
+                },
             ],
             positive_buckets: vec![0, 0, 0],
             ..Default::default()
@@ -3184,8 +4441,14 @@ fn test_histogram_iterator_fail_if_schema_invalid() {
             sum: 15.0,
             zero_threshold: 1e-100,
             positive_spans: vec![
-                HistogramSpan { offset: 0, length: 2 },
-                HistogramSpan { offset: 1, length: 2 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
             ],
             positive_buckets: vec![1, 2, 3, 4],
             ..Default::default()
@@ -3211,8 +4474,14 @@ fn test_histogram_iterator_reduce_schema() {
             sum: 15.0,
             zero_threshold: 1e-100,
             positive_spans: vec![
-                HistogramSpan { offset: 0, length: 2 },
-                HistogramSpan { offset: 1, length: 2 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
             ],
             positive_buckets: vec![1, 2, 3, 4],
             ..Default::default()

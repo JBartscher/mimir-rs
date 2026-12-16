@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use mimir_promql::engine::storage::{
-    ChunkIterator, Sample, SampleValueKind, Series, SeriesSet,
-};
+use mimir_promql::engine::storage::{ChunkIterator, Sample, SampleValueKind, Series, SeriesSet};
 use mimir_tsdb::labels::{Label, Labels};
 
 use crate::tenantfederation::{labels_to_string, set_labels_retain_existing};
@@ -413,4 +411,3 @@ impl ChunkIterator for VecChunkIterator {
         self.err.clone()
     }
 }
-

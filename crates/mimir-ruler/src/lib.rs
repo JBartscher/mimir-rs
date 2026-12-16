@@ -15,8 +15,8 @@ pub mod query_utils;
 pub mod ring;
 pub mod ruler;
 pub mod rulespb;
-pub mod scheduler;
 pub mod rulestore;
+pub mod scheduler;
 pub mod service_discovery;
 pub mod test_support;
 #[cfg(test)]

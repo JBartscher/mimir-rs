@@ -111,7 +111,10 @@ async fn test_new_store_gateway_client_factory() {
             })
             .unwrap();
         let response = client
-            .series(SeriesRequest::default(), StoreGatewayRequestContext::default())
+            .series(
+                SeriesRequest::default(),
+                StoreGatewayRequestContext::default(),
+            )
             .await
             .unwrap();
         assert!(response.into_inner().message().await.unwrap().is_none());
@@ -139,7 +142,8 @@ async fn test_new_store_gateway_client_factory() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_store_gateway_client_sends_cluster_validation_label_on_label_names_and_label_values() {
+async fn test_store_gateway_client_sends_cluster_validation_label_on_label_names_and_label_values()
+{
     use std::sync::{Arc, Mutex};
 
     struct CapturingStoreGateway {
@@ -322,18 +326,28 @@ async fn test_store_gateway_client_sends_cluster_validation_label_on_label_names
         .unwrap();
 
     let err_names = client2
-        .label_names(LabelNamesRequest::default(), StoreGatewayRequestContext::default())
+        .label_names(
+            LabelNamesRequest::default(),
+            StoreGatewayRequestContext::default(),
+        )
         .await
         .unwrap_err();
     assert_eq!(err_names.code(), tonic::Code::Internal);
-    assert!(err_names.message().contains("request rejected by the server"));
+    assert!(err_names
+        .message()
+        .contains("request rejected by the server"));
 
     let err_values = client2
-        .label_values(LabelValuesRequest::default(), StoreGatewayRequestContext::default())
+        .label_values(
+            LabelValuesRequest::default(),
+            StoreGatewayRequestContext::default(),
+        )
         .await
         .unwrap_err();
     assert_eq!(err_values.code(), tonic::Code::Internal);
-    assert!(err_values.message().contains("request rejected by the server"));
+    assert!(err_values
+        .message()
+        .contains("request rejected by the server"));
 
     assert_eq!(
         factory
@@ -446,12 +460,18 @@ async fn dropping_a_pending_request_records_cancel_for_every_operation() {
     let wait = Duration::from_millis(200);
     let ctx = StoreGatewayRequestContext::default;
 
-    assert!(tokio::time::timeout(wait, client.label_names(LabelNamesRequest::default(), ctx()))
-        .await
-        .is_err());
-    assert!(tokio::time::timeout(wait, client.label_values(LabelValuesRequest::default(), ctx()))
-        .await
-        .is_err());
+    assert!(tokio::time::timeout(
+        wait,
+        client.label_names(LabelNamesRequest::default(), ctx())
+    )
+    .await
+    .is_err());
+    assert!(tokio::time::timeout(
+        wait,
+        client.label_values(LabelValuesRequest::default(), ctx())
+    )
+    .await
+    .is_err());
     assert!(tokio::time::timeout(
         wait,
         client.search_label_names_with_metrics(SearchLabelNamesRequest::default(), ctx())
@@ -478,6 +498,10 @@ async fn dropping_a_pending_request_records_cancel_for_every_operation() {
         "/gatewaypb.StoreGateway/SearchLabelValues",
         "/gatewaypb.StoreGateway/Series",
     ] {
-        assert_eq!(request_count(&registry, operation, "cancel"), 1, "{operation}");
+        assert_eq!(
+            request_count(&registry, operation, "cancel"),
+            1,
+            "{operation}"
+        );
     }
 }

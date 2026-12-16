@@ -13,7 +13,9 @@ use prometheus::{
 };
 
 /// Go `prometheus.DefBuckets`.
-pub const DEF_BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0];
+pub const DEF_BUCKETS: &[f64] = &[
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+];
 
 /// A Go `prometheus.Summary` without objectives: only `_sum` and `_count`.
 pub struct Summary {
@@ -24,8 +26,13 @@ pub struct Summary {
 impl Summary {
     pub fn new(name: &str, help: &str) -> Self {
         Self {
-            desc: Desc::new(name.to_string(), help.to_string(), Vec::new(), Default::default())
-                .unwrap_or_else(|e| panic!("invalid summary {name}: {e}")),
+            desc: Desc::new(
+                name.to_string(),
+                help.to_string(),
+                Vec::new(),
+                Default::default(),
+            )
+            .unwrap_or_else(|e| panic!("invalid summary {name}: {e}")),
             state: Mutex::new((0, 0.0)),
         }
     }
@@ -170,15 +177,24 @@ impl StateMetrics {
         let name = |suffix: &str| format!("alertmanager_{prefix}_{suffix}");
         let m = Self {
             gc_duration: Arc::new(Summary::new(&name("gc_duration_seconds"), help.gc)),
-            snapshot_duration: Arc::new(Summary::new(&name("snapshot_duration_seconds"), help.snapshot)),
+            snapshot_duration: Arc::new(Summary::new(
+                &name("snapshot_duration_seconds"),
+                help.snapshot,
+            )),
             snapshot_size: must(prefix, Gauge::new(name("snapshot_size_bytes"), help.size)),
-            maintenance_total: must(prefix, IntCounter::new(name("maintenance_total"), help.maintenance)),
+            maintenance_total: must(
+                prefix,
+                IntCounter::new(name("maintenance_total"), help.maintenance),
+            ),
             maintenance_errors_total: must(
                 prefix,
                 IntCounter::new(name("maintenance_errors_total"), help.maintenance_errors),
             ),
             queries_total: must(prefix, IntCounter::new(name("queries_total"), help.queries)),
-            query_errors_total: must(prefix, IntCounter::new(name("query_errors_total"), help.query_errors)),
+            query_errors_total: must(
+                prefix,
+                IntCounter::new(name("query_errors_total"), help.query_errors),
+            ),
             query_duration: must(
                 prefix,
                 Histogram::with_opts(
@@ -346,11 +362,15 @@ impl NotifyMetrics {
         };
         for integration in INTEGRATIONS {
             m.notifications_total.with_label_values(&[integration]);
-            m.notification_requests_total.with_label_values(&[integration]);
-            m.notification_requests_failed_total.with_label_values(&[integration]);
-            m.notification_latency_seconds.with_label_values(&[integration]);
+            m.notification_requests_total
+                .with_label_values(&[integration]);
+            m.notification_requests_failed_total
+                .with_label_values(&[integration]);
+            m.notification_latency_seconds
+                .with_label_values(&[integration]);
             for reason in FAILURE_REASONS {
-                m.notifications_failed_total.with_label_values(&[integration, reason]);
+                m.notifications_failed_total
+                    .with_label_values(&[integration, reason]);
             }
         }
         let _ = reg.register(Box::new(m.notifications_total.clone()));
@@ -411,8 +431,11 @@ impl ApiMetrics {
         let received = must(
             "alerts_received",
             CounterVec::new(
-                Opts::new("alertmanager_alerts_received_total", "The total number of received alerts.")
-                    .const_label("version", "v2"),
+                Opts::new(
+                    "alertmanager_alerts_received_total",
+                    "The total number of received alerts.",
+                )
+                .const_label("version", "v2"),
                 &["status"],
             ),
         );

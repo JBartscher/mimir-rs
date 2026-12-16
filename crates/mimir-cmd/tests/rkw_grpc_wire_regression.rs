@@ -43,11 +43,7 @@ impl hyper::body::Body for SingleChunkBody {
         mut self: Pin<&mut Self>,
         _cx: &mut Context<'_>,
     ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
-        Poll::Ready(
-            self.0
-                .take()
-                .map(|b| Ok(hyper::body::Frame::data(b))),
-        )
+        Poll::Ready(self.0.take().map(|b| Ok(hyper::body::Frame::data(b))))
     }
 
     fn is_end_stream(&self) -> bool {
@@ -201,11 +197,19 @@ async fn rkw01_gzip_and_s2_zip_bomb_returns_resource_exhausted_across_all_servic
     let ing = make_test_ingester(tmp.path());
     let ing_svc = make_ingester_svc(Arc::clone(&ing), max_recv, max_send);
     let health_svc = make_health_svc(max_recv, max_send);
-    let http_svc = make_httpgrpc_svc(Router::new().route("/ok", get(|| async { "ok" })), max_recv, max_send);
+    let http_svc = make_httpgrpc_svc(
+        Router::new().route("/ok", get(|| async { "ok" })),
+        max_recv,
+        max_send,
+    );
 
     for enc in ["gzip", "s2"] {
         let comp = compress_payload(enc, &huge);
-        assert!(comp.len() < max_recv, "{enc} compressed size {} must be < max_recv", comp.len());
+        assert!(
+            comp.len() < max_recv,
+            "{enc} compressed size {} must be < max_recv",
+            comp.len()
+        );
         let framed = frame_grpc(1, &comp);
 
         // 1. Health
@@ -214,12 +218,19 @@ async fn rkw01_gzip_and_s2_zip_bomb_returns_resource_exhausted_across_all_servic
             .uri("/grpc.health.v1.Health/Check")
             .header(http::header::CONTENT_TYPE, "application/grpc")
             .header("grpc-encoding", enc)
-            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(framed.clone()))))
+            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                framed.clone(),
+            ))))
             .unwrap();
         let st = extract_grpc_status(health_svc.clone().oneshot(req).await.unwrap()).await;
-        assert_eq!(st.code(), tonic::Code::ResourceExhausted, "health {enc}: {st:?}");
+        assert_eq!(
+            st.code(),
+            tonic::Code::ResourceExhausted,
+            "health {enc}: {st:?}"
+        );
         assert!(
-            st.message().contains("received message after decompression larger than max 4096"),
+            st.message()
+                .contains("received message after decompression larger than max 4096"),
             "health {enc} msg: {}",
             st.message()
         );
@@ -230,12 +241,19 @@ async fn rkw01_gzip_and_s2_zip_bomb_returns_resource_exhausted_across_all_servic
             .uri("/httpgrpc.HTTP/Handle")
             .header(http::header::CONTENT_TYPE, "application/grpc")
             .header("grpc-encoding", enc)
-            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(framed.clone()))))
+            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                framed.clone(),
+            ))))
             .unwrap();
         let st = extract_grpc_status(http_svc.clone().oneshot(req).await.unwrap()).await;
-        assert_eq!(st.code(), tonic::Code::ResourceExhausted, "httpgrpc {enc}: {st:?}");
+        assert_eq!(
+            st.code(),
+            tonic::Code::ResourceExhausted,
+            "httpgrpc {enc}: {st:?}"
+        );
         assert!(
-            st.message().contains("received message after decompression larger than max 4096"),
+            st.message()
+                .contains("received message after decompression larger than max 4096"),
             "httpgrpc {enc} msg: {}",
             st.message()
         );
@@ -248,12 +266,19 @@ async fn rkw01_gzip_and_s2_zip_bomb_returns_resource_exhausted_across_all_servic
                 .header(http::header::CONTENT_TYPE, "application/grpc")
                 .header("grpc-encoding", enc)
                 .header("x-scope-orgid", "t1")
-                .body(tonic::body::BoxBody::new(SingleChunkBody(Some(framed.clone()))))
+                .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                    framed.clone(),
+                ))))
                 .unwrap();
             let st = extract_grpc_status(ing_svc.clone().oneshot(req).await.unwrap()).await;
-            assert_eq!(st.code(), tonic::Code::ResourceExhausted, "{uri} {enc}: {st:?}");
+            assert_eq!(
+                st.code(),
+                tonic::Code::ResourceExhausted,
+                "{uri} {enc}: {st:?}"
+            );
             assert!(
-                st.message().contains("received message after decompression larger than max 4096"),
+                st.message()
+                    .contains("received message after decompression larger than max 4096"),
                 "{uri} {enc} msg: {}",
                 st.message()
             );
@@ -272,11 +297,15 @@ async fn rkw01_oversized_identity_recv_and_send_return_resource_exhausted_not_ou
         .method(Method::POST)
         .uri("/grpc.health.v1.Health/Check")
         .header(http::header::CONTENT_TYPE, "application/grpc")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(oversized_req.clone()))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+            oversized_req.clone(),
+        ))))
         .unwrap();
     let st = extract_grpc_status(health_svc.oneshot(req).await.unwrap()).await;
     assert_eq!(st.code(), tonic::Code::ResourceExhausted, "got {st:?}");
-    assert!(st.message().contains("received message larger than max (500 vs. 256)"));
+    assert!(st
+        .message()
+        .contains("received message larger than max (500 vs. 256)"));
 
     let tmp = tempfile::tempdir().unwrap();
     let ing = make_test_ingester(tmp.path());
@@ -286,17 +315,23 @@ async fn rkw01_oversized_identity_recv_and_send_return_resource_exhausted_not_ou
         .uri("/cortex.Ingester/Push")
         .header(http::header::CONTENT_TYPE, "application/grpc")
         .header("x-scope-orgid", "t1")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(oversized_req))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+            oversized_req,
+        ))))
         .unwrap();
     let st = extract_grpc_status(ing_svc.oneshot(req).await.unwrap()).await;
     assert_eq!(st.code(), tonic::Code::ResourceExhausted, "got {st:?}");
-    assert!(st.message().contains("received message larger than max (500 vs. 256)"));
+    assert!(st
+        .message()
+        .contains("received message larger than max (500 vs. 256)"));
 
     // Oversized send response on httpgrpc.HTTP/Handle with incompressible data -> ResourceExhausted.
     let mut pseudo_random = Vec::with_capacity(2048);
     let mut x = 0x9e37_79b9_7f4a_7c15u64;
     for _ in 0..2048 {
-        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         pseudo_random.push((x >> 56) as u8);
     }
     let payload_bytes = Bytes::from(pseudo_random);
@@ -332,9 +367,14 @@ async fn rkw01_oversized_identity_recv_and_send_return_resource_exhausted_not_ou
             .body(tonic::body::BoxBody::new(SingleChunkBody(Some(body))))
             .unwrap();
         let st = extract_grpc_status(http_svc.clone().oneshot(req).await.unwrap()).await;
-        assert_eq!(st.code(), tonic::Code::ResourceExhausted, "send {enc:?}: {st:?}");
+        assert_eq!(
+            st.code(),
+            tonic::Code::ResourceExhausted,
+            "send {enc:?}: {st:?}"
+        );
         assert!(
-            st.message().contains("trying to send message larger than max"),
+            st.message()
+                .contains("trying to send message larger than max"),
             "send {enc:?} msg: {}",
             st.message()
         );
@@ -366,9 +406,9 @@ async fn rkw02_post_compression_max_send_s2_ratio_over_5x_and_unconditional_echo
         .method(Method::POST)
         .uri("/httpgrpc.HTTP/Handle")
         .header(http::header::CONTENT_TYPE, "application/grpc")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(frame_grpc(
-            0, &rpc_req,
-        )))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+            frame_grpc(0, &rpc_req),
+        ))))
         .unwrap();
     let st_id = extract_grpc_status(http_svc.clone().oneshot(req_id).await.unwrap()).await;
     assert_eq!(st_id.code(), tonic::Code::ResourceExhausted);
@@ -383,10 +423,13 @@ async fn rkw02_post_compression_max_send_s2_ratio_over_5x_and_unconditional_echo
             .header(http::header::CONTENT_TYPE, "application/grpc")
             .header("grpc-encoding", enc)
             // Deliberately advertise a different encoding to test unconditional echo!
-            .header("grpc-accept-encoding", if enc == "gzip" { "snappy" } else { "gzip" })
-            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(frame_grpc(
-                1, &comp_req,
-            )))))
+            .header(
+                "grpc-accept-encoding",
+                if enc == "gzip" { "snappy" } else { "gzip" },
+            )
+            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                frame_grpc(1, &comp_req),
+            ))))
             .unwrap();
         let resp = http_svc.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "enc={enc}");
@@ -400,9 +443,7 @@ async fn rkw02_post_compression_max_send_s2_ratio_over_5x_and_unconditional_echo
         let collected = resp.into_body().collect().await.unwrap();
         let trailers = collected.trailers().cloned().unwrap_or_else(HeaderMap::new);
         assert!(
-            trailers
-                .get("grpc-status")
-                .is_none_or(|v| v == "0"),
+            trailers.get("grpc-status").is_none_or(|v| v == "0"),
             "enc={enc} trailers={trailers:?}"
         );
         let wire = collected.to_bytes();
@@ -490,10 +531,9 @@ async fn rkw02_post_compression_max_send_s2_ratio_over_5x_and_unconditional_echo
         .header("grpc-encoding", "s2")
         .header("grpc-accept-encoding", "gzip")
         .header("x-scope-orgid", "tenant-s2")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(frame_grpc(
-            1,
-            &compress_payload("s2", &q_req),
-        )))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+            frame_grpc(1, &compress_payload("s2", &q_req)),
+        ))))
         .unwrap();
     let resp = ing_svc.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
@@ -508,7 +548,10 @@ async fn rkw02_post_compression_max_send_s2_ratio_over_5x_and_unconditional_echo
     let frame_len = u32::from_be_bytes([wire[1], wire[2], wire[3], wire[4]]) as usize;
     let comp_payload = &wire[5..5 + frame_len];
     assert_eq!(&comp_payload[..10], b"\xff\x06\x00\x00S2sTwO");
-    assert_eq!(comp_payload[10], 0x00, "QueryStream s2 must emit 0x00 compressed block");
+    assert_eq!(
+        comp_payload[10], 0x00,
+        "QueryStream s2 must emit 0x00 compressed block"
+    );
     let raw = decompress_payload("s2", comp_payload);
     assert!(
         comp_payload.len() * 5 < raw.len(),
@@ -531,21 +574,26 @@ async fn rkw03_tracked_body_ready_loop_marks_rpc_deadline_context_expired() {
             self: Pin<&mut Self>,
             _cx: &mut Context<'_>,
         ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
-            Poll::Ready(Some(Ok(hyper::body::Frame::data(Bytes::from_static(b"data")))))
+            Poll::Ready(Some(Ok(hyper::body::Frame::data(Bytes::from_static(
+                b"data",
+            )))))
         }
     }
 
     let deadline = Instant::now() + Duration::from_millis(25);
     let ctx = RpcDeadlineContext::new(Some(deadline));
     let cb_ctx = Arc::clone(&ctx);
-    let mut body = TrackedBody::new(InfiniteReadyBody).deadline_with_cb(Some(deadline), move || {
-        cb_ctx.mark_expired();
-        "grpc deadline exceeded".into()
-    });
+    let mut body =
+        TrackedBody::new(InfiniteReadyBody).deadline_with_cb(Some(deadline), move || {
+            cb_ctx.mark_expired();
+            "grpc deadline exceeded".into()
+        });
 
     let mut saw_err = false;
     for _ in 0..100 {
-        match std::future::poll_fn(|cx| hyper::body::Body::poll_frame(Pin::new(&mut body), cx)).await {
+        match std::future::poll_fn(|cx| hyper::body::Body::poll_frame(Pin::new(&mut body), cx))
+            .await
+        {
             Some(Ok(_)) => tokio::time::sleep(Duration::from_millis(5)).await,
             Some(Err(_)) => {
                 saw_err = true;
@@ -554,6 +602,12 @@ async fn rkw03_tracked_body_ready_loop_marks_rpc_deadline_context_expired() {
             None => break,
         }
     }
-    assert!(saw_err, "TrackedBody must abort ready-loop stream at deadline");
-    assert!(ctx.is_expired(), "RpcDeadlineContext must be marked expired");
+    assert!(
+        saw_err,
+        "TrackedBody must abort ready-loop stream at deadline"
+    );
+    assert!(
+        ctx.is_expired(),
+        "RpcDeadlineContext must be marked expired"
+    );
 }

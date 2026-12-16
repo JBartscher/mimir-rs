@@ -28,17 +28,61 @@ pub struct ProcessCollector {
 }
 
 const METRICS: &[(&str, &str, proto::MetricType)] = &[
-    ("process_cpu_seconds_total", "Total user and system CPU time spent in seconds.", proto::MetricType::COUNTER),
-    ("process_open_fds", "Number of open file descriptors.", proto::MetricType::GAUGE),
-    ("process_max_fds", "Maximum number of open file descriptors.", proto::MetricType::GAUGE),
-    ("process_virtual_memory_bytes", "Virtual memory size in bytes.", proto::MetricType::GAUGE),
-    ("process_virtual_memory_max_bytes", "Maximum amount of virtual memory available in bytes.", proto::MetricType::GAUGE),
-    ("process_resident_memory_bytes", "Resident memory size in bytes.", proto::MetricType::GAUGE),
-    ("process_start_time_seconds", "Start time of the process since unix epoch in seconds.", proto::MetricType::GAUGE),
-    ("process_network_receive_bytes_total", "Number of bytes received by the process over the network.", proto::MetricType::COUNTER),
-    ("process_network_transmit_bytes_total", "Number of bytes sent by the process over the network.", proto::MetricType::COUNTER),
-    ("process_memory_map_areas", "Number of memory map areas allocated by the process.", proto::MetricType::GAUGE),
-    ("process_memory_map_areas_limit", "Maximum number of memory map ares the process can allocate.", proto::MetricType::GAUGE),
+    (
+        "process_cpu_seconds_total",
+        "Total user and system CPU time spent in seconds.",
+        proto::MetricType::COUNTER,
+    ),
+    (
+        "process_open_fds",
+        "Number of open file descriptors.",
+        proto::MetricType::GAUGE,
+    ),
+    (
+        "process_max_fds",
+        "Maximum number of open file descriptors.",
+        proto::MetricType::GAUGE,
+    ),
+    (
+        "process_virtual_memory_bytes",
+        "Virtual memory size in bytes.",
+        proto::MetricType::GAUGE,
+    ),
+    (
+        "process_virtual_memory_max_bytes",
+        "Maximum amount of virtual memory available in bytes.",
+        proto::MetricType::GAUGE,
+    ),
+    (
+        "process_resident_memory_bytes",
+        "Resident memory size in bytes.",
+        proto::MetricType::GAUGE,
+    ),
+    (
+        "process_start_time_seconds",
+        "Start time of the process since unix epoch in seconds.",
+        proto::MetricType::GAUGE,
+    ),
+    (
+        "process_network_receive_bytes_total",
+        "Number of bytes received by the process over the network.",
+        proto::MetricType::COUNTER,
+    ),
+    (
+        "process_network_transmit_bytes_total",
+        "Number of bytes sent by the process over the network.",
+        proto::MetricType::COUNTER,
+    ),
+    (
+        "process_memory_map_areas",
+        "Number of memory map areas allocated by the process.",
+        proto::MetricType::GAUGE,
+    ),
+    (
+        "process_memory_map_areas_limit",
+        "Maximum number of memory map ares the process can allocate.",
+        proto::MetricType::GAUGE,
+    ),
 ];
 
 impl ProcessCollector {
@@ -74,7 +118,10 @@ impl ProcessCollector {
         if let Some(stat) = self.read("self/stat") {
             if let Some(fields) = parse_stat(&stat) {
                 let page = page_size() as f64;
-                v.insert("process_cpu_seconds_total", (fields.utime + fields.stime) as f64 / USER_HZ);
+                v.insert(
+                    "process_cpu_seconds_total",
+                    (fields.utime + fields.stime) as f64 / USER_HZ,
+                );
                 v.insert("process_virtual_memory_bytes", fields.vsize as f64);
                 v.insert("process_resident_memory_bytes", fields.rss as f64 * page);
                 if let Some(btime) = self.read("stat").as_deref().and_then(parse_btime) {
@@ -226,13 +273,20 @@ mod tests {
     fn parses_proc_files() {
         let stat = "1234 (my (weird) cmd) S 1 1234 1234 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 8 0 4242 1000000 300 18446744073709551615";
         let f = parse_stat(stat).unwrap();
-        assert_eq!((f.utime, f.stime, f.starttime, f.vsize, f.rss), (250, 50, 4242, 1000000, 300));
+        assert_eq!(
+            (f.utime, f.stime, f.starttime, f.vsize, f.rss),
+            (250, 50, 4242, 1000000, 300)
+        );
         let limits = "Limit                     Soft Limit           Hard Limit           Units     \n\
                       Max open files            1024                 524288               files     \n\
                       Max address space         unlimited            unlimited            bytes     \n";
         assert_eq!(parse_limit(limits, "Max open files"), Some(1024.0));
-        assert_eq!(parse_limit(limits, "Max address space"), Some(1.8446744073709552e19));
-        let netstat = "TcpExt: A B\nTcpExt: 1 2\nIpExt: InNoRoutes InOctets OutOctets\nIpExt: 0 123 456\n";
+        assert_eq!(
+            parse_limit(limits, "Max address space"),
+            Some(1.8446744073709552e19)
+        );
+        let netstat =
+            "TcpExt: A B\nTcpExt: 1 2\nIpExt: InNoRoutes InOctets OutOctets\nIpExt: 0 123 456\n";
         let ip = parse_netstat_section(netstat, "IpExt");
         assert_eq!(ip["InOctets"], 123.0);
         assert_eq!(ip["OutOctets"], 456.0);
@@ -242,7 +296,11 @@ mod tests {
     #[test]
     fn collects_all_families_on_linux() {
         let c = ProcessCollector::for_self().unwrap();
-        let names: Vec<String> = c.collect().iter().map(|m| m.get_name().to_string()).collect();
+        let names: Vec<String> = c
+            .collect()
+            .iter()
+            .map(|m| m.get_name().to_string())
+            .collect();
         for (n, _, _) in METRICS {
             assert!(names.iter().any(|x| x == n), "missing {n}");
         }

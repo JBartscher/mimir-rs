@@ -430,7 +430,12 @@ receivers:
             },
         )
         .await;
-    assert_eq!(response.code, 200, "{}", String::from_utf8_lossy(&response.body));
+    assert_eq!(
+        response.code,
+        200,
+        "{}",
+        String::from_utf8_lossy(&response.body)
+    );
     let body = String::from_utf8(response.body).unwrap();
     assert!(body.contains("<secret>"));
     let body = body.replace("<secret>", "");
@@ -479,7 +484,10 @@ fn firing(name: &str) -> crate::provider::Alert {
 async fn wait_for_hits(hits: &std::sync::atomic::AtomicUsize, want: usize) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while hits.load(std::sync::atomic::Ordering::SeqCst) < want {
-        assert!(std::time::Instant::now() < deadline, "timed out waiting for {want} hits");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {want} hits"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -858,7 +866,8 @@ fn test_alertmanager_state_replication() {
         data,
     };
     assert_eq!(
-        am.update_state(Some("user"), &part("nfl:user", Vec::new())).status,
+        am.update_state(Some("user"), &part("nfl:user", Vec::new()))
+            .status,
         UpdateStateStatus::UserNotFound as i32
     );
     assert_eq!(
@@ -904,7 +913,10 @@ fn test_alertmanager_state_replication() {
 
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !tenant.replicated_state().is_some_and(|s| s.ready()) {
-        assert!(std::time::Instant::now() < deadline, "replicated state never settled");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "replicated state never settled"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     let read = am.read_state(Some("user"));
@@ -984,7 +996,8 @@ async fn test_two_replicas_replicate_nflog_and_silences() {
             Ok(Arc::new(InProcessClient {
                 addr: addr.into(),
                 target,
-            }) as Arc<dyn crate::alertmanager_client::AlertmanagerClient>)
+            })
+                as Arc<dyn crate::alertmanager_client::AlertmanagerClient>)
         })),
     );
     for (replica, addr) in replicas.iter().zip(["127.0.0.1", "127.0.0.2"]) {
@@ -1010,7 +1023,10 @@ async fn test_two_replicas_replicate_nflog_and_silences() {
         .iter()
         .all(|t| t.replicated_state().is_some_and(|s| s.ready()))
     {
-        assert!(std::time::Instant::now() < deadline, "replicated state never settled");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "replicated state never settled"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
@@ -1051,7 +1067,10 @@ async fn test_two_replicas_replicate_nflog_and_silences() {
         .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while tenants[1].silences.get(&id).is_none() {
-        assert!(std::time::Instant::now() < deadline, "silence never reached replica b");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "silence never reached replica b"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(tenants[1].silences.get(&id).unwrap().comment, "replicated");
@@ -1061,7 +1080,10 @@ async fn test_two_replicas_replicate_nflog_and_silences() {
     let sil = state.parts.iter().find(|p| p.key == "sil:user").unwrap();
     let peer_view = crate::silence::Silences::new(Duration::from_secs(3600));
     peer_view.merge(&sil.data).unwrap();
-    assert!(peer_view.get(&id).is_some(), "read_state must return the tenant's own state");
+    assert!(
+        peer_view.get(&id).is_some(),
+        "read_state must return the tenant's own state"
+    );
 
     for replica in &replicas {
         replica.stop();
@@ -1111,11 +1133,18 @@ async fn test_removed_tenant_stops_sending_immediately() {
     assert!(removing.elapsed() < Duration::from_secs(1));
     assert!(am.get("user").is_none());
     let worker = tenant.dispatch_worker.read().clone().unwrap();
-    assert!(!worker.is_running(), "removed tenant's worker was not joined");
+    assert!(
+        !worker.is_running(),
+        "removed tenant's worker was not joined"
+    );
     assert_eq!(worker.in_flight_groups(), 0);
 
     let after_removal = hits.load(std::sync::atomic::Ordering::SeqCst);
-    tenant.alerts.put(vec![firing("after-removal")]).await.unwrap();
+    tenant
+        .alerts
+        .put(vec![firing("after-removal")])
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(
         hits.load(std::sync::atomic::Ordering::SeqCst),
@@ -1406,7 +1435,12 @@ async fn test_multitenant_alertmanager_serves_api_and_delivers_webhook() {
             },
         )
         .await;
-    assert_eq!(response.code, 200, "{}", String::from_utf8_lossy(&response.body));
+    assert_eq!(
+        response.code,
+        200,
+        "{}",
+        String::from_utf8_lossy(&response.body)
+    );
     let (_, body) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("webhook delivery timeout")
@@ -1486,13 +1520,18 @@ async fn test_tenant_state_persister_writes_snapshot_and_stops_with_tenant() {
             templates: vec![],
         })
         .unwrap();
-    let persister = tenant.state_persister().expect("persister wired with the tenant");
+    let persister = tenant
+        .state_persister()
+        .expect("persister wired with the tenant");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let snapshot = loop {
         if let Ok(desc) = store.get_full_state("persisted").await {
             break desc;
         }
-        assert!(tokio::time::Instant::now() < deadline, "state was never persisted");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "state was never persisted"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     let mut keys: Vec<_> = snapshot
@@ -1503,8 +1542,14 @@ async fn test_tenant_state_persister_writes_snapshot_and_stops_with_tenant() {
         .map(|p| p.key)
         .collect();
     keys.sort();
-    assert_eq!(keys, vec!["nfl:persisted".to_string(), "sil:persisted".to_string()]);
-    assert_eq!(persister.service().state(), mimir_common::services::State::Running);
+    assert_eq!(
+        keys,
+        vec!["nfl:persisted".to_string(), "sil:persisted".to_string()]
+    );
+    assert_eq!(
+        persister.service().state(),
+        mimir_common::services::State::Running
+    );
 
     am.remove_alertmanager("persisted").unwrap();
     assert!(matches!(
@@ -1554,7 +1599,10 @@ impl AlertStore for SlowPutStore {
     ) -> Result<(), crate::alertstore::AlertStoreError> {
         self.inner.set_alert_config(cfg).await
     }
-    async fn delete_alert_config(&self, user: &str) -> Result<(), crate::alertstore::AlertStoreError> {
+    async fn delete_alert_config(
+        &self,
+        user: &str,
+    ) -> Result<(), crate::alertstore::AlertStoreError> {
         self.inner.delete_alert_config(user).await
     }
     async fn list_users_with_full_state(
@@ -1596,7 +1644,10 @@ impl AlertStore for SlowPutStore {
         .await
         .map_err(|e| crate::alertstore::AlertStoreError::ObjectStore(e.to_string()))?
     }
-    async fn delete_full_state(&self, user: &str) -> Result<(), crate::alertstore::AlertStoreError> {
+    async fn delete_full_state(
+        &self,
+        user: &str,
+    ) -> Result<(), crate::alertstore::AlertStoreError> {
         self.inner.delete_full_state(user).await
     }
 }
@@ -1619,7 +1670,10 @@ async fn test_removed_tenant_waits_for_already_issued_spawn_blocking_persist() {
     let persister = tenant.state_persister().unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while store.in_flight.load(Ordering::SeqCst) == 0 {
-        assert!(std::time::Instant::now() < deadline, "persist PUT never started");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "persist PUT never started"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(store.completed.load(Ordering::SeqCst), 0);
@@ -1641,7 +1695,11 @@ async fn test_removed_tenant_waits_for_already_issued_spawn_blocking_persist() {
     store.delete_full_state("persisted").await.unwrap();
     tokio::time::sleep(SLOW_PUT + Duration::from_millis(300)).await;
     assert_eq!(store.in_flight.load(Ordering::SeqCst), 0);
-    assert_eq!(store.completed.load(Ordering::SeqCst), 1, "a stopped persister issued a PUT");
+    assert_eq!(
+        store.completed.load(Ordering::SeqCst),
+        1,
+        "a stopped persister issued a PUT"
+    );
     assert!(
         store.get_full_state("persisted").await.is_err(),
         "a PUT outlived stop_and_wait and recreated deleted state"
@@ -1664,7 +1722,10 @@ async fn test_stalled_persist_of_one_tenant_does_not_block_other_tenants() {
     am.set_config(&tenant("slow", SIMPLE_ONE)).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while store.in_flight.load(Ordering::SeqCst) == 0 {
-        assert!(std::time::Instant::now() < deadline, "persist PUT never started");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "persist PUT never started"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
@@ -1700,7 +1761,12 @@ fn in_process_pool(
     peers: BTreeMap<String, Arc<dyn crate::alertmanager_client::AlertmanagerClient>>,
 ) -> Arc<dyn crate::alertmanager_client::ClientsPool> {
     Arc::new(crate::alertmanager_client::AlertmanagerClientsPool::new(
-        Arc::new(move |addr: &str| peers.get(addr).cloned().ok_or_else(|| "unknown replica".into())),
+        Arc::new(move |addr: &str| {
+            peers
+                .get(addr)
+                .cloned()
+                .ok_or_else(|| "unknown replica".into())
+        }),
     ))
 }
 
@@ -1747,7 +1813,8 @@ async fn test_failed_restore_replica_rejects_read_state_so_peer_falls_back_to_st
                     Arc::new(InProcessClient {
                         addr: addr.into(),
                         target: Arc::downgrade(r),
-                    }) as Arc<dyn crate::alertmanager_client::AlertmanagerClient>,
+                    })
+                        as Arc<dyn crate::alertmanager_client::AlertmanagerClient>,
                 )
             })
             .collect(),
@@ -1762,7 +1829,10 @@ async fn test_failed_restore_replica_rejects_read_state_so_peer_falls_back_to_st
     wait_settled(&a).await;
     let a_state = a.replicated_state().unwrap();
     assert!(a_state.ready());
-    assert!(!a_state.is_restored(), "neither peer nor storage restore succeeded");
+    assert!(
+        !a_state.is_restored(),
+        "neither peer nor storage restore succeeded"
+    );
     let read = replicas[0].read_state(Some("user"));
     assert_eq!(
         read.status,
@@ -1899,7 +1969,10 @@ async fn test_peer_merge_error_keeps_dirty_key_until_peer_accepts_snapshot() {
     a_state.mark_dirty_for_test("sil:user");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while rejected.load(Ordering::SeqCst) < 3 {
-        assert!(std::time::Instant::now() < deadline, "full-state resend was not retried");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "full-state resend was not retried"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(
@@ -1911,7 +1984,10 @@ async fn test_peer_merge_error_keeps_dirty_key_until_peer_accepts_snapshot() {
     reject.store(false, Ordering::SeqCst);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while a_state.is_dirty_for_test("sil:user") || tenants[1].silences.get(&id).is_none() {
-        assert!(std::time::Instant::now() < deadline, "peer never accepted the snapshot");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "peer never accepted the snapshot"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let unknown = Part {
@@ -1950,7 +2026,11 @@ impl crate::alertmanager_client::AlertmanagerClient for DelayedReadClient {
         Err("not supported".into())
     }
     async fn update_state(&self, user: &str, part: &Part) -> Result<UpdateStateResponse, String> {
-        let target = self.target.as_ref().and_then(|t| t.upgrade()).ok_or("replica gone")?;
+        let target = self
+            .target
+            .as_ref()
+            .and_then(|t| t.upgrade())
+            .ok_or("replica gone")?;
         Ok(target.update_state(Some(user), part))
     }
     async fn read_state(
@@ -1980,7 +2060,8 @@ fn delayed_pool(
                 addr: addr.into(),
                 target,
                 read_delay,
-            }) as Arc<dyn crate::alertmanager_client::AlertmanagerClient>)
+            })
+                as Arc<dyn crate::alertmanager_client::AlertmanagerClient>)
         }),
     ))
 }
@@ -2037,13 +2118,17 @@ fn stored_silences_state(user: &str) -> (FullStateDesc, String) {
 async fn wait_settled(tenant: &Alertmanager) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !tenant.replicated_state().is_some_and(|s| s.ready()) {
-        assert!(std::time::Instant::now() < deadline, "replicated state never settled");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "replicated state never settled"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn test_unsettled_replica_rejects_read_state_and_simultaneous_restart_recovers_from_storage() {
+async fn test_unsettled_replica_rejects_read_state_and_simultaneous_restart_recovers_from_storage()
+{
     use crate::alertmanagerpb::ReadStateStatus;
     let store = Arc::new(MemoryStore::default());
     let (desc, silence_id) = stored_silences_state("user");
@@ -2061,8 +2146,14 @@ async fn test_unsettled_replica_rejects_read_state_and_simultaneous_restart_reco
     let delay = Duration::from_millis(300);
     let pool = delayed_pool(
         [
-            (addrs[0].to_string(), (Some(Arc::downgrade(&replicas[0])), delay)),
-            (addrs[1].to_string(), (Some(Arc::downgrade(&replicas[1])), delay)),
+            (
+                addrs[0].to_string(),
+                (Some(Arc::downgrade(&replicas[0])), delay),
+            ),
+            (
+                addrs[1].to_string(),
+                (Some(Arc::downgrade(&replicas[1])), delay),
+            ),
         ]
         .into(),
     );
@@ -2133,7 +2224,10 @@ async fn test_read_full_state_keeps_fast_peer_when_other_peer_stalls_past_deadli
     a.set_ring(ring_of(addrs[0], &addrs));
     a.set_clients_pool(delayed_pool(
         [
-            (addrs[1].to_string(), (Some(Arc::downgrade(&b)), Duration::ZERO)),
+            (
+                addrs[1].to_string(),
+                (Some(Arc::downgrade(&b)), Duration::ZERO),
+            ),
             (addrs[2].to_string(), (None, Duration::ZERO)),
         ]
         .into(),
@@ -2156,7 +2250,10 @@ async fn test_read_full_state_keeps_fast_peer_when_other_peer_stalls_past_deadli
         .expect("silences part from replica B");
     let view = crate::silence::Silences::new(Duration::from_secs(3600));
     view.merge(&sil.data).unwrap();
-    assert!(view.get(&silence_id).is_some(), "B's silence must be returned");
+    assert!(
+        view.get(&silence_id).is_some(),
+        "B's silence must be returned"
+    );
     b.stop();
 }
 
@@ -2211,7 +2308,11 @@ async fn test_persister_requires_confirmed_ring_position_zero() {
         let am = MultitenantAlertmanager::new(config, store.clone(), None).unwrap();
         am.set_ring(ring);
         let fallback = if confirmed == Some(1) { 1 } else { 0 };
-        assert_eq!(am.get_position_for_user("user"), fallback, "{name}: notification fallback changed");
+        assert_eq!(
+            am.get_position_for_user("user"),
+            fallback,
+            "{name}: notification fallback changed"
+        );
         assert_eq!(am.confirmed_position_for_user("user"), confirmed, "{name}");
         let tenant = am
             .set_config(&AlertConfigDesc {
@@ -2245,14 +2346,22 @@ async fn test_fallback_tenant_stopped_when_config_deleted_from_store() {
     let temp = tempfile::tempdir().unwrap();
     let store = Arc::new(MemoryStore::default());
     let am = am(temp.path().to_str().unwrap(), store.clone());
-    am.alertmanager_from_fallback_config_async("user").await.unwrap();
+    am.alertmanager_from_fallback_config_async("user")
+        .await
+        .unwrap();
     assert!(am.get("user").is_some());
     am.load_and_sync_configs(REASON_PERIODIC).await.unwrap();
-    assert!(am.get("user").is_some(), "fallback tenant stored in the store must keep running");
+    assert!(
+        am.get("user").is_some(),
+        "fallback tenant stored in the store must keep running"
+    );
 
     store.delete_alert_config("user").await.unwrap();
     am.load_and_sync_configs(REASON_PERIODIC).await.unwrap();
-    assert!(am.get("user").is_none(), "deleted fallback tenant kept running");
+    assert!(
+        am.get("user").is_none(),
+        "deleted fallback tenant kept running"
+    );
     assert!(am.users().is_empty());
 }
 
@@ -2265,7 +2374,9 @@ async fn test_fallback_tenant_stopped_when_ownership_moves_to_another_instance()
         addr: "127.0.0.1".into(),
         instances: vec![ring_instance("127.0.0.1")],
     }));
-    am.alertmanager_from_fallback_config_async("user").await.unwrap();
+    am.alertmanager_from_fallback_config_async("user")
+        .await
+        .unwrap();
     am.load_and_sync_configs(REASON_PERIODIC).await.unwrap();
     assert!(am.get("user").is_some());
 
@@ -2274,7 +2385,10 @@ async fn test_fallback_tenant_stopped_when_ownership_moves_to_another_instance()
         instances: vec![ring_instance("127.0.0.2")],
     }));
     am.load_and_sync_configs(REASON_RING_CHANGE).await.unwrap();
-    assert!(am.get("user").is_none(), "moved fallback tenant kept running");
+    assert!(
+        am.get("user").is_none(),
+        "moved fallback tenant kept running"
+    );
 }
 
 struct ScriptedPeer {
@@ -2319,7 +2433,10 @@ fn scripted_replicator(
     peers: &[(&str, Duration, bool)],
 ) -> (Arc<MultitenantReplicator>, PeerPartsMap, tempfile::TempDir) {
     let temp = tempfile::tempdir().unwrap();
-    let am = am(temp.path().to_str().unwrap(), Arc::new(MemoryStore::default()));
+    let am = am(
+        temp.path().to_str().unwrap(),
+        Arc::new(MemoryStore::default()),
+    );
     let mut instances = Vec::new();
     let mut clients: BTreeMap<String, Arc<dyn crate::alertmanager_client::AlertmanagerClient>> =
         BTreeMap::new();
@@ -2380,7 +2497,10 @@ async fn test_replicate_state_hung_peer_does_not_block_healthy_peer() {
     let healthy = received["127.0.0.2"].clone();
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while healthy.lock().len() < 5 {
-        assert!(std::time::Instant::now() < deadline, "healthy peer missed parts");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "healthy peer missed parts"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(received["127.0.0.3"].lock().is_empty());
@@ -2400,7 +2520,11 @@ async fn test_replicate_state_self_not_in_set_succeeds_on_first_healthy_peer() {
         .replicate_state_for_user("user", &numbered_part(0))
         .await
         .unwrap();
-    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
     assert_eq!(received["127.0.0.2"].lock().len(), 1);
 }
 
@@ -2420,7 +2544,10 @@ async fn test_replicate_state_self_in_set_tolerates_fast_failing_peer() {
     let healthy = received["127.0.0.2"].clone();
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while healthy.lock().is_empty() {
-        assert!(std::time::Instant::now() < deadline, "healthy peer missed part");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "healthy peer missed part"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
@@ -2437,7 +2564,10 @@ async fn test_replicate_state_self_not_in_set_fails_when_all_peers_fail() {
     let result = replicator
         .replicate_state_for_user("user", &numbered_part(0))
         .await;
-    assert_eq!(result, Err(ReplicateError::Message("connection refused".into())));
+    assert_eq!(
+        result,
+        Err(ReplicateError::Message("connection refused".into()))
+    );
 }
 
 #[tokio::test]
@@ -2454,7 +2584,11 @@ async fn test_replicate_state_self_in_set_does_not_wait_for_peers() {
         .replicate_state_for_user("user", &numbered_part(0))
         .await
         .unwrap();
-    assert!(started.elapsed() < Duration::from_millis(40), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_millis(40),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test]
@@ -2501,7 +2635,10 @@ async fn test_replicator_shutdown_aborts_in_flight_peer_sends() {
         .unwrap();
     replicator.shutdown();
     tokio::time::sleep(Duration::from_millis(600)).await;
-    assert!(received["127.0.0.2"].lock().is_empty(), "send outlived shutdown");
+    assert!(
+        received["127.0.0.2"].lock().is_empty(),
+        "send outlived shutdown"
+    );
 }
 
 struct HangingPool;
@@ -2519,7 +2656,10 @@ impl crate::alertmanager_client::ClientsPool for HangingPool {
 #[tokio::test(start_paused = true)]
 async fn test_replicate_state_peer_deadline_covers_client_acquisition() {
     let temp = tempfile::tempdir().unwrap();
-    let am = am(temp.path().to_str().unwrap(), Arc::new(MemoryStore::default()));
+    let am = am(
+        temp.path().to_str().unwrap(),
+        Arc::new(MemoryStore::default()),
+    );
     am.set_ring(Arc::new(FakeRing {
         addr: "127.0.0.9".into(),
         instances: vec![ring_instance("127.0.0.2")],
@@ -2541,7 +2681,10 @@ async fn test_sync_fallback_tenant_is_persisted_and_survives_the_next_sync() {
     let store = Arc::new(MemoryStore::default());
     let am = am(temp.path().to_str().unwrap(), store.clone());
     am.set_state(ServiceState::Running);
-    assert_eq!(am.serve_http(Some("user1"), HttpRequest::default()).code, 200);
+    assert_eq!(
+        am.serve_http(Some("user1"), HttpRequest::default()).code,
+        200
+    );
     assert!(store.get_alert_config("user1").await.is_ok());
     am.load_and_sync_configs(REASON_PERIODIC).await.unwrap();
     assert!(am.get("user1").is_some());
@@ -2556,13 +2699,21 @@ async fn test_stale_listing_does_not_tear_down_tenant_created_after_it() {
     am.set_state(ServiceState::Running);
     let listing_seq = am.creation_seq.load(std::sync::atomic::Ordering::SeqCst);
     let stale_listing = BTreeMap::new();
-    am.alertmanager_from_fallback_config_async("late").await.unwrap();
+    am.alertmanager_from_fallback_config_async("late")
+        .await
+        .unwrap();
 
     am.replace_configs_cache(&stale_listing, listing_seq);
     am.sync_configs_listed_at(&stale_listing, listing_seq);
-    assert!(am.get("late").is_some(), "stale listing removed a newer tenant");
+    assert!(
+        am.get("late").is_some(),
+        "stale listing removed a newer tenant"
+    );
     assert!(am.store_get_config_sync("late").is_some());
 
     am.sync_configs(&stale_listing);
-    assert!(am.get("late").is_none(), "a current listing still removes it");
+    assert!(
+        am.get("late").is_none(),
+        "a current listing still removes it"
+    );
 }

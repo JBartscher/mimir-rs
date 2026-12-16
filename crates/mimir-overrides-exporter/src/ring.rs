@@ -15,12 +15,12 @@ use mimir_common::services::{
     ServiceError, ServiceManager, State,
 };
 use mimir_proto::ringpb::{InstanceDesc, InstanceState};
+use mimir_ring::kv::memberlist::MemberlistKv;
+use mimir_ring::kv::multi::MultiConfigProvider;
 use mimir_ring::kv::{
     build_kv_client_with_multi_config_provider, registerer_with_kv_name, AsRegisterer, KvClient,
     Registerer,
 };
-use mimir_ring::kv::memberlist::MemberlistKv;
-use mimir_ring::kv::multi::MultiConfigProvider;
 use mimir_ring::lifecycler::{
     AutoForgetDelegate, BasicLifecycler, BasicLifecyclerDelegate, InstanceRegisterDelegate,
     LeaveOnStoppingDelegate,

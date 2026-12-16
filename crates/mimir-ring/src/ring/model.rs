@@ -36,10 +36,8 @@ pub(crate) struct InstanceInfo {
 /// Returns the `Codec` used by classic hash rings (`codec_id = "ringDesc"`).
 pub fn ring_desc_codec() -> Arc<dyn Codec> {
     Arc::new(
-        ProtoSnappyCodec::<Desc>::new("ringDesc").with_mergeable(
-            |d| Box::new(d),
-            |m| m.as_any().downcast_ref::<Desc>(),
-        ),
+        ProtoSnappyCodec::<Desc>::new("ringDesc")
+            .with_mergeable(|d| Box::new(d), |m| m.as_any().downcast_ref::<Desc>()),
     )
 }
 
@@ -118,8 +116,7 @@ impl InstanceDescExt for InstanceDesc {
         heartbeat_timeout: Duration,
         now: SystemTime,
     ) -> bool {
-        op.is_raw_state_healthy(self.state)
-            && self.is_heartbeat_healthy(heartbeat_timeout, now)
+        op.is_raw_state_healthy(self.state) && self.is_heartbeat_healthy(heartbeat_timeout, now)
     }
 
     fn is_ready(&self, now: SystemTime, heartbeat_timeout: Duration) -> Result<(), String> {
@@ -187,8 +184,12 @@ pub trait DescExt {
     fn count_tokens(&self) -> HashMap<String, i64>;
     fn ring_compare(&self, other: &Desc) -> CompareResult;
     fn set_instance_ids(&mut self);
-    fn merge_with_time(&mut self, other: &mut Desc, local_cas: bool, now: SystemTime)
-        -> Option<Desc>;
+    fn merge_with_time(
+        &mut self,
+        other: &mut Desc,
+        local_cas: bool,
+        now: SystemTime,
+    ) -> Option<Desc>;
 }
 
 impl DescExt for Desc {
@@ -367,9 +368,7 @@ impl DescExt for Desc {
 
             let ting = self.ingesters.get(name);
             let ting_ts = ting.map(|t| t.timestamp).unwrap_or(0);
-            let ting_left = ting
-                .and_then(|t| t.try_instance_state())
-                == Some(InstanceState::Left);
+            let ting_left = ting.and_then(|t| t.try_instance_state()) == Some(InstanceState::Left);
             let this_timestamp = local_merge_timestamp(ting_ts, timestamp_limit);
 
             if oing.timestamp > this_timestamp {
@@ -599,7 +598,10 @@ fn instance_desc_to_go_json(i: &InstanceDesc) -> GoJson {
         f.push(("zone".into(), GoJson::str(i.zone.as_str())));
     }
     if i.registered_timestamp != 0 {
-        f.push(("registered_timestamp".into(), GoJson::int(i.registered_timestamp)));
+        f.push((
+            "registered_timestamp".into(),
+            GoJson::int(i.registered_timestamp),
+        ));
     }
     if !i.id.is_empty() {
         f.push(("id".into(), GoJson::str(i.id.as_str())));

@@ -39,12 +39,15 @@ where
     let trace_ctx = mimir_common::tracing::current_propagation_context();
     let joined = tokio::task::spawn_blocking(move || {
         let result = match trace_ctx {
-            Some(tc) => mimir_common::tracing::with_sync_trace_context(tc, || {
-                context.sync_scope(work)
-            }),
+            Some(tc) => {
+                mimir_common::tracing::with_sync_trace_context(tc, || context.sync_scope(work))
+            }
             None => context.sync_scope(work),
         };
-        (result, crate::error_translate_queryable::take_last_error_classification())
+        (
+            result,
+            crate::error_translate_queryable::take_last_error_classification(),
+        )
     })
     .await;
     match joined {
@@ -100,7 +103,13 @@ impl TenantQueryContext {
         stats: Option<Arc<SafeStats>>,
     ) -> Self {
         let label_policy_hash = crate::labelaccess::extract_label_matchers_propagation(propagation)
-            .map(|policies| if policies.is_empty() { String::new() } else { policies.hash() })
+            .map(|policies| {
+                if policies.is_empty() {
+                    String::new()
+                } else {
+                    policies.hash()
+                }
+            })
             .unwrap_or_default();
         let operator_stats = stats
             .as_ref()
@@ -129,16 +138,14 @@ impl TenantQueryContext {
         worker.add_physical_samples_read(
             operators.physical_samples_read - flushed.physical_samples_read,
         );
-        worker.add_split_range_vectors(
-            operators.split_range_vectors - flushed.split_range_vectors,
-        );
-        for cardinality in &operators.seen_selector_cardinalities
-            [flushed.seen_selector_cardinalities..]
+        worker.add_split_range_vectors(operators.split_range_vectors - flushed.split_range_vectors);
+        for cardinality in
+            &operators.seen_selector_cardinalities[flushed.seen_selector_cardinalities..]
         {
             worker.add_seen_selector_cardinality(cardinality.into());
         }
-        for cardinality in &operators.estimated_selector_cardinalities
-            [flushed.estimated_selector_cardinalities..]
+        for cardinality in
+            &operators.estimated_selector_cardinalities[flushed.estimated_selector_cardinalities..]
         {
             worker.add_estimated_selector_cardinality(cardinality.into());
         }

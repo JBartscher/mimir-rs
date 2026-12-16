@@ -719,11 +719,7 @@ impl prost::Message for PreallocWriteRequestMessage {
         for ts in &self.timeseries {
             match ts {
                 PreallocSeriesWire::Raw(raw) => {
-                    prost::encoding::encode_key(
-                        1,
-                        prost::encoding::WireType::LengthDelimited,
-                        buf,
-                    );
+                    prost::encoding::encode_key(1, prost::encoding::WireType::LengthDelimited, buf);
                     prost::encoding::encode_varint(raw.len() as u64, buf);
                     buf.put_slice(raw);
                 }
@@ -770,12 +766,9 @@ impl prost::Message for PreallocWriteRequestMessage {
                 self.metadata.push(m);
                 Ok(())
             }
-            1000 => prost::encoding::bool::merge(
-                wire_type,
-                &mut self.skip_label_validation,
-                buf,
-                ctx,
-            ),
+            1000 => {
+                prost::encoding::bool::merge(wire_type, &mut self.skip_label_validation, buf, ctx)
+            }
             1001 => prost::encoding::bool::merge(
                 wire_type,
                 &mut self.skip_label_count_validation,
@@ -1045,7 +1038,8 @@ mod sample_neg_zero_tests {
         }
 
         // Explicit field 1 carrying IEEE-754 -0.0 still decodes with the negative sign bit intact.
-        let mut explicit_neg_zero_sample = vec![0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80];
+        let mut explicit_neg_zero_sample =
+            vec![0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80];
         explicit_neg_zero_sample.extend_from_slice(&expected_fresh_zero);
         let decoded = Sample::decode(explicit_neg_zero_sample.as_slice())
             .expect("decode explicit -0.0 sample");
@@ -1068,10 +1062,15 @@ mod sample_neg_zero_tests {
         raw_ts.extend_from_slice(&raw_sample);
 
         let mut prealloc = PreallocTimeseries::default();
-        prealloc.unmarshal(&raw_ts).expect("unmarshal raw timeseries");
+        prealloc
+            .unmarshal(&raw_ts)
+            .expect("unmarshal raw timeseries");
         assert_eq!(prealloc.size(), raw_ts.len());
         assert_eq!(prealloc.marshal(), raw_ts);
         assert_eq!(prealloc.ts().samples.len(), 1);
-        assert_eq!(prealloc.ts().samples[0].value.to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(
+            prealloc.ts().samples[0].value.to_bits(),
+            (-0.0_f64).to_bits()
+        );
     }
 }

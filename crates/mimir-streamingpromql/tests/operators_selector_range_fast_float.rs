@@ -9,10 +9,10 @@ use mimir_proto::statspb::SafeStats;
 use mimir_streamingpromql::operators::functions::{
     range_vectors, rate_increase, FunctionOverRangeVector, FunctionOverRangeVectorDefinition,
 };
+use mimir_streamingpromql::operators::selectors::selector::Subset;
 use mimir_streamingpromql::operators::selectors::{
     MemorySeries, MemoryStorage, RangeVectorSelector, Selector, StorageSeries,
 };
-use mimir_streamingpromql::operators::selectors::selector::Subset;
 use mimir_streamingpromql::types::operator::FastFloatRangeFunc;
 use mimir_streamingpromql::types::{
     FPoint, InstantVectorOperator, Matcher, Operator, QueryTimeRange, RangeVectorOperator,
@@ -124,11 +124,14 @@ fn run(
     fast: bool,
     with_subset: bool,
 ) -> Run {
-    let storage = Arc::new(MemoryStorage::new(
+    let storage = Arc::new(
+        MemoryStorage::new(
             data.iter()
                 .map(|s| Arc::clone(s) as Arc<dyn StorageSeries>)
                 .collect(),
-        ).with_time_range_filtering());
+        )
+        .with_time_range_filtering(),
+    );
     let time_range = if cfg.start == cfg.end {
         QueryTimeRange::new_instant(cfg.start)
     } else {
@@ -155,7 +158,8 @@ fn run(
             ],
         ));
     }
-    let inner = RangeVectorSelector::new(selector, Arc::clone(&tr), if with_subset { 7 } else { 0 });
+    let inner =
+        RangeVectorSelector::new(selector, Arc::clone(&tr), if with_subset { 7 } else { 0 });
     let mut def = definition(func);
     if !fast {
         def.fast_float_func = None;
@@ -224,14 +228,62 @@ const SHAPES: [Shape; 7] = [
 #[test]
 fn fast_matches_general_across_shapes_and_configs() {
     let configs = [
-        Config { start: 600_000, end: 3_600_000, step: 15_000, range: 60_000, offset: 0 },
-        Config { start: 600_000, end: 3_600_000, step: 15_000, range: 300_000, offset: 0 },
-        Config { start: 600_000, end: 3_600_000, step: 120_000, range: 60_000, offset: 0 },
-        Config { start: 600_000, end: 3_600_000, step: 60_000, range: 60_000, offset: 0 },
-        Config { start: 600_000, end: 3_600_000, step: 30_000, range: 90_000, offset: 45_000 },
-        Config { start: 1_800_000, end: 1_800_000, step: 1, range: 120_000, offset: 0 },
-        Config { start: 1_800_000, end: 1_800_000, step: 1, range: 120_000, offset: 30_000 },
-        Config { start: 0, end: 600_000, step: 10_000, range: 5_000, offset: 0 },
+        Config {
+            start: 600_000,
+            end: 3_600_000,
+            step: 15_000,
+            range: 60_000,
+            offset: 0,
+        },
+        Config {
+            start: 600_000,
+            end: 3_600_000,
+            step: 15_000,
+            range: 300_000,
+            offset: 0,
+        },
+        Config {
+            start: 600_000,
+            end: 3_600_000,
+            step: 120_000,
+            range: 60_000,
+            offset: 0,
+        },
+        Config {
+            start: 600_000,
+            end: 3_600_000,
+            step: 60_000,
+            range: 60_000,
+            offset: 0,
+        },
+        Config {
+            start: 600_000,
+            end: 3_600_000,
+            step: 30_000,
+            range: 90_000,
+            offset: 45_000,
+        },
+        Config {
+            start: 1_800_000,
+            end: 1_800_000,
+            step: 1,
+            range: 120_000,
+            offset: 0,
+        },
+        Config {
+            start: 1_800_000,
+            end: 1_800_000,
+            step: 1,
+            range: 120_000,
+            offset: 30_000,
+        },
+        Config {
+            start: 0,
+            end: 600_000,
+            step: 10_000,
+            range: 5_000,
+            offset: 0,
+        },
     ];
     for shape in SHAPES {
         let data = vec![
@@ -253,9 +305,21 @@ fn fast_matches_general_extrapolation_to_zero() {
         series("2", vec![(1_000, 100.0), (2_000, 100.5), (59_000, 101.0)]),
         series("3", vec![(0, 0.0), (30_000, 0.0), (59_999, 0.0)]),
     ];
-    let cfg = Config { start: 60_000, end: 60_000, step: 1, range: 60_000, offset: 0 };
+    let cfg = Config {
+        start: 60_000,
+        end: 60_000,
+        step: 1,
+        range: 60_000,
+        offset: 0,
+    };
     compare(&data, &cfg, "zero");
-    let cfg = Config { start: 30_000, end: 120_000, step: 10_000, range: 60_000, offset: 0 };
+    let cfg = Config {
+        start: 30_000,
+        end: 120_000,
+        step: 10_000,
+        range: 60_000,
+        offset: 0,
+    };
     compare(&data, &cfg, "zero range");
 }
 
@@ -286,20 +350,39 @@ fn fast_falls_back_for_histograms_and_large_ranges() {
             v
         },
     ));
-    let cfg = Config { start: 300_000, end: 600_000, step: 30_000, range: 120_000, offset: 0 };
+    let cfg = Config {
+        start: 300_000,
+        end: 600_000,
+        step: 30_000,
+        range: 120_000,
+        offset: 0,
+    };
     compare(&[hist_only, mixed], &cfg, "histograms");
 
     let big = vec![series("1", gen_points(Shape::Monotonic, 9_000, 1_000, 9))];
-    let cfg = Config { start: 3_000_000, end: 9_000_000, step: 60_000, range: 5_000_000, offset: 0 };
+    let cfg = Config {
+        start: 3_000_000,
+        end: 9_000_000,
+        step: 60_000,
+        range: 5_000_000,
+        offset: 0,
+    };
     compare(&big, &cfg, ">4096");
-    let cfg = Config { start: 3_000_000, end: 9_000_000, step: 60_000, range: 3_000_000, offset: 0 };
+    let cfg = Config {
+        start: 3_000_000,
+        end: 9_000_000,
+        step: 60_000,
+        range: 3_000_000,
+        offset: 0,
+    };
     compare(&big, &cfg, "<=4096 window, many samples");
 }
 
 #[test]
 fn fast_path_is_taken_or_declined_as_expected() {
     let try_fast = |points: Vec<(i64, f64)>, anchored: bool, range: i64| {
-        let storage = Arc::new(MemoryStorage::new(vec![series("1", points)]).with_time_range_filtering());
+        let storage =
+            Arc::new(MemoryStorage::new(vec![series("1", points)]).with_time_range_filtering());
         let time_range = QueryTimeRange::new_range(60_000, 600_000, 30_000);
         let tr = tracker();
         let mut selector = Selector::new(
@@ -322,7 +405,11 @@ fn fast_path_is_taken_or_declined_as_expected() {
     let pts = gen_points(Shape::Monotonic, 100, 15_000, 4);
     assert!(try_fast(pts.clone(), false, 60_000));
     assert!(!try_fast(pts, true, 60_000));
-    assert!(!try_fast(gen_points(Shape::Monotonic, 9_000, 100, 4), false, 600_000));
+    assert!(!try_fast(
+        gen_points(Shape::Monotonic, 9_000, 100, 4),
+        false,
+        600_000
+    ));
 }
 
 fn run_count_over_time(
@@ -365,8 +452,10 @@ fn run_count_over_time(
         false,
     );
     let result = (|| {
-        op.prepare(&Default::default(), Arc::clone(&tr)).map_err(|e| e.to_string())?;
-        op.series_metadata(&Vec::new(), Arc::clone(&tr)).map_err(|e| e.to_string())?;
+        op.prepare(&Default::default(), Arc::clone(&tr))
+            .map_err(|e| e.to_string())?;
+        op.series_metadata(&Vec::new(), Arc::clone(&tr))
+            .map_err(|e| e.to_string())?;
         let data = op.next_series().map_err(|e| e.to_string())?;
         Ok(data.floats.iter().map(|p| (p.t, p.f.to_bits())).collect())
     })();

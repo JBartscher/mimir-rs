@@ -24,8 +24,8 @@ pub use remote_querier_decoder::{
 };
 pub use rule_concurrency::{
     split_group_into_batches, DynamicSemaphore, MultiTenantConcurrencyController,
-    NoopMultiTenantConcurrencyController, NoopTenantConcurrencyController, RuleConcurrencyController,
-    RuleGroupInfo, RuleNode, TenantConcurrencyController,
+    NoopMultiTenantConcurrencyController, NoopTenantConcurrencyController,
+    RuleConcurrencyController, RuleGroupInfo, RuleNode, TenantConcurrencyController,
 };
 pub use rule_detail_headers::{
     set_rule_detail_header, with_rule_detail_middleware, RULE_DETAIL_HEADERS,

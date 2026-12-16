@@ -82,7 +82,12 @@ fn make_empty_kafka_record(version: RecordVersion, tenant_id: &str, offset: i64)
     }
 }
 
-fn make_simple_ts(name: &str, extra: &[(&str, &str)], ts_ms: i64, val: f64) -> cortexpb::TimeSeries {
+fn make_simple_ts(
+    name: &str,
+    extra: &[(&str, &str)],
+    ts_ms: i64,
+    val: f64,
+) -> cortexpb::TimeSeries {
     let mut labels = vec![cortexpb::LabelPair::from_strs("__name__", name)];
     for &(k, v) in extra {
         labels.push(cortexpb::LabelPair::from_strs(k, v));
@@ -141,11 +146,7 @@ async fn wll02_kafka_empty_and_invalid_tenant_keys_are_server_errors_and_empty_r
         .consume_records_sync(&[empty_v1, empty_v2])
         .expect("empty records must skip cleanly");
     assert_eq!(
-        metric_value(
-            &reg,
-            "cortex_ingest_storage_reader_requests_total",
-            &[]
-        ),
+        metric_value(&reg, "cortex_ingest_storage_reader_requests_total", &[]),
         Some(0.0)
     );
     assert_eq!(
@@ -338,11 +339,7 @@ async fn wll04_kafka_batch_flushing_ignores_group_hash_and_2048_samples_cap() {
         Some(1.0)
     );
     assert_eq!(
-        metric_value(
-            &reg,
-            "cortex_ingest_storage_reader_requests_total",
-            &[]
-        ),
+        metric_value(&reg, "cortex_ingest_storage_reader_requests_total", &[]),
         Some(1.0)
     );
     // Discarded sample on series 1 (cluster="b") must be attributed to timeseries[0]'s group ("a").
@@ -432,7 +429,13 @@ async fn wll05_p2_3_non_utf8_series_labels_do_not_rollback_valid_siblings_or_mut
         let bad_rec = if ver == RecordVersion::V2 {
             // In Go, yoloString allows non-UTF-8 bytes in symbols_rw2 (field 4); construct raw RW2 wire bytes.
             let mut payload = Vec::new();
-            for sym in [&b""[..], b"__name__", b"bad_utf8_metric", b"k", &[0xff, 0xfe]] {
+            for sym in [
+                &b""[..],
+                b"__name__",
+                b"bad_utf8_metric",
+                b"k",
+                &[0xff, 0xfe],
+            ] {
                 payload.push((4 << 3) | 2);
                 mimir_proto::prost::encoding::encode_varint(sym.len() as u64, &mut payload);
                 payload.extend_from_slice(sym);
@@ -608,7 +611,11 @@ async fn p3_1_metadata_only_kafka_records_preserve_source_in_pusher_metrics() {
         .gather()
         .into_iter()
         .find(|mf| mf.get_name() == "cortex_ingest_storage_reader_pushers_per_push")
-        .and_then(|mf| mf.get_metric().first().map(|m| m.get_histogram().get_sample_sum()))
+        .and_then(|mf| {
+            mf.get_metric()
+                .first()
+                .map(|m| m.get_histogram().get_sample_sum())
+        })
         .unwrap_or(-1.0);
     assert_eq!(pushers_sum, 3.0);
 
@@ -652,7 +659,11 @@ async fn wll06_active_series_uses_matchers_new_decision_tree_in_open_and_reload(
     let wr = cortexpb::WriteRequest {
         timeseries: vec![make_simple_ts(
             "up",
-            &[("job", "api"), ("env", "prod"), ("namespace", "kube-system")],
+            &[
+                ("job", "api"),
+                ("env", "prod"),
+                ("namespace", "kube-system"),
+            ],
             ts,
             1.0,
         )],
@@ -665,8 +676,14 @@ async fn wll06_active_series_uses_matchers_new_decision_tree_in_open_and_reload(
 
     let db = ing.get_tsdb("t1").unwrap();
     let (unopt, val_keys, single_keys) = db.active_series.decision_tree_counts();
-    assert_eq!(unopt, 0, "exact & single-label trackers must not be unoptimized");
-    assert!(val_keys >= 1, "expected value_matchers populated, got {val_keys}");
+    assert_eq!(
+        unopt, 0,
+        "exact & single-label trackers must not be unoptimized"
+    );
+    assert!(
+        val_keys >= 1,
+        "expected value_matchers populated, got {val_keys}"
+    );
     assert!(
         single_keys >= 1,
         "expected single_label_matchers populated, got {single_keys}"
@@ -750,7 +767,10 @@ async fn wll07_close_all_tsdbs_keeps_failed_close_entry_and_owned_series_loop_ca
         .unwrap();
 
     assert_eq!(ing.get_tsdb_users().len(), 2);
-    assert_eq!(metric_value(&reg, "cortex_ingester_memory_users", &[]), Some(2.0));
+    assert_eq!(
+        metric_value(&reg, "cortex_ingester_memory_users", &[]),
+        Some(2.0)
+    );
 
     // Verify owned_series_loop runs on spawn_blocking and terminates promptly on cancel.
     let ctx = ServiceContext::background();
@@ -773,7 +793,10 @@ async fn wll07_close_all_tsdbs_keeps_failed_close_entry_and_owned_series_loop_ca
     // "u2" closed cleanly -> removed; "u1" failed close -> retained in tsdbs & mem_users == 1.
     assert!(ing.get_tsdb("u2").is_none());
     assert!(ing.get_tsdb("u1").is_some());
-    assert_eq!(metric_value(&reg, "cortex_ingester_memory_users", &[]), Some(1.0));
+    assert_eq!(
+        metric_value(&reg, "cortex_ingester_memory_users", &[]),
+        Some(1.0)
+    );
 
     ing.stop().await.unwrap();
 }
@@ -887,14 +910,8 @@ async fn wll10_tsdb_ingest_exemplar_formats_exemplar_labels_in_sorted_order() {
         ..Default::default()
     };
 
-    let (ing, _ring, _kv) = prepare_ingester_with_blocks_storage(
-        tmp.path(),
-        cfg,
-        blocks_cfg,
-        ingest_cfg,
-        limits,
-        None,
-    );
+    let (ing, _ring, _kv) =
+        prepare_ingester_with_blocks_storage(tmp.path(), cfg, blocks_cfg, ingest_cfg, limits, None);
     start_and_wait_healthy(&ing).await;
 
     let ts = now_ms();
@@ -993,9 +1010,9 @@ async fn wll10_tsdb_ingest_exemplar_formats_exemplar_labels_in_sorted_order() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn wll03_sharded_push_4096_series_commit_batch_and_atomic_wal_rollback() {
+    use mimir_tsdb::head_chunks::WriteFaultAction;
     use std::io;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use mimir_tsdb::head_chunks::WriteFaultAction;
 
     let tmp = tempfile::tempdir().unwrap();
     let (cfg, blocks_cfg, ingest_cfg) = default_ingester_test_config(tmp.path());
@@ -1014,7 +1031,12 @@ async fn wll03_sharded_push_4096_series_commit_batch_and_atomic_wal_rollback() {
         let timeseries = (0..4096usize)
             .map(|i| {
                 let s = format!("series_{i:04}");
-                make_simple_ts("wll03_batch", &[("shard_key", &s)], ts_ms, i as f64 + val_offset)
+                make_simple_ts(
+                    "wll03_batch",
+                    &[("shard_key", &s)],
+                    ts_ms,
+                    i as f64 + val_offset,
+                )
             })
             .collect();
         cortexpb::WriteRequest {

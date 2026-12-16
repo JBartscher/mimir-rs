@@ -42,7 +42,11 @@ const DURATION_BUCKETS: &[f64] = &[
 impl BucketMetrics {
     /// Mimir `bucketWithMetrics(bucket, component, reg)` + objstore `WrapWithMetrics(bkt, reg,
     /// bkt.Name())`.
-    pub fn register(registry: &Registry, component: &str, bucket: &str) -> prometheus::Result<Self> {
+    pub fn register(
+        registry: &Registry,
+        component: &str,
+        bucket: &str,
+    ) -> prometheus::Result<Self> {
         let const_labels = || {
             let mut m = std::collections::HashMap::new();
             m.insert("component".to_string(), component.to_string());
@@ -108,7 +112,15 @@ impl BucketMetrics {
         registry.register(Box::new(last_successful_upload_time.clone()))?;
 
         // wrapWithMetrics: initialise every operation series with 0.
-        for op in [OP_ITER, OP_GET, OP_GET_RANGE, OP_EXISTS, OP_UPLOAD, OP_DELETE, OP_ATTRIBUTES] {
+        for op in [
+            OP_ITER,
+            OP_GET,
+            OP_GET_RANGE,
+            OP_EXISTS,
+            OP_UPLOAD,
+            OP_DELETE,
+            OP_ATTRIBUTES,
+        ] {
             ops.with_label_values(&[op]);
             ops_failures.with_label_values(&[op]);
             ops_duration.with_label_values(&[op]);
@@ -153,7 +165,10 @@ impl OpTimer<'_> {
     }
 
     pub fn failed(&self) {
-        self.metrics.ops_failures.with_label_values(&[self.op]).inc();
+        self.metrics
+            .ops_failures
+            .with_label_values(&[self.op])
+            .inc();
     }
 
     /// `Exists` / `Attributes` / `Delete`: duration only for successful operations.

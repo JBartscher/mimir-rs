@@ -91,7 +91,9 @@ impl ResultsCacheMetrics {
         let counter = |name: &str, help: &str| -> prometheus::Result<Counter> {
             register(
                 registry,
-                Counter::with_opts(Opts::new(name, help).const_label("request_type", request_type))?,
+                Counter::with_opts(
+                    Opts::new(name, help).const_label("request_type", request_type),
+                )?,
             )
         };
         Ok(Self {

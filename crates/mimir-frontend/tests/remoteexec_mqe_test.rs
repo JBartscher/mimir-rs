@@ -18,7 +18,9 @@ use mimir_frontend::querymiddleware::engine::{
 use mimir_frontend::querymiddleware::limits::{
     context_with_parallelism_limiter, MockLimits, ParallelismLimiter,
 };
-use mimir_frontend::querymiddleware::mqe_sharding::{CardinalityEstimator, ShardingOptimizationPass};
+use mimir_frontend::querymiddleware::mqe_sharding::{
+    CardinalityEstimator, ShardingOptimizationPass,
+};
 use mimir_frontend::querymiddleware::mqe_subqueryspinoff::SubquerySpinOffOptimizationPass;
 use mimir_frontend::querymiddleware::querysharding::QuerySharder;
 use mimir_frontend::querymiddleware::retry::is_retryable_api_error;
@@ -32,7 +34,9 @@ use mimir_frontend::querymiddleware::{
 };
 use mimir_frontend::v2::frontend::{context_with_user, Config, Frontend, RequestContext};
 use mimir_frontend::v2::frontend_scheduler_adapter::decode_any;
-use mimir_frontend::v2::remoteexec::{register_remote_execution_materializers, FrontendProtobufClient};
+use mimir_frontend::v2::remoteexec::{
+    register_remote_execution_materializers, FrontendProtobufClient,
+};
 use mimir_proto::cortexpb::QueryErrorType;
 use mimir_proto::frontendv2pb::QueryResultStreamRequest;
 use mimir_proto::querierpb::EvaluateQueryRequest;
@@ -390,7 +394,10 @@ async fn run(
     handler: Arc<EngineQueryRequestRoundTripperHandler>,
     ctx: Context,
     request: MetricsQueryRequest,
-) -> Result<mimir_frontend::querymiddleware::roundtrip::Response, mimir_frontend::querymiddleware::MiddlewareError> {
+) -> Result<
+    mimir_frontend::querymiddleware::roundtrip::Response,
+    mimir_frontend::querymiddleware::MiddlewareError,
+> {
     tokio::task::spawn_blocking(move || handler.do_req(&ctx, &request))
         .await
         .unwrap()
@@ -461,7 +468,12 @@ async fn test_max_query_parallelism_with_remote_execution() {
 async fn test_mqe_fanned_out_query_shares_one_root_query_id() {
     for (name, expr, instant, spin_off) in [
         ("sharding only", "sum(foo)", false, false),
-        ("sharding and subquery spin-off", "max_over_time(sum(rate(metric_a[1m]))[48h:1m])", true, true),
+        (
+            "sharding and subquery spin-off",
+            "max_over_time(sum(rate(metric_a[1m]))[48h:1m])",
+            true,
+            true,
+        ),
     ] {
         let enqueued_ids = Arc::new(Mutex::new(Vec::<String>::new()));
         let reply: Arc<ReplyFn> = {
@@ -469,7 +481,13 @@ async fn test_mqe_fanned_out_query_shares_one_root_query_id() {
             Arc::new(move |frontend, message| {
                 if message.r#type == FrontendToSchedulerType::ENQUEUE as i32 {
                     enqueued_ids.lock().push(message.root_query_id.clone());
-                    spawn_response(frontend, message, success_messages(request_node_index(message)), Duration::ZERO, None);
+                    spawn_response(
+                        frontend,
+                        message,
+                        success_messages(request_node_index(message)),
+                        Duration::ZERO,
+                        None,
+                    );
                 }
                 ok_reply()
             })
@@ -498,16 +516,33 @@ async fn test_mqe_fanned_out_query_shares_one_root_query_id() {
         } else {
             range_request(expr, Duration::from_secs(72 * 3600), 3_600_000)
         };
-        run(handler, middleware_context(256, Some(ROOT_QUERY_ID)), request)
-            .await
-            .unwrap_or_else(|err| panic!("{name}: {err:?}"));
+        run(
+            handler,
+            middleware_context(256, Some(ROOT_QUERY_ID)),
+            request,
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{name}: {err:?}"));
         if spin_off {
-            assert_eq!(metrics.spin_off_successes.get(), 1.0, "{name}: expression must qualify for spin-off");
+            assert_eq!(
+                metrics.spin_off_successes.get(),
+                1.0,
+                "{name}: expression must qualify for spin-off"
+            );
         }
         let ids = enqueued_ids.lock();
-        assert!(ids.len() > 1, "{name}: expected MQE to fan the query out into more than one sub-request");
+        assert!(
+            ids.len() > 1,
+            "{name}: expected MQE to fan the query out into more than one sub-request"
+        );
         for (i, id) in ids.iter().enumerate() {
-            assert_eq!(id, ROOT_QUERY_ID, "{name}: sub-request {} of {} reported a different root query ID", i + 1, ids.len());
+            assert_eq!(
+                id,
+                ROOT_QUERY_ID,
+                "{name}: sub-request {} of {} reported a different root query ID",
+                i + 1,
+                ids.len()
+            );
         }
     }
 }
@@ -517,14 +552,23 @@ async fn test_mqe_fanned_out_query_shares_one_root_query_id() {
 async fn test_mqe_queue_reservation_one_reservation_per_evaluation() {
     for (name, expr, instant, spin_off, querier_error) in [
         ("sharding", "sum(foo)", false, false, false),
-        ("sharding and subquery spin-off", "max_over_time(sum(rate(metric_a[1m]))[48h:1m])", true, true, false),
+        (
+            "sharding and subquery spin-off",
+            "max_over_time(sum(rate(metric_a[1m]))[48h:1m])",
+            true,
+            true,
+            false,
+        ),
         ("evaluation fails", "sum(foo)", false, false, true),
     ] {
         const MAX_PARALLELISM: usize = 2;
         let reply: Arc<ReplyFn> = Arc::new(move |frontend, message| {
             if message.r#type == FrontendToSchedulerType::ENQUEUE as i32 {
                 let responses = if querier_error {
-                    vec![remoteexec::new_error_message(QueryErrorType::Internal, "querier failed")]
+                    vec![remoteexec::new_error_message(
+                        QueryErrorType::Internal,
+                        "querier failed",
+                    )]
                 } else {
                     success_messages(request_node_index(message))
                 };
@@ -556,24 +600,45 @@ async fn test_mqe_queue_reservation_one_reservation_per_evaluation() {
         };
         let result = run(handler, middleware_context(MAX_PARALLELISM, None), request).await;
         let reserves = scheduler_messages(&fixture.scheduler, FrontendToSchedulerType::RESERVE);
-        assert_eq!(reserves.len(), 1, "{name}: one MQE evaluation must send one reservation");
+        assert_eq!(
+            reserves.len(),
+            1,
+            "{name}: one MQE evaluation must send one reservation"
+        );
         for enqueue in scheduler_messages(&fixture.scheduler, FrontendToSchedulerType::ENQUEUE) {
             assert_eq!(enqueue.reservation_id, reserves[0].reservation_id, "{name}");
         }
         let reservation_id = reserves[0].reservation_id.clone();
         if querier_error {
             let err = result.expect_err("querier error");
-            assert!(format!("{err:?}").contains("querier failed"), "{name}: {err:?}");
+            assert!(
+                format!("{err:?}").contains("querier failed"),
+                "{name}: {err:?}"
+            );
             let scheduler = fixture.scheduler.clone();
             let id = reservation_id.clone();
             wait_for_mqe(move || abort_ids(&scheduler) == vec![id.clone()]).await;
-            assert!(scheduler_messages(&fixture.scheduler, FrontendToSchedulerType::COMPLETE_RESERVATION).is_empty(), "{name}");
+            assert!(
+                scheduler_messages(
+                    &fixture.scheduler,
+                    FrontendToSchedulerType::COMPLETE_RESERVATION
+                )
+                .is_empty(),
+                "{name}"
+            );
             continue;
         }
         result.unwrap_or_else(|err| panic!("{name}: {err:?}"));
         let enqueues = scheduler_messages(&fixture.scheduler, FrontendToSchedulerType::ENQUEUE);
-        assert!(enqueues.len() > 1, "{name}: expected MQE to fan the query out into more than one sub-request");
-        assert_eq!(reserves[0].slots as usize, MAX_PARALLELISM.min(enqueues.len()), "{name}");
+        assert!(
+            enqueues.len() > 1,
+            "{name}: expected MQE to fan the query out into more than one sub-request"
+        );
+        assert_eq!(
+            reserves[0].slots as usize,
+            MAX_PARALLELISM.min(enqueues.len()),
+            "{name}"
+        );
         let scheduler = fixture.scheduler.clone();
         let id = reservation_id.clone();
         wait_for_mqe(move || {
@@ -597,7 +662,11 @@ async fn test_sharded_avg_shares_one_remote_exec_group_per_shard() {
             for node in &req.nodes {
                 responses.push(remoteexec::new_series_metadata(node.node_index, false, &[]));
             }
-            responses.push(remoteexec::new_evaluation_completed(0, Vec::new(), Vec::new()));
+            responses.push(remoteexec::new_evaluation_completed(
+                0,
+                Vec::new(),
+                Vec::new(),
+            ));
             spawn_response(frontend, message, responses, Duration::ZERO, None);
         }
         ok_reply()
@@ -621,9 +690,13 @@ async fn test_sharded_avg_shares_one_remote_exec_group_per_shard() {
         Duration::from_secs(300),
         60_000,
     );
-    run(handler, middleware_context(16, Some(ROOT_QUERY_ID)), request)
-        .await
-        .expect("sharded avg evaluation must succeed");
+    run(
+        handler,
+        middleware_context(16, Some(ROOT_QUERY_ID)),
+        request,
+    )
+    .await
+    .expect("sharded avg evaluation must succeed");
 
     let enqueues = scheduler_messages(&fixture.scheduler, FrontendToSchedulerType::ENQUEUE);
     assert_eq!(
@@ -728,10 +801,43 @@ async fn test_remote_execution_many_querier_failures_fail_root_query_once() {
 
     type FirstRunReply = fn(usize) -> (u8, Duration);
     let cases: Vec<(&str, FirstRunReply, Vec<String>)> = vec![
-        ("all in-flight sub-requests cancelled at once", |_| (0, Duration::ZERO), vec![rewritten_cancel.clone()]),
-        ("cancellations spread over time, latest sub-request first", |i| (0, Duration::from_millis(2 * MAX_QUERY_PARALLELISM.saturating_sub(i) as u64)), vec![rewritten_cancel.clone()]),
-        ("some sub-requests succeed before the cancellations", |i| if i % 2 == 1 { (2, Duration::ZERO) } else { (0, Duration::from_millis(5)) }, vec![rewritten_cancel.clone()]),
-        ("query-scheduler error first, then cancellations", |i| if i % 2 == 1 { (1, Duration::ZERO) } else { (0, Duration::from_millis(5)) }, vec![QUERIER_DISCONNECTED.to_string(), rewritten_cancel.clone()]),
+        (
+            "all in-flight sub-requests cancelled at once",
+            |_| (0, Duration::ZERO),
+            vec![rewritten_cancel.clone()],
+        ),
+        (
+            "cancellations spread over time, latest sub-request first",
+            |i| {
+                (
+                    0,
+                    Duration::from_millis(2 * MAX_QUERY_PARALLELISM.saturating_sub(i) as u64),
+                )
+            },
+            vec![rewritten_cancel.clone()],
+        ),
+        (
+            "some sub-requests succeed before the cancellations",
+            |i| {
+                if i % 2 == 1 {
+                    (2, Duration::ZERO)
+                } else {
+                    (0, Duration::from_millis(5))
+                }
+            },
+            vec![rewritten_cancel.clone()],
+        ),
+        (
+            "query-scheduler error first, then cancellations",
+            |i| {
+                if i % 2 == 1 {
+                    (1, Duration::ZERO)
+                } else {
+                    (0, Duration::from_millis(5))
+                }
+            },
+            vec![QUERIER_DISCONNECTED.to_string(), rewritten_cancel.clone()],
+        ),
     ];
     for (name, first_run_reply, expected_errs) in cases {
         let first_run = Arc::new(AtomicBool::new(true));
@@ -758,11 +864,21 @@ async fn test_remote_execution_many_querier_failures_fail_root_query_once() {
                 let is_first_run = first_run.load(Ordering::SeqCst);
                 {
                     let mut ids = query_ids.lock();
-                    if is_first_run { ids.0.push(message.query_id) } else { ids.1.push(message.query_id) }
+                    if is_first_run {
+                        ids.0.push(message.query_id)
+                    } else {
+                        ids.1.push(message.query_id)
+                    }
                 }
                 root_ids.lock().push(message.root_query_id.clone());
                 if !is_first_run {
-                    spawn_response(frontend, message, success_messages(node_index), Duration::ZERO, None);
+                    spawn_response(
+                        frontend,
+                        message,
+                        success_messages(node_index),
+                        Duration::ZERO,
+                        None,
+                    );
                     return ok_reply();
                 }
                 if i == MAX_QUERY_PARALLELISM {
@@ -771,8 +887,14 @@ async fn test_remote_execution_many_querier_failures_fail_root_query_once() {
                 }
                 let (kind, delay) = first_run_reply(i);
                 let responses = match kind {
-                    0 => vec![remoteexec::new_error_message(QueryErrorType::Canceled, QUERIER_CANCELLED)],
-                    1 => vec![remoteexec::new_error_message(QueryErrorType::Internal, QUERIER_DISCONNECTED)],
+                    0 => vec![remoteexec::new_error_message(
+                        QueryErrorType::Canceled,
+                        QUERIER_CANCELLED,
+                    )],
+                    1 => vec![remoteexec::new_error_message(
+                        QueryErrorType::Internal,
+                        QUERIER_DISCONNECTED,
+                    )],
                     _ => success_messages(node_index),
                 };
                 let user = message.user_id.clone();
@@ -807,24 +929,46 @@ async fn test_remote_execution_many_querier_failures_fail_root_query_once() {
             false,
         );
         let request = instant_request("sum(foo)");
-        let err = run(handler.clone(), middleware_context(MAX_QUERY_PARALLELISM, Some(ROOT)), request.clone())
-            .await
-            .expect_err("first run must fail");
+        let err = run(
+            handler.clone(),
+            middleware_context(MAX_QUERY_PARALLELISM, Some(ROOT)),
+            request.clone(),
+        )
+        .await
+        .expect_err("first run must fail");
         let api = err.api_error.clone().expect("API error");
-        assert!(expected_errs.contains(&api.message), "{name}: {}", api.message);
+        assert!(
+            expected_errs.contains(&api.message),
+            "{name}: {}",
+            api.message
+        );
         assert_eq!(api.error_type, APIErrorType::Internal, "{name}");
-        assert!(is_retryable_api_error(api.error_type), "{name}: the retry middleware retries this error");
-        assert!(enqueued.load(Ordering::SeqCst) >= MAX_QUERY_PARALLELISM, "{name}");
+        assert!(
+            is_retryable_api_error(api.error_type),
+            "{name}: the retry middleware retries this error"
+        );
+        assert!(
+            enqueued.load(Ordering::SeqCst) >= MAX_QUERY_PARALLELISM,
+            "{name}"
+        );
 
         let frontend = fixture.frontend.clone();
         wait_for_mqe(move || frontend.inflight_request_count().get() == 0.0).await;
 
         first_run.store(false, Ordering::SeqCst);
         enqueued.store(0, Ordering::SeqCst);
-        run(handler, middleware_context(MAX_QUERY_PARALLELISM, Some(ROOT)), request)
-            .await
-            .unwrap_or_else(|err| panic!("{name}: second run: {err:?}"));
-        assert_eq!(enqueued.load(Ordering::SeqCst), SUB_REQUESTS_PER_RUN, "{name}");
+        run(
+            handler,
+            middleware_context(MAX_QUERY_PARALLELISM, Some(ROOT)),
+            request,
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{name}: second run: {err:?}"));
+        assert_eq!(
+            enqueued.load(Ordering::SeqCst),
+            SUB_REQUESTS_PER_RUN,
+            "{name}"
+        );
         for id in root_ids.lock().iter() {
             assert_eq!(id, ROOT, "{name}");
         }
@@ -832,17 +976,20 @@ async fn test_remote_execution_many_querier_failures_fail_root_query_once() {
         assert_eq!(ids.1.len(), SUB_REQUESTS_PER_RUN, "{name}");
         let first: HashSet<u64> = ids.0.iter().copied().collect();
         for id in &ids.1 {
-            assert!(!first.contains(id), "{name}: each sub-request of the second run gets a new query ID");
+            assert!(
+                !first.contains(id),
+                "{name}: each sub-request of the second run gets a new query ID"
+            );
         }
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_mqe_tripperware_propagates_active_frontend_span_and_baggage_into_enqueue() {
-    use std::collections::HashMap;
     use mimir_common::tracing::{PropagatorSet, TraceContext};
     use mimir_frontend::querymiddleware::tripperware::TripperwareBuilder;
     use mimir_frontend::querymiddleware::{Config as QmConfig, RoundTripper};
+    use std::collections::HashMap;
 
     type CapturedMetadata = Arc<Mutex<Vec<HashMap<String, Vec<String>>>>>;
     let seen_metadata: CapturedMetadata = Arc::new(Mutex::new(Vec::new()));
@@ -890,19 +1037,17 @@ async fn test_mqe_tripperware_propagates_active_frontend_span_and_baggage_into_e
         enable_remote_execution: true,
         ..QmConfig::default()
     };
-    let tripperware = TripperwareBuilder::new(
-        qm_cfg,
-        Arc::new(MockLimits::default()),
-        Codec::default(),
-    )
-    .with_engine_handler(mqe_handler)
-    .build();
+    let tripperware =
+        TripperwareBuilder::new(qm_cfg, Arc::new(MockLimits::default()), Codec::default())
+            .with_engine_handler(mqe_handler)
+            .build();
     struct UnreachableDownstream;
     impl RoundTripper for UnreachableDownstream {
         fn round_trip(
             &self,
             _request: &http::Request<Vec<u8>>,
-        ) -> Result<http::Response<Vec<u8>>, mimir_frontend::querymiddleware::MiddlewareError> {
+        ) -> Result<http::Response<Vec<u8>>, mimir_frontend::querymiddleware::MiddlewareError>
+        {
             panic!("MQE remote execution must not call legacy HTTP downstream");
         }
     }
@@ -954,20 +1099,28 @@ async fn test_mqe_tripperware_propagates_active_frontend_span_and_baggage_into_e
         );
         for md in captured.iter() {
             assert_eq!(
-                md.get("traceparent").and_then(|v| v.first()).map(String::as_str),
+                md.get("traceparent")
+                    .and_then(|v| v.first())
+                    .map(String::as_str),
                 Some(active_span.to_traceparent().as_str()),
                 "MQE ENQUEUE must carry active frontend span ID, not caller span ID ({uri})"
             );
             assert_eq!(
-                md.get("tracestate").and_then(|v| v.first()).map(String::as_str),
+                md.get("tracestate")
+                    .and_then(|v| v.first())
+                    .map(String::as_str),
                 Some("vendor=mqe")
             );
             assert_eq!(
-                md.get("baggage").and_then(|v| v.first()).map(String::as_str),
+                md.get("baggage")
+                    .and_then(|v| v.first())
+                    .map(String::as_str),
                 Some("region=west")
             );
             assert_eq!(
-                md.get("uber-trace-id").and_then(|v| v.first()).map(String::as_str),
+                md.get("uber-trace-id")
+                    .and_then(|v| v.first())
+                    .map(String::as_str),
                 Some(active_span.to_uber_trace_id().as_str())
             );
         }
@@ -975,7 +1128,8 @@ async fn test_mqe_tripperware_propagates_active_frontend_span_and_baggage_into_e
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn frontend_querier_timeout_cancels_stalled_remoteexec_with_zero_retries_and_typed_classification() {
+async fn frontend_querier_timeout_cancels_stalled_remoteexec_with_zero_retries_and_typed_classification(
+) {
     use mimir_frontend::querymiddleware::retry::{new_retry_middleware, RecordingRetryObserver};
     use mimir_frontend::v2::frontend::FrontendError;
     use mimir_frontend::v2::remoteexec::{ProtobufFrontend, ResponseStream};
@@ -991,7 +1145,10 @@ async fn frontend_querier_timeout_cancels_stalled_remoteexec_with_zero_retries_a
     }
     #[async_trait::async_trait]
     impl ResponseStream for StalledStream {
-        async fn next(&self, _ctx: &RequestContext) -> Result<QueryResultStreamRequest, FrontendError> {
+        async fn next(
+            &self,
+            _ctx: &RequestContext,
+        ) -> Result<QueryResultStreamRequest, FrontendError> {
             self.entered.store(true, Ordering::SeqCst);
             self.entered_notify.notify_waiters();
             tokio::time::sleep(FAKE_GUARD_TIMEOUT).await;
@@ -1038,7 +1195,14 @@ async fn frontend_querier_timeout_cancels_stalled_remoteexec_with_zero_retries_a
         let calls = Arc::new(AtomicUsize::new(0));
         let entered = Arc::new(AtomicBool::new(false));
         let entered_notify = Arc::new(Notify::new());
-        let mut engine = engine(Planner { sharding: false, spin_off: None, total_shards: 0 }, Arc::new(MockLimits::default()));
+        let mut engine = engine(
+            Planner {
+                sharding: false,
+                spin_off: None,
+                total_shards: 0,
+            },
+            Arc::new(MockLimits::default()),
+        );
         engine.set_timeout(Some(Duration::from_millis(80)));
         let cfg = Config {
             look_back_delta: LOOKBACK_DELTA,
@@ -1113,7 +1277,14 @@ async fn frontend_querier_timeout_cancels_stalled_remoteexec_with_zero_retries_a
 
     // Verify an arbitrary PromQL regex error containing literal "context deadline exceeded"
     // is NOT misclassified as APIErrorType::Timeout!
-    let mut engine = engine(Planner { sharding: false, spin_off: None, total_shards: 0 }, Arc::new(MockLimits::default()));
+    let mut engine = engine(
+        Planner {
+            sharding: false,
+            spin_off: None,
+            total_shards: 0,
+        },
+        Arc::new(MockLimits::default()),
+    );
     engine.set_timeout(Some(Duration::from_secs(5)));
     let base_handler = Arc::new(EngineQueryRequestRoundTripperHandler::new(
         engine,
@@ -1139,7 +1310,11 @@ async fn frontend_querier_timeout_cancels_stalled_remoteexec_with_zero_retries_a
     // Verify engine timeout starts AFTER planning (Go Evaluator.Evaluate): even with a 1ns
     // timeout, a planner 400 error (e.g. range-vector instant query) stays BadData, NEVER Timeout!
     let mut tiny_engine = self::engine(
-        Planner { sharding: false, spin_off: None, total_shards: 0 },
+        Planner {
+            sharding: false,
+            spin_off: None,
+            total_shards: 0,
+        },
         Arc::new(MockLimits::default()),
     );
     tiny_engine.set_timeout(Some(Duration::from_nanos(1)));

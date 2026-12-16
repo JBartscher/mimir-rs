@@ -14,7 +14,10 @@ pub const MAX_HTTP2_WINDOW_SIZE: u32 = (1 << 31) - 1;
 /// window to per-stream application reads, so a few paused streams exhaust a default
 /// 64 KiB connection window and stall every other RPC on it; values at or below the
 /// HTTP/2 default are therefore raised.
-pub fn effective_http2_window_sizes(configured_stream: u64, configured_connection: u64) -> (u32, u32) {
+pub fn effective_http2_window_sizes(
+    configured_stream: u64,
+    configured_connection: u64,
+) -> (u32, u32) {
     let stream = if configured_stream > DEFAULT_HTTP2_INITIAL_WINDOW_SIZE as u64 {
         configured_stream.min(MAX_HTTP2_WINDOW_SIZE as u64) as u32
     } else {
@@ -248,7 +251,10 @@ mod window_tests {
 
     #[test]
     fn defaults_are_raised() {
-        let want = (EFFECTIVE_DEFAULT_STREAM_WINDOW_SIZE, EFFECTIVE_DEFAULT_CONNECTION_WINDOW_SIZE);
+        let want = (
+            EFFECTIVE_DEFAULT_STREAM_WINDOW_SIZE,
+            EFFECTIVE_DEFAULT_CONNECTION_WINDOW_SIZE,
+        );
         assert_eq!(effective_http2_window_sizes(65535, 65535), want);
         assert_eq!(effective_http2_window_sizes(0, 0), want);
         assert_eq!(want, (256 * 1024, 256 * 1024 * 1024));

@@ -1087,7 +1087,12 @@ impl SampleTracker {
         let mut discarded = st.overflow_counter.total_discarded.load();
         for o in st.observed.values() {
             received += o.received_sample.load();
-            discarded += o.discarded_sample.read().values().map(|v| v.load()).sum::<f64>();
+            discarded += o
+                .discarded_sample
+                .read()
+                .values()
+                .map(|v| v.load())
+                .sum::<f64>();
         }
         Some((received, discarded))
     }

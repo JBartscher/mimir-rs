@@ -10,17 +10,12 @@ use std::sync::Arc;
 
 /// Pool for `execute` only. Sharded sub-queries run on `SHARD_POOL`, so nesting
 /// split dispatch -> sharding never waits on its own pool.
-static SPLIT_POOL: std::sync::LazyLock<WorkerPool> =
-    std::sync::LazyLock::new(|| {
-        let cpus = std::thread::available_parallelism()
-            .map(usize::from)
-            .unwrap_or(8);
-        WorkerPool::with_limits(
-            "frontend-split",
-            cpus.clamp(4, 16),
-            (cpus * 2).clamp(8, 32),
-        )
-    });
+static SPLIT_POOL: std::sync::LazyLock<WorkerPool> = std::sync::LazyLock::new(|| {
+    let cpus = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(8);
+    WorkerPool::with_limits("frontend-split", cpus.clamp(4, 16), (cpus * 2).clamp(8, 32))
+});
 
 struct Dispatch {
     next: Arc<dyn MetricsQueryHandler>,

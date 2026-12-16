@@ -3270,7 +3270,11 @@ fn date_wrapper(
 ) -> Vector {
     let mut out = std::mem::take(&mut enh.out);
     if vector_vals.is_empty() {
-        out.push(Sample::float(Labels::empty(), 0, f(enh.ts.div_euclid(1000))));
+        out.push(Sample::float(
+            Labels::empty(),
+            0,
+            f(enh.ts.div_euclid(1000)),
+        ));
         return out;
     }
     for el in &vector_vals[0] {
@@ -3346,9 +3350,7 @@ fn func_day_of_month(
     enh: &mut EvalNodeHelper,
 ) -> (Vector, Annotations) {
     (
-        date_wrapper(v, enh, |secs| {
-            GoUtc::from_unix(secs).day() as f64
-        }),
+        date_wrapper(v, enh, |secs| GoUtc::from_unix(secs).day() as f64),
         Annotations::new(),
     )
 }
@@ -3359,9 +3361,7 @@ fn func_day_of_week(
     enh: &mut EvalNodeHelper,
 ) -> (Vector, Annotations) {
     (
-        date_wrapper(v, enh, |secs| {
-            GoUtc::from_unix(secs).weekday() as f64
-        }),
+        date_wrapper(v, enh, |secs| GoUtc::from_unix(secs).weekday() as f64),
         Annotations::new(),
     )
 }
@@ -3372,9 +3372,7 @@ fn func_day_of_year(
     enh: &mut EvalNodeHelper,
 ) -> (Vector, Annotations) {
     (
-        date_wrapper(v, enh, |secs| {
-            GoUtc::from_unix(secs).year_day() as f64
-        }),
+        date_wrapper(v, enh, |secs| GoUtc::from_unix(secs).year_day() as f64),
         Annotations::new(),
     )
 }
@@ -3385,9 +3383,7 @@ fn func_days_in_month(
     enh: &mut EvalNodeHelper,
 ) -> (Vector, Annotations) {
     (
-        date_wrapper(v, enh, |secs| {
-            GoUtc::from_unix(secs).days_in_month() as f64
-        }),
+        date_wrapper(v, enh, |secs| GoUtc::from_unix(secs).days_in_month() as f64),
         Annotations::new(),
     )
 }
@@ -3398,9 +3394,7 @@ fn func_hour(
     enh: &mut EvalNodeHelper,
 ) -> (Vector, Annotations) {
     (
-        date_wrapper(v, enh, |secs| {
-            GoUtc::from_unix(secs).hour() as f64
-        }),
+        date_wrapper(v, enh, |secs| GoUtc::from_unix(secs).hour() as f64),
         Annotations::new(),
     )
 }
@@ -3411,9 +3405,7 @@ fn func_minute(
     enh: &mut EvalNodeHelper,
 ) -> (Vector, Annotations) {
     (
-        date_wrapper(v, enh, |secs| {
-            GoUtc::from_unix(secs).minute() as f64
-        }),
+        date_wrapper(v, enh, |secs| GoUtc::from_unix(secs).minute() as f64),
         Annotations::new(),
     )
 }
@@ -3424,9 +3416,7 @@ fn func_month(
     enh: &mut EvalNodeHelper,
 ) -> (Vector, Annotations) {
     (
-        date_wrapper(v, enh, |secs| {
-            GoUtc::from_unix(secs).month() as f64
-        }),
+        date_wrapper(v, enh, |secs| GoUtc::from_unix(secs).month() as f64),
         Annotations::new(),
     )
 }
@@ -3437,9 +3427,7 @@ fn func_year(
     enh: &mut EvalNodeHelper,
 ) -> (Vector, Annotations) {
     (
-        date_wrapper(v, enh, |secs| {
-            GoUtc::from_unix(secs).year() as f64
-        }),
+        date_wrapper(v, enh, |secs| GoUtc::from_unix(secs).year() as f64),
         Annotations::new(),
     )
 }

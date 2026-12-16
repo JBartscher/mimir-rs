@@ -13,8 +13,7 @@ use super::metrics::{
 use super::node::{Cache, TimeRangeSplit};
 use crate::optimize::plan::commonsubexpressionelimination::planning_nodes::Duplicate;
 use crate::planning::core::{
-    timestamp_ms, EvaluationRoot, MatrixSelector, StepInvariantExpression, Subquery,
-    VectorSelector,
+    timestamp_ms, EvaluationRoot, MatrixSelector, StepInvariantExpression, Subquery, VectorSelector,
 };
 use crate::planning::{
     children_iter, Node, NodeType, QueryContext, QueryPlan, QueryPlanOptimizationPass,
@@ -204,22 +203,37 @@ fn timestamp_allows_caching(
     ts_ms <= time_range.end_t && freshness_threshold.is_after_ms(ts_ms)
 }
 
-fn modifiers_allow_caching(node: &dyn Node, time_range: QueryTimeRange, freshness_threshold: FreshnessThreshold) -> bool {
+fn modifiers_allow_caching(
+    node: &dyn Node,
+    time_range: QueryTimeRange,
+    freshness_threshold: FreshnessThreshold,
+) -> bool {
     if let Some(selector) = node.as_any().downcast_ref::<VectorSelector>() {
         return selector.details.offset.0 >= 0
-            && timestamp_allows_caching(selector.details.timestamp.as_ref(), time_range, freshness_threshold);
+            && timestamp_allows_caching(
+                selector.details.timestamp.as_ref(),
+                time_range,
+                freshness_threshold,
+            );
     }
     if let Some(selector) = node.as_any().downcast_ref::<MatrixSelector>() {
         return selector.details.offset.0 >= 0
-            && timestamp_allows_caching(selector.details.timestamp.as_ref(), time_range, freshness_threshold);
+            && timestamp_allows_caching(
+                selector.details.timestamp.as_ref(),
+                time_range,
+                freshness_threshold,
+            );
     }
     if let Some(subquery) = node.as_any().downcast_ref::<Subquery>() {
         return subquery.details.offset.0 >= 0
-            && timestamp_allows_caching(subquery.details.timestamp.as_ref(), time_range, freshness_threshold)
-            && subquery
-                .inner
-                .as_deref()
-                .is_none_or(|inner| modifiers_allow_caching(inner, time_range, freshness_threshold));
+            && timestamp_allows_caching(
+                subquery.details.timestamp.as_ref(),
+                time_range,
+                freshness_threshold,
+            )
+            && subquery.inner.as_deref().is_none_or(|inner| {
+                modifiers_allow_caching(inner, time_range, freshness_threshold)
+            });
     }
     children_iter(node).all(|child| modifiers_allow_caching(child, time_range, freshness_threshold))
 }

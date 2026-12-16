@@ -26,7 +26,9 @@ pub fn default_limits_test_config() -> LimitsConfig {
     LimitsConfig::default()
 }
 
-pub fn default_ingester_test_config(dir: &Path) -> (IngesterConfig, BlocksStorageConfig, IngestStorageConfig) {
+pub fn default_ingester_test_config(
+    dir: &Path,
+) -> (IngesterConfig, BlocksStorageConfig, IngestStorageConfig) {
     let mut cfg = IngesterConfig::default();
     cfg.ring.instance_addr = "localhost".to_string();
     cfg.ring.instance_id = "localhost".to_string();
@@ -66,15 +68,7 @@ pub fn create_ring_and_lifecycler_with_kv(
 
     let lc_cfg = mimir_ring::lifecycler::LifecyclerConfig::from_ring_config(&cfg.ring, 0)
         .expect("lifecycler cfg");
-    let lc = Lifecycler::with_store(
-        lc_cfg,
-        kv,
-        None,
-        "ingester",
-        "collectors/ring",
-        false,
-        None,
-    );
+    let lc = Lifecycler::with_store(lc_cfg, kv, None, "ingester", "collectors/ring", false, None);
     (ring, lc)
 }
 

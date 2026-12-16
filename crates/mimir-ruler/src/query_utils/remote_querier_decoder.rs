@@ -176,14 +176,14 @@ impl<'de> serde::Deserialize<'de> for DecodedVectorSample {
                     } else if key.eq_ignore_ascii_case("value") {
                         let raw = map.next_value::<&'de serde_json::value::RawValue>()?.get();
                         if raw != "null" {
-                            decoded_value =
-                                Some(parse_json_sample_pair(raw).map_err(serde::de::Error::custom)?);
+                            decoded_value = Some(
+                                parse_json_sample_pair(raw).map_err(serde::de::Error::custom)?,
+                            );
                         }
                     } else if key.eq_ignore_ascii_case("histogram") {
                         let raw = map.next_value::<&'de serde_json::value::RawValue>()?.get();
-                        decoded_histogram_ts = Some(
-                            parse_json_histogram_pair(raw).map_err(serde::de::Error::custom)?,
-                        );
+                        decoded_histogram_ts =
+                            Some(parse_json_histogram_pair(raw).map_err(serde::de::Error::custom)?);
                     } else {
                         let _ = map.next_value::<serde::de::IgnoredAny>()?;
                     }
@@ -423,9 +423,7 @@ fn parse_json_sample_pair(raw: &str) -> Result<(i64, f64), String> {
 /// null, and exponent forms like 1e3 / 1.5e2, and truncates original fractional digits to ms.
 fn parse_json_timestamp_raw(raw: &str) -> Result<i64, String> {
     let trimmed = raw.trim();
-    if !(trimmed.starts_with('-')
-        || trimmed.as_bytes().first().is_some_and(u8::is_ascii_digit))
-    {
+    if !(trimmed.starts_with('-') || trimmed.as_bytes().first().is_some_and(u8::is_ascii_digit)) {
         return Err("invalid sample timestamp".to_string());
     }
     parse_timestamp_seconds(trimmed)

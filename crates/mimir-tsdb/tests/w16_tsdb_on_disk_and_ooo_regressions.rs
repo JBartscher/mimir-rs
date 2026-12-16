@@ -215,7 +215,10 @@ fn oem_01_truncate_memory_protects_readers_registered_during_the_wait() {
         done_c.store(true, Ordering::Release);
     });
     std::thread::sleep(Duration::from_millis(50));
-    assert!(!done.load(Ordering::Acquire), "truncate_memory must wait for pre_guard");
+    assert!(
+        !done.load(Ordering::Acquire),
+        "truncate_memory must wait for pre_guard"
+    );
 
     // Registered during the wait: phase 1 counts both chunks.
     let mid_guard = head.start_read(0, 20_000);
@@ -460,7 +463,10 @@ fn w16_icw_01_encode_stringlabel_size_max_and_reject_16mib() {
         let mut b = Vec::new();
         encode_stringlabel_size(&mut b, 1 << 24);
     });
-    assert!(res.is_err(), "encode_stringlabel_size must panic at 1 << 24");
+    assert!(
+        res.is_err(),
+        "encode_stringlabel_size must panic at 1 << 24"
+    );
 
     // IndexReader::open must reject a >= 16 MiB symbol cleanly with IndexError::Corrupt.
     let dir = tempfile::tempdir().unwrap();
@@ -623,13 +629,14 @@ fn w16_icw_02_compacting_chunk_series_merger_tie_break_dedup_and_120_split() {
         max_time: 200,
         chunk: Some(EncodedChunk::Xor2(c_xor2)),
     };
-    let deduped = compact_chunk_series_merge(
-        vec![xor2_meta.clone(), xor2_meta.clone()],
-        Encoding::Xor,
-    )
-    .unwrap();
+    let deduped =
+        compact_chunk_series_merge(vec![xor2_meta.clone(), xor2_meta.clone()], Encoding::Xor)
+            .unwrap();
     assert_eq!(deduped.len(), 1);
-    assert_eq!(deduped[0].chunk.as_ref().unwrap().encoding(), Encoding::Xor2);
+    assert_eq!(
+        deduped[0].chunk.as_ref().unwrap().encoding(),
+        Encoding::Xor2
+    );
 
     // Case 3: 120-sample split & EncXOR2 plumbing in compact_blocks_with_float_encoding.
     let split_dir = tempfile::tempdir().unwrap();
@@ -690,15 +697,18 @@ fn w16_icw_02_compacting_chunk_series_merger_tie_break_dedup_and_120_split() {
     let sb1 = Block::open(split_dir.path().join(bm1.ulid.to_string())).unwrap();
     let sb2 = Block::open(split_dir.path().join(bm2.ulid.to_string())).unwrap();
     let split_out = tempfile::tempdir().unwrap();
-    let smeta =
-        compact_blocks_with_float_encoding(split_out.path(), &[&sb1, &sb2], Encoding::Xor2)
-            .unwrap()
-            .unwrap();
+    let smeta = compact_blocks_with_float_encoding(split_out.path(), &[&sb1, &sb2], Encoding::Xor2)
+        .unwrap()
+        .unwrap();
     let sblk = Block::open(split_out.path().join(smeta.ulid.to_string())).unwrap();
     let all_ids = sblk.index().postings("", &[""]).unwrap();
     assert_eq!(all_ids.len(), 1);
     let (_, out_chks) = sblk.index().series(all_ids[0]).unwrap();
-    assert_eq!(out_chks.len(), 2, "200 overlapping samples must split at 120 + 80");
+    assert_eq!(
+        out_chks.len(),
+        2,
+        "200 overlapping samples must split at 120 + 80"
+    );
     let ch0 = sblk.chunks().chunk(out_chks[0].ref_id).unwrap();
     let ch1 = sblk.chunks().chunk(out_chks[1].ref_id).unwrap();
     assert_eq!(ch0.encoding(), Encoding::Xor2);
@@ -795,7 +805,11 @@ fn w16_icw_03_head_open_mmaps_wal_replayed_chunks_without_inflating_mmap_metrics
         .unwrap();
     let count: usize = chks
         .iter()
-        .map(|c| decode_chunk_samples(c.chunk.as_ref().unwrap()).unwrap().len())
+        .map(|c| {
+            decode_chunk_samples(c.chunk.as_ref().unwrap())
+                .unwrap()
+                .len()
+        })
         .sum();
     assert_eq!(count, 300);
     head2.close().unwrap();
@@ -885,8 +899,8 @@ fn w16_icw_05_segment_buf_reader_opens_only_one_fd_lazily() {
     let payload = vec![b'x'; 200];
 
     {
-        let mut w = WlogWriter::with_segment_size(dir.path(), PAGE_SIZE, CompressionType::None)
-            .unwrap();
+        let mut w =
+            WlogWriter::with_segment_size(dir.path(), PAGE_SIZE, CompressionType::None).unwrap();
         // Write enough records to create >20 segments (1 page per segment).
         for i in 0..num_segments {
             let mut rec = Vec::with_capacity(8 + payload.len());

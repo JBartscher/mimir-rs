@@ -163,7 +163,10 @@ impl FetchManager {
             }
         });
 
-        Self { desire_tx, cancel_tx }
+        Self {
+            desire_tx,
+            cancel_tx,
+        }
     }
 
     pub fn desire_fetch(

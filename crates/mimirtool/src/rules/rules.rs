@@ -101,7 +101,10 @@ pub fn check_recording_rules_with_logger(
             if rule.record.is_empty() {
                 continue;
             }
-            logger.debug("linting recording rule name", &[("rule", rule.record.clone())]);
+            logger.debug(
+                "linting recording rule name",
+                &[("rule", rule.record.clone())],
+            );
             if rule.record.split(':').count() < required_chunks {
                 count += 1;
                 logger.error(
@@ -123,7 +126,9 @@ fn bad_recording_rules(
         .groups
         .iter()
         .flat_map(|group| group.rules.iter().map(move |rule| (group, rule)))
-        .filter(|(_, rule)| !rule.record.is_empty() && rule.record.split(':').count() < required_chunks)
+        .filter(|(_, rule)| {
+            !rule.record.is_empty() && rule.record.split(':').count() < required_chunks
+        })
         .collect()
 }
 
@@ -180,7 +185,10 @@ pub fn aggregate_by_with(
                 count += 1;
                 continue;
             }
-            logger.debug("evaluating...", &[("rule", get_rule_name(rule).to_string())]);
+            logger.debug(
+                "evaluating...",
+                &[("rule", get_rule_name(rule).to_string())],
+            );
             let mut expr = parse_expr(parser, &rule.expr)?;
             count += 1;
             add_aggregation_label(&mut expr, label);

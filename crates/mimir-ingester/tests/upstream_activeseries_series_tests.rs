@@ -6,8 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_config::limits::CostAttributionLabel;
 use mimir_ingester::active_series::{
-    ActiveSeries, CostAttributionTracker, CustomTrackersConfig,
-    Matchers, SeriesIndexReader,
+    ActiveSeries, CostAttributionTracker, CustomTrackersConfig, Matchers, SeriesIndexReader,
 };
 use mimir_tsdb::labels::Labels;
 use prometheus::Registry;
@@ -123,8 +122,16 @@ fn assert_totals(c: &ActiveSeries, total: usize, otlp: usize, hist: usize, bucke
 
 fn labels_with_hash_collision() -> (Labels, Labels) {
     // These two series have the same XXHash; thanks to https://github.com/pstibrany/labels_hash_collisions
-    let mut ls1 = from_strings(&[("__name__", "metric"), ("lbl1", "value"), ("lbl2", "l6CQ5y")]);
-    let mut ls2 = from_strings(&[("__name__", "metric"), ("lbl1", "value"), ("lbl2", "v7uDlF")]);
+    let mut ls1 = from_strings(&[
+        ("__name__", "metric"),
+        ("lbl1", "value"),
+        ("lbl2", "l6CQ5y"),
+    ]);
+    let mut ls2 = from_strings(&[
+        ("__name__", "metric"),
+        ("lbl1", "value"),
+        ("lbl2", "v7uDlF"),
+    ]);
 
     if ls1.hash() != ls2.hash() {
         // These ones are the same when using -tags stringlabels
@@ -242,8 +249,15 @@ fn active_series_update_series_no_matchers() {
 
     let c = ActiveSeries::with_matchers(Matchers::default(), DEFAULT_TIMEOUT, None);
     purge(&c, now(), None);
-    let (all_active, active_matching, all_otlp, all_hist, active_matching_hist, all_buckets, active_matching_buckets) =
-        c.active_with_matchers();
+    let (
+        all_active,
+        active_matching,
+        all_otlp,
+        all_hist,
+        active_matching_hist,
+        all_buckets,
+        active_matching_buckets,
+    ) = c.active_with_matchers();
     assert_eq!(0, all_active);
     assert_eq!(0, all_otlp);
     assert!(active_matching.is_empty());
@@ -706,8 +720,15 @@ fn active_series_update_series_clear() {
 
     c.clear();
     let names = c.current_matcher_names();
-    let (all_active, active_matching, all_otlp, all_hist, matching_hist, all_buckets, matching_buckets) =
-        c.active_with_matchers();
+    let (
+        all_active,
+        active_matching,
+        all_otlp,
+        all_hist,
+        matching_hist,
+        all_buckets,
+        matching_buckets,
+    ) = c.active_with_matchers();
     assert_eq!(0, all_active);
     assert_eq!(0, all_otlp);
     assert_matcher_counts(&[], &active_matching, &names);
@@ -843,14 +864,30 @@ fn active_series_purge_opt() {
     let current_time = now();
     let c = ActiveSeries::with_matchers(Matchers::default(), Duration::from_secs(59), None);
 
-    update(&c, &ls1, ref1, current_time - Duration::from_secs(120), -1, false, None);
+    update(
+        &c,
+        &ls1,
+        ref1,
+        current_time - Duration::from_secs(120),
+        -1,
+        false,
+        None,
+    );
     update(&c, &ls2, ref2, current_time, -1, false, None);
 
     purge(&c, current_time, None);
     let (all_active, ..) = c.active_with_matchers();
     assert_eq!(1, all_active);
 
-    update(&c, &ls1, ref1, current_time - Duration::from_secs(60), -1, false, None);
+    update(
+        &c,
+        &ls1,
+        ref1,
+        current_time - Duration::from_secs(60),
+        -1,
+        false,
+        None,
+    );
     update(&c, &ls2, ref2, current_time, -1, false, None);
 
     purge(&c, current_time, None);
@@ -858,7 +895,15 @@ fn active_series_purge_opt() {
     assert_eq!(1, all_active);
 
     // This will *not* update the series, since there is already newer timestamp.
-    update(&c, &ls2, ref2, current_time - Duration::from_secs(60), -1, false, None);
+    update(
+        &c,
+        &ls2,
+        ref2,
+        current_time - Duration::from_secs(60),
+        -1,
+        false,
+        None,
+    );
 
     purge(&c, current_time, None);
     let (all_active, ..) = c.active_with_matchers();

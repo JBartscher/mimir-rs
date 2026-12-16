@@ -36,9 +36,7 @@ use mimir_cmd::pprof::{fgprof_handler, index_handler, profile_handler};
 use mimir_cmd::server::Server;
 use mimir_common::logging::{LogLevel, Logger};
 use mimir_common::services::State;
-use mimir_config::{
-    LimitsConfig, MimirConfig, Overrides, RuntimeConfigManager, ServerConfig,
-};
+use mimir_config::{LimitsConfig, MimirConfig, Overrides, RuntimeConfigManager, ServerConfig};
 use mimir_ingester::grpc::SnappyDecompressService;
 use mimir_ingester::{Ingester, IngesterService};
 use mimir_proto::cortexpb;
@@ -212,16 +210,40 @@ async fn w21_df_01_non_client_streaming_grpc_cardinality_all_services_and_encodi
     }
     .encode_to_vec();
 
-    let empty_msg_err = "cardinality violation: received no request message from non-client-streaming RPC";
-    let multi_msg_err = "cardinality violation: received multiple request messages for non-client-streaming RPC";
+    let empty_msg_err =
+        "cardinality violation: received no request message from non-client-streaming RPC";
+    let multi_msg_err =
+        "cardinality violation: received multiple request messages for non-client-streaming RPC";
 
-    for enc in [None, Some("identity"), Some("gzip"), Some("snappy"), Some("s2")] {
+    for enc in [
+        None,
+        Some("identity"),
+        Some("gzip"),
+        Some("snappy"),
+        Some("s2"),
+    ] {
         // 1. 0 frames across all services & encodings.
         for (svc, uri, extra_hdr) in [
-            (health_svc.clone().boxed_clone(), "/grpc.health.v1.Health/Check", None),
-            (http_svc.clone().boxed_clone(), "/httpgrpc.HTTP/Handle", None),
-            (ing_svc.clone().boxed_clone(), "/cortex.Ingester/Push", Some(("x-scope-orgid", "t1"))),
-            (ing_svc.clone().boxed_clone(), "/cortex.Ingester/QueryStream", Some(("x-scope-orgid", "t1"))),
+            (
+                health_svc.clone().boxed_clone(),
+                "/grpc.health.v1.Health/Check",
+                None,
+            ),
+            (
+                http_svc.clone().boxed_clone(),
+                "/httpgrpc.HTTP/Handle",
+                None,
+            ),
+            (
+                ing_svc.clone().boxed_clone(),
+                "/cortex.Ingester/Push",
+                Some(("x-scope-orgid", "t1")),
+            ),
+            (
+                ing_svc.clone().boxed_clone(),
+                "/cortex.Ingester/QueryStream",
+                Some(("x-scope-orgid", "t1")),
+            ),
         ] {
             let mut b = http::Request::builder()
                 .method(Method::POST)
@@ -239,7 +261,11 @@ async fn w21_df_01_non_client_streaming_grpc_cardinality_all_services_and_encodi
                 ))
                 .unwrap();
             let st = extract_grpc_status(svc.oneshot(req).await.unwrap()).await;
-            assert_eq!(st.code(), tonic::Code::Internal, "0-frame {uri} {enc:?}: {st:?}");
+            assert_eq!(
+                st.code(),
+                tonic::Code::Internal,
+                "0-frame {uri} {enc:?}: {st:?}"
+            );
             assert_eq!(st.message(), empty_msg_err, "0-frame {uri} {enc:?}");
         }
 
@@ -293,7 +319,11 @@ async fn w21_df_01_non_client_streaming_grpc_cardinality_all_services_and_encodi
                 ))
                 .unwrap();
             let st = extract_grpc_status(svc.oneshot(req).await.unwrap()).await;
-            assert_eq!(st.code(), tonic::Code::Internal, "2-frame {uri} {enc:?}: {st:?}");
+            assert_eq!(
+                st.code(),
+                tonic::Code::Internal,
+                "2-frame {uri} {enc:?}: {st:?}"
+            );
             assert_eq!(st.message(), multi_msg_err, "2-frame {uri} {enc:?}");
         }
     }
@@ -312,7 +342,9 @@ async fn w21_df_01_non_client_streaming_grpc_cardinality_all_services_and_encodi
         let mut raw_600 = Vec::with_capacity(600);
         let mut x = 0x9e37_79b9_7f4a_7c15u64;
         for _ in 0..600 {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             raw_600.push((x >> 56) as u8);
         }
         let f1 = encoded_frame(Some(enc), &raw_600);
@@ -362,8 +394,6 @@ async fn w21_df_01_non_client_streaming_grpc_cardinality_all_services_and_encodi
     let _ = ing.stop().await;
 }
 
-
-
 #[tokio::test]
 async fn w21_df_08_tap_handle_runs_before_rpc_guard_auth_and_cluster_validation() {
     let dir = tempdir().unwrap();
@@ -405,12 +435,15 @@ async fn w21_df_08_tap_handle_runs_before_rpc_guard_auth_and_cluster_validation(
     server.set_grpc_tap_ingester(Arc::clone(&ing));
     let grpc_addr = server.grpc_addr().unwrap();
 
-    let ing_svc = GrpcCompressionEchoService::new(IngesterService::new(Arc::clone(&ing)).into_server());
+    let ing_svc =
+        GrpcCompressionEchoService::new(IngesterService::new(Arc::clone(&ing)).into_server());
     let routes = tonic::service::Routes::new(ing_svc);
     let running = server.start(Router::new(), routes).unwrap();
 
     let ep = format!("http://{grpc_addr}");
-    let mut client = ingesterpb::ingester_client::IngesterClient::connect(ep).await.unwrap();
+    let mut client = ingesterpb::ingester_client::IngesterClient::connect(ep)
+        .await
+        .unwrap();
 
     // Trigger A1: Ingester not ready + missing x-scope-orgid on read RPC -> Unavailable (ahead of Unknown "no org id").
     let err = client
@@ -450,7 +483,11 @@ async fn w21_df_08_tap_handle_runs_before_rpc_guard_auth_and_cluster_validation(
             .map(|mf| {
                 mf.get_metric()
                     .iter()
-                    .filter(|m| m.get_label().iter().any(|lp| lp.get_name() == "method" && lp.get_value() == "gRPC"))
+                    .filter(|m| {
+                        m.get_label()
+                            .iter()
+                            .any(|lp| lp.get_name() == "method" && lp.get_value() == "gRPC")
+                    })
                     .map(|m| m.get_histogram().get_sample_count())
                     .sum()
             })
@@ -466,8 +503,15 @@ async fn w21_df_08_tap_handle_runs_before_rpc_guard_auth_and_cluster_validation(
     let invalid_cluster_count = || -> u64 {
         reg.gather()
             .into_iter()
-            .find(|mf| mf.get_name() == "cortex_server_invalid_cluster_validation_label_requests_total")
-            .map(|mf| mf.get_metric().iter().map(|m| m.get_counter().get_value() as u64).sum())
+            .find(|mf| {
+                mf.get_name() == "cortex_server_invalid_cluster_validation_label_requests_total"
+            })
+            .map(|mf| {
+                mf.get_metric()
+                    .iter()
+                    .map(|m| m.get_counter().get_value() as u64)
+                    .sum()
+            })
             .unwrap_or(0)
     };
     assert_eq!(
@@ -563,12 +607,15 @@ async fn w22_res_03_non_tap_unavailable_records_metrics_and_logs_and_reactive_ru
     server.set_grpc_tap_ingester(Arc::clone(&ing));
     let grpc_addr = server.grpc_addr().unwrap();
 
-    let ing_svc = GrpcCompressionEchoService::new(IngesterService::new(Arc::clone(&ing)).into_server());
+    let ing_svc =
+        GrpcCompressionEchoService::new(IngesterService::new(Arc::clone(&ing)).into_server());
     let routes = tonic::service::Routes::new(ing_svc);
     let running = server.start(Router::new(), routes).unwrap();
 
     let ep = format!("http://{grpc_addr}");
-    let mut client = ingesterpb::ingester_client::IngesterClient::connect(ep).await.unwrap();
+    let mut client = ingesterpb::ingester_client::IngesterClient::connect(ep)
+        .await
+        .unwrap();
 
     let duration_unavailable = |route: &str| -> u64 {
         reg.gather()
@@ -598,8 +645,15 @@ async fn w22_res_03_non_tap_unavailable_records_metrics_and_logs_and_reactive_ru
     let invalid_cluster_count = || -> u64 {
         reg.gather()
             .into_iter()
-            .find(|mf| mf.get_name() == "cortex_server_invalid_cluster_validation_label_requests_total")
-            .map(|mf| mf.get_metric().iter().map(|m| m.get_counter().get_value() as u64).sum())
+            .find(|mf| {
+                mf.get_name() == "cortex_server_invalid_cluster_validation_label_requests_total"
+            })
+            .map(|mf| {
+                mf.get_metric()
+                    .iter()
+                    .map(|m| m.get_counter().get_value() as u64)
+                    .sum()
+            })
             .unwrap_or(0)
     };
 
@@ -622,8 +676,10 @@ async fn w22_res_03_non_tap_unavailable_records_metrics_and_logs_and_reactive_ru
         }],
         ..Default::default()
     });
-    req1.metadata_mut().insert("x-scope-orgid", "t1".parse().unwrap());
-    req1.metadata_mut().insert("x-cluster", "expected-cluster".parse().unwrap());
+    req1.metadata_mut()
+        .insert("x-scope-orgid", "t1".parse().unwrap());
+    req1.metadata_mut()
+        .insert("x-cluster", "expected-cluster".parse().unwrap());
     client.push(req1).await.unwrap();
 
     // 2) Push for tenant 2 -> InstanceLimit (max_tenants=1) returns Code::Unavailable AFTER TapHandle!
@@ -642,8 +698,10 @@ async fn w22_res_03_non_tap_unavailable_records_metrics_and_logs_and_reactive_ru
         }],
         ..Default::default()
     });
-    req2.metadata_mut().insert("x-scope-orgid", "t2".parse().unwrap());
-    req2.metadata_mut().insert("x-cluster", "expected-cluster".parse().unwrap());
+    req2.metadata_mut()
+        .insert("x-scope-orgid", "t2".parse().unwrap());
+    req2.metadata_mut()
+        .insert("x-cluster", "expected-cluster".parse().unwrap());
     let err = client.push(req2).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::Unavailable, "got {err:?}");
     tokio::time::sleep(Duration::from_millis(25)).await;
@@ -666,10 +724,16 @@ async fn w22_res_03_non_tap_unavailable_records_metrics_and_logs_and_reactive_ru
     // 3a) Missing x-scope-orgid MUST fail auth (Unknown: no org id) BEFORE RPCCallProcessing!
     //     And missing x-scope-orgid on Push must NOT trip cluster validation!
     let mut no_org = tonic::Request::new(cortexpb::WriteRequest::default());
-    no_org.metadata_mut().insert("x-cluster", "wrong-cluster".parse().unwrap());
+    no_org
+        .metadata_mut()
+        .insert("x-cluster", "wrong-cluster".parse().unwrap());
     no_org.set_timeout(Duration::from_millis(30));
     let err = client.push(no_org).await.unwrap_err();
-    assert_eq!(err.code(), tonic::Code::Unknown, "auth must beat RPCCallProcessing & cluster: {err:?}");
+    assert_eq!(
+        err.code(),
+        tonic::Code::Unknown,
+        "auth must beat RPCCallProcessing & cluster: {err:?}"
+    );
     assert_eq!(invalid_cluster_count(), 0);
 
     // 3b) Deterministic RPCCallProcessing rejection AFTER TapHandle + dec(in):
@@ -679,9 +743,7 @@ async fn w22_res_03_non_tap_unavailable_records_metrics_and_logs_and_reactive_ru
     //     Unavailable ("limit exceeded") WITHOUT TapRejected -> RpcGuard records duration + GRPCServerLog!
     let logs_before = logger.0.lock().unwrap().len();
     let (body_tx, body_rx) = tokio::sync::oneshot::channel::<Bytes>();
-    let io = hyper_util::rt::TokioIo::new(
-        tokio::net::TcpStream::connect(grpc_addr).await.unwrap(),
-    );
+    let io = hyper_util::rt::TokioIo::new(tokio::net::TcpStream::connect(grpc_addr).await.unwrap());
     let (mut h2_sender, h2_conn) =
         hyper::client::conn::http2::handshake(hyper_util::rt::TokioExecutor::new(), io)
             .await
@@ -701,8 +763,11 @@ async fn w22_res_03_non_tap_unavailable_records_metrics_and_logs_and_reactive_ru
         let resp = h2_sender.send_request(req_a).await.unwrap();
         let headers = resp.headers().clone();
         let collected = resp.into_body().collect().await.unwrap();
-        tonic::Status::from_header_map(&headers)
-            .or_else(|| collected.trailers().and_then(tonic::Status::from_header_map))
+        tonic::Status::from_header_map(&headers).or_else(|| {
+            collected
+                .trailers()
+                .and_then(tonic::Status::from_header_map)
+        })
     });
 
     // Wait briefly so Request A has passed TapHandle and is awaiting its body frame.
@@ -712,14 +777,21 @@ async fn w22_res_03_non_tap_unavailable_records_metrics_and_logs_and_reactive_ru
     let mut client_b = client.clone();
     let resp_b_fut = tokio::spawn(async move {
         let mut req_b = tonic::Request::new(cortexpb::WriteRequest::default());
-        req_b.metadata_mut().insert("x-scope-orgid", "t1".parse().unwrap());
-        req_b.metadata_mut().insert("x-cluster", "expected-cluster".parse().unwrap());
+        req_b
+            .metadata_mut()
+            .insert("x-scope-orgid", "t1".parse().unwrap());
+        req_b
+            .metadata_mut()
+            .insert("x-cluster", "expected-cluster".parse().unwrap());
         client_b.push(req_b).await
     });
     let rl_push = ing.reactive_limiter.push.as_ref().unwrap();
     let wait_q = Instant::now() + Duration::from_secs(2);
     while rl_push.queued() < 1 {
-        assert!(Instant::now() < wait_q, "Request B never queued in reactive limiter");
+        assert!(
+            Instant::now() < wait_q,
+            "Request B never queued in reactive limiter"
+        );
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
 
@@ -743,7 +815,9 @@ async fn w22_res_03_non_tap_unavailable_records_metrics_and_logs_and_reactive_ru
     {
         let logs_after = logger.0.lock().unwrap();
         assert!(
-            logs_after[logs_before..].iter().any(|l| l.contains("method=/cortex.Ingester/Push") && l.contains("Unavailable")),
+            logs_after[logs_before..]
+                .iter()
+                .any(|l| l.contains("method=/cortex.Ingester/Push") && l.contains("Unavailable")),
             "expected GRPCServerLog entry for RPCCallProcessing Unavailable, got {:?}",
             &logs_after[logs_before..]
         );
@@ -753,8 +827,12 @@ async fn w22_res_03_non_tap_unavailable_records_metrics_and_logs_and_reactive_ru
     //    duration_unavailable or invalid_cluster_count!
     ing.set_state_for_test(State::Stopping);
     let mut tap_req = tonic::Request::new(cortexpb::WriteRequest::default());
-    tap_req.metadata_mut().insert("x-scope-orgid", "t1".parse().unwrap());
-    tap_req.metadata_mut().insert("x-cluster", "wrong-cluster".parse().unwrap());
+    tap_req
+        .metadata_mut()
+        .insert("x-scope-orgid", "t1".parse().unwrap());
+    tap_req
+        .metadata_mut()
+        .insert("x-cluster", "wrong-cluster".parse().unwrap());
     let err = client.push(tap_req).await.unwrap_err();
     assert_eq!(err.code(), tonic::Code::Unavailable);
     tokio::time::sleep(Duration::from_millis(25)).await;
@@ -769,10 +847,14 @@ async fn w22_res_03_non_tap_unavailable_records_metrics_and_logs_and_reactive_ru
 async fn w21_aps_01_head_rejected_405_on_gorilla_mux_routes_and_allowed_on_ready_metrics_pprof() {
     let tmp = tempdir().unwrap();
     let rt_file = tmp.path().join("runtime.yaml");
-    fs::write(&rt_file, "overrides:
+    fs::write(
+        &rt_file,
+        "overrides:
   t1:
     max_global_series_per_user: 100
-").unwrap();
+",
+    )
+    .unwrap();
 
     let mut cfg = MimirConfig::default();
     cfg.target.0 = vec!["ingester".to_string()];
@@ -787,7 +869,6 @@ async fn w21_aps_01_head_rejected_405_on_gorilla_mux_routes_and_allowed_on_ready
         cfg.ingester.instance_limits.clone(),
     )
     .unwrap();
-
 
     let ing = make_test_ingester(tmp.path());
     let reg = Registry::new();
@@ -813,7 +894,13 @@ async fn w21_aps_01_head_rejected_405_on_gorilla_mux_routes_and_allowed_on_ready
     let server = Server::new(&cfg.server, &reg, Arc::new(NoopLogger)).unwrap();
     let http_addr = server.http_addr().unwrap();
     let running = server
-        .start(router, tonic::service::Routes::new(HealthService::new(Arc::new(AtomicBool::new(false)), ModuleStates::new())))
+        .start(
+            router,
+            tonic::service::Routes::new(HealthService::new(
+                Arc::new(AtomicBool::new(false)),
+                ModuleStates::new(),
+            )),
+        )
         .unwrap();
 
     let client = reqwest::Client::new();
@@ -869,9 +956,15 @@ async fn w21_aps_01_head_rejected_405_on_gorilla_mux_routes_and_allowed_on_ready
         .expect("cortex_request_duration_seconds");
     assert!(
         req_dur.get_metric().iter().any(|m| {
-            m.get_label().iter().any(|lp| lp.get_name() == "route" && lp.get_value() == "other")
-                && m.get_label().iter().any(|lp| lp.get_name() == "method" && lp.get_value() == "HEAD")
-                && m.get_label().iter().any(|lp| lp.get_name() == "status_code" && lp.get_value() == "405")
+            m.get_label()
+                .iter()
+                .any(|lp| lp.get_name() == "route" && lp.get_value() == "other")
+                && m.get_label()
+                    .iter()
+                    .any(|lp| lp.get_name() == "method" && lp.get_value() == "HEAD")
+                && m.get_label()
+                    .iter()
+                    .any(|lp| lp.get_name() == "status_code" && lp.get_value() == "405")
         }),
         "expected route=other,method=HEAD,status_code=405 metric"
     );
@@ -1000,23 +1093,33 @@ impl RunningMimir {
     fn wait_for_line(&mut self, needle: &str, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         loop {
-            if self.stderr.lock().unwrap().iter().any(|l| l.contains(needle)) {
+            if self
+                .stderr
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains(needle))
+            {
                 return;
             }
             if let Some(st) = self.child.try_wait().unwrap() {
                 panic!(
                     "mimir exited {st} before {needle:?}; stderr:
 {}",
-                    self.stderr.lock().unwrap().join("
-")
+                    self.stderr.lock().unwrap().join(
+                        "
+"
+                    )
                 );
             }
             assert!(
                 Instant::now() < deadline,
                 "timeout waiting for {needle:?}; stderr:
 {}",
-                self.stderr.lock().unwrap().join("
-")
+                self.stderr.lock().unwrap().join(
+                    "
+"
+                )
             );
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -1054,7 +1157,10 @@ fn w21_aps_03_and_05_runtime_config_logs_fast_shutdown_and_structured_target_fat
         .output()
         .unwrap();
     assert_eq!(out_empty_pc.status.code(), Some(1));
-    assert!(out_empty_pc.stdout.is_empty(), "must fail before printing config");
+    assert!(
+        out_empty_pc.stdout.is_empty(),
+        "must fail before printing config"
+    );
 
     // 2. W21-APS-05: -target=server with -log.format=json emits structured "running application" fatal log.
     let out_server = Command::new(env!("CARGO_BIN_EXE_mimir"))
@@ -1065,7 +1171,8 @@ fn w21_aps_03_and_05_runtime_config_logs_fast_shutdown_and_structured_target_fat
     let err_server = String::from_utf8_lossy(&out_server.stderr);
     assert!(
         err_server.contains("\"msg\":\"error running application\"")
-            && err_server.contains("selected target (server) is an internal module, which is not allowed"),
+            && err_server
+                .contains("selected target (server) is an internal module, which is not allowed"),
         "stderr:\n{err_server}"
     );
 
@@ -1089,8 +1196,12 @@ fn w21_aps_03_and_05_runtime_config_logs_fast_shutdown_and_structured_target_fat
     // 4. W21-APS-03: runtime-config starting & module stopped logs + fast exit despite 1h reload period.
     let dir = tempdir().unwrap();
     let rt_path = dir.path().join("rt.yaml");
-    fs::write(&rt_path, "overrides: {}
-").unwrap();
+    fs::write(
+        &rt_path,
+        "overrides: {}
+",
+    )
+    .unwrap();
     let cfg_path = dir.path().join("mimir.yaml");
     fs::write(
         &cfg_path,
@@ -1135,15 +1246,24 @@ activity_tracker:
     let shutdown_t0 = Instant::now();
     let (code, lines) = proc.sigterm_and_wait();
     let shutdown_elapsed = shutdown_t0.elapsed();
-    assert_eq!(code, Some(0), "stderr:
-{}", lines.join("
-"));
+    assert_eq!(
+        code,
+        Some(0),
+        "stderr:
+{}",
+        lines.join(
+            "
+"
+        )
+    );
     assert!(
         shutdown_elapsed < Duration::from_secs(5),
         "shutdown blocked on 1h runtime_config period: {shutdown_elapsed:?}"
     );
-    let joined = lines.join("
-");
+    let joined = lines.join(
+        "
+",
+    );
     assert!(
         joined.contains("msg=starting module=runtime-config")
             || joined.contains("msg=\"starting\" module=runtime-config"),
@@ -1159,8 +1279,12 @@ activity_tracker:
 async fn w21_aps_07_user_limits_honours_raw_scope_org_id_over_httpgrpc() {
     let dir = tempdir().unwrap();
     let rt_path = dir.path().join("rt.yaml");
-    fs::write(&rt_path, "overrides: {}
-").unwrap();
+    fs::write(
+        &rt_path,
+        "overrides: {}
+",
+    )
+    .unwrap();
 
     let mut cfg = MimirConfig::default();
     cfg.multitenancy_enabled = true;

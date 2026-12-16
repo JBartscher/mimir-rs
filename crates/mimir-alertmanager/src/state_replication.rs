@@ -443,9 +443,13 @@ impl Metrics {
                 "alertmanager_state_initial_sync_duration_seconds",
                 "Time spent syncing initial state from peers or remote storage.",
             )
-            .buckets(vec![0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0]),
+            .buckets(vec![
+                0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0,
+            ]),
         )
-        .unwrap_or_else(|_| panic!("invalid alertmanager_state_initial_sync_duration_seconds definition"));
+        .unwrap_or_else(|_| {
+            panic!("invalid alertmanager_state_initial_sync_duration_seconds definition")
+        });
         if let Some(reg) = reg {
             let _ = reg.register(Box::new(initial_sync_duration.clone()));
             let _ = reg.register(Box::new(partial_merges.clone()));

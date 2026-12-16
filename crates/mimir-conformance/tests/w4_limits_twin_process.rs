@@ -113,12 +113,19 @@ fn spawn(bin: &Path, cfg: &Path, dir: &Path) -> Proc {
 async fn wait_ready(http: &reqwest::Client, port: u16) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        if let Ok(r) = http.get(format!("http://127.0.0.1:{port}/ready")).send().await {
+        if let Ok(r) = http
+            .get(format!("http://127.0.0.1:{port}/ready"))
+            .send()
+            .await
+        {
             if r.status().as_u16() == 200 {
                 return;
             }
         }
-        assert!(Instant::now() < deadline, "port {port} not ready within 30s");
+        assert!(
+            Instant::now() < deadline,
+            "port {port} not ready within 30s"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -210,7 +217,8 @@ fn twin_process_ingester_limits_cost_attribution_custom_trackers_groups_parity()
         fs::create_dir_all(d.join("tsdb")).unwrap();
         fs::create_dir_all(d.join("bucket")).unwrap();
     }
-    let (go_http, go_grpc, rust_http, rust_grpc) = (free_port(), free_port(), free_port(), free_port());
+    let (go_http, go_grpc, rust_http, rust_grpc) =
+        (free_port(), free_port(), free_port(), free_port());
     let go_cfg = write_yaml(&go_dir, go_http, go_grpc);
     let rust_cfg = write_yaml(&rust_dir, rust_http, rust_grpc);
     let _go = spawn(&go_mimir_bin(), &go_cfg, &go_dir);
@@ -234,15 +242,30 @@ fn twin_process_ingester_limits_cost_attribution_custom_trackers_groups_parity()
 
         let ts = now_ms();
         let pushes: Vec<Vec<cortexpb::TimeSeries>> = vec![
-            vec![series(&[("__name__", "m1"), ("grp", "g1"), ("i", "1"), ("team", "a")], ts)],
+            vec![series(
+                &[("__name__", "m1"), ("grp", "g1"), ("i", "1"), ("team", "a")],
+                ts,
+            )],
             // Second series of m1 exceeds max_global_series_per_metric: 1 (sampled soft error).
-            vec![series(&[("__name__", "m1"), ("grp", "g1"), ("i", "2"), ("team", "a")], ts)],
-            vec![series(&[("__name__", "m2"), ("grp", "g1"), ("team", "b")], ts)],
+            vec![series(
+                &[("__name__", "m1"), ("grp", "g1"), ("i", "2"), ("team", "a")],
+                ts,
+            )],
+            vec![series(
+                &[("__name__", "m2"), ("grp", "g1"), ("team", "b")],
+                ts,
+            )],
             // 8 buckets > max_native_histogram_buckets: accepted by the Go ingester (distributor-only limit).
-            vec![histogram_series(&[("__name__", "h1"), ("grp", "g1"), ("team", "a")], ts)],
+            vec![histogram_series(
+                &[("__name__", "h1"), ("grp", "g1"), ("team", "a")],
+                ts,
+            )],
             vec![series(&[("__name__", "m3"), ("team", "c")], ts)],
             // Group g2: exceeds per-metric limit too, discarded under group "g2".
-            vec![series(&[("__name__", "m3"), ("grp", "g2"), ("team", "c")], ts)],
+            vec![series(
+                &[("__name__", "m3"), ("grp", "g2"), ("team", "c")],
+                ts,
+            )],
         ];
         for (i, p) in pushes.into_iter().enumerate() {
             let g = go.push(request(p.clone())).await;

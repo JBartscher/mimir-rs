@@ -136,7 +136,9 @@ fn bench_decode_streams(c: &mut Criterion) {
                 &mut label_arena,
                 &mut samples_arena,
                 |s| {
-                    sum = sum.wrapping_add(s.prom_hash).wrapping_add(s.samples_range.len() as u64);
+                    sum = sum
+                        .wrapping_add(s.prom_hash)
+                        .wrapping_add(s.samples_range.len() as u64);
                 },
             )
             .expect("decode_classic_stream");

@@ -107,7 +107,18 @@ fn escape_go_url_path(path: &str) -> String {
         let keep = b.is_ascii_alphanumeric()
             || matches!(
                 b,
-                b'-' | b'_' | b'.' | b'~' | b'$' | b'&' | b'+' | b',' | b'/' | b':' | b';' | b'=' | b'@'
+                b'-' | b'_'
+                    | b'.'
+                    | b'~'
+                    | b'$'
+                    | b'&'
+                    | b'+'
+                    | b','
+                    | b'/'
+                    | b':'
+                    | b';'
+                    | b'='
+                    | b'@'
             );
         if keep {
             out.push(char::from(b));
@@ -199,9 +210,7 @@ fn walk_ca_path(dir: &Path, store: &mut RootCertStore) -> Result<(), String> {
         let pem = std::fs::read(dir)
             .map_err(|e| format!("Error loading file from CAPath: {}", go_read_err(&p, &e)))?;
         if append_certs_from_pem(store, &pem) == 0 {
-            return Err(format!(
-                "Error loading CA Path: Couldn't parse PEM in: {p}"
-            ));
+            return Err(format!("Error loading CA Path: Couldn't parse PEM in: {p}"));
         }
         return Ok(());
     }
@@ -222,9 +231,7 @@ fn walk_ca_path(dir: &Path, store: &mut RootCertStore) -> Result<(), String> {
             let pem = std::fs::read(&path)
                 .map_err(|e| format!("Error loading file from CAPath: {}", go_read_err(&p, &e)))?;
             if append_certs_from_pem(store, &pem) == 0 {
-                return Err(format!(
-                    "Error loading CA Path: Couldn't parse PEM in: {p}"
-                ));
+                return Err(format!("Error loading CA Path: Couldn't parse PEM in: {p}"));
             }
         }
     }
@@ -236,8 +243,6 @@ fn load_ca_path(ca_path: &str) -> Result<RootCertStore, String> {
     walk_ca_path(Path::new(ca_path), &mut store)?;
     Ok(store)
 }
-
-
 
 #[derive(Debug)]
 struct ConsulTlsVerifier {
@@ -619,46 +624,44 @@ impl ConsulKv {
 
         let mut unix_socket: Option<std::path::PathBuf> = None;
         let (host_authority, path_prefix) = match raw_addr.split_once("://") {
-            Some((proto, rest)) => {
-                match proto {
-                    "http" | "https" => {
-                        scheme = proto.to_string();
-                        match rest.split_once('/') {
-                            Some((h, p)) => {
-                                let p = p.trim_end_matches('/');
-                                let prefix = if p.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!("/{p}")
-                                };
-                                (h.to_string(), prefix)
-                            }
-                            None => (rest.to_string(), String::new()),
+            Some((proto, rest)) => match proto {
+                "http" | "https" => {
+                    scheme = proto.to_string();
+                    match rest.split_once('/') {
+                        Some((h, p)) => {
+                            let p = p.trim_end_matches('/');
+                            let prefix = if p.is_empty() {
+                                String::new()
+                            } else {
+                                format!("/{p}")
+                            };
+                            (h.to_string(), prefix)
                         }
-                    }
-                    "unix" => {
-                        if rest.is_empty() {
-                            return Err(KvError::InvalidConfig(
-                                "consul unix socket path cannot be empty".to_string(),
-                            ));
-                        }
-                        #[cfg(not(unix))]
-                        return Err(KvError::InvalidConfig(
-                            "unix:// sockets are not supported on this platform".to_string(),
-                        ));
-                        #[cfg(unix)]
-                        {
-                            unix_socket = Some(std::path::PathBuf::from(rest));
-                            ("localhost".to_string(), String::new())
-                        }
-                    }
-                    other => {
-                        return Err(KvError::InvalidConfig(format!(
-                            "Unknown protocol scheme: {other}"
-                        )));
+                        None => (rest.to_string(), String::new()),
                     }
                 }
-            }
+                "unix" => {
+                    if rest.is_empty() {
+                        return Err(KvError::InvalidConfig(
+                            "consul unix socket path cannot be empty".to_string(),
+                        ));
+                    }
+                    #[cfg(not(unix))]
+                    return Err(KvError::InvalidConfig(
+                        "unix:// sockets are not supported on this platform".to_string(),
+                    ));
+                    #[cfg(unix)]
+                    {
+                        unix_socket = Some(std::path::PathBuf::from(rest));
+                        ("localhost".to_string(), String::new())
+                    }
+                }
+                other => {
+                    return Err(KvError::InvalidConfig(format!(
+                        "Unknown protocol scheme: {other}"
+                    )));
+                }
+            },
             None => (raw_addr.trim_end_matches('/').to_string(), String::new()),
         };
 
@@ -710,7 +713,8 @@ impl ConsulKv {
                 builder = builder.unix_socket(sock_path.as_path());
             }
         } else {
-            builder = builder.use_preconfigured_tls(build_consul_tls_config(&ConsulEnv::default())?);
+            builder =
+                builder.use_preconfigured_tls(build_consul_tls_config(&ConsulEnv::default())?);
             let timeout = cfg.http_client_timeout.as_std().unwrap_or(Duration::ZERO);
             if !timeout.is_zero() {
                 builder = builder.timeout(timeout);
@@ -889,8 +893,9 @@ impl ConsulKv {
             )));
         }
 
-        let pairs: Vec<ConsulKvPair> = serde_json::from_slice(&read_body(resp, self.body_limits).await?)
-            .map_err(|e| KvError::Http(format!("decode consul get response: {e}")))?;
+        let pairs: Vec<ConsulKvPair> =
+            serde_json::from_slice(&read_body(resp, self.body_limits).await?)
+                .map_err(|e| KvError::Http(format!("decode consul get response: {e}")))?;
         Ok((pairs.into_iter().next(), last_index))
     }
 
@@ -953,14 +958,18 @@ impl ConsulKv {
             )));
         }
 
-        let pairs: Vec<ConsulKvPair> = serde_json::from_slice(&read_body(resp, self.body_limits).await?)
-            .map_err(|e| KvError::Http(format!("decode consul list response: {e}")))?;
+        let pairs: Vec<ConsulKvPair> =
+            serde_json::from_slice(&read_body(resp, self.body_limits).await?)
+                .map_err(|e| KvError::Http(format!("decode consul list response: {e}")))?;
         Ok((pairs, last_index))
     }
 
     async fn put_raw(&self, key: &str, bytes: Vec<u8>) -> Result<(), KvError> {
         let mut guard = self.observe_guard("Put");
-        let res = self.put_with_params_untracked(key, &[], bytes).await.map(|_| ());
+        let res = self
+            .put_with_params_untracked(key, &[], bytes)
+            .await
+            .map(|_| ());
         guard.armed = false;
         self.observe_op("Put", res.is_ok(), guard.start);
         res
@@ -1555,11 +1564,7 @@ mod tests {
                             }
                             if tokio::time::timeout_at(deadline, notified).await.is_err() {
                                 let idx_str = wait_index.to_string();
-                                return (
-                                    StatusCode::NOT_FOUND,
-                                    [("X-Consul-Index", idx_str)],
-                                    "",
-                                )
+                                return (StatusCode::NOT_FOUND, [("X-Consul-Index", idx_str)], "")
                                     .into_response();
                             }
                         }
@@ -1637,11 +1642,7 @@ mod tests {
                             let idx_str = wait_index.to_string();
                             let maybe_entry = st.inner.lock().store.get(&key).cloned();
                             return match maybe_entry {
-                                None => (
-                                    StatusCode::NOT_FOUND,
-                                    [("X-Consul-Index", idx_str)],
-                                    "",
-                                )
+                                None => (StatusCode::NOT_FOUND, [("X-Consul-Index", idx_str)], "")
                                     .into_response(),
                                 Some(ent) => {
                                     let body = serde_json::to_string(&[MockPairOut {
@@ -1757,9 +1758,7 @@ mod tests {
     async fn spawn_http_mock(st: MockConsulState) -> (SocketAddr, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = Router::new()
-            .fallback(mock_consul_handler)
-            .with_state(st);
+        let app = Router::new().fallback(mock_consul_handler).with_state(st);
         let handle = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
@@ -2039,7 +2038,10 @@ mod tests {
             tricky_key,
             cancel,
             Box::new(|v| {
-                assert_eq!(v.downcast_ref::<String>().map(String::as_str), Some("val-1"));
+                assert_eq!(
+                    v.downcast_ref::<String>().map(String::as_str),
+                    Some("val-1")
+                );
                 false
             }),
         )
@@ -2073,10 +2075,7 @@ mod tests {
 
     #[test]
     fn test_unknown_scheme_rejected_at_startup() {
-        for bad in [
-            "ftp://127.0.0.1:8500",
-            "gopher://127.0.0.1:8500",
-        ] {
+        for bad in ["ftp://127.0.0.1:8500", "gopher://127.0.0.1:8500"] {
             let cfg = ConsulConfig {
                 host: bad.to_string(),
                 ..Default::default()
@@ -2115,27 +2114,43 @@ mod tests {
             partition: "part-1".into(),
             ..Default::default()
         };
-        let cfg = ConsulConfig { host: String::new(), ..Default::default() };
+        let cfg = ConsulConfig {
+            host: String::new(),
+            ..Default::default()
+        };
         let c = ConsulKv::with_registerer_and_env(cfg, Arc::new(StringCodec), None, &env).unwrap();
         c.put("ring", &"value".to_string()).await.unwrap();
-        assert_eq!(st.recorded(), ["PUT /v1/kv/ring?ns=team-a&partition=part-1"]);
+        assert_eq!(
+            st.recorded(),
+            ["PUT /v1/kv/ring?ns=team-a&partition=part-1"]
+        );
         server.abort();
     }
 
     #[tokio::test]
     async fn test_consul_https_does_not_use_sdk_tls_environment() {
-        let (addr, handles) = spawn_https_mock(MockConsulState::new(), &tls_fixture("server.crt"),
-            &tls_fixture("server.key"), None).await;
+        let (addr, handles) = spawn_https_mock(
+            MockConsulState::new(),
+            &tls_fixture("server.crt"),
+            &tls_fixture("server.key"),
+            None,
+        )
+        .await;
         let env = ConsulEnv {
             ca_cert: tls_fixture("ca.crt"),
             http_ssl_verify: "false".into(),
             ..Default::default()
         };
-        let cfg = ConsulConfig { host: format!("https://{addr}"), ..Default::default() };
+        let cfg = ConsulConfig {
+            host: format!("https://{addr}"),
+            ..Default::default()
+        };
         let c = ConsulKv::with_registerer_and_env(cfg, Arc::new(StringCodec), None, &env).unwrap();
         assert_eq!(c.scheme, "https");
         assert!(c.get("ring").await.is_err()); // fixture CA is not a system root
-        for h in handles { h.abort(); }
+        for h in handles {
+            h.abort();
+        }
     }
 
     #[tokio::test]
@@ -2270,7 +2285,10 @@ mod tests {
                 }
             }
         }
-        assert!(saw_get_500, "canceled watch must record operation=Get, status_code=500");
+        assert!(
+            saw_get_500,
+            "canceled watch must record operation=Get, status_code=500"
+        );
     }
 
     #[tokio::test]

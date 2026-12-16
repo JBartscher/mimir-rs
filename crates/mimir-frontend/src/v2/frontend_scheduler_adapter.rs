@@ -250,13 +250,13 @@ mod tests {
                 Header {
                     key: "Traceparent".to_string(),
                     values: vec![
-                        "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01".to_string(),
+                        "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01".to_string()
                     ],
                 },
                 Header {
                     key: "Uber-Trace-Id".to_string(),
                     values: vec![
-                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbb:0:1".to_string(),
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbb:0:1".to_string()
                     ],
                 },
                 Header {
@@ -351,11 +351,10 @@ mod tests {
 
         // OTEL_PROPAGATORS=jaeger: ordinary non-debug span emits uber-trace-id and NO traceparent/baggage.
         let jaeger_only = PropagatorSet::from_spec("jaeger");
-        let ctx_jaeger = crate::v2::frontend::RequestContext::background()
-            .with_propagation_context(propagation_context_with_propagators(
-                ordinary_span.clone(),
-                jaeger_only,
-            ));
+        let ctx_jaeger =
+            crate::v2::frontend::RequestContext::background().with_propagation_context(
+                propagation_context_with_propagators(ordinary_span.clone(), jaeger_only),
+            );
         let incoming_http = HttpRequest {
             method: "GET".to_string(),
             url: "/prometheus/api/v1/metadata".to_string(),

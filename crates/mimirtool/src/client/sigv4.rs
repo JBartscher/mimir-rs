@@ -174,7 +174,10 @@ fn resolve_credentials(config: &SigV4Config, env: &Env) -> Result<Credentials, S
 }
 
 /// Static config keys, else the AWS default credential chain (see [`aws_credentials`]).
-pub(crate) fn resolve_base_credentials(config: &SigV4Config, env: &Env) -> Result<Credentials, String> {
+pub(crate) fn resolve_base_credentials(
+    config: &SigV4Config,
+    env: &Env,
+) -> Result<Credentials, String> {
     // Match AWS SDK Go LoadDefaultConfig: NewEnvConfig validates AWS_EC2_METADATA_V1_DISABLED
     // even when explicit static keys are configured.
     aws_credentials::validate_imds_v1_disabled_env(env)?;
@@ -512,10 +515,16 @@ mod tests {
             .body("a: b")
             .build()
             .unwrap();
-        sign_at(&mut request, &credentials, "us-east-1", "aps", chrono::Utc::now()).unwrap();
-        assert!(header(&request, "authorization").contains(
-            "SignedHeaders=content-type;host;x-amz-date;x-amz-security-token,"
-        ));
+        sign_at(
+            &mut request,
+            &credentials,
+            "us-east-1",
+            "aps",
+            chrono::Utc::now(),
+        )
+        .unwrap();
+        assert!(header(&request, "authorization")
+            .contains("SignedHeaders=content-type;host;x-amz-date;x-amz-security-token,"));
         assert_eq!("token", header(&request, "x-amz-security-token"));
     }
 
@@ -527,7 +536,10 @@ mod tests {
             ("AWS_EC2_METADATA_DISABLED", "true"),
         ]);
         let err = SigV4Signer::with_env(&config("us-east-1"), env).unwrap_err();
-        assert!(err.starts_with("could not get SigV4 credentials: no AWS credentials found"), "{err}");
+        assert!(
+            err.starts_with("could not get SigV4 credentials: no AWS credentials found"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -572,8 +584,15 @@ mod tests {
 
         let mut cfg = config("us-east-1");
         cfg.profile = "missing".to_string();
-        let err = SigV4Signer::with_env(&cfg, map_env(&[("AWS_SHARED_CREDENTIALS_FILE", file.to_str().unwrap())])).unwrap_err();
-        assert!(err.contains("failed to get shared config profile, missing"), "{err}");
+        let err = SigV4Signer::with_env(
+            &cfg,
+            map_env(&[("AWS_SHARED_CREDENTIALS_FILE", file.to_str().unwrap())]),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("failed to get shared config profile, missing"),
+            "{err}"
+        );
     }
 
     fn sts_server(body: String) -> (String, std::sync::mpsc::Receiver<(String, String)>) {
@@ -601,7 +620,10 @@ mod tests {
                         let read = stream.read(&mut chunk).unwrap();
                         buffer.extend_from_slice(&chunk[..read]);
                     }
-                    break (head, String::from_utf8_lossy(&buffer[pos + 4..pos + 4 + length]).into_owned());
+                    break (
+                        head,
+                        String::from_utf8_lossy(&buffer[pos + 4..pos + 4 + length]).into_owned(),
+                    );
                 }
             };
             tx.send((head, request_body)).unwrap();
@@ -635,7 +657,10 @@ mod tests {
         let head_lower = head.to_ascii_lowercase();
         assert!(head_lower.contains("credential=srckey/"), "{head}");
         assert!(head_lower.contains("/us-east-1/sts/aws4_request"), "{head}");
-        assert!(head_lower.contains("x-amz-security-token: srctoken"), "{head}");
+        assert!(
+            head_lower.contains("x-amz-security-token: srctoken"),
+            "{head}"
+        );
         let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
             .into_owned()
             .collect();

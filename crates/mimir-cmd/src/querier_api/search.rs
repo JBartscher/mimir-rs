@@ -103,7 +103,11 @@ fn parse_search_request(form: &Form, require_label_name: bool) -> Result<SearchR
         return Err("sort_by=score requires search[] to be set".to_string());
     }
     let sort_dir_raw = form.get("sort_dir");
-    let sort_dir = if sort_dir_raw.is_empty() { "asc" } else { sort_dir_raw };
+    let sort_dir = if sort_dir_raw.is_empty() {
+        "asc"
+    } else {
+        sort_dir_raw
+    };
     let order_by = match sort_by {
         "alpha" => match sort_dir {
             "asc" => SearchOrdering::ValueAsc,
@@ -181,23 +185,37 @@ fn parse_search_request(form: &Form, require_label_name: bool) -> Result<SearchR
         for (idx, selector) in form.all("match[]").iter().enumerate() {
             let (set, result) = parser.parse_metric_selector(selector);
             result.map_err(|err| {
-                format!("invalid match[{idx}]={}: {err}", super::form::go_quote(selector))
+                format!(
+                    "invalid match[{idx}]={}: {err}",
+                    super::form::go_quote(selector)
+                )
             })?;
             matchers.push(set.unwrap_or_default());
         }
     }
     let alg = match fuzz_alg {
-        SearchFuzzAlg::JaroWinkler => mimir_querier::streaminglabelvalues::params::FuzzAlgJaroWinkler,
+        SearchFuzzAlg::JaroWinkler => {
+            mimir_querier::streaminglabelvalues::params::FuzzAlgJaroWinkler
+        }
         _ => mimir_querier::streaminglabelvalues::params::FuzzAlgSubsequence,
     };
-    mimir_querier::streaminglabelvalues::params::NewParams(terms.clone(), case_sensitive, alg, fuzz_threshold)
-        .map_err(|err| format!("invalid search params: {err}"))?;
+    mimir_querier::streaminglabelvalues::params::NewParams(
+        terms.clone(),
+        case_sensitive,
+        alg,
+        fuzz_threshold,
+    )
+    .map_err(|err| format!("invalid search params: {err}"))?;
     let label_name = form.get("label").to_string();
     if require_label_name && label_name.is_empty() {
         return Err("missing required parameter \"label\"".to_string());
     }
     let include_metadata = parse_bool_param(form, "include_metadata", false)?;
-    let hints_limit = if limit > 0 && limit < i64::MAX as usize { limit + 1 } else { limit };
+    let hints_limit = if limit > 0 && limit < i64::MAX as usize {
+        limit + 1
+    } else {
+        limit
+    };
     Ok(SearchRequest {
         params: SearchParams {
             terms: terms.clone(),
@@ -246,12 +264,20 @@ fn search_error_kind(err: &str) -> (&'static str, u16) {
 /// writePreFlushSearchError.
 fn pre_flush_error(err: &str) -> Response {
     let (error_type, status) = search_error_kind(err);
-    response(status, Some("application/json"), search_envelope(error_type, err))
+    response(
+        status,
+        Some("application/json"),
+        search_envelope(error_type, err),
+    )
 }
 
 /// writeSearchBadRequest.
 fn bad_request(err: &str) -> Response {
-    response(400, Some("application/json"), search_envelope("bad_data", err))
+    response(
+        400,
+        Some("application/json"),
+        search_envelope("bad_data", err),
+    )
 }
 
 /// writeSearchFeatureDisabled.
@@ -259,7 +285,10 @@ fn feature_disabled() -> Response {
     response(
         404,
         Some("application/json"),
-        search_envelope("feature_not_enabled", "the experimental search API is not enabled"),
+        search_envelope(
+            "feature_not_enabled",
+            "the experimental search API is not enabled",
+        ),
     )
 }
 
@@ -309,7 +338,11 @@ fn search_clamp_enforced(warn: &str) -> Option<usize> {
 
 fn record(kind: Kind, include_score: bool, result: &SearchResult) -> Result<String, String> {
     let mut out = String::from("{");
-    let key = if kind == Kind::LabelValues { "value" } else { "name" };
+    let key = if kind == Kind::LabelValues {
+        "value"
+    } else {
+        "name"
+    };
     out.push('"');
     out.push_str(key);
     out.push_str("\":");
@@ -321,7 +354,11 @@ fn record(kind: Kind, include_score: bool, result: &SearchResult) -> Result<Stri
     if kind == Kind::MetricNames {
         if let Some(metadata) = &result.metadata {
             let metric_type = format!("{:?}", metadata.r#type()).to_lowercase();
-            for (field, value) in [("type", metric_type.as_str()), ("help", metadata.help.as_str()), ("unit", metadata.unit.as_str())] {
+            for (field, value) in [
+                ("type", metric_type.as_str()),
+                ("help", metadata.help.as_str()),
+                ("unit", metadata.unit.as_str()),
+            ] {
                 if !value.is_empty() {
                     out.push_str(",\"");
                     out.push_str(field);
@@ -335,7 +372,12 @@ fn record(kind: Kind, include_score: bool, result: &SearchResult) -> Result<Stri
     Ok(out)
 }
 
-pub(crate) fn handle_search(module: &Arc<QuerierModule>, tenant: &str, request: &ApiRequest, kind: Kind) -> Response {
+pub(crate) fn handle_search(
+    module: &Arc<QuerierModule>,
+    tenant: &str,
+    request: &ApiRequest,
+    kind: Kind,
+) -> Response {
     if !search_enabled(module) {
         return feature_disabled();
     }
@@ -358,28 +400,42 @@ pub(crate) fn handle_search(module: &Arc<QuerierModule>, tenant: &str, request: 
         tenant_id: Some(tenant.to_string()),
         propagation: request.propagation.clone(),
     };
-    let mut rs: Box<dyn SearchResultSet + '_> = dispatch_search_over_matcher_sets(&req, |matchers| match kind {
-        Kind::LabelNames => searcher.search_label_names(&ctx, Some(&req.params), Some(&req.hints), matchers),
-        Kind::LabelValues => {
-            searcher.search_label_values(&ctx, &req.label_name, Some(&req.params), Some(&req.hints), matchers)
-        }
-        Kind::MetricNames => {
-            searcher.search_label_values(&ctx, "__name__", Some(&req.params), Some(&req.hints), matchers)
-        }
-    });
+    let mut rs: Box<dyn SearchResultSet + '_> =
+        dispatch_search_over_matcher_sets(&req, |matchers| match kind {
+            Kind::LabelNames => {
+                searcher.search_label_names(&ctx, Some(&req.params), Some(&req.hints), matchers)
+            }
+            Kind::LabelValues => searcher.search_label_values(
+                &ctx,
+                &req.label_name,
+                Some(&req.params),
+                Some(&req.hints),
+                matchers,
+            ),
+            Kind::MetricNames => searcher.search_label_values(
+                &ctx,
+                "__name__",
+                Some(&req.params),
+                Some(&req.hints),
+                matchers,
+            ),
+        });
     if kind == Kind::MetricNames && req.include_metadata {
         if let Some(fetcher) = querier.as_metadata_fetcher() {
             let fetch_batch_size = req.batch_size.max(SEARCH_DEFAULT_BATCH_SIZE);
             let matcher_sets = req.matchers.clone();
             let fetch_ctx = ctx.clone();
-            let fetch: mimir_querier::multi_searcher::MetadataFetch<'_> =
-                Box::new(move |names| fetcher.fetch_metric_metadata(&fetch_ctx, names, &matcher_sets));
-            rs = Box::new(mimir_querier::multi_searcher::MetadataEnrichingSearchResultSet::new(
-                rs,
-                fetch,
-                fetch_batch_size,
-                req.limit,
-            ));
+            let fetch: mimir_querier::multi_searcher::MetadataFetch<'_> = Box::new(move |names| {
+                fetcher.fetch_metric_metadata(&fetch_ctx, names, &matcher_sets)
+            });
+            rs = Box::new(
+                mimir_querier::multi_searcher::MetadataEnrichingSearchResultSet::new(
+                    rs,
+                    fetch,
+                    fetch_batch_size,
+                    req.limit,
+                ),
+            );
         }
     }
     let response = stream_search_ndjson(rs.as_ref(), &req, kind);
@@ -430,7 +486,10 @@ fn stream_search_ndjson(rs: &dyn SearchResultSet, req: &SearchRequest, kind: Kin
         return pre_flush_error(&err);
     }
     let warnings = rs.warnings().as_strings();
-    let clamp_enforced_min = warnings.iter().filter_map(|w| search_clamp_enforced(w)).min();
+    let clamp_enforced_min = warnings
+        .iter()
+        .filter_map(|w| search_clamp_enforced(w))
+        .min();
     let has_more = probe_hit || clamp_enforced_min.is_some_and(|enforced| emitted >= enforced);
     body.push_str(&format!(
         "{{\"status\":\"success\",\"has_more\":{has_more},\"returned\":{emitted}"

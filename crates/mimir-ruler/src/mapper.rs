@@ -33,11 +33,15 @@ pub fn path_unescape(value: &str) -> Result<String, String> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let escape = value.get(i..(i + 3).min(value.len())).unwrap_or(&value[i..]);
+            let escape = value
+                .get(i..(i + 3).min(value.len()))
+                .unwrap_or(&value[i..]);
             let decoded = value
                 .get(i + 1..i + 3)
                 .and_then(|h| u8::from_str_radix(h, 16).ok())
-                .filter(|_| escape.len() == 3 && escape[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+                .filter(|_| {
+                    escape.len() == 3 && escape[1..].bytes().all(|b| b.is_ascii_hexdigit())
+                });
             match decoded {
                 Some(b) => out.push(b),
                 None => return Err(format!("invalid URL escape {escape:?}")),

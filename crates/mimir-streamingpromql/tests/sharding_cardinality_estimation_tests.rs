@@ -7,9 +7,9 @@ use mimir_promql::Expr;
 use mimir_streamingpromql::optimize::ast::sharding::cardinality_estimation::{
     collect_selector_time_ranges, selector_cardinality_cache_key, selector_cardinality_cache_keys,
     selector_string, selector_string_without_sharding_matcher, test_config,
-    write_selector_cardinality_entry, CacheCardinalityEstimator, CardinalityEstimator,
-    CardinalityEstimationHistogram, CardinalityStoringPostProcessor, QueryCardinalityStats, RequestHintsCardinalityEstimator,
-    SelectorCardinality, StatsLabelMatcher,
+    write_selector_cardinality_entry, CacheCardinalityEstimator, CardinalityEstimationHistogram,
+    CardinalityEstimator, CardinalityStoringPostProcessor, QueryCardinalityStats,
+    RequestHintsCardinalityEstimator, SelectorCardinality, StatsLabelMatcher,
 };
 use mimir_streamingpromql::types::QueryTimeRange;
 
@@ -271,8 +271,7 @@ fn test_cache_cardinality_estimator() {
 
     {
         let (backend, cfg) = test_config(false);
-        let mut expected =
-            write_all_buckets(&cfg, "foo + bar", &foo_matchers(), min_t, max_t, 100);
+        let mut expected = write_all_buckets(&cfg, "foo + bar", &foo_matchers(), min_t, max_t, 100);
         expected.extend(write_all_buckets(
             &cfg,
             "foo + bar",
@@ -394,8 +393,7 @@ fn test_cache_cardinality_estimator() {
         for key in &keys {
             let mut key = key.clone();
             key.plain = Some(b"corrupted".to_vec());
-            write_selector_cardinality_entry(&cfg, &key, 4321)
-                .unwrap_or_else(|e| panic!("{e}"));
+            write_selector_cardinality_entry(&cfg, &key, 4321).unwrap_or_else(|e| panic!("{e}"));
         }
         let mut estimator = CacheCardinalityEstimator::new(cfg.clone());
         let mut stats = QueryCardinalityStats::default();
@@ -668,33 +666,32 @@ fn test_cardinality_storing_post_processor() {
         assert_eq!(Some(50), estimate_foo(&mut cfg));
     }
 
-    let run_update_test =
-        |(backend, mut cfg): (
-            std::sync::Arc<mimir_streamingpromql::caching::InMemoryCache>,
-            mimir_streamingpromql::optimize::ast::sharding::CardinalityEstimationConfig,
-        ),
-         existing: u64,
-         seen: u64|
-         -> usize {
-            cfg.bucket_size = Duration::from_millis(1);
-            cfg.max_buckets_read_per_selector = i64::MAX;
-            let existing = vec![SelectorCardinality {
-                matchers: foo_matchers(),
-                min_t: 5,
-                max_t: 5,
-                series_count: existing,
-            }];
-            let seen = vec![SelectorCardinality {
-                matchers: foo_matchers(),
-                min_t: 5,
-                max_t: 5,
-                series_count: seen,
-            }];
-            let mut post = CardinalityStoringPostProcessor::new(cfg.clone());
-            post.post_process(original_expression, &seen, &existing)
-                .unwrap_or_else(|e| panic!("{e}"));
-            backend.set_count()
-        };
+    let run_update_test = |(backend, mut cfg): (
+        std::sync::Arc<mimir_streamingpromql::caching::InMemoryCache>,
+        mimir_streamingpromql::optimize::ast::sharding::CardinalityEstimationConfig,
+    ),
+                           existing: u64,
+                           seen: u64|
+     -> usize {
+        cfg.bucket_size = Duration::from_millis(1);
+        cfg.max_buckets_read_per_selector = i64::MAX;
+        let existing = vec![SelectorCardinality {
+            matchers: foo_matchers(),
+            min_t: 5,
+            max_t: 5,
+            series_count: existing,
+        }];
+        let seen = vec![SelectorCardinality {
+            matchers: foo_matchers(),
+            min_t: 5,
+            max_t: 5,
+            series_count: seen,
+        }];
+        let mut post = CardinalityStoringPostProcessor::new(cfg.clone());
+        post.post_process(original_expression, &seen, &existing)
+            .unwrap_or_else(|e| panic!("{e}"));
+        backend.set_count()
+    };
 
     assert_eq!(0, run_update_test(test_config(false), 1001, 1000));
     assert_eq!(0, run_update_test(test_config(false), 0, 0));
@@ -929,7 +926,11 @@ fn test_cardinality_estimation_cache_key_metrics() {
         );
         assert_eq!(
             vec![foo_bytes + bar_bytes],
-            observed(&cfg, CardinalityEstimationHistogram::KeysPerQueryBytes, "read")
+            observed(
+                &cfg,
+                CardinalityEstimationHistogram::KeysPerQueryBytes,
+                "read"
+            )
         );
     }
 
@@ -961,7 +962,11 @@ fn test_cardinality_estimation_cache_key_metrics() {
         );
         assert_eq!(
             vec![foo_bytes + bar_bytes],
-            observed(&cfg, CardinalityEstimationHistogram::KeysPerQueryBytes, "read")
+            observed(
+                &cfg,
+                CardinalityEstimationHistogram::KeysPerQueryBytes,
+                "read"
+            )
         );
     }
 
@@ -1021,15 +1026,29 @@ fn test_cardinality_estimation_cache_key_metrics() {
             generated_keys(&cfg, expression, r#"__name__="foo""#, min_t, max_t, false);
         assert!(bucket_keys >= 3);
         cfg = post_process(cfg, expression, min_t, max_t, vec![]);
-        assert_eq!(vec![bucket_keys], observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "seen"));
         assert_eq!(
-            vec![bucket_bytes],
-            observed(&cfg, CardinalityEstimationHistogram::KeysPerQueryBytes, "seen")
+            vec![bucket_keys],
+            observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "seen")
         );
-        assert_eq!(vec![bucket_keys], observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "write"));
         assert_eq!(
             vec![bucket_bytes],
-            observed(&cfg, CardinalityEstimationHistogram::KeysPerQueryBytes, "write")
+            observed(
+                &cfg,
+                CardinalityEstimationHistogram::KeysPerQueryBytes,
+                "seen"
+            )
+        );
+        assert_eq!(
+            vec![bucket_keys],
+            observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "write")
+        );
+        assert_eq!(
+            vec![bucket_bytes],
+            observed(
+                &cfg,
+                CardinalityEstimationHistogram::KeysPerQueryBytes,
+                "write"
+            )
         );
     }
 
@@ -1062,15 +1081,29 @@ fn test_cardinality_estimation_cache_key_metrics() {
                 series_count: 20,
             }],
         );
-        assert_eq!(vec![keys.len()], observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "seen"));
-        assert_eq!(vec![keys.len() - 1], observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "write"));
+        assert_eq!(
+            vec![keys.len()],
+            observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "seen")
+        );
+        assert_eq!(
+            vec![keys.len() - 1],
+            observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "write")
+        );
         assert_eq!(
             vec![bucket_bytes],
-            observed(&cfg, CardinalityEstimationHistogram::KeysPerQueryBytes, "seen")
+            observed(
+                &cfg,
+                CardinalityEstimationHistogram::KeysPerQueryBytes,
+                "seen"
+            )
         );
         assert_eq!(
             vec![bucket_bytes - skipped.size()],
-            observed(&cfg, CardinalityEstimationHistogram::KeysPerQueryBytes, "write")
+            observed(
+                &cfg,
+                CardinalityEstimationHistogram::KeysPerQueryBytes,
+                "write"
+            )
         );
     }
 
@@ -1106,20 +1139,41 @@ fn test_cardinality_estimation_cache_key_metrics() {
             .unwrap_or_else(|e| panic!("{e}"));
         cfg = estimator.cfg.clone();
         cfg = post_process(cfg, expression, min_t, max_t, vec![]);
-        assert_eq!(vec![keys.len()], observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "read"));
         assert_eq!(
-            vec![bucket_bytes],
-            observed(&cfg, CardinalityEstimationHistogram::KeysPerQueryBytes, "read")
+            vec![keys.len()],
+            observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "read")
         );
-        assert_eq!(vec![keys.len()], observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "seen"));
         assert_eq!(
             vec![bucket_bytes],
-            observed(&cfg, CardinalityEstimationHistogram::KeysPerQueryBytes, "seen")
+            observed(
+                &cfg,
+                CardinalityEstimationHistogram::KeysPerQueryBytes,
+                "read"
+            )
         );
-        assert_eq!(vec![keys.len()], observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "write"));
+        assert_eq!(
+            vec![keys.len()],
+            observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "seen")
+        );
         assert_eq!(
             vec![bucket_bytes],
-            observed(&cfg, CardinalityEstimationHistogram::KeysPerQueryBytes, "write")
+            observed(
+                &cfg,
+                CardinalityEstimationHistogram::KeysPerQueryBytes,
+                "seen"
+            )
+        );
+        assert_eq!(
+            vec![keys.len()],
+            observed(&cfg, CardinalityEstimationHistogram::KeysPerQuery, "write")
+        );
+        assert_eq!(
+            vec![bucket_bytes],
+            observed(
+                &cfg,
+                CardinalityEstimationHistogram::KeysPerQueryBytes,
+                "write"
+            )
         );
     }
 

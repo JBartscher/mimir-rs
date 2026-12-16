@@ -192,7 +192,10 @@ fn push_wire_malformed_rw2_metadata_type_and_histogram_zero_count_parity() {
         let ts = now_ms() - 5_000;
         let rw1_sample = cortexpb::WriteRequest {
             timeseries: vec![cortexpb::TimeSeries {
-                labels: vec![cortexpb::LabelPair::from_static("__name__", "rw2_reject_probe")],
+                labels: vec![cortexpb::LabelPair::from_static(
+                    "__name__",
+                    "rw2_reject_probe",
+                )],
                 samples: vec![cortexpb::Sample {
                     value: 1.0,
                     timestamp_ms: ts,
@@ -223,14 +226,9 @@ fn push_wire_malformed_rw2_metadata_type_and_histogram_zero_count_parity() {
                 ("rw2_no_tenant", None, rw2_wire.clone()),
                 ("valid_no_tenant", None, rw1_sample.encode_to_vec()),
             ] {
-                let st = send_raw_grpc_unary(
-                    ch.clone(),
-                    "/cortex.Ingester/Push",
-                    tenant,
-                    payload,
-                )
-                .await
-                .unwrap_err();
+                let st = send_raw_grpc_unary(ch.clone(), "/cortex.Ingester/Push", tenant, payload)
+                    .await
+                    .unwrap_err();
                 push_codes.push((name.to_string(), st.code()));
             }
 
@@ -284,13 +282,19 @@ fn push_wire_malformed_rw2_metadata_type_and_histogram_zero_count_parity() {
             let h_req = cortexpb::WriteRequest {
                 timeseries: vec![
                     cortexpb::TimeSeries {
-                        labels: vec![cortexpb::LabelPair::from_static("__name__", "zc_int_mismatch")],
+                        labels: vec![cortexpb::LabelPair::from_static(
+                            "__name__",
+                            "zc_int_mismatch",
+                        )],
                         histograms: vec![cortexpb::Histogram {
                             count: Some(cortexpb::histogram::Count::CountInt(5)),
                             zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountFloat(100.0)),
                             sum: 10.0,
                             schema: 0,
-                            positive_spans: vec![cortexpb::BucketSpan { offset: 0, length: 1 }],
+                            positive_spans: vec![cortexpb::BucketSpan {
+                                offset: 0,
+                                length: 1,
+                            }],
                             positive_deltas: vec![5],
                             timestamp: ts,
                             ..Default::default()
@@ -298,13 +302,19 @@ fn push_wire_malformed_rw2_metadata_type_and_histogram_zero_count_parity() {
                         ..Default::default()
                     },
                     cortexpb::TimeSeries {
-                        labels: vec![cortexpb::LabelPair::from_static("__name__", "zc_float_mismatch")],
+                        labels: vec![cortexpb::LabelPair::from_static(
+                            "__name__",
+                            "zc_float_mismatch",
+                        )],
                         histograms: vec![cortexpb::Histogram {
                             count: Some(cortexpb::histogram::Count::CountFloat(5.0)),
                             zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(100)),
                             sum: 10.0,
                             schema: 0,
-                            positive_spans: vec![cortexpb::BucketSpan { offset: 0, length: 1 }],
+                            positive_spans: vec![cortexpb::BucketSpan {
+                                offset: 0,
+                                length: 1,
+                            }],
                             positive_counts: vec![5.0],
                             timestamp: ts,
                             ..Default::default()
@@ -349,7 +359,10 @@ fn push_wire_malformed_rw2_metadata_type_and_histogram_zero_count_parity() {
                                 let (_, fh) = it.next_float_histogram().unwrap().unwrap();
                                 float_zc = fh.zero_count;
                             } else {
-                                let dec = mimir_tsdb::chunkenc::histogram::HistogramChunk::from_bytes(c.data.to_vec());
+                                let dec =
+                                    mimir_tsdb::chunkenc::histogram::HistogramChunk::from_bytes(
+                                        c.data.to_vec(),
+                                    );
                                 let mut it = dec.iter();
                                 let (_, ih) = it.next_histogram().unwrap().unwrap();
                                 int_zc = ih.zero_count;
@@ -470,7 +483,10 @@ activity_tracker:
                     "t-shut",
                     cortexpb::WriteRequest {
                         timeseries: vec![cortexpb::TimeSeries {
-                            labels: vec![cortexpb::LabelPair::from_static("__name__", "shut_metric")],
+                            labels: vec![cortexpb::LabelPair::from_static(
+                                "__name__",
+                                "shut_metric",
+                            )],
                             samples: vec![cortexpb::Sample {
                                 value: 42.0,
                                 timestamp_ms: ts,
@@ -513,7 +529,9 @@ activity_tracker:
                 .unwrap();
             assert_eq!(status, StatusCode::NO_CONTENT, "{}", which.name());
 
-            let exit = proc.wait_exit(Duration::from_secs(15)).expect("process exit");
+            let exit = proc
+                .wait_exit(Duration::from_secs(15))
+                .expect("process exit");
             assert!(exit.success(), "{}: {}", which.name(), proc.log());
 
             let puts: Vec<String> = s3
@@ -643,7 +661,10 @@ activity_tracker:
             let dl = tokio::time::Instant::now() + Duration::from_secs(15);
             loop {
                 let stats = client
-                    .user_stats(with_tenant("t-cat", ingesterpb::UserStatsRequest::default()))
+                    .user_stats(with_tenant(
+                        "t-cat",
+                        ingesterpb::UserStatsRequest::default(),
+                    ))
                     .await
                     .unwrap()
                     .into_inner();

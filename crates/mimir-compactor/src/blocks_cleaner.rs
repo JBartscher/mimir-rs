@@ -21,8 +21,8 @@ use mimir_storage::tsdb_blocks::block::validation::{
     DEPRECATED_TENANT_ID_EXTERNAL_LABEL,
 };
 use mimir_storage::tsdb_blocks::bucketindex::{
-    delete_index, read_index, write_index, write_index_with_config, BlockDeletionMark, BucketIndexError, Index, Updater,
-    INDEX_VERSION_2,
+    delete_index, read_index, write_index, write_index_with_config, BlockDeletionMark,
+    BucketIndexError, Index, Updater, INDEX_VERSION_2,
 };
 use mimir_storage::{
     read_tenant_deletion_mark, write_tenant_deletion_mark, BucketClient, BucketError, UsersScanner,
@@ -1284,7 +1284,10 @@ mod cancel_tests {
         let bucket = BucketClient::new_in_memory("test");
         for user in ["user-1", "user-2"] {
             bucket
-                .upload(&format!("{user}/01AAAAAAAAAAAAAAAAAAAAAAAA/meta.json"), "{}")
+                .upload(
+                    &format!("{user}/01AAAAAAAAAAAAAAAAAAAAAAAA/meta.json"),
+                    "{}",
+                )
                 .await
                 .unwrap();
         }

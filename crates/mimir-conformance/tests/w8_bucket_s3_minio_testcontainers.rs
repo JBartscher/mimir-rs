@@ -101,7 +101,9 @@ fn ensure_fresh_binaries() {
             .status()
             .map_err(|e| format!("spawn cargo build --release -p mimir-cmd: {e}"))?;
         if !status.success() {
-            return Err(format!("cargo build --release -p mimir-cmd exited with {status}"));
+            return Err(format!(
+                "cargo build --release -p mimir-cmd exited with {status}"
+            ));
         }
         Ok(())
     });
@@ -174,7 +176,9 @@ impl ProcessGuard {
     }
 
     fn try_wait(&mut self) -> Option<ExitStatus> {
-        self.child.as_mut().and_then(|c| c.try_wait().ok().flatten())
+        self.child
+            .as_mut()
+            .and_then(|c| c.try_wait().ok().flatten())
     }
 
     fn log_tail(&self, lines: usize) -> String {
@@ -225,7 +229,11 @@ impl Silo {
     async fn start(tls: Option<(&Path, &Path)>) -> Result<Self> {
         let port = free_tcp_port();
         let mkdirs: String = BUCKETS.iter().map(|b| format!("/data/{b} ")).collect();
-        let certs = if tls.is_some() { "--certs-dir /certs " } else { "" };
+        let certs = if tls.is_some() {
+            "--certs-dir /certs "
+        } else {
+            ""
+        };
         let mut req = GenericImage::new(SILO_IMAGE, SILO_TAG)
             .with_wait_for(WaitFor::message_on_either_std("API:"))
             .with_entrypoint("sh")
@@ -317,7 +325,10 @@ impl Silo {
     /// `mc stat` metadata relevant for the comparison.
     async fn stat(&self, bucket: &str, key: &str) -> Result<BTreeMap<String, String>> {
         let out = self
-            .sh(&format!("mc stat{} --json l/{bucket}/{key}", self.insecure_flag()))
+            .sh(&format!(
+                "mc stat{} --json l/{bucket}/{key}",
+                self.insecure_flag()
+            ))
             .await?;
         let v: serde_json::Value = serde_json::from_str(out.trim())?;
         let mut m = BTreeMap::new();
@@ -535,7 +546,9 @@ fn normalise_request(r: &RecordedRequest, bucket: &str) -> Option<String> {
     let mut sse: Vec<String> = r
         .headers
         .iter()
-        .filter(|(k, _)| k.starts_with("x-amz-server-side-encryption") || *k == "x-amz-storage-class")
+        .filter(|(k, _)| {
+            k.starts_with("x-amz-server-side-encryption") || *k == "x-amz-storage-class"
+        })
         .map(|(k, v)| format!("{k}={v}"))
         .collect();
     sse.sort();
@@ -779,7 +792,9 @@ activity_tracker:
         }
     }
     let r = http
-        .post(format!("http://127.0.0.1:{http_port}/ingester/flush?wait=true"))
+        .post(format!(
+            "http://127.0.0.1:{http_port}/ingester/flush?wait=true"
+        ))
         .send()
         .await?;
     if !r.status().is_success() {
@@ -796,7 +811,10 @@ activity_tracker:
             break names;
         }
         if Instant::now() > deadline {
-            bail!(ctx(&format!("blocks not shipped within 60s (objects: {names:?})"), &proc));
+            bail!(ctx(
+                &format!("blocks not shipped within 60s (objects: {names:?})"),
+                &proc
+            ));
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     };
@@ -872,7 +890,11 @@ async fn run_scenario(
         .with_context(|| format!("Go reference failed scenario {}", sc.name))?;
     if sc.expect_upload {
         ensure!(
-            go.objects.keys().filter(|k| k.ends_with("/meta.json")).count() == 2
+            go.objects
+                .keys()
+                .filter(|k| k.ends_with("/meta.json"))
+                .count()
+                == 2
                 && go.uploads > 0,
             "Go reference did not ship both blocks in scenario {}: {:?}",
             sc.name,
@@ -889,7 +911,10 @@ async fn run_scenario(
     let rs = run_ingester(Impl::Rust, &sc, silo, endpoint, proxy, base_ts).await?;
     let mut diffs = Vec::new();
     if go.objects != rs.objects {
-        diffs.push(format!("objects:\n  go:   {:?}\n  rust: {:?}", go.objects, rs.objects));
+        diffs.push(format!(
+            "objects:\n  go:   {:?}\n  rust: {:?}",
+            go.objects, rs.objects
+        ));
     }
     if go.requests != rs.requests {
         let count = |v: &[String]| {
@@ -904,9 +929,18 @@ async fn run_scenario(
         let delta: Vec<String> = keys
             .into_iter()
             .filter(|k| g.get(*k) != r.get(*k))
-            .map(|k| format!("go x{} / rust x{}: {k}", g.get(k).unwrap_or(&0), r.get(k).unwrap_or(&0)))
+            .map(|k| {
+                format!(
+                    "go x{} / rust x{}: {k}",
+                    g.get(k).unwrap_or(&0),
+                    r.get(k).unwrap_or(&0)
+                )
+            })
             .collect();
-        diffs.push(format!("requests (count differences):\n  {}", delta.join("\n  ")));
+        diffs.push(format!(
+            "requests (count differences):\n  {}",
+            delta.join("\n  ")
+        ));
     }
     if go.series != rs.series {
         diffs.push(format!(
@@ -916,7 +950,10 @@ async fn run_scenario(
         ));
     }
     if go.uploads != rs.uploads {
-        diffs.push(format!("upload operations: go {} rust {}", go.uploads, rs.uploads));
+        diffs.push(format!(
+            "upload operations: go {} rust {}",
+            go.uploads, rs.uploads
+        ));
     }
     if go.failed_ops != rs.failed_ops {
         diffs.push(format!(
@@ -924,7 +961,12 @@ async fn run_scenario(
             go.failed_ops, rs.failed_ops
         ));
     }
-    ensure!(diffs.is_empty(), "scenario {}:\n{}", sc.name, diffs.join("\n"));
+    ensure!(
+        diffs.is_empty(),
+        "scenario {}:\n{}",
+        sc.name,
+        diffs.join("\n")
+    );
     Ok(format!(
         "{}: {} objects, {} requests, {} uploads, failed ops {:?}",
         sc.name,

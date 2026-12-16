@@ -112,7 +112,9 @@ where
     false
 }
 
-fn downcast_in_chain<'a, E: StdError + 'static>(err: &'a (dyn StdError + 'static)) -> Option<&'a E> {
+fn downcast_in_chain<'a, E: StdError + 'static>(
+    err: &'a (dyn StdError + 'static),
+) -> Option<&'a E> {
     let mut cur: Option<&(dyn StdError + 'static)> = Some(err);
     while let Some(e) = cur {
         if let Some(found) = e.downcast_ref::<E>() {
@@ -145,6 +147,8 @@ impl fmt::Display for NonNilMultiError {
 
 impl StdError for NonNilMultiError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        self.0.first().map(|e| e.as_ref() as &(dyn StdError + 'static))
+        self.0
+            .first()
+            .map(|e| e.as_ref() as &(dyn StdError + 'static))
     }
 }

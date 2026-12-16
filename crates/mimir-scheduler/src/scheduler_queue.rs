@@ -14,11 +14,13 @@ use mimir_common::queue::consumer_connections::{
 use mimir_common::queue::queue_broker::TenantItem;
 use mimir_common::queue::reservation::ReservationHeap;
 use mimir_common::queue::{
-    ClosedReservation, ConsumerWorkerConn, Item, MaxQueueLengthGauge,
-    QueueBroker, QueueError, Reservation, ReservationKey, ReservationMetrics, ReservationOutcome,
-    TenantIndex, FORGET_CHECK_PERIOD,
+    ClosedReservation, ConsumerWorkerConn, Item, MaxQueueLengthGauge, QueueBroker, QueueError,
+    Reservation, ReservationKey, ReservationMetrics, ReservationOutcome, TenantIndex,
+    FORGET_CHECK_PERIOD,
 };
-use mimir_common::services::{basic_service, ManagedBasicService, Service, ServiceContext, ServiceError, State};
+use mimir_common::services::{
+    basic_service, ManagedBasicService, Service, ServiceContext, ServiceError, State,
+};
 use mimir_common::tenant::{parse_tenant_ids, trim_metadata, valid_tenant_id};
 use mimir_proto::schedulerpb::frontend_to_scheduler::Payload;
 use parking_lot::Mutex;
@@ -497,7 +499,11 @@ impl SchedulerQueueInner {
         let Some(reservation) = state.reservations.get(key).cloned() else {
             return Ok(None);
         };
-        Ok(Some(self.close_reservation(&mut state, reservation, outcome)))
+        Ok(Some(self.close_reservation(
+            &mut state,
+            reservation,
+            outcome,
+        )))
     }
 
     fn after_dequeue(
@@ -616,7 +622,9 @@ impl SchedulerQueueInner {
             return;
         }
         if self.connected_consumer_workers.load(Ordering::Acquire) == 0 {
-            info!("queue stop completed: query queue is empty and all workers have been disconnected");
+            info!(
+                "queue stop completed: query queue is empty and all workers have been disconnected"
+            );
         } else {
             while let Some(waiting) = state.waiting_dequeue_requests.pop_front() {
                 let _ = waiting.send_error(QueueError::Stopped);
@@ -755,7 +763,10 @@ impl SchedulerQueue {
             .with_name("scheduler queue");
             let inner = SchedulerQueueInner {
                 state: Mutex::new(SchedulerQueueState {
-                    queue_broker: QueueBroker::new(max_outstanding_per_tenant, querier_forget_delay),
+                    queue_broker: QueueBroker::new(
+                        max_outstanding_per_tenant,
+                        querier_forget_delay,
+                    ),
                     reservations: HashMap::new(),
                     reservations_by_owner: HashMap::new(),
                     reservation_heap: ReservationHeap::default(),
@@ -1058,7 +1069,9 @@ impl SchedulerQueue {
     }
 
     pub fn get_connected_querier_workers_metric(&self) -> f64 {
-        self.inner.connected_consumer_workers.load(Ordering::Acquire) as f64
+        self.inner
+            .connected_consumer_workers
+            .load(Ordering::Acquire) as f64
     }
 
     pub fn is_empty(&self) -> bool {

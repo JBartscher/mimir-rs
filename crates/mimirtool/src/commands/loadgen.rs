@@ -76,7 +76,9 @@ impl LoadgenCommand {
                 let to = (from + metrics_per_shard).min(self.active_series);
                 let cmd = self.clone();
                 let stop = Arc::clone(&stop);
-                threads.push(std::thread::spawn(move || cmd.run_write_shard(from, to, stop)));
+                threads.push(std::thread::spawn(move || {
+                    cmd.run_write_shard(from, to, stop)
+                }));
                 if metrics_per_shard == 0 {
                     break;
                 }
@@ -398,4 +400,3 @@ mod tests {
         assert_eq!(instances, vec!["instance0", "instance1", "instance2"]);
     }
 }
-

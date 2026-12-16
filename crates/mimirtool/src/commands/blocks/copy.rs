@@ -549,7 +549,10 @@ async fn copy_tenant(
     let blocks = match list_blocks_for_tenant(&source, source_tenant).await {
         Ok(blocks) => blocks,
         Err(err) => {
-            logger.error("failed to list blocks for tenant", &[("err", err.to_string())]);
+            logger.error(
+                "failed to list blocks for tenant",
+                &[("err", err.to_string())],
+            );
             return Err(anyhow!(
                 "failed to list blocks for tenant {source_tenant}: {err}"
             ));
@@ -775,9 +778,7 @@ impl Copier {
             .map_err(|err| anyhow!("backfill task failed: {err}"))?;
             return match result {
                 Ok(()) => Ok(()),
-                Err(err) if err.is_conflict() => {
-                    Err(anyhow!("block already exists"))
-                }
+                Err(err) if err.is_conflict() => Err(anyhow!("block already exists")),
                 Err(err) => Err(anyhow!(err)),
             };
         }
@@ -1198,7 +1199,11 @@ mod tests {
     fn scrape(addr: std::net::SocketAddr, path: &str) -> String {
         use std::io::{Read, Write};
         let mut stream = std::net::TcpStream::connect(addr).unwrap();
-        write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         response
@@ -1213,13 +1218,22 @@ mod tests {
 
         let first = scrape(addr, "/metrics");
         assert!(first.starts_with("HTTP/1.1 200 OK"), "{first}");
-        assert!(first.contains("cortex_blocks_copy_successful_cycles_total 0"), "{first}");
+        assert!(
+            first.contains("cortex_blocks_copy_successful_cycles_total 0"),
+            "{first}"
+        );
 
         metrics.cycles_succeeded.inc();
         metrics.blocks_copied.inc_by(2);
         let second = scrape(addr, "/metrics");
-        assert!(second.contains("cortex_blocks_copy_successful_cycles_total 1"), "{second}");
-        assert!(second.contains("cortex_blocks_copy_blocks_copied_total 2"), "{second}");
+        assert!(
+            second.contains("cortex_blocks_copy_successful_cycles_total 1"),
+            "{second}"
+        );
+        assert!(
+            second.contains("cortex_blocks_copy_blocks_copied_total 2"),
+            "{second}"
+        );
 
         assert!(scrape(addr, "/other").starts_with("HTTP/1.1 404"));
     }
@@ -1238,10 +1252,17 @@ mod tests {
         let payload: Vec<u8> = (0u8..=250).collect();
         source.upload("t/index", payload.clone()).await.unwrap();
         source.upload("t/small", b"abc".to_vec()).await.unwrap();
-        copy_object(&source, &dest, "t/index", "u/index", 16).await.unwrap();
-        copy_object(&source, &dest, "t/small", "u/small", 16).await.unwrap();
+        copy_object(&source, &dest, "t/index", "u/index", 16)
+            .await
+            .unwrap();
+        copy_object(&source, &dest, "t/small", "u/small", 16)
+            .await
+            .unwrap();
         assert_eq!(payload, dest.download("u/index").await.unwrap().to_vec());
-        assert_eq!(b"abc".to_vec(), dest.download("u/small").await.unwrap().to_vec());
+        assert_eq!(
+            b"abc".to_vec(),
+            dest.download("u/small").await.unwrap().to_vec()
+        );
     }
 
     #[cfg(unix)]
@@ -1249,7 +1270,10 @@ mod tests {
     fn spool_dir_is_private_to_the_owner() {
         use std::os::unix::fs::PermissionsExt;
         let spool = create_private_spool_dir().unwrap();
-        let mode = std::fs::metadata(spool.path()).unwrap().permissions().mode();
+        let mode = std::fs::metadata(spool.path())
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(0o700, mode & 0o7777);
     }
 
@@ -1291,13 +1315,17 @@ mod tests {
                 }
                 Ok(result)
             }
-            async fn delete(&self, location: &object_store::path::Path) -> object_store::Result<()> {
+            async fn delete(
+                &self,
+                location: &object_store::path::Path,
+            ) -> object_store::Result<()> {
                 self.0.delete(location).await
             }
             fn list(
                 &self,
                 prefix: Option<&object_store::path::Path>,
-            ) -> futures::stream::BoxStream<'_, object_store::Result<object_store::ObjectMeta>> {
+            ) -> futures::stream::BoxStream<'_, object_store::Result<object_store::ObjectMeta>>
+            {
                 self.0.list(prefix)
             }
             async fn list_with_delimiter(
@@ -1328,11 +1356,19 @@ mod tests {
             "INMEMORY",
         );
         let dest = BucketClient::new_in_memory("dst");
-        source.upload("t/index", (0..100u32).map(|i| i as u8).collect::<Vec<_>>()).await.unwrap();
+        source
+            .upload("t/index", (0..100u32).map(|i| i as u8).collect::<Vec<_>>())
+            .await
+            .unwrap();
         dest.upload("u/index", b"keep".to_vec()).await.unwrap();
-        let err = copy_object(&source, &dest, "t/index", "u/index", 16).await.unwrap_err();
+        let err = copy_object(&source, &dest, "t/index", "u/index", 16)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("changed while copying"), "{err}");
-        assert_eq!(b"keep".to_vec(), dest.download("u/index").await.unwrap().to_vec());
+        assert_eq!(
+            b"keep".to_vec(),
+            dest.download("u/index").await.unwrap().to_vec()
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1380,13 +1416,17 @@ mod tests {
                 }
                 self.inner.get_opts(location, options).await
             }
-            async fn delete(&self, location: &object_store::path::Path) -> object_store::Result<()> {
+            async fn delete(
+                &self,
+                location: &object_store::path::Path,
+            ) -> object_store::Result<()> {
                 self.inner.delete(location).await
             }
             fn list(
                 &self,
                 prefix: Option<&object_store::path::Path>,
-            ) -> futures::stream::BoxStream<'_, object_store::Result<object_store::ObjectMeta>> {
+            ) -> futures::stream::BoxStream<'_, object_store::Result<object_store::ObjectMeta>>
+            {
                 self.inner.list(prefix)
             }
             async fn list_with_delimiter(
@@ -1424,9 +1464,15 @@ mod tests {
         let dest = BucketClient::new_in_memory("dst");
         let payload: Vec<u8> = (0..100u32).map(|i| i as u8).collect();
         source.upload("t/index", payload.clone()).await.unwrap();
-        copy_object(&source, &dest, "t/index", "u/index", 16).await.unwrap();
+        copy_object(&source, &dest, "t/index", "u/index", 16)
+            .await
+            .unwrap();
         assert_eq!(payload, dest.download("u/index").await.unwrap().to_vec());
-        assert_eq!(1, store.gets.load(Ordering::SeqCst), "one GET per object, never one per part");
+        assert_eq!(
+            1,
+            store.gets.load(Ordering::SeqCst),
+            "one GET per object, never one per part"
+        );
         assert_eq!(0, store.ranged_gets.load(Ordering::SeqCst));
     }
 
@@ -1452,7 +1498,10 @@ mod tests {
                         let head = String::from_utf8_lossy(&buffer[..pos]).to_ascii_lowercase();
                         let length = head
                             .lines()
-                            .find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                            .find_map(|l| {
+                                l.strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap())
+                            })
                             .unwrap_or(0);
                         break (pos + 4, length);
                     }
@@ -1464,7 +1513,11 @@ mod tests {
                     }
                     buffer.extend_from_slice(&chunk[..read]);
                 }
-                let line = String::from_utf8_lossy(&buffer).lines().next().unwrap_or_default().to_string();
+                let line = String::from_utf8_lossy(&buffer)
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
                 thread_requests.lock().unwrap().push(line);
                 let body = r#"{"result":"complete"}"#;
                 let _ = write!(
@@ -1490,9 +1543,21 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let source = BucketClient::new_in_memory("src");
-            source.upload(&format!("tenant/{block_id}/meta.json"), meta).await.unwrap();
-            source.upload(&format!("tenant/{block_id}/index"), b"index".to_vec()).await.unwrap();
-            source.upload(&format!("tenant/{block_id}/chunks/000001"), b"chunk".to_vec()).await.unwrap();
+            source
+                .upload(&format!("tenant/{block_id}/meta.json"), meta)
+                .await
+                .unwrap();
+            source
+                .upload(&format!("tenant/{block_id}/index"), b"index".to_vec())
+                .await
+                .unwrap();
+            source
+                .upload(
+                    &format!("tenant/{block_id}/chunks/000001"),
+                    b"chunk".to_vec(),
+                )
+                .await
+                .unwrap();
             let copier = Copier {
                 name: BACKFILL_BACKEND.to_string(),
                 dest: None,
@@ -1507,13 +1572,23 @@ mod tests {
                 server_side: false,
             };
             copier
-                .copy_block(&source, "tenant", "tenant", block_id, &BlockMarkers::default())
+                .copy_block(
+                    &source,
+                    "tenant",
+                    "tenant",
+                    block_id,
+                    &BlockMarkers::default(),
+                )
                 .await
                 .unwrap();
         });
         let lines = requests.lock().unwrap().clone();
         assert!(lines.iter().any(|l| l.contains("/start")), "{lines:?}");
-        assert_eq!(2, lines.iter().filter(|l| l.contains("/files?path=")).count(), "{lines:?}");
+        assert_eq!(
+            2,
+            lines.iter().filter(|l| l.contains("/files?path=")).count(),
+            "{lines:?}"
+        );
         assert!(lines.iter().any(|l| l.contains("/finish")), "{lines:?}");
     }
 
@@ -1551,7 +1626,11 @@ mod tests {
         mock.put(&format!("src/{block_id}/meta.json"), b"{}", 10);
         mock.put(&format!("src/{block_id}/index"), b"index-bytes", 10);
         mock.put(&format!("src/{block_id}/chunks/000001"), b"chunk-bytes", 10);
-        mock.put(&format!("src/markers/{block_id}-no-compact-mark.json"), b"mark", 10);
+        mock.put(
+            &format!("src/markers/{block_id}-no-compact-mark.json"),
+            b"mark",
+            10,
+        );
         let client = s3_client(&mock);
         let markers = BlockMarkers {
             no_compact: true,
@@ -1560,20 +1639,36 @@ mod tests {
         copy_single_block(&client, &client, "src", "dst", block_id, &markers, true)
             .await
             .unwrap();
-        assert_eq!(Some(b"{}".to_vec()), mock.current(&format!("dst/{block_id}/meta.json")));
-        assert_eq!(Some(b"index-bytes".to_vec()), mock.current(&format!("dst/{block_id}/index")));
-        assert_eq!(Some(b"chunk-bytes".to_vec()), mock.current(&format!("dst/{block_id}/chunks/000001")));
+        assert_eq!(
+            Some(b"{}".to_vec()),
+            mock.current(&format!("dst/{block_id}/meta.json"))
+        );
+        assert_eq!(
+            Some(b"index-bytes".to_vec()),
+            mock.current(&format!("dst/{block_id}/index"))
+        );
+        assert_eq!(
+            Some(b"chunk-bytes".to_vec()),
+            mock.current(&format!("dst/{block_id}/chunks/000001"))
+        );
         assert_eq!(
             Some(b"mark".to_vec()),
             mock.current(&format!("dst/markers/{block_id}-no-compact-mark.json"))
         );
         let mutations = mock.mutations();
         assert_eq!(4, mutations.len(), "{mutations:?}");
-        assert!(mutations.iter().all(|line| line.starts_with("PUT dst/")), "{mutations:?}");
-        assert!(mutations[2].contains("meta.json"), "meta.json goes last of the block files: {mutations:?}");
+        assert!(
+            mutations.iter().all(|line| line.starts_with("PUT dst/")),
+            "{mutations:?}"
+        );
+        assert!(
+            mutations[2].contains("meta.json"),
+            "meta.json goes last of the block files: {mutations:?}"
+        );
         let log = mock.state.lock().unwrap().log.clone();
         assert!(
-            log.iter().all(|line| !line.starts_with("GET ") || line.starts_with("GET  ")),
+            log.iter()
+                .all(|line| !line.starts_with("GET ") || line.starts_with("GET  ")),
             "object contents must not be downloaded: {log:?}"
         );
     }
@@ -1594,7 +1689,10 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("copySingleBlock: failed to copy src/markers/"), "{err}");
+        assert!(
+            err.contains("copySingleBlock: failed to copy src/markers/"),
+            "{err}"
+        );
     }
 
     #[tokio::test]
@@ -1602,7 +1700,10 @@ mod tests {
         let source_mock = super::super::s3_versions::mock::MockS3::start("bkt", 0);
         let dest_mock = super::super::s3_versions::mock::MockS3::start("bkt", 0);
         let block_id = Ulid::from_string("01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
-        for (mock, bytes) in [(&source_mock, "from-source"), (&dest_mock, "from-destination")] {
+        for (mock, bytes) in [
+            (&source_mock, "from-source"),
+            (&dest_mock, "from-destination"),
+        ] {
             mock.put(&format!("src/{block_id}/meta.json"), b"{}", 10);
             mock.put(&format!("src/{block_id}/index"), bytes.as_bytes(), 10);
         }
@@ -1616,16 +1717,27 @@ mod tests {
         };
         let server_side = use_server_side_copy(&cfg, &source, &dest);
         assert!(!server_side);
-        copy_single_block(&source, &dest, "src", "dst", block_id, &BlockMarkers::default(), server_side)
-            .await
-            .unwrap();
+        copy_single_block(
+            &source,
+            &dest,
+            "src",
+            "dst",
+            block_id,
+            &BlockMarkers::default(),
+            server_side,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             Some(b"from-source".to_vec()),
             dest_mock.current(&format!("dst/{block_id}/index")),
             "the destination must receive the source endpoint's bytes"
         );
         assert!(
-            dest_mock.mutations().iter().all(|line| line.starts_with("PUT dst/")),
+            dest_mock
+                .mutations()
+                .iter()
+                .all(|line| line.starts_with("PUT dst/")),
             "{:?}",
             dest_mock.mutations()
         );
@@ -1642,9 +1754,18 @@ mod tests {
             ..Default::default()
         };
         assert!(use_server_side_copy(&cfg(false, true), &s3, &s3));
-        assert!(!use_server_side_copy(&cfg(true, true), &s3, &s3), "-client-side-copy wins");
-        assert!(!use_server_side_copy(&cfg(false, false), &s3, &s3), "different backends");
-        assert!(!use_server_side_copy(&cfg(false, true), &memory, &memory), "no server-side copy outside s3");
+        assert!(
+            !use_server_side_copy(&cfg(true, true), &s3, &s3),
+            "-client-side-copy wins"
+        );
+        assert!(
+            !use_server_side_copy(&cfg(false, false), &s3, &s3),
+            "different backends"
+        );
+        assert!(
+            !use_server_side_copy(&cfg(false, true), &memory, &memory),
+            "no server-side copy outside s3"
+        );
         assert!(!use_server_side_copy(&cfg(false, true), &s3, &memory));
     }
 
@@ -1706,9 +1827,18 @@ mod tests {
             .lines()
             .find(|line| line.contains(r#"msg="copying block""#))
             .unwrap_or_else(|| panic!("missing copying block log line: {output}"));
-        assert!(copying_line.contains("sourceTenantID=tenant-src"), "{copying_line}");
-        assert!(copying_line.contains("destinationTenantID=tenant-dst"), "{copying_line}");
-        assert!(copying_line.contains(&format!("block={block_id}")), "{copying_line}");
+        assert!(
+            copying_line.contains("sourceTenantID=tenant-src"),
+            "{copying_line}"
+        );
+        assert!(
+            copying_line.contains("destinationTenantID=tenant-dst"),
+            "{copying_line}"
+        );
+        assert!(
+            copying_line.contains(&format!("block={block_id}")),
+            "{copying_line}"
+        );
         assert!(
             copying_line.contains("block_max_time=2026-12-15T11:31:00.001Z"),
             "{copying_line}"

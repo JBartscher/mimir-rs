@@ -338,7 +338,9 @@ impl DefaultProcessCollector {
             }
         }
         #[cfg(target_os = "linux")]
-        if let Ok(netstat) = read_bounded_proc_netstat(std::path::Path::new("/proc/self/net/netstat")) {
+        if let Ok(netstat) =
+            read_bounded_proc_netstat(std::path::Path::new("/proc/self/net/netstat"))
+        {
             if let Some((in_octets, out_octets)) = parse_proc_netstat_ipext_octets(&netstat) {
                 values.insert("process_network_receive_bytes_total", in_octets);
                 values.insert("process_network_transmit_bytes_total", out_octets);
@@ -444,7 +446,10 @@ mod tests {
         gauge.set(1.234_567_890_123e-7);
         prometheus::register(Box::new(gauge.clone())).unwrap();
         let body = gather_metrics();
-        assert!(std::str::from_utf8(&body).is_err(), "payload must contain non-UTF-8 bytes");
+        assert!(
+            std::str::from_utf8(&body).is_err(),
+            "payload must contain non-UTF-8 bytes"
+        );
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -471,7 +476,14 @@ mod tests {
                 }
             }
         });
-        push(&Logger::default(), &address.to_string(), "ci", "PUT", body.clone()).unwrap();
+        push(
+            &Logger::default(),
+            &address.to_string(),
+            "ci",
+            "PUT",
+            body.clone(),
+        )
+        .unwrap();
         let (head, received) = server.join().unwrap();
         assert!(head.starts_with("put /metrics/job/ci http/1.1"), "{head}");
         assert!(
@@ -490,7 +502,9 @@ mod tests {
             .map(|mf| mf.get_name().to_string())
             .collect();
         assert!(
-            names.iter().any(|name| name == "process_start_time_seconds"),
+            names
+                .iter()
+                .any(|name| name == "process_start_time_seconds"),
             "missing process_start_time_seconds in default gather: {names:?}"
         );
     }
@@ -551,7 +565,8 @@ mod tests {
         let mut pos = 0usize;
         let mut families = Vec::new();
         while pos < bytes.len() {
-            let msg_len = read_varint(bytes, &mut pos).expect("valid delimited frame varint") as usize;
+            let msg_len =
+                read_varint(bytes, &mut pos).expect("valid delimited frame varint") as usize;
             let msg = &bytes[pos..pos + msg_len];
             pos += msg_len;
 
@@ -623,7 +638,10 @@ Other: 111 222
         let missing_ipext = "TcpExt: SyncookiesSent
 TcpExt: 0
 ";
-        assert_eq!(parse_proc_netstat_ipext_octets(missing_ipext), Some((0.0, 0.0)));
+        assert_eq!(
+            parse_proc_netstat_ipext_octets(missing_ipext),
+            Some((0.0, 0.0))
+        );
 
         let malformed = "IpExt: InOctets OutOctets
 IpExt: 123
@@ -667,7 +685,8 @@ IpExt: 123
                                     let _ = stream.write_all(
                                         b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nConnection: close\r\n\r\n",
                                     );
-                                    captured.push((head, request[end + 4..end + 4 + length].to_vec()));
+                                    captured
+                                        .push((head, request[end + 4..end + 4 + length].to_vec()));
                                     break;
                                 }
                             }
@@ -693,7 +712,10 @@ IpExt: 123
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 2);
         let (put_head, put_body) = &requests[0];
-        assert!(put_head.starts_with("put /metrics/job/ci http/1.1"), "{put_head}");
+        assert!(
+            put_head.starts_with("put /metrics/job/ci http/1.1"),
+            "{put_head}"
+        );
         assert!(
             put_head.contains("content-type: application/vnd.google.protobuf; proto=io.prometheus.client.metricfamily; encoding=delimited"),
             "{put_head}"
@@ -721,11 +743,23 @@ IpExt: 123
                 ("process_open_fds", GAUGE, "/proc/self/fd"),
                 ("process_max_fds", GAUGE, "/proc/self/limits"),
                 ("process_virtual_memory_bytes", GAUGE, "/proc/self/stat"),
-                ("process_virtual_memory_max_bytes", GAUGE, "/proc/self/limits"),
+                (
+                    "process_virtual_memory_max_bytes",
+                    GAUGE,
+                    "/proc/self/limits",
+                ),
                 ("process_resident_memory_bytes", GAUGE, "/proc/self/status"),
                 ("process_start_time_seconds", GAUGE, "/proc/self/stat"),
-                ("process_network_receive_bytes_total", COUNTER, "/proc/self/net/netstat"),
-                ("process_network_transmit_bytes_total", COUNTER, "/proc/self/net/netstat"),
+                (
+                    "process_network_receive_bytes_total",
+                    COUNTER,
+                    "/proc/self/net/netstat",
+                ),
+                (
+                    "process_network_transmit_bytes_total",
+                    COUNTER,
+                    "/proc/self/net/netstat",
+                ),
             ];
             for &(name, expected_type, proc_path) in expected {
                 if !std::path::Path::new(proc_path).exists() {
@@ -755,6 +789,9 @@ IpExt: 123
             push_url("http://pgw", "a/b").unwrap(),
             "http://pgw/metrics/job@base64/YS9i"
         );
-        assert_eq!(push_url("http://pgw", "").unwrap(), "http://pgw/metrics/job@base64/=");
+        assert_eq!(
+            push_url("http://pgw", "").unwrap(),
+            "http://pgw/metrics/job@base64/="
+        );
     }
 }

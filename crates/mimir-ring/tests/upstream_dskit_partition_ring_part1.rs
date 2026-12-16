@@ -36,9 +36,7 @@ use mimir_ring::partition_ring::{
 use mimir_ring::ring::model::{system_time_to_unix_secs, MAX_FUTURE_TIMESTAMP_SKEW};
 use mimir_ring::ring::replication_strategy::Operation;
 use mimir_ring::ring::RingError;
-use mimir_ring::token_gen::{
-    PartitionTokenGenerator, TokenGenError, OPTIMAL_TOKENS_PER_INSTANCE,
-};
+use mimir_ring::token_gen::{PartitionTokenGenerator, TokenGenError, OPTIMAL_TOKENS_PER_INSTANCE};
 use regex::Regex;
 use tokio::net::TcpListener;
 
@@ -166,10 +164,9 @@ struct CachedFnTokenGen {
 
 impl PartitionTokenGenerator for CachedFnTokenGen {
     fn tokens_for(&self, id: i32) -> Result<&[u32], TokenGenError> {
-        self.tokens
-            .get(&id)
-            .map(Vec::as_slice)
-            .ok_or_else(|| TokenGenError::SpreadMinimizing(format!("must not resolve dangling {id}")))
+        self.tokens.get(&id).map(Vec::as_slice).ok_or_else(|| {
+            TokenGenError::SpreadMinimizing(format!("must not resolve dangling {id}"))
+        })
     }
 }
 
@@ -179,7 +176,8 @@ impl PartitionTokenGenerator for CachedFnTokenGen {
 
 // Upstream: github.com/grafana/dskit/ring/multi_partition_instance_ring_test.go::TestMultiPartitionInstanceRing_GetReplicationSetForPartitionAndOperation_HighestPreferrablyNonReadOnlyFromEachZone
 #[test]
-fn test_multi_partition_instance_ring_get_replication_set_for_partition_and_operation_highest_preferrably_non_read_only_from_each_zone() {
+fn test_multi_partition_instance_ring_get_replication_set_for_partition_and_operation_highest_preferrably_non_read_only_from_each_zone(
+) {
     let now = SystemTime::now();
     let now_s = system_time_to_unix_secs(now);
     let op = Operation::new(&[InstanceState::Active], &[]);
@@ -213,8 +211,14 @@ fn test_multi_partition_instance_ring_get_replication_set_for_partition_and_oper
         (
             PartitionRingDesc::default(),
             HashMap::from([
-                ("instance-zone-a-1".into(), mk_inst("instance-zone-a-1", "a", now_s, false)),
-                ("instance-zone-a-2".into(), mk_inst("instance-zone-a-2", "a", now_s, false)),
+                (
+                    "instance-zone-a-1".into(),
+                    mk_inst("instance-zone-a-1", "a", now_s, false),
+                ),
+                (
+                    "instance-zone-a-2".into(),
+                    mk_inst("instance-zone-a-2", "a", now_s, false),
+                ),
             ]),
             Expected::EmptyRing,
         ),
@@ -222,12 +226,36 @@ fn test_multi_partition_instance_ring_get_replication_set_for_partition_and_oper
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, PartitionDesc { state: PartitionState::PartitionActive as i32, ..Default::default() }),
-                    (2, PartitionDesc { state: PartitionState::PartitionInactive as i32, ..Default::default() }),
+                    (
+                        1,
+                        PartitionDesc {
+                            state: PartitionState::PartitionActive as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        PartitionDesc {
+                            state: PartitionState::PartitionInactive as i32,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
                 owners: HashMap::from([
-                    (multi_partition_owner_instance_id("instance-zone-a-1", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-a-1", 2), OwnerDesc { owned_partition: 2, ..Default::default() }),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-a-1", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-a-1", 2),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
             },
             HashMap::new(),
@@ -237,18 +265,54 @@ fn test_multi_partition_instance_ring_get_replication_set_for_partition_and_oper
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, PartitionDesc { state: PartitionState::PartitionActive as i32, ..Default::default() }),
-                    (2, PartitionDesc { state: PartitionState::PartitionInactive as i32, ..Default::default() }),
+                    (
+                        1,
+                        PartitionDesc {
+                            state: PartitionState::PartitionActive as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        PartitionDesc {
+                            state: PartitionState::PartitionInactive as i32,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
                 owners: HashMap::from([
-                    (multi_partition_owner_instance_id("instance-zone-a-1", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-a-1", 2), OwnerDesc { owned_partition: 2, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-b-1", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-a-1", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-a-1", 2),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-b-1", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
             },
             HashMap::from([
-                ("instance-zone-a-1".into(), mk_inst("instance-zone-a-1", "a", now_s, false)),
-                ("instance-zone-b-1".into(), mk_inst("instance-zone-b-1", "b", now_s, false)),
+                (
+                    "instance-zone-a-1".into(),
+                    mk_inst("instance-zone-a-1", "a", now_s, false),
+                ),
+                (
+                    "instance-zone-b-1".into(),
+                    mk_inst("instance-zone-b-1", "b", now_s, false),
+                ),
             ]),
             Expected::Set(ComparableSet {
                 instances: vec!["instance-zone-a-1".into(), "instance-zone-b-1".into()],
@@ -260,18 +324,54 @@ fn test_multi_partition_instance_ring_get_replication_set_for_partition_and_oper
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, PartitionDesc { state: PartitionState::PartitionActive as i32, ..Default::default() }),
-                    (2, PartitionDesc { state: PartitionState::PartitionInactive as i32, ..Default::default() }),
+                    (
+                        1,
+                        PartitionDesc {
+                            state: PartitionState::PartitionActive as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        PartitionDesc {
+                            state: PartitionState::PartitionInactive as i32,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
                 owners: HashMap::from([
-                    (multi_partition_owner_instance_id("instance-zone-a-1", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-a-1", 2), OwnerDesc { owned_partition: 2, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-b-1", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-a-1", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-a-1", 2),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-b-1", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
             },
             HashMap::from([
-                ("instance-zone-a-1".into(), mk_inst("instance-zone-a-1", "a", now_s - 120, false)),
-                ("instance-zone-b-1".into(), mk_inst("instance-zone-b-1", "b", now_s - 180, false)),
+                (
+                    "instance-zone-a-1".into(),
+                    mk_inst("instance-zone-a-1", "a", now_s - 120, false),
+                ),
+                (
+                    "instance-zone-b-1".into(),
+                    mk_inst("instance-zone-b-1", "b", now_s - 180, false),
+                ),
             ]),
             Expected::TooManyUnhealthy,
         ),
@@ -279,18 +379,54 @@ fn test_multi_partition_instance_ring_get_replication_set_for_partition_and_oper
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, PartitionDesc { state: PartitionState::PartitionActive as i32, ..Default::default() }),
-                    (2, PartitionDesc { state: PartitionState::PartitionInactive as i32, ..Default::default() }),
+                    (
+                        1,
+                        PartitionDesc {
+                            state: PartitionState::PartitionActive as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        PartitionDesc {
+                            state: PartitionState::PartitionInactive as i32,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
                 owners: HashMap::from([
-                    (multi_partition_owner_instance_id("instance-zone-a-1", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-a-1", 2), OwnerDesc { owned_partition: 2, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-b-1", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-a-1", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-a-1", 2),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-b-1", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
             },
             HashMap::from([
-                ("instance-zone-a-1".into(), mk_inst("instance-zone-a-1", "a", now_s - 120, false)),
-                ("instance-zone-b-1".into(), mk_inst("instance-zone-b-1", "b", now_s, false)),
+                (
+                    "instance-zone-a-1".into(),
+                    mk_inst("instance-zone-a-1", "a", now_s - 120, false),
+                ),
+                (
+                    "instance-zone-b-1".into(),
+                    mk_inst("instance-zone-b-1", "b", now_s, false),
+                ),
             ]),
             Expected::Set(ComparableSet {
                 instances: vec!["instance-zone-b-1".into()],
@@ -302,21 +438,69 @@ fn test_multi_partition_instance_ring_get_replication_set_for_partition_and_oper
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, PartitionDesc { state: PartitionState::PartitionActive as i32, ..Default::default() }),
-                    (2, PartitionDesc { state: PartitionState::PartitionInactive as i32, ..Default::default() }),
+                    (
+                        1,
+                        PartitionDesc {
+                            state: PartitionState::PartitionActive as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        PartitionDesc {
+                            state: PartitionState::PartitionInactive as i32,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
                 owners: HashMap::from([
-                    (multi_partition_owner_instance_id("instance-zone-a-1", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-a-2", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-b-1", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-b-2", 2), OwnerDesc { owned_partition: 2, ..Default::default() }),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-a-1", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-a-2", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-b-1", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-b-2", 2),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
             },
             HashMap::from([
-                ("instance-zone-a-1".into(), mk_inst("instance-zone-a-1", "a", now_s, false)),
-                ("instance-zone-a-2".into(), mk_inst("instance-zone-a-2", "a", now_s, false)),
-                ("instance-zone-b-1".into(), mk_inst("instance-zone-b-1", "b", now_s, false)),
-                ("instance-zone-b-2".into(), mk_inst("instance-zone-b-2", "b", now_s, false)),
+                (
+                    "instance-zone-a-1".into(),
+                    mk_inst("instance-zone-a-1", "a", now_s, false),
+                ),
+                (
+                    "instance-zone-a-2".into(),
+                    mk_inst("instance-zone-a-2", "a", now_s, false),
+                ),
+                (
+                    "instance-zone-b-1".into(),
+                    mk_inst("instance-zone-b-1", "b", now_s, false),
+                ),
+                (
+                    "instance-zone-b-2".into(),
+                    mk_inst("instance-zone-b-2", "b", now_s, false),
+                ),
             ]),
             Expected::Set(ComparableSet {
                 instances: vec!["instance-zone-a-2".into(), "instance-zone-b-1".into()],
@@ -328,21 +512,69 @@ fn test_multi_partition_instance_ring_get_replication_set_for_partition_and_oper
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, PartitionDesc { state: PartitionState::PartitionActive as i32, ..Default::default() }),
-                    (2, PartitionDesc { state: PartitionState::PartitionInactive as i32, ..Default::default() }),
+                    (
+                        1,
+                        PartitionDesc {
+                            state: PartitionState::PartitionActive as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        PartitionDesc {
+                            state: PartitionState::PartitionInactive as i32,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
                 owners: HashMap::from([
-                    (multi_partition_owner_instance_id("instance-zone-a-1", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-a-2", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-b-1", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-b-2", 2), OwnerDesc { owned_partition: 2, ..Default::default() }),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-a-1", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-a-2", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-b-1", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-b-2", 2),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
             },
             HashMap::from([
-                ("instance-zone-a-1".into(), mk_inst("instance-zone-a-1", "a", now_s, false)),
-                ("instance-zone-a-2".into(), mk_inst("instance-zone-a-2", "a", now_s, true)),
-                ("instance-zone-b-1".into(), mk_inst("instance-zone-b-1", "b", now_s, false)),
-                ("instance-zone-b-2".into(), mk_inst("instance-zone-b-2", "b", now_s, false)),
+                (
+                    "instance-zone-a-1".into(),
+                    mk_inst("instance-zone-a-1", "a", now_s, false),
+                ),
+                (
+                    "instance-zone-a-2".into(),
+                    mk_inst("instance-zone-a-2", "a", now_s, true),
+                ),
+                (
+                    "instance-zone-b-1".into(),
+                    mk_inst("instance-zone-b-1", "b", now_s, false),
+                ),
+                (
+                    "instance-zone-b-2".into(),
+                    mk_inst("instance-zone-b-2", "b", now_s, false),
+                ),
             ]),
             Expected::Set(ComparableSet {
                 instances: vec!["instance-zone-a-1".into(), "instance-zone-b-1".into()],
@@ -354,20 +586,62 @@ fn test_multi_partition_instance_ring_get_replication_set_for_partition_and_oper
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, PartitionDesc { state: PartitionState::PartitionActive as i32, ..Default::default() }),
-                    (2, PartitionDesc { state: PartitionState::PartitionInactive as i32, ..Default::default() }),
+                    (
+                        1,
+                        PartitionDesc {
+                            state: PartitionState::PartitionActive as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        PartitionDesc {
+                            state: PartitionState::PartitionInactive as i32,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
                 owners: HashMap::from([
-                    (multi_partition_owner_instance_id("instance-zone-a-2", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-b-1", 1), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    (multi_partition_owner_instance_id("instance-zone-b-2", 2), OwnerDesc { owned_partition: 2, ..Default::default() }),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-a-2", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-b-1", 1),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        multi_partition_owner_instance_id("instance-zone-b-2", 2),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
             },
             HashMap::from([
-                ("instance-zone-a-1".into(), mk_inst("instance-zone-a-1", "a", now_s, false)),
-                ("instance-zone-a-2".into(), mk_inst("instance-zone-a-2", "a", now_s, true)),
-                ("instance-zone-b-1".into(), mk_inst("instance-zone-b-1", "b", now_s, false)),
-                ("instance-zone-b-2".into(), mk_inst("instance-zone-b-2", "b", now_s, false)),
+                (
+                    "instance-zone-a-1".into(),
+                    mk_inst("instance-zone-a-1", "a", now_s, false),
+                ),
+                (
+                    "instance-zone-a-2".into(),
+                    mk_inst("instance-zone-a-2", "a", now_s, true),
+                ),
+                (
+                    "instance-zone-b-1".into(),
+                    mk_inst("instance-zone-b-1", "b", now_s, false),
+                ),
+                (
+                    "instance-zone-b-2".into(),
+                    mk_inst("instance-zone-b-2", "b", now_s, false),
+                ),
             ]),
             Expected::Set(ComparableSet {
                 instances: vec!["instance-zone-a-2".into(), "instance-zone-b-1".into()],
@@ -456,14 +730,9 @@ async fn test_partition_instance_lifecycler() {
             actual.owners_by_partition()[&1]
         );
 
-        let l1b = PartitionInstanceLifecycler::new(
-            cfg1b,
-            "test",
-            RING_KEY,
-            Arc::clone(&store),
-            None,
-        )
-        .unwrap();
+        let l1b =
+            PartitionInstanceLifecycler::new(cfg1b, "test", RING_KEY, Arc::clone(&store), None)
+                .unwrap();
         let s1b = l1b.into_service();
         start_and_await_running(ServiceContext::background(), s1b.as_ref())
             .await
@@ -471,7 +740,10 @@ async fn test_partition_instance_lifecycler() {
 
         let actual = get_partition_ring_from_store(store.as_ref(), RING_KEY).await;
         assert_eq!(
-            vec!["instance-zone-a-1".to_string(), "instance-zone-b-1".to_string()],
+            vec![
+                "instance-zone-a-1".to_string(),
+                "instance-zone-b-1".to_string()
+            ],
             actual.owners_by_partition()[&1]
         );
 
@@ -525,13 +797,17 @@ async fn test_partition_instance_lifecycler() {
             actual.owners_by_partition()[&1]
         );
 
-        let ok = poll(2 * cfg.wait_owners_duration_on_pending, eventually_tick, || {
-            let store = Arc::clone(&store);
-            async move {
-                get_partition_state_from_store(store.as_ref(), RING_KEY, 1).await
-                    == PartitionState::PartitionActive
-            }
-        })
+        let ok = poll(
+            2 * cfg.wait_owners_duration_on_pending,
+            eventually_tick,
+            || {
+                let store = Arc::clone(&store);
+                async move {
+                    get_partition_state_from_store(store.as_ref(), RING_KEY, 1).await
+                        == PartitionState::PartitionActive
+                }
+            },
+        )
         .await;
         assert!(ok);
         assert!(start_time.elapsed() >= cfg.wait_owners_duration_on_pending);
@@ -574,7 +850,10 @@ async fn test_partition_instance_lifecycler() {
         assert_eq!(2, actual.partitions.len());
         assert_map_elements_match(
             BTreeMap::from([
-                (1, vec!["instance-zone-a-1".into(), "instance-zone-b-1".into()]),
+                (
+                    1,
+                    vec!["instance-zone-a-1".into(), "instance-zone-b-1".into()],
+                ),
                 (2, vec!["instance-zone-a-2".into()]),
             ]),
             actual.owners_by_partition(),
@@ -620,11 +899,9 @@ async fn test_partition_instance_lifecycler() {
         })
         .await;
         assert!(removed);
-        assert!(
-            get_partition_ring_from_store(store.as_ref(), RING_KEY)
-                .await
-                .has_partition(2)
-        );
+        assert!(get_partition_ring_from_store(store.as_ref(), RING_KEY)
+            .await
+            .has_partition(2));
 
         stop_and_await_terminated(ServiceContext::background(), s2a.as_ref())
             .await
@@ -720,15 +997,20 @@ async fn test_partition_instance_lifecycler() {
 
         start_ctx.cancel();
         let err = h.await.unwrap();
-        assert!(err.to_string().contains("canceled") || matches!(err, mimir_common::services::ServiceError::Canceled));
+        assert!(
+            err.to_string().contains("canceled")
+                || matches!(err, mimir_common::services::ServiceError::Canceled)
+        );
 
         let actual = get_partition_ring_from_store(store.as_ref(), RING_KEY).await;
         assert!(!actual.has_partition(1));
-        assert!(poll(Duration::from_secs(1), eventually_tick, || {
-            let svc = Arc::clone(&svc);
-            async move { svc.state() == State::Failed }
-        })
-        .await);
+        assert!(
+            poll(Duration::from_secs(1), eventually_tick, || {
+                let svc = Arc::clone(&svc);
+                async move { svc.state() == State::Failed }
+            })
+            .await
+        );
     }
 
     // Subtest 6: register and unregister with multi-owner ID
@@ -852,21 +1134,23 @@ async fn test_partition_instance_lifecycler() {
 async fn test_partition_instance_lifecycler_get_and_change_partition_state() {
     let store: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(partition_ring_desc_codec()));
     let cfg = create_test_pil_config(1, "instance-1");
-    let lc = PartitionInstanceLifecycler::new(cfg, "test", RING_KEY, Arc::clone(&store), None)
-        .unwrap();
+    let lc =
+        PartitionInstanceLifecycler::new(cfg, "test", RING_KEY, Arc::clone(&store), None).unwrap();
     let svc = lc.clone().into_service();
     start_and_await_running(ServiceContext::background(), svc.as_ref())
         .await
         .unwrap();
 
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(10), || {
-        let s = Arc::clone(&store);
-        async move {
-            get_partition_state_from_store(s.as_ref(), RING_KEY, 1).await
-                == PartitionState::PartitionActive
-        }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(10), || {
+            let s = Arc::clone(&store);
+            async move {
+                get_partition_state_from_store(s.as_ref(), RING_KEY, 1).await
+                    == PartitionState::PartitionActive
+            }
+        })
+        .await
+    );
 
     let (actual_state, _) = lc.get_partition_state().await.unwrap();
     assert_eq!(PartitionState::PartitionActive, actual_state);
@@ -944,7 +1228,11 @@ fn test_new_partition_instance_lifecycler_validates_partition_id() {
         let mut cfg = derived_tokens_lifecycler_config(pid, derived);
         cfg.max_derived_token_partitions = max_p;
         let res = PartitionInstanceLifecycler::new(cfg, "test", RING_KEY, Arc::clone(&store), None);
-        assert_eq!(valid, res.is_ok(), "pid={pid} max={max_p} derived={derived}");
+        assert_eq!(
+            valid,
+            res.is_ok(),
+            "pid={pid} max={max_p} derived={derived}"
+        );
     }
 }
 
@@ -952,7 +1240,11 @@ fn test_new_partition_instance_lifecycler_validates_partition_id() {
 #[tokio::test]
 async fn test_partition_instance_lifecycler_create_partition() {
     for (derived, expected_scheme, expected_tokens) in [
-        (false, PartitionTokenScheme::PartitionTokensStored, OPTIMAL_TOKENS_PER_INSTANCE),
+        (
+            false,
+            PartitionTokenScheme::PartitionTokensStored,
+            OPTIMAL_TOKENS_PER_INSTANCE,
+        ),
         (true, PartitionTokenScheme::PartitionTokensSmt512, 0),
     ] {
         let store: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(partition_ring_desc_codec()));
@@ -1055,20 +1347,50 @@ fn test_partition_instance_ring_get_replication_sets_for_operation() {
         (
             PartitionRingDesc::default(),
             HashMap::from([
-                ("instance-1".into(), mk_inst("instance-1", "", InstanceState::Active, now_s)),
-                ("instance-2".into(), mk_inst("instance-2", "", InstanceState::Active, now_s)),
+                (
+                    "instance-1".into(),
+                    mk_inst("instance-1", "", InstanceState::Active, now_s),
+                ),
+                (
+                    "instance-2".into(),
+                    mk_inst("instance-2", "", InstanceState::Active, now_s),
+                ),
             ]),
             Expected::EmptyRing,
         ),
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, PartitionDesc { state: PartitionState::PartitionActive as i32, ..Default::default() }),
-                    (2, PartitionDesc { state: PartitionState::PartitionInactive as i32, ..Default::default() }),
+                    (
+                        1,
+                        PartitionDesc {
+                            state: PartitionState::PartitionActive as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        PartitionDesc {
+                            state: PartitionState::PartitionInactive as i32,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
                 owners: HashMap::from([
-                    ("instance-1".into(), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    ("instance-2".into(), OwnerDesc { owned_partition: 2, ..Default::default() }),
+                    (
+                        "instance-1".into(),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-2".into(),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
             },
             HashMap::new(),
@@ -1077,111 +1399,356 @@ fn test_partition_instance_ring_get_replication_sets_for_operation() {
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, PartitionDesc { state: PartitionState::PartitionActive as i32, ..Default::default() }),
-                    (2, PartitionDesc { state: PartitionState::PartitionInactive as i32, ..Default::default() }),
+                    (
+                        1,
+                        PartitionDesc {
+                            state: PartitionState::PartitionActive as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        PartitionDesc {
+                            state: PartitionState::PartitionInactive as i32,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
                 owners: HashMap::from([
-                    ("instance-zone-a-1".into(), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    ("instance-zone-a-2".into(), OwnerDesc { owned_partition: 2, ..Default::default() }),
-                    ("instance-zone-b-2".into(), OwnerDesc { owned_partition: 2, ..Default::default() }),
+                    (
+                        "instance-zone-a-1".into(),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-zone-a-2".into(),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-zone-b-2".into(),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
             },
             HashMap::from([
-                ("instance-zone-a-1".into(), mk_inst("instance-zone-a-1", "a", InstanceState::Active, now_s)),
-                ("instance-zone-a-2".into(), mk_inst("instance-zone-a-2", "a", InstanceState::Active, now_s)),
-                ("instance-zone-b-2".into(), mk_inst("instance-zone-b-2", "b", InstanceState::Active, now_s)),
+                (
+                    "instance-zone-a-1".into(),
+                    mk_inst("instance-zone-a-1", "a", InstanceState::Active, now_s),
+                ),
+                (
+                    "instance-zone-a-2".into(),
+                    mk_inst("instance-zone-a-2", "a", InstanceState::Active, now_s),
+                ),
+                (
+                    "instance-zone-b-2".into(),
+                    mk_inst("instance-zone-b-2", "b", InstanceState::Active, now_s),
+                ),
             ]),
             Expected::Sets(vec![
-                ComparableSet { partition_id: 1, instances: vec!["instance-zone-a-1".into()], max_unavailable_zones: 0 },
-                ComparableSet { partition_id: 2, instances: vec!["instance-zone-a-2".into(), "instance-zone-b-2".into()], max_unavailable_zones: 1 },
+                ComparableSet {
+                    partition_id: 1,
+                    instances: vec!["instance-zone-a-1".into()],
+                    max_unavailable_zones: 0,
+                },
+                ComparableSet {
+                    partition_id: 2,
+                    instances: vec!["instance-zone-a-2".into(), "instance-zone-b-2".into()],
+                    max_unavailable_zones: 1,
+                },
             ]),
         ),
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, PartitionDesc { state: PartitionState::PartitionActive as i32, ..Default::default() }),
-                    (2, PartitionDesc { state: PartitionState::PartitionInactive as i32, ..Default::default() }),
+                    (
+                        1,
+                        PartitionDesc {
+                            state: PartitionState::PartitionActive as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        PartitionDesc {
+                            state: PartitionState::PartitionInactive as i32,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
                 owners: HashMap::from([
-                    ("instance-zone-a-1".into(), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    ("instance-zone-a-2".into(), OwnerDesc { owned_partition: 2, ..Default::default() }),
-                    ("instance-zone-b-2".into(), OwnerDesc { owned_partition: 2, ..Default::default() }),
+                    (
+                        "instance-zone-a-1".into(),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-zone-a-2".into(),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-zone-b-2".into(),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
             },
             HashMap::from([
-                ("instance-zone-a-1".into(), mk_inst("instance-zone-a-1", "a", InstanceState::Active, now_s)),
-                ("instance-zone-a-2".into(), mk_inst("instance-zone-a-2", "a", InstanceState::Active, now_s - 120)),
+                (
+                    "instance-zone-a-1".into(),
+                    mk_inst("instance-zone-a-1", "a", InstanceState::Active, now_s),
+                ),
+                (
+                    "instance-zone-a-2".into(),
+                    mk_inst("instance-zone-a-2", "a", InstanceState::Active, now_s - 120),
+                ),
             ]),
             Expected::TooManyUnhealthy,
         ),
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, PartitionDesc { state: PartitionState::PartitionActive as i32, ..Default::default() }),
-                    (2, PartitionDesc { state: PartitionState::PartitionInactive as i32, ..Default::default() }),
+                    (
+                        1,
+                        PartitionDesc {
+                            state: PartitionState::PartitionActive as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        PartitionDesc {
+                            state: PartitionState::PartitionInactive as i32,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
                 owners: HashMap::from([
-                    ("instance-zone-a-1".into(), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    ("instance-zone-b-1".into(), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    ("instance-zone-a-2".into(), OwnerDesc { owned_partition: 2, ..Default::default() }),
-                    ("instance-zone-b-2".into(), OwnerDesc { owned_partition: 2, ..Default::default() }),
+                    (
+                        "instance-zone-a-1".into(),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-zone-b-1".into(),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-zone-a-2".into(),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-zone-b-2".into(),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
             },
             HashMap::from([
-                ("instance-zone-a-1".into(), mk_inst("instance-zone-a-1", "a", InstanceState::Active, now_s)),
-                ("instance-zone-b-1".into(), mk_inst("instance-zone-a-1", "a", InstanceState::Leaving, now_s)),
-                ("instance-zone-a-2".into(), mk_inst("instance-zone-a-2", "a", InstanceState::Active, now_s)),
-                ("instance-zone-b-2".into(), mk_inst("instance-zone-b-2", "b", InstanceState::Active, now_s - 120)),
+                (
+                    "instance-zone-a-1".into(),
+                    mk_inst("instance-zone-a-1", "a", InstanceState::Active, now_s),
+                ),
+                (
+                    "instance-zone-b-1".into(),
+                    mk_inst("instance-zone-a-1", "a", InstanceState::Leaving, now_s),
+                ),
+                (
+                    "instance-zone-a-2".into(),
+                    mk_inst("instance-zone-a-2", "a", InstanceState::Active, now_s),
+                ),
+                (
+                    "instance-zone-b-2".into(),
+                    mk_inst("instance-zone-b-2", "b", InstanceState::Active, now_s - 120),
+                ),
             ]),
             Expected::Sets(vec![
-                ComparableSet { partition_id: 1, instances: vec!["instance-zone-a-1".into()], max_unavailable_zones: 0 },
-                ComparableSet { partition_id: 2, instances: vec!["instance-zone-a-2".into()], max_unavailable_zones: 0 },
+                ComparableSet {
+                    partition_id: 1,
+                    instances: vec!["instance-zone-a-1".into()],
+                    max_unavailable_zones: 0,
+                },
+                ComparableSet {
+                    partition_id: 2,
+                    instances: vec!["instance-zone-a-2".into()],
+                    max_unavailable_zones: 0,
+                },
             ]),
         ),
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, PartitionDesc { state: PartitionState::PartitionActive as i32, ..Default::default() }),
-                    (2, PartitionDesc { state: PartitionState::PartitionInactive as i32, ..Default::default() }),
+                    (
+                        1,
+                        PartitionDesc {
+                            state: PartitionState::PartitionActive as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        PartitionDesc {
+                            state: PartitionState::PartitionInactive as i32,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
                 owners: HashMap::from([
-                    ("instance-zone-a-1".into(), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    ("instance-zone-b-1".into(), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    ("instance-zone-a-2".into(), OwnerDesc { owned_partition: 2, ..Default::default() }),
-                    ("instance-zone-b-2".into(), OwnerDesc { owned_partition: 2, ..Default::default() }),
+                    (
+                        "instance-zone-a-1".into(),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-zone-b-1".into(),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-zone-a-2".into(),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-zone-b-2".into(),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
             },
             HashMap::from([
-                ("instance-zone-a-1".into(), mk_inst("instance-zone-a-1", "a", InstanceState::Active, now_s)),
-                ("instance-zone-b-2".into(), mk_inst("instance-zone-b-2", "b", InstanceState::Active, now_s)),
+                (
+                    "instance-zone-a-1".into(),
+                    mk_inst("instance-zone-a-1", "a", InstanceState::Active, now_s),
+                ),
+                (
+                    "instance-zone-b-2".into(),
+                    mk_inst("instance-zone-b-2", "b", InstanceState::Active, now_s),
+                ),
             ]),
             Expected::Sets(vec![
-                ComparableSet { partition_id: 1, instances: vec!["instance-zone-a-1".into()], max_unavailable_zones: 0 },
-                ComparableSet { partition_id: 2, instances: vec!["instance-zone-b-2".into()], max_unavailable_zones: 0 },
+                ComparableSet {
+                    partition_id: 1,
+                    instances: vec!["instance-zone-a-1".into()],
+                    max_unavailable_zones: 0,
+                },
+                ComparableSet {
+                    partition_id: 2,
+                    instances: vec!["instance-zone-b-2".into()],
+                    max_unavailable_zones: 0,
+                },
             ]),
         ),
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, PartitionDesc { state: PartitionState::PartitionActive as i32, ..Default::default() }),
-                    (2, PartitionDesc { state: PartitionState::PartitionInactive as i32, ..Default::default() }),
+                    (
+                        1,
+                        PartitionDesc {
+                            state: PartitionState::PartitionActive as i32,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        PartitionDesc {
+                            state: PartitionState::PartitionInactive as i32,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
                 owners: HashMap::from([
-                    ("instance-zone-a-1".into(), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    ("instance-zone-b-1".into(), OwnerDesc { owned_partition: 1, ..Default::default() }),
-                    ("instance-zone-a-2".into(), OwnerDesc { owned_partition: 2, ..Default::default() }),
-                    ("instance-zone-b-2".into(), OwnerDesc { owned_partition: 2, ..Default::default() }),
+                    (
+                        "instance-zone-a-1".into(),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-zone-b-1".into(),
+                        OwnerDesc {
+                            owned_partition: 1,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-zone-a-2".into(),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "instance-zone-b-2".into(),
+                        OwnerDesc {
+                            owned_partition: 2,
+                            ..Default::default()
+                        },
+                    ),
                 ]),
             },
             HashMap::from([
-                ("instance-zone-a-1".into(), mk_inst("instance-zone-a-1", "fixed", InstanceState::Active, now_s)),
-                ("instance-zone-b-1".into(), mk_inst("instance-zone-b-1", "fixed", InstanceState::Active, now_s)),
-                ("instance-zone-a-2".into(), mk_inst("instance-zone-a-2", "fixed", InstanceState::Active, now_s)),
-                ("instance-zone-b-2".into(), mk_inst("instance-zone-b-2", "fixed", InstanceState::Active, now_s)),
+                (
+                    "instance-zone-a-1".into(),
+                    mk_inst("instance-zone-a-1", "fixed", InstanceState::Active, now_s),
+                ),
+                (
+                    "instance-zone-b-1".into(),
+                    mk_inst("instance-zone-b-1", "fixed", InstanceState::Active, now_s),
+                ),
+                (
+                    "instance-zone-a-2".into(),
+                    mk_inst("instance-zone-a-2", "fixed", InstanceState::Active, now_s),
+                ),
+                (
+                    "instance-zone-b-2".into(),
+                    mk_inst("instance-zone-b-2", "fixed", InstanceState::Active, now_s),
+                ),
             ]),
             Expected::Sets(vec![
-                ComparableSet { partition_id: 1, instances: vec!["instance-zone-a-1".into(), "instance-zone-b-1".into()], max_unavailable_zones: 0 },
-                ComparableSet { partition_id: 2, instances: vec!["instance-zone-a-2".into(), "instance-zone-b-2".into()], max_unavailable_zones: 0 },
+                ComparableSet {
+                    partition_id: 1,
+                    instances: vec!["instance-zone-a-1".into(), "instance-zone-b-1".into()],
+                    max_unavailable_zones: 0,
+                },
+                ComparableSet {
+                    partition_id: 2,
+                    instances: vec!["instance-zone-a-2".into(), "instance-zone-b-2".into()],
+                    max_unavailable_zones: 0,
+                },
             ]),
         ),
     ];
@@ -1229,17 +1796,68 @@ fn test_partition_instance_ring_shuffle_shard() {
     let now_s = system_time_to_unix_secs(now);
 
     let mut desc = PartitionRingDesc::default();
-    desc.add_partition(1, PartitionState::PartitionActive, now - Duration::from_secs(7200));
-    desc.add_partition(2, PartitionState::PartitionActive, now - Duration::from_secs(1800));
-    desc.add_partition(3, PartitionState::PartitionActive, now - Duration::from_secs(1800));
-    desc.add_or_update_owner("instance-1", OwnerState::OwnerActive, 1, now - Duration::from_secs(1800));
-    desc.add_or_update_owner("instance-2", OwnerState::OwnerActive, 2, now - Duration::from_secs(1800));
-    desc.add_or_update_owner("instance-3", OwnerState::OwnerActive, 3, now - Duration::from_secs(1800));
+    desc.add_partition(
+        1,
+        PartitionState::PartitionActive,
+        now - Duration::from_secs(7200),
+    );
+    desc.add_partition(
+        2,
+        PartitionState::PartitionActive,
+        now - Duration::from_secs(1800),
+    );
+    desc.add_partition(
+        3,
+        PartitionState::PartitionActive,
+        now - Duration::from_secs(1800),
+    );
+    desc.add_or_update_owner(
+        "instance-1",
+        OwnerState::OwnerActive,
+        1,
+        now - Duration::from_secs(1800),
+    );
+    desc.add_or_update_owner(
+        "instance-2",
+        OwnerState::OwnerActive,
+        2,
+        now - Duration::from_secs(1800),
+    );
+    desc.add_or_update_owner(
+        "instance-3",
+        OwnerState::OwnerActive,
+        3,
+        now - Duration::from_secs(1800),
+    );
 
     let instances = HashMap::from([
-        ("instance-1".into(), InstanceDesc { id: "instance-1".into(), state: InstanceState::Active as i32, timestamp: now_s, ..Default::default() }),
-        ("instance-2".into(), InstanceDesc { id: "instance-2".into(), state: InstanceState::Active as i32, timestamp: now_s, ..Default::default() }),
-        ("instance-3".into(), InstanceDesc { id: "instance-3".into(), state: InstanceState::Active as i32, timestamp: now_s, ..Default::default() }),
+        (
+            "instance-1".into(),
+            InstanceDesc {
+                id: "instance-1".into(),
+                state: InstanceState::Active as i32,
+                timestamp: now_s,
+                ..Default::default()
+            },
+        ),
+        (
+            "instance-2".into(),
+            InstanceDesc {
+                id: "instance-2".into(),
+                state: InstanceState::Active as i32,
+                timestamp: now_s,
+                ..Default::default()
+            },
+        ),
+        (
+            "instance-3".into(),
+            InstanceDesc {
+                id: "instance-3".into(),
+                state: InstanceState::Active as i32,
+                timestamp: now_s,
+                ..Default::default()
+            },
+        ),
     ]);
 
     let p_ring = PartitionRing::new(desc).unwrap();
@@ -1276,8 +1894,17 @@ async fn write_partition_and_owner(
             key,
             Box::new(move |_| {
                 let mut desc = PartitionRingDesc::default();
-                desc.add_partition(partition_id, PartitionState::PartitionActive, SystemTime::now());
-                desc.add_or_update_owner(&owner_id, OwnerState::OwnerActive, partition_id, SystemTime::now());
+                desc.add_partition(
+                    partition_id,
+                    PartitionState::PartitionActive,
+                    SystemTime::now(),
+                );
+                desc.add_or_update_owner(
+                    &owner_id,
+                    OwnerState::OwnerActive,
+                    partition_id,
+                    SystemTime::now(),
+                );
                 Ok(CasOutcome::Update(Box::new(desc)))
             }),
         )
@@ -1313,11 +1940,16 @@ async fn test_partition_instance_rings() {
     start_and_await_running(ServiceContext::background(), svc.as_ref())
         .await
         .unwrap();
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(10), || {
-        let w = Arc::clone(&watchers);
-        async move { w.partition_ring(0).is_some_and(|r| r.partitions_count() > 0) }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(10), || {
+            let w = Arc::clone(&watchers);
+            async move {
+                w.partition_ring(0)
+                    .is_some_and(|r| r.partitions_count() > 0)
+            }
+        })
+        .await
+    );
 
     let now_s = system_time_to_unix_secs(SystemTime::now());
     let instance_ring: Arc<dyn InstanceRingReader> = Arc::new(StaticInstanceRing {
@@ -1382,11 +2014,16 @@ async fn test_partition_instance_rings_single_ring() {
     start_and_await_running(ServiceContext::background(), svc.as_ref())
         .await
         .unwrap();
-    assert!(poll(Duration::from_secs(1), Duration::from_millis(10), || {
-        let w = Arc::clone(&watchers);
-        async move { w.partition_ring(0).is_some_and(|r| r.partitions_count() > 0) }
-    })
-    .await);
+    assert!(
+        poll(Duration::from_secs(1), Duration::from_millis(10), || {
+            let w = Arc::clone(&watchers);
+            async move {
+                w.partition_ring(0)
+                    .is_some_and(|r| r.partitions_count() > 0)
+            }
+        })
+        .await
+    );
 
     let rings = PartitionInstanceRings::new(
         &watchers,
@@ -1509,7 +2146,13 @@ fn test_partition_ring_shuffle_shard_cache() {
                         .iter()
                         .filter(|&&s| s != PartitionState::PartitionPending)
                         .count();
-                    let mut sizes = vec![0usize, non_pending, r.partitions_count(), r.partitions_count() + 1, usize::MAX];
+                    let mut sizes = vec![
+                        0usize,
+                        non_pending,
+                        r.partitions_count(),
+                        r.partitions_count() + 1,
+                        usize::MAX,
+                    ];
                     for sz in (r.partitions_count() + 2)..(r.partitions_count() + 34) {
                         sizes.push(sz);
                     }
@@ -1607,12 +2250,7 @@ fn test_partition_ring_shuffle_shard_cache() {
                 assert_eq!(1, r.cache_with_lookback_len());
 
                 let longer = r
-                    .shuffle_shard_with_lookback(
-                        "tenant",
-                        0,
-                        Duration::from_secs(7200),
-                        late_time,
-                    )
+                    .shuffle_shard_with_lookback("tenant", 0, Duration::from_secs(7200), late_time)
                     .unwrap();
                 assert_eq!(vec![1, 2, 3], longer.partition_ids());
                 assert!(!Arc::ptr_eq(&late, &longer));
@@ -1623,19 +2261,36 @@ fn test_partition_ring_shuffle_shard_cache() {
             {
                 let old = new_partition_ring_for_cache_test(
                     cache_size,
-                    &[PartitionState::PartitionActive, PartitionState::PartitionActive],
+                    &[
+                        PartitionState::PartitionActive,
+                        PartitionState::PartitionActive,
+                    ],
                 );
                 let requested_size = 3;
-                let before = shuffle_shard_for_cache_test(&old, "tenant", requested_size, lookback, now);
+                let before =
+                    shuffle_shard_for_cache_test(&old, "tenant", requested_size, lookback, now);
                 assert_eq!(vec![1, 2], before.partition_ids());
 
                 let mut desc = old.desc().clone();
-                desc.add_partition(3, PartitionState::PartitionActive, now - Duration::from_secs(7200));
-                desc.add_partition(4, PartitionState::PartitionActive, now - Duration::from_secs(7200));
-                let replacement =
-                    PartitionRing::with_options(desc, old.options().clone()).unwrap();
+                desc.add_partition(
+                    3,
+                    PartitionState::PartitionActive,
+                    now - Duration::from_secs(7200),
+                );
+                desc.add_partition(
+                    4,
+                    PartitionState::PartitionActive,
+                    now - Duration::from_secs(7200),
+                );
+                let replacement = PartitionRing::with_options(desc, old.options().clone()).unwrap();
 
-                let after = shuffle_shard_for_cache_test(&replacement, "tenant", requested_size, lookback, now);
+                let after = shuffle_shard_for_cache_test(
+                    &replacement,
+                    "tenant",
+                    requested_size,
+                    lookback,
+                    now,
+                );
                 assert_eq!(requested_size, after.partition_ids().len());
                 assert!(!Arc::ptr_eq(&before, &after));
 
@@ -1643,7 +2298,8 @@ fn test_partition_ring_shuffle_shard_cache() {
                 assert_eq!(vec![1, 2, 3, 4], full.partition_ids());
                 assert_eq!(2, partition_ring_cache_entries(&replacement, lookback));
 
-                let old_again = shuffle_shard_for_cache_test(&old, "tenant", requested_size, lookback, now);
+                let old_again =
+                    shuffle_shard_for_cache_test(&old, "tenant", requested_size, lookback, now);
                 assert!(Arc::ptr_eq(&before, &old_again));
                 assert_eq!(vec![1, 2], old_again.partition_ids());
                 assert_eq!(1, partition_ring_cache_entries(&old, lookback));
@@ -1653,7 +2309,10 @@ fn test_partition_ring_shuffle_shard_cache() {
             {
                 let r = new_partition_ring_for_cache_test(
                     cache_size,
-                    &[PartitionState::PartitionActive, PartitionState::PartitionActive],
+                    &[
+                        PartitionState::PartitionActive,
+                        PartitionState::PartitionActive,
+                    ],
                 );
                 const WORKERS: usize = 16;
                 let barrier = Arc::new(std::sync::Barrier::new(WORKERS));
@@ -1849,10 +2508,30 @@ async fn test_partition_ring_editor_remove_multi_partition_owner() {
                 let mut desc = PartitionRingDesc::default();
                 let now = SystemTime::now();
                 desc.add_partition(1, PartitionState::PartitionActive, now);
-                desc.add_or_update_owner(&multi_partition_owner_instance_id("instance-1", 1), OwnerState::OwnerActive, 1, now);
-                desc.add_or_update_owner(&multi_partition_owner_instance_id("instance-1", 2), OwnerState::OwnerActive, 2, now);
-                desc.add_or_update_owner(&multi_partition_owner_instance_id("instance-2", 1), OwnerState::OwnerActive, 1, now);
-                desc.add_or_update_owner(&multi_partition_owner_instance_id("instance-2", 2), OwnerState::OwnerActive, 2, now);
+                desc.add_or_update_owner(
+                    &multi_partition_owner_instance_id("instance-1", 1),
+                    OwnerState::OwnerActive,
+                    1,
+                    now,
+                );
+                desc.add_or_update_owner(
+                    &multi_partition_owner_instance_id("instance-1", 2),
+                    OwnerState::OwnerActive,
+                    2,
+                    now,
+                );
+                desc.add_or_update_owner(
+                    &multi_partition_owner_instance_id("instance-2", 1),
+                    OwnerState::OwnerActive,
+                    1,
+                    now,
+                );
+                desc.add_or_update_owner(
+                    &multi_partition_owner_instance_id("instance-2", 2),
+                    OwnerState::OwnerActive,
+                    2,
+                    now,
+                );
                 Ok(CasOutcome::Update(Box::new(desc)))
             }),
         )
@@ -1926,7 +2605,10 @@ async fn test_partition_ring_editor_set_partition_state_change_lock() {
         get_partition_state_from_store(store.as_ref(), RING_KEY, 1).await
     );
 
-    editor.set_partition_state_change_lock(1, true).await.unwrap();
+    editor
+        .set_partition_state_change_lock(1, true)
+        .await
+        .unwrap();
     let err = editor
         .change_partition_state(1, PartitionState::PartitionInactive)
         .await
@@ -1940,7 +2622,10 @@ async fn test_partition_ring_editor_set_partition_state_change_lock() {
         get_partition_state_from_store(store.as_ref(), RING_KEY, 1).await
     );
 
-    editor.set_partition_state_change_lock(1, false).await.unwrap();
+    editor
+        .set_partition_state_change_lock(1, false)
+        .await
+        .unwrap();
     editor
         .change_partition_state(1, PartitionState::PartitionInactive)
         .await
@@ -1979,11 +2664,41 @@ fn partition_ring_page_test_desc() -> PartitionRingDesc {
             ),
         ]),
         owners: HashMap::from([
-            ("ingester-zone-a-0".into(), OwnerDesc { owned_partition: 1, ..Default::default() }),
-            ("ingester-zone-a-1".into(), OwnerDesc { owned_partition: 2, ..Default::default() }),
-            ("ingester-zone-b-0".into(), OwnerDesc { owned_partition: 1, ..Default::default() }),
-            ("ingester-zone-b-1".into(), OwnerDesc { owned_partition: 2, ..Default::default() }),
-            ("ingester-zone-b-2".into(), OwnerDesc { owned_partition: 3, ..Default::default() }),
+            (
+                "ingester-zone-a-0".into(),
+                OwnerDesc {
+                    owned_partition: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "ingester-zone-a-1".into(),
+                OwnerDesc {
+                    owned_partition: 2,
+                    ..Default::default()
+                },
+            ),
+            (
+                "ingester-zone-b-0".into(),
+                OwnerDesc {
+                    owned_partition: 1,
+                    ..Default::default()
+                },
+            ),
+            (
+                "ingester-zone-b-1".into(),
+                OwnerDesc {
+                    owned_partition: 2,
+                    ..Default::default()
+                },
+            ),
+            (
+                "ingester-zone-b-2".into(),
+                OwnerDesc {
+                    owned_partition: 3,
+                    ..Default::default()
+                },
+            ),
         ]),
     }
 }
@@ -2010,7 +2725,11 @@ async fn test_partition_ring_page_view(part_ring: Arc<PartitionRing>, expected_s
     assert_eq!(200, resp.status().as_u16());
     assert_eq!(
         "text/html",
-        resp.headers().get("content-type").unwrap().to_str().unwrap()
+        resp.headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
     );
     let body = resp.text().await.unwrap();
 
@@ -2061,7 +2780,8 @@ async fn test_partition_ring_page_view(part_ring: Arc<PartitionRing>, expected_s
     )
     .unwrap();
     assert!(p2_toks.is_match(&body_toks));
-    let p3_toks = Regex::new(r"(?m)<h2>\s*Partition: 3\s*</h2>\s*<p>\s*Tokens:<br/>\s*</p>").unwrap();
+    let p3_toks =
+        Regex::new(r"(?m)<h2>\s*Partition: 3\s*</h2>\s*<p>\s*Tokens:<br/>\s*</p>").unwrap();
     assert!(p3_toks.is_match(&body_toks));
 
     srv.abort();
@@ -2146,7 +2866,10 @@ async fn test_partition_ring_page_handler_change_partition_state() {
         .form(&[
             ("action", "change_state"),
             ("partition_id", "xxx"),
-            ("partition_state", PartitionState::PartitionActive.as_str_name()),
+            (
+                "partition_state",
+                PartitionState::PartitionActive.as_str_name(),
+            ),
         ])
         .send()
         .await
@@ -2160,7 +2883,10 @@ async fn test_partition_ring_page_handler_change_partition_state() {
         .form(&[
             ("action", "change_state"),
             ("partition_id", "100"),
-            ("partition_state", PartitionState::PartitionActive.as_str_name()),
+            (
+                "partition_state",
+                PartitionState::PartitionActive.as_str_name(),
+            ),
         ])
         .send()
         .await
@@ -2192,7 +2918,10 @@ async fn test_partition_ring_page_handler_change_partition_state() {
         .form(&[
             ("action", "change_state"),
             ("partition_id", "1"),
-            ("partition_state", PartitionState::PartitionPending.as_str_name()),
+            (
+                "partition_state",
+                PartitionState::PartitionPending.as_str_name(),
+            ),
         ])
         .send()
         .await
@@ -2214,7 +2943,10 @@ async fn test_partition_ring_page_handler_change_partition_state() {
         .form(&[
             ("action", "change_state"),
             ("partition_id", "1"),
-            ("partition_state", PartitionState::PartitionInactive.as_str_name()),
+            (
+                "partition_state",
+                PartitionState::PartitionInactive.as_str_name(),
+            ),
         ])
         .send()
         .await
@@ -2275,7 +3007,11 @@ async fn test_partition_ring_page_handler_change_partition_state() {
                     .and_then(|a| a.downcast_ref::<PartitionRingDesc>())
                     .cloned()
                     .unwrap_or_default();
-                let tokens = desc.partitions.get(&1).map(|p| p.tokens.clone()).unwrap_or_default();
+                let tokens = desc
+                    .partitions
+                    .get(&1)
+                    .map(|p| p.tokens.clone())
+                    .unwrap_or_default();
                 desc.partitions.insert(
                     1,
                     PartitionDesc {
@@ -2297,7 +3033,10 @@ async fn test_partition_ring_page_handler_change_partition_state() {
         .form(&[
             ("action", "change_state_and_lock"),
             ("partition_id", "1"),
-            ("partition_state", PartitionState::PartitionInactive.as_str_name()),
+            (
+                "partition_state",
+                PartitionState::PartitionInactive.as_str_name(),
+            ),
         ])
         .send()
         .await
@@ -2356,7 +3095,10 @@ fn test_partition_ring_desc_count_partitions_by_state() {
     );
 
     let active_only = PartitionRingDesc {
-        partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+        partitions: HashMap::from([(
+            1,
+            p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+        )]),
         owners: HashMap::new(),
     };
     assert_eq!(
@@ -2378,8 +3120,14 @@ fn test_partition_ring_desc_count_partitions_by_state() {
             (6, p_desc(6, vec![6], PartitionState::PartitionPending, 60)),
         ]),
         owners: HashMap::from([
-            ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-            ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 15)),
+            (
+                "ingester-zone-a-0".into(),
+                o_desc(1, OwnerState::OwnerActive, 10),
+            ),
+            (
+                "ingester-zone-b-0".into(),
+                o_desc(1, OwnerState::OwnerActive, 15),
+            ),
         ]),
     };
     assert_eq!(
@@ -2403,7 +3151,10 @@ fn test_partition_ring_desc_add_or_update_owner() {
     assert_eq!(
         PartitionRingDesc {
             partitions: HashMap::new(),
-            owners: HashMap::from([("instance-1".into(), o_desc(1, OwnerState::OwnerActive, now_s))]),
+            owners: HashMap::from([(
+                "instance-1".into(),
+                o_desc(1, OwnerState::OwnerActive, now_s)
+            )]),
         },
         desc
     );
@@ -2442,112 +3193,238 @@ fn test_partition_ring_desc_merge_add_partition() {
         (
             PartitionRingDesc::default(),
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: HashMap::new(),
             },
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: HashMap::new(),
             },
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: HashMap::new(),
             },
         ),
         (
             PartitionRingDesc::default(),
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 15)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-b-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 15),
+                    ),
                 ]),
             },
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 15)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-b-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 15),
+                    ),
                 ]),
             },
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 15)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-b-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 15),
+                    ),
                 ]),
             },
         ),
         (
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 15)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-b-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 15),
+                    ),
                 ]),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                    ),
                 ]),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 15)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-b-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 15),
+                    ),
                 ]),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                    ),
                 ]),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 15)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-b-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 15),
+                    ),
                 ]),
             },
             PartitionRingDesc {
-                partitions: HashMap::from([(2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20))]),
+                partitions: HashMap::from([(
+                    2,
+                    p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                )]),
                 owners: HashMap::new(),
             },
         ),
         (
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 15)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-b-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 15),
+                    ),
                 ]),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                    ),
                 ]),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerActive, 20)),
-                    ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 15)),
-                    ("ingester-zone-b-1".into(), o_desc(2, OwnerState::OwnerActive, 25)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerActive, 20),
+                    ),
+                    (
+                        "ingester-zone-b-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 15),
+                    ),
+                    (
+                        "ingester-zone-b-1".into(),
+                        o_desc(2, OwnerState::OwnerActive, 25),
+                    ),
                 ]),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                    ),
                 ]),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerActive, 20)),
-                    ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 15)),
-                    ("ingester-zone-b-1".into(), o_desc(2, OwnerState::OwnerActive, 25)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerActive, 20),
+                    ),
+                    (
+                        "ingester-zone-b-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 15),
+                    ),
+                    (
+                        "ingester-zone-b-1".into(),
+                        o_desc(2, OwnerState::OwnerActive, 25),
+                    ),
                 ]),
             },
             PartitionRingDesc {
-                partitions: HashMap::from([(2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20))]),
+                partitions: HashMap::from([(
+                    2,
+                    p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                )]),
                 owners: HashMap::from([
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerActive, 20)),
-                    ("ingester-zone-b-1".into(), o_desc(2, OwnerState::OwnerActive, 25)),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerActive, 20),
+                    ),
+                    (
+                        "ingester-zone-b-1".into(),
+                        o_desc(2, OwnerState::OwnerActive, 25),
+                    ),
                 ]),
             },
         ),
@@ -2574,38 +3451,76 @@ fn test_partition_ring_desc_merge_add_partition() {
 #[test]
 fn test_partition_ring_desc_merge_update_partition() {
     let base_owners = HashMap::from([
-        ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-        ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerActive, 20)),
-        ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 15)),
-        ("ingester-zone-b-1".into(), o_desc(2, OwnerState::OwnerActive, 25)),
+        (
+            "ingester-zone-a-0".into(),
+            o_desc(1, OwnerState::OwnerActive, 10),
+        ),
+        (
+            "ingester-zone-a-1".into(),
+            o_desc(2, OwnerState::OwnerActive, 20),
+        ),
+        (
+            "ingester-zone-b-0".into(),
+            o_desc(1, OwnerState::OwnerActive, 15),
+        ),
+        (
+            "ingester-zone-b-1".into(),
+            o_desc(2, OwnerState::OwnerActive, 25),
+        ),
     ]);
 
-    let cases: Vec<(PartitionRingDesc, PartitionRingDesc, PartitionRingDesc, Option<PartitionRingDesc>)> = vec![
+    let cases: Vec<(
+        PartitionRingDesc,
+        PartitionRingDesc,
+        PartitionRingDesc,
+        Option<PartitionRingDesc>,
+    )> = vec![
         // newer timestamp
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                    ),
                 ]),
                 owners: base_owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionInactive, 30)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionInactive, 30),
+                    ),
                 ]),
                 owners: base_owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionInactive, 30)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionInactive, 30),
+                    ),
                 ]),
                 owners: base_owners.clone(),
             },
             Some(PartitionRingDesc {
-                partitions: HashMap::from([(2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionInactive, 30))]),
+                partitions: HashMap::from([(
+                    2,
+                    p_desc(2, vec![4, 5, 6], PartitionState::PartitionInactive, 30),
+                )]),
                 owners: HashMap::new(),
             }),
         ),
@@ -2613,22 +3528,40 @@ fn test_partition_ring_desc_merge_update_partition() {
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                    ),
                 ]),
                 owners: base_owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionInactive, 10)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionInactive, 10),
+                    ),
                 ]),
                 owners: base_owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                    ),
                 ]),
                 owners: base_owners.clone(),
             },
@@ -2638,34 +3571,58 @@ fn test_partition_ring_desc_merge_update_partition() {
         (
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                    ),
                 ]),
                 owners: base_owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 30)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 30),
+                    ),
                 ]),
                 owners: base_owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 30)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 30),
+                    ),
                 ]),
                 owners: base_owners,
             },
             Some(PartitionRingDesc {
-                partitions: HashMap::from([(2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 30))]),
+                partitions: HashMap::from([(
+                    2,
+                    p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 30),
+                )]),
                 owners: HashMap::new(),
             }),
         ),
         // token scheme and tokens are not merged
         (
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: HashMap::new(),
             },
             PartitionRingDesc {
@@ -2682,11 +3639,17 @@ fn test_partition_ring_desc_merge_update_partition() {
                 owners: HashMap::new(),
             },
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionInactive, 20))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionInactive, 20),
+                )]),
                 owners: HashMap::new(),
             },
             Some(PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionInactive, 20))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionInactive, 20),
+                )]),
                 owners: HashMap::new(),
             }),
         ),
@@ -2737,34 +3700,64 @@ fn test_partition_ring_desc_merge_remove_partition() {
     let now = UNIX_EPOCH + Duration::from_secs(10_000);
     let now_s = 10_000i64;
     let owners = HashMap::from([
-        ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-        ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerActive, 20)),
+        (
+            "ingester-zone-a-0".into(),
+            o_desc(1, OwnerState::OwnerActive, 10),
+        ),
+        (
+            "ingester-zone-a-1".into(),
+            o_desc(2, OwnerState::OwnerActive, 20),
+        ),
     ]);
 
-    let cases: Vec<(bool, PartitionRingDesc, PartitionRingDesc, PartitionRingDesc, Option<PartitionRingDesc>)> = vec![
+    let cases: Vec<(
+        bool,
+        PartitionRingDesc,
+        PartitionRingDesc,
+        PartitionRingDesc,
+        Option<PartitionRingDesc>,
+    )> = vec![
         // localCAS removes partition -> PartitionDeleted at now
         (
             true,
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                    ),
                 ]),
                 owners: owners.clone(),
             },
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, now_s)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, now_s),
+                    ),
                 ]),
                 owners: owners.clone(),
             },
             Some(PartitionRingDesc {
-                partitions: HashMap::from([(2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, now_s))]),
+                partitions: HashMap::from([(
+                    2,
+                    p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, now_s),
+                )]),
                 owners: HashMap::new(),
             }),
         ),
@@ -2773,19 +3766,34 @@ fn test_partition_ring_desc_merge_remove_partition() {
             true,
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 20),
+                    ),
                 ]),
                 owners: owners.clone(),
             },
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 20),
+                    ),
                 ]),
                 owners: owners.clone(),
             },
@@ -2796,27 +3804,48 @@ fn test_partition_ring_desc_merge_remove_partition() {
             false,
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                    ),
                 ]),
                 owners: owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 30)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 30),
+                    ),
                 ]),
                 owners: owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 30)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 30),
+                    ),
                 ]),
                 owners: owners.clone(),
             },
             Some(PartitionRingDesc {
-                partitions: HashMap::from([(2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 30))]),
+                partitions: HashMap::from([(
+                    2,
+                    p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 30),
+                )]),
                 owners: HashMap::new(),
             }),
         ),
@@ -2825,27 +3854,48 @@ fn test_partition_ring_desc_merge_remove_partition() {
             false,
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                    ),
                 ]),
                 owners: owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 20),
+                    ),
                 ]),
                 owners: owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 20),
+                    ),
                 ]),
                 owners: owners.clone(),
             },
             Some(PartitionRingDesc {
-                partitions: HashMap::from([(2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 20))]),
+                partitions: HashMap::from([(
+                    2,
+                    p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 20),
+                )]),
                 owners: HashMap::new(),
             }),
         ),
@@ -2854,22 +3904,40 @@ fn test_partition_ring_desc_merge_remove_partition() {
             false,
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                    ),
                 ]),
                 owners: owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 10)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionDeleted, 10),
+                    ),
                 ]),
                 owners: owners.clone(),
             },
             PartitionRingDesc {
                 partitions: HashMap::from([
-                    (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-                    (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+                    (
+                        1,
+                        p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                    ),
+                    (
+                        2,
+                        p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+                    ),
                 ]),
                 owners,
             },
@@ -2890,44 +3958,89 @@ fn test_partition_ring_desc_merge_add_owner() {
     let cases = [
         (
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: HashMap::new(),
             },
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
-                owners: HashMap::from([("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
+                owners: HashMap::from([(
+                    "ingester-zone-a-0".into(),
+                    o_desc(1, OwnerState::OwnerActive, 10),
+                )]),
             },
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
-                owners: HashMap::from([("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
+                owners: HashMap::from([(
+                    "ingester-zone-a-0".into(),
+                    o_desc(1, OwnerState::OwnerActive, 10),
+                )]),
             },
             PartitionRingDesc {
                 partitions: HashMap::new(),
-                owners: HashMap::from([("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10))]),
+                owners: HashMap::from([(
+                    "ingester-zone-a-0".into(),
+                    o_desc(1, OwnerState::OwnerActive, 10),
+                )]),
             },
         ),
         (
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
-                owners: HashMap::from([("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
+                owners: HashMap::from([(
+                    "ingester-zone-a-0".into(),
+                    o_desc(1, OwnerState::OwnerActive, 10),
+                )]),
             },
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 20)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-b-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 20),
+                    ),
                 ]),
             },
             PartitionRingDesc {
-                partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10))]),
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+                )]),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 20)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-b-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 20),
+                    ),
                 ]),
             },
             PartitionRingDesc {
                 partitions: HashMap::new(),
-                owners: HashMap::from([("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, 20))]),
+                owners: HashMap::from([(
+                    "ingester-zone-b-0".into(),
+                    o_desc(1, OwnerState::OwnerActive, 20),
+                )]),
             },
         ),
     ];
@@ -2950,34 +4063,64 @@ fn test_partition_ring_desc_merge_remove_owner() {
     let now = UNIX_EPOCH + Duration::from_secs(10_000);
     let now_s = 10_000i64;
     let parts = HashMap::from([
-        (1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10)),
-        (2, p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20)),
+        (
+            1,
+            p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, 10),
+        ),
+        (
+            2,
+            p_desc(2, vec![4, 5, 6], PartitionState::PartitionActive, 20),
+        ),
     ]);
 
-    let cases: Vec<(bool, PartitionRingDesc, PartitionRingDesc, PartitionRingDesc, Option<PartitionRingDesc>)> = vec![
+    let cases: Vec<(
+        bool,
+        PartitionRingDesc,
+        PartitionRingDesc,
+        PartitionRingDesc,
+        Option<PartitionRingDesc>,
+    )> = vec![
         (
             true,
             PartitionRingDesc {
                 partitions: parts.clone(),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerActive, 20)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerActive, 20),
+                    ),
                 ]),
             },
             PartitionRingDesc {
                 partitions: parts.clone(),
-                owners: HashMap::from([("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10))]),
+                owners: HashMap::from([(
+                    "ingester-zone-a-0".into(),
+                    o_desc(1, OwnerState::OwnerActive, 10),
+                )]),
             },
             PartitionRingDesc {
                 partitions: parts.clone(),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerDeleted, now_s)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerDeleted, now_s),
+                    ),
                 ]),
             },
             Some(PartitionRingDesc {
                 partitions: HashMap::new(),
-                owners: HashMap::from([("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerDeleted, now_s))]),
+                owners: HashMap::from([(
+                    "ingester-zone-a-1".into(),
+                    o_desc(2, OwnerState::OwnerDeleted, now_s),
+                )]),
             }),
         ),
         (
@@ -2985,19 +4128,34 @@ fn test_partition_ring_desc_merge_remove_owner() {
             PartitionRingDesc {
                 partitions: parts.clone(),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerDeleted, 20)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerDeleted, 20),
+                    ),
                 ]),
             },
             PartitionRingDesc {
                 partitions: parts.clone(),
-                owners: HashMap::from([("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10))]),
+                owners: HashMap::from([(
+                    "ingester-zone-a-0".into(),
+                    o_desc(1, OwnerState::OwnerActive, 10),
+                )]),
             },
             PartitionRingDesc {
                 partitions: parts.clone(),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerDeleted, 20)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerDeleted, 20),
+                    ),
                 ]),
             },
             None,
@@ -3007,27 +4165,48 @@ fn test_partition_ring_desc_merge_remove_owner() {
             PartitionRingDesc {
                 partitions: parts.clone(),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerActive, 20)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerActive, 20),
+                    ),
                 ]),
             },
             PartitionRingDesc {
                 partitions: parts.clone(),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerDeleted, 30)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerDeleted, 30),
+                    ),
                 ]),
             },
             PartitionRingDesc {
                 partitions: parts.clone(),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerDeleted, 30)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerDeleted, 30),
+                    ),
                 ]),
             },
             Some(PartitionRingDesc {
                 partitions: HashMap::new(),
-                owners: HashMap::from([("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerDeleted, 30))]),
+                owners: HashMap::from([(
+                    "ingester-zone-a-1".into(),
+                    o_desc(2, OwnerState::OwnerDeleted, 30),
+                )]),
             }),
         ),
         (
@@ -3035,27 +4214,48 @@ fn test_partition_ring_desc_merge_remove_owner() {
             PartitionRingDesc {
                 partitions: parts.clone(),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerActive, 20)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerActive, 20),
+                    ),
                 ]),
             },
             PartitionRingDesc {
                 partitions: parts.clone(),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerDeleted, 20)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerDeleted, 20),
+                    ),
                 ]),
             },
             PartitionRingDesc {
                 partitions: parts.clone(),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerDeleted, 20)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerDeleted, 20),
+                    ),
                 ]),
             },
             Some(PartitionRingDesc {
                 partitions: HashMap::new(),
-                owners: HashMap::from([("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerDeleted, 20))]),
+                owners: HashMap::from([(
+                    "ingester-zone-a-1".into(),
+                    o_desc(2, OwnerState::OwnerDeleted, 20),
+                )]),
             }),
         ),
         (
@@ -3063,22 +4263,40 @@ fn test_partition_ring_desc_merge_remove_owner() {
             PartitionRingDesc {
                 partitions: parts.clone(),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerActive, 20)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerActive, 20),
+                    ),
                 ]),
             },
             PartitionRingDesc {
                 partitions: parts.clone(),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerDeleted, 10)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerDeleted, 10),
+                    ),
                 ]),
             },
             PartitionRingDesc {
                 partitions: parts,
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, 10)),
-                    ("ingester-zone-a-1".into(), o_desc(2, OwnerState::OwnerActive, 20)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, 10),
+                    ),
+                    (
+                        "ingester-zone-a-1".into(),
+                        o_desc(2, OwnerState::OwnerActive, 20),
+                    ),
                 ]),
             },
             None,
@@ -3126,12 +4344,39 @@ fn test_partition_ring_desc_remove_tombstones() {
     let now = SystemTime::now();
     let mk = || {
         let mut d = PartitionRingDesc::default();
-        d.add_partition(1, PartitionState::PartitionActive, now + Duration::from_secs(1));
-        d.add_partition(2, PartitionState::PartitionInactive, now + Duration::from_secs(2));
-        d.add_partition(3, PartitionState::PartitionDeleted, now + Duration::from_secs(3));
-        d.add_or_update_owner("owner-1", OwnerState::OwnerActive, 1, now + Duration::from_secs(4));
-        d.add_or_update_owner("owner-2", OwnerState::OwnerActive, 2, now + Duration::from_secs(4));
-        d.add_or_update_owner("owner-3", OwnerState::OwnerDeleted, 3, now + Duration::from_secs(4));
+        d.add_partition(
+            1,
+            PartitionState::PartitionActive,
+            now + Duration::from_secs(1),
+        );
+        d.add_partition(
+            2,
+            PartitionState::PartitionInactive,
+            now + Duration::from_secs(2),
+        );
+        d.add_partition(
+            3,
+            PartitionState::PartitionDeleted,
+            now + Duration::from_secs(3),
+        );
+        d.add_or_update_owner(
+            "owner-1",
+            OwnerState::OwnerActive,
+            1,
+            now + Duration::from_secs(4),
+        );
+        d.add_or_update_owner(
+            "owner-2",
+            OwnerState::OwnerActive,
+            2,
+            now + Duration::from_secs(4),
+        );
+        d.add_or_update_owner(
+            "owner-3",
+            OwnerState::OwnerDeleted,
+            3,
+            now + Duration::from_secs(4),
+        );
         d
     };
 
@@ -3168,18 +4413,35 @@ fn test_partition_ring_desc_update_partition_state() {
     desc.add_partition(1, PartitionState::PartitionActive, now);
     desc.update_partition_state_change_lock(1, true, now);
     let err = desc
-        .update_partition_state(1, PartitionState::PartitionInactive, now + Duration::from_secs(1))
+        .update_partition_state(
+            1,
+            PartitionState::PartitionInactive,
+            now + Duration::from_secs(1),
+        )
         .unwrap_err();
-    assert!(matches!(err, PartitionRingError::PartitionStateChangeLocked));
-    assert_eq!(PartitionState::PartitionActive as i32, desc.partitions[&1].state);
+    assert!(matches!(
+        err,
+        PartitionRingError::PartitionStateChangeLocked
+    ));
+    assert_eq!(
+        PartitionState::PartitionActive as i32,
+        desc.partitions[&1].state
+    );
     assert_eq!(now_s, desc.partitions[&1].state_timestamp);
 
     desc.update_partition_state_change_lock(1, false, now + Duration::from_secs(2));
     let changed = desc
-        .update_partition_state(1, PartitionState::PartitionInactive, now + Duration::from_secs(3))
+        .update_partition_state(
+            1,
+            PartitionState::PartitionInactive,
+            now + Duration::from_secs(3),
+        )
         .unwrap();
     assert!(changed);
-    assert_eq!(PartitionState::PartitionInactive as i32, desc.partitions[&1].state);
+    assert_eq!(
+        PartitionState::PartitionInactive as i32,
+        desc.partitions[&1].state
+    );
 }
 
 // Upstream: github.com/grafana/dskit/ring/partition_ring_model_test.go::TestPartitionRingDesc_PartitionOwnersCountUpdatedBefore
@@ -3190,13 +4452,34 @@ fn test_partition_ring_desc_partition_owners_count_updated_before() {
     desc.add_partition(1, PartitionState::PartitionActive, now);
     desc.add_partition(2, PartitionState::PartitionActive, now);
     desc.add_or_update_owner("owner-1-a", OwnerState::OwnerActive, 1, now);
-    desc.add_or_update_owner("owner-1-b", OwnerState::OwnerActive, 1, now - Duration::from_secs(1));
-    desc.add_or_update_owner("owner-1-c", OwnerState::OwnerActive, 1, now - Duration::from_secs(2));
-    desc.add_or_update_owner("owner-2-a", OwnerState::OwnerActive, 2, now - Duration::from_secs(3));
+    desc.add_or_update_owner(
+        "owner-1-b",
+        OwnerState::OwnerActive,
+        1,
+        now - Duration::from_secs(1),
+    );
+    desc.add_or_update_owner(
+        "owner-1-c",
+        OwnerState::OwnerActive,
+        1,
+        now - Duration::from_secs(2),
+    );
+    desc.add_or_update_owner(
+        "owner-2-a",
+        OwnerState::OwnerActive,
+        2,
+        now - Duration::from_secs(3),
+    );
 
     assert_eq!(2, desc.partition_owners_count_updated_before(1, now));
-    assert_eq!(1, desc.partition_owners_count_updated_before(1, now - Duration::from_secs(1)));
-    assert_eq!(0, desc.partition_owners_count_updated_before(1, now - Duration::from_secs(2)));
+    assert_eq!(
+        1,
+        desc.partition_owners_count_updated_before(1, now - Duration::from_secs(1))
+    );
+    assert_eq!(
+        0,
+        desc.partition_owners_count_updated_before(1, now - Duration::from_secs(2))
+    );
 }
 
 // Upstream: github.com/grafana/dskit/ring/partition_ring_model_test.go::TestPartitionRingDesc_Merge_FutureTimestamps
@@ -3217,28 +4500,97 @@ fn test_partition_ring_desc_merge_future_timestamps() {
         ..Default::default()
     };
 
-    let cases: Vec<(bool, PartitionRingDesc, PartitionRingDesc, PartitionRingDesc, Option<PartitionRingDesc>)> = vec![
+    let cases: Vec<(
+        bool,
+        PartitionRingDesc,
+        PartitionRingDesc,
+        PartitionRingDesc,
+        Option<PartitionRingDesc>,
+    )> = vec![
         // incoming partition state too far in the future is ignored
         (
             false,
-            PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, valid))]), owners: HashMap::new() },
-            PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionInactive, skewed))]), owners: HashMap::new() },
-            PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, valid))]), owners: HashMap::new() },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, valid),
+                )]),
+                owners: HashMap::new(),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionInactive, skewed),
+                )]),
+                owners: HashMap::new(),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, valid),
+                )]),
+                owners: HashMap::new(),
+            },
             None,
         ),
         // incoming within skew is accepted
         (
             false,
-            PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, valid))]), owners: HashMap::new() },
-            PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionInactive, within_skew))]), owners: HashMap::new() },
-            PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionInactive, within_skew))]), owners: HashMap::new() },
-            Some(PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionInactive, within_skew))]), owners: HashMap::new() }),
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, valid),
+                )]),
+                owners: HashMap::new(),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(
+                        1,
+                        vec![1, 2, 3],
+                        PartitionState::PartitionInactive,
+                        within_skew,
+                    ),
+                )]),
+                owners: HashMap::new(),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(
+                        1,
+                        vec![1, 2, 3],
+                        PartitionState::PartitionInactive,
+                        within_skew,
+                    ),
+                )]),
+                owners: HashMap::new(),
+            },
+            Some(PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(
+                        1,
+                        vec![1, 2, 3],
+                        PartitionState::PartitionInactive,
+                        within_skew,
+                    ),
+                )]),
+                owners: HashMap::new(),
+            }),
         ),
         // new partition with state too far in future is not added
         (
             false,
             PartitionRingDesc::default(),
-            PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, skewed))]), owners: HashMap::new() },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, skewed),
+                )]),
+                owners: HashMap::new(),
+            },
             PartitionRingDesc::default(),
             None,
         ),
@@ -3246,71 +4598,257 @@ fn test_partition_ring_desc_merge_future_timestamps() {
         (
             false,
             PartitionRingDesc::default(),
-            PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionActive, valid, true, skewed))]), owners: HashMap::new() },
-            PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionActive, valid, true, skewed))]), owners: HashMap::new() },
-            Some(PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionActive, valid, true, skewed))]), owners: HashMap::new() }),
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(1, PartitionState::PartitionActive, valid, true, skewed),
+                )]),
+                owners: HashMap::new(),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(1, PartitionState::PartitionActive, valid, true, skewed),
+                )]),
+                owners: HashMap::new(),
+            },
+            Some(PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(1, PartitionState::PartitionActive, valid, true, skewed),
+                )]),
+                owners: HashMap::new(),
+            }),
         ),
         // local lock too far in future replaced by never locked
         (
             false,
-            PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionActive, valid, true, skewed))]), owners: HashMap::new() },
-            PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, valid))]), owners: HashMap::new() },
-            PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, valid))]), owners: HashMap::new() },
-            Some(PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, valid))]), owners: HashMap::new() }),
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(1, PartitionState::PartitionActive, valid, true, skewed),
+                )]),
+                owners: HashMap::new(),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, valid),
+                )]),
+                owners: HashMap::new(),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, valid),
+                )]),
+                owners: HashMap::new(),
+            },
+            Some(PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, valid),
+                )]),
+                owners: HashMap::new(),
+            }),
         ),
         // incoming lock too far in future is ignored
         (
             false,
-            PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionActive, valid - 10, false, valid - 10))]), owners: HashMap::new() },
-            PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionInactive, valid, true, skewed))]), owners: HashMap::new() },
-            PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionInactive, valid, false, valid - 10))]), owners: HashMap::new() },
-            Some(PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionInactive, valid, false, valid - 10))]), owners: HashMap::new() }),
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(
+                        1,
+                        PartitionState::PartitionActive,
+                        valid - 10,
+                        false,
+                        valid - 10,
+                    ),
+                )]),
+                owners: HashMap::new(),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(1, PartitionState::PartitionInactive, valid, true, skewed),
+                )]),
+                owners: HashMap::new(),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(
+                        1,
+                        PartitionState::PartitionInactive,
+                        valid,
+                        false,
+                        valid - 10,
+                    ),
+                )]),
+                owners: HashMap::new(),
+            },
+            Some(PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(
+                        1,
+                        PartitionState::PartitionInactive,
+                        valid,
+                        false,
+                        valid - 10,
+                    ),
+                )]),
+                owners: HashMap::new(),
+            }),
         ),
         // local timestamps too far in future replaced by older incoming
         (
             false,
-            PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionInactive, skewed, true, skewed))]), owners: HashMap::new() },
-            PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionActive, valid, false, valid))]), owners: HashMap::new() },
-            PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionActive, valid, false, valid))]), owners: HashMap::new() },
-            Some(PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionActive, valid, false, valid))]), owners: HashMap::new() }),
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(1, PartitionState::PartitionInactive, skewed, true, skewed),
+                )]),
+                owners: HashMap::new(),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(1, PartitionState::PartitionActive, valid, false, valid),
+                )]),
+                owners: HashMap::new(),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(1, PartitionState::PartitionActive, valid, false, valid),
+                )]),
+                owners: HashMap::new(),
+            },
+            Some(PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(1, PartitionState::PartitionActive, valid, false, valid),
+                )]),
+                owners: HashMap::new(),
+            }),
         ),
         // local too far in future not replaced by itself
         (
             false,
-            PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionInactive, skewed, true, skewed))]), owners: HashMap::new() },
-            PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionInactive, skewed, true, skewed))]), owners: HashMap::new() },
-            PartitionRingDesc { partitions: HashMap::from([(1, p_locked(1, PartitionState::PartitionInactive, skewed, true, skewed))]), owners: HashMap::new() },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(1, PartitionState::PartitionInactive, skewed, true, skewed),
+                )]),
+                owners: HashMap::new(),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(1, PartitionState::PartitionInactive, skewed, true, skewed),
+                )]),
+                owners: HashMap::new(),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_locked(1, PartitionState::PartitionInactive, skewed, true, skewed),
+                )]),
+                owners: HashMap::new(),
+            },
             None,
         ),
         // local CAS removing partition too far in future marks deleted now
         (
             true,
-            PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, skewed))]), owners: HashMap::new() },
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionActive, skewed),
+                )]),
+                owners: HashMap::new(),
+            },
             PartitionRingDesc::default(),
-            PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionDeleted, valid))]), owners: HashMap::new() },
-            Some(PartitionRingDesc { partitions: HashMap::from([(1, p_desc(1, vec![1, 2, 3], PartitionState::PartitionDeleted, valid))]), owners: HashMap::new() }),
+            PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionDeleted, valid),
+                )]),
+                owners: HashMap::new(),
+            },
+            Some(PartitionRingDesc {
+                partitions: HashMap::from([(
+                    1,
+                    p_desc(1, vec![1, 2, 3], PartitionState::PartitionDeleted, valid),
+                )]),
+                owners: HashMap::new(),
+            }),
         ),
         // incoming owner too far in future is ignored
         (
             false,
-            PartitionRingDesc { partitions: HashMap::new(), owners: HashMap::from([("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, valid))]) },
+            PartitionRingDesc {
+                partitions: HashMap::new(),
+                owners: HashMap::from([(
+                    "ingester-zone-a-0".into(),
+                    o_desc(1, OwnerState::OwnerActive, valid),
+                )]),
+            },
             PartitionRingDesc {
                 partitions: HashMap::new(),
                 owners: HashMap::from([
-                    ("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerDeleted, skewed)),
-                    ("ingester-zone-b-0".into(), o_desc(1, OwnerState::OwnerActive, skewed)),
+                    (
+                        "ingester-zone-a-0".into(),
+                        o_desc(1, OwnerState::OwnerDeleted, skewed),
+                    ),
+                    (
+                        "ingester-zone-b-0".into(),
+                        o_desc(1, OwnerState::OwnerActive, skewed),
+                    ),
                 ]),
             },
-            PartitionRingDesc { partitions: HashMap::new(), owners: HashMap::from([("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, valid))]) },
+            PartitionRingDesc {
+                partitions: HashMap::new(),
+                owners: HashMap::from([(
+                    "ingester-zone-a-0".into(),
+                    o_desc(1, OwnerState::OwnerActive, valid),
+                )]),
+            },
             None,
         ),
         // local owner too far in future replaced by older incoming
         (
             false,
-            PartitionRingDesc { partitions: HashMap::new(), owners: HashMap::from([("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerActive, skewed))]) },
-            PartitionRingDesc { partitions: HashMap::new(), owners: HashMap::from([("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerDeleted, valid))]) },
-            PartitionRingDesc { partitions: HashMap::new(), owners: HashMap::from([("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerDeleted, valid))]) },
-            Some(PartitionRingDesc { partitions: HashMap::new(), owners: HashMap::from([("ingester-zone-a-0".into(), o_desc(1, OwnerState::OwnerDeleted, valid))]) }),
+            PartitionRingDesc {
+                partitions: HashMap::new(),
+                owners: HashMap::from([(
+                    "ingester-zone-a-0".into(),
+                    o_desc(1, OwnerState::OwnerActive, skewed),
+                )]),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::new(),
+                owners: HashMap::from([(
+                    "ingester-zone-a-0".into(),
+                    o_desc(1, OwnerState::OwnerDeleted, valid),
+                )]),
+            },
+            PartitionRingDesc {
+                partitions: HashMap::new(),
+                owners: HashMap::from([(
+                    "ingester-zone-a-0".into(),
+                    o_desc(1, OwnerState::OwnerDeleted, valid),
+                )]),
+            },
+            Some(PartitionRingDesc {
+                partitions: HashMap::new(),
+                owners: HashMap::from([(
+                    "ingester-zone-a-0".into(),
+                    o_desc(1, OwnerState::OwnerDeleted, valid),
+                )]),
+            }),
         ),
     ];
 
@@ -3362,8 +4900,9 @@ fn test_partition_ring_desc_token_scheme_survives_encode_and_clone() {
         let decoded_desc = decoded.downcast_ref::<PartitionRingDesc>().unwrap();
         assert_eq!(&desc, decoded_desc);
         let cloned = desc.clone_mergeable();
-        assert_eq!(&desc, cloned.as_any().downcast_ref::<PartitionRingDesc>().unwrap());
+        assert_eq!(
+            &desc,
+            cloned.as_any().downcast_ref::<PartitionRingDesc>().unwrap()
+        );
     }
 }
-
-

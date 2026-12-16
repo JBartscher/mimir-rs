@@ -26,7 +26,11 @@ pub fn run(ctx: &Context, _env: &EnvVarNames) -> Result<()> {
             .collect(),
         ..Default::default()
     };
-    let output = analyze_ruler(config, ctx.bool("enable-experimental-functions"), logger(ctx))?;
+    let output = analyze_ruler(
+        config,
+        ctx.bool("enable-experimental-functions"),
+        logger(ctx),
+    )?;
     let output_file = if ctx.flag("output").is_empty() {
         "metrics-in-ruler.json"
     } else {
@@ -86,7 +90,10 @@ fn logger(ctx: &Context) -> crate::log::Logger {
 }
 
 #[allow(dead_code)]
-fn parse_expr(parser: &mimir_promql::PromQLParser, query: &str) -> Result<mimir_promql::Expr, String> {
+fn parse_expr(
+    parser: &mimir_promql::PromQLParser,
+    query: &str,
+) -> Result<mimir_promql::Expr, String> {
     let (expr, result) = parser.parse_expr(query);
     result.map_err(|err| err.to_string())?;
     expr.ok_or_else(|| "empty expression".to_string())

@@ -1,4 +1,3 @@
-
 use std::sync::Arc;
 
 use mimir_proto::client::streaming::MemoryConsumptionTracker;
@@ -216,7 +215,8 @@ fn p0_7_histogram_binop_preserves_counter_reset_hint_compacts_and_warns() {
 
     // MUL: upstream MQE scales in place without compacting (only the histogram-histogram
     // ADD/SUB paths compact); the Go oracle fuzz (w5_fuzz_promql_frontend) pins this down.
-    let (_, out_mul, keep, valid, err) = mul_fn(0.0, 2.0, Some(&h_reset), None, false, false, &emit);
+    let (_, out_mul, keep, valid, err) =
+        mul_fn(0.0, 2.0, Some(&h_reset), None, false, false, &emit);
     assert!(err.is_none() && keep && valid);
     let out_mul = out_mul.unwrap();
     assert_eq!(out_mul.positive_buckets, vec![0.0, 4.0, 0.0]);
@@ -244,7 +244,11 @@ fn p0_8_subquery_normalizes_histogram_capacity_to_power_of_two() {
         .new_instant_query(storage, "sum_over_time((h1 + h2)[3m:1m])", 180_000)
         .unwrap()
         .exec();
-    assert!(res.error.is_none(), "subquery over histograms failed: {:?}", res.error);
+    assert!(
+        res.error.is_none(),
+        "subquery over histograms failed: {:?}",
+        res.error
+    );
     match res.value {
         QueryValue::Vector(v) => {
             assert_eq!(v.len(), 1);
@@ -320,7 +324,10 @@ fn p1_10_and_a4_planner_options_version_and_engine_labeled_metrics() {
             .iter()
             .find(|f| f.get_name() == expected_name)
             .unwrap_or_else(|| panic!("missing metric family {expected_name}"));
-        assert!(!mf.get_metric().is_empty(), "{expected_name} has no samples");
+        assert!(
+            !mf.get_metric().is_empty(),
+            "{expected_name} has no samples"
+        );
         for m in mf.get_metric() {
             assert!(
                 m.get_label()
@@ -429,9 +436,15 @@ fn p1_12_mixed_exp_and_nhcb_histograms_warn_instead_of_fail() {
             .new_instant_query(storage.clone(), expr, 120_000)
             .unwrap()
             .exec();
-        assert!(res.error.is_none(), "{expr} should warn+drop, got {:?}", res.error);
+        assert!(
+            res.error.is_none(),
+            "{expr} should warn+drop, got {:?}",
+            res.error
+        );
         match res.value {
-            QueryValue::Vector(v) => assert!(v.is_empty(), "{expr}: expected dropped step, got {v:?}"),
+            QueryValue::Vector(v) => {
+                assert!(v.is_empty(), "{expr}: expected dropped step, got {v:?}")
+            }
             other => panic!("{other:?}"),
         }
         assert!(
@@ -444,7 +457,11 @@ fn p1_12_mixed_exp_and_nhcb_histograms_warn_instead_of_fail() {
 #[test]
 fn p1_13_and_p2_1_label_replace_delayed_name_removal_and_re2() {
     let storage = MemoryStorage::new(vec![
-        float_series("http_total", &[("env", "prod")], &[(0, 0.0), (60_000, 60.0)]),
+        float_series(
+            "http_total",
+            &[("env", "prod")],
+            &[(0, 0.0), (60_000, 60.0)],
+        ),
         float_series("http_total", &[("env", "dev")], &[(0, 0.0), (60_000, 60.0)]),
     ]);
     let opts = EngineOptions {
@@ -477,11 +494,8 @@ fn p1_13_and_p2_1_label_replace_delayed_name_removal_and_re2() {
     }
 
     // P2-1: Go RE2 semantics for \s (excludes \x0b).
-    let re2_storage = MemoryStorage::new(vec![float_series(
-        "m",
-        &[("a", "\x0b")],
-        &[(60_000, 1.0)],
-    )]);
+    let re2_storage =
+        MemoryStorage::new(vec![float_series("m", &[("a", "\x0b")], &[(60_000, 1.0)])]);
     let re2_engine = Engine::new(EngineOptions::default(), QueryLimits::default()).unwrap();
     let res2 = re2_engine
         .new_instant_query(
@@ -501,11 +515,7 @@ fn p1_13_and_p2_1_label_replace_delayed_name_removal_and_re2() {
 fn p1_14_smoothed_selector_preserves_stale_nan() {
     let stale = f64::from_bits(STALE_NAN_BITS);
     // Case 1: left is StaleNaN, right is valid float -> must drop stale series at t=500.
-    let s1 = MemoryStorage::new(vec![float_series(
-        "m",
-        &[],
-        &[(0, stale), (1_000, 20.0)],
-    )]);
+    let s1 = MemoryStorage::new(vec![float_series("m", &[], &[(0, stale), (1_000, 20.0)])]);
     let engine = Engine::new(EngineOptions::default(), QueryLimits::default()).unwrap();
     let r1 = engine
         .new_instant_query(s1, "m smoothed", 500)
@@ -518,11 +528,7 @@ fn p1_14_smoothed_selector_preserves_stale_nan() {
     }
 
     // Case 2: left is 10.0, right is StaleNaN -> must NOT turn into quiet NaN.
-    let s2 = MemoryStorage::new(vec![float_series(
-        "m",
-        &[],
-        &[(0, 10.0), (1_000, stale)],
-    )]);
+    let s2 = MemoryStorage::new(vec![float_series("m", &[], &[(0, 10.0), (1_000, stale)])]);
     let r2 = engine
         .new_instant_query(s2, "m smoothed", 500)
         .unwrap()

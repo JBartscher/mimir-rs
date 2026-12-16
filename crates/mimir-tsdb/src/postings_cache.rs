@@ -87,9 +87,9 @@ mod sync_impl {
     }
 }
 
-use sync_impl::{cvar_wait, Condvar, Mutex, RwLock};
 use prometheus::{Counter, CounterVec, Gauge, Opts, Registry};
 use smallvec::SmallVec;
+use sync_impl::{cvar_wait, Condvar, Mutex, RwLock};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::labels::METRIC_NAME;
@@ -150,7 +150,8 @@ pub struct PostingsForMatchersCacheMetrics {
 
 impl std::fmt::Debug for PostingsForMatchersCacheMetrics {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PostingsForMatchersCacheMetrics").finish_non_exhaustive()
+        f.debug_struct("PostingsForMatchersCacheMetrics")
+            .finish_non_exhaustive()
     }
 }
 
@@ -161,7 +162,8 @@ impl PostingsForMatchersCacheMetrics {
     /// `reg == None` (Go `NewPostingsForMatchersCacheMetrics(nil)`) creates unregistered metrics.
     pub fn new(prefix: &str, reg: Option<&Registry>) -> Self {
         const SKIPS_HELP: &str = "Total number of requests to the PostingsForMatchers cache that have been skipped the cache. The subsequent result is not cached.";
-        const EVICTIONS_HELP: &str = "Total number of evictions from the PostingsForMatchers cache.";
+        const EVICTIONS_HELP: &str =
+            "Total number of evictions from the PostingsForMatchers cache.";
         let name = |suffix: &str| format!("{prefix}postings_for_matchers_cache_{suffix}");
         let gauge = |suffix: &str, help: &str| {
             let g = Gauge::new(name(suffix), help).expect("valid postings cache gauge");
@@ -186,9 +188,18 @@ impl PostingsForMatchersCacheMetrics {
             }
             out
         };
-        let entries = gauge("entries_total", "Total number of entries in the PostingsForMatchers cache.");
-        let bytes = gauge("bytes_total", "Total number of bytes in the PostingsForMatchers cache.");
-        let requests = counter("requests_total", "Total number of requests to the PostingsForMatchers cache.");
+        let entries = gauge(
+            "entries_total",
+            "Total number of entries in the PostingsForMatchers cache.",
+        );
+        let bytes = gauge(
+            "bytes_total",
+            "Total number of bytes in the PostingsForMatchers cache.",
+        );
+        let requests = counter(
+            "requests_total",
+            "Total number of requests to the PostingsForMatchers cache.",
+        );
         let hits = counter(
             "hits_total",
             "Total number of postings lists returned from the PostingsForMatchers cache.",
@@ -209,7 +220,12 @@ impl PostingsForMatchersCacheMetrics {
         let evictions = by_reason(
             "evictions_total",
             EVICTIONS_HELP,
-            &["ttl-expired", "max-bytes-reached", "max-items-reached", "unknown"],
+            &[
+                "ttl-expired",
+                "max-bytes-reached",
+                "max-items-reached",
+                "unknown",
+            ],
         );
         Self {
             entries,
@@ -760,8 +776,7 @@ impl PostingsForMatchersCache {
         }
 
         let skip_ineligible = (!concurrent && !self.force())
-            || (self.invalidation_active()
-                && exact_metric_name_from_matchers(matchers).is_none());
+            || (self.invalidation_active() && exact_metric_name_from_matchers(matchers).is_none());
         if skip_ineligible {
             if let Some(ref m) = self.metrics {
                 m.skips_ineligible.inc();
@@ -834,14 +849,12 @@ impl PostingsForMatchersCache {
 
                 let vec = compute()?;
                 let arc: Arc<[u64]> = Arc::from(vec);
-                let shard_slot = if concurrent
-                    && !arc.is_empty()
-                    && arc.len() <= MAX_SHARD_HASH_CACHE_REFS
-                {
-                    Some(Arc::new(Mutex::new(None)))
-                } else {
-                    None
-                };
+                let shard_slot =
+                    if concurrent && !arc.is_empty() && arc.len() <= MAX_SHARD_HASH_CACHE_REFS {
+                        Some(Arc::new(Mutex::new(None)))
+                    } else {
+                        None
+                    };
                 let (ver_after, _) = self.version_for_matchers(source_id, matchers);
 
                 if ver_after == ver_before {
@@ -1165,7 +1178,14 @@ mod tests {
             .unwrap();
         assert_eq!(&*r_no_name, &[1, 2, 3, 4]);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
-        assert_eq!(sample(&reg, "test_postings_for_matchers_cache_skips_total", Some("ineligible")), 1.0);
+        assert_eq!(
+            sample(
+                &reg,
+                "test_postings_for_matchers_cache_skips_total",
+                Some("ineligible")
+            ),
+            1.0
+        );
 
         // Creating a series in metric_b does NOT invalidate metric_a!
         cache.invalidate_metric("metric_b");
@@ -1193,16 +1213,14 @@ mod tests {
 
     #[test]
     fn postings_cache_evicts_by_max_items_and_ttl() {
-        let cache = PostingsForMatchersCache::new(
-            PostingsForMatchersCacheConfig {
-                ttl: Duration::from_millis(40),
-                max_items: 2,
-                max_bytes: 1024 * 1024,
-                enable_invalidation: false,
-                num_metric_versions: 64,
-                ..Default::default()
-            },
-        );
+        let cache = PostingsForMatchersCache::new(PostingsForMatchersCacheConfig {
+            ttl: Duration::from_millis(40),
+            max_items: 2,
+            max_bytes: 1024 * 1024,
+            enable_invalidation: false,
+            num_metric_versions: 64,
+            ..Default::default()
+        });
 
         let m1 = [LabelMatcher::new(MatchType::Equal, "a", "1").unwrap()];
         let m2 = [LabelMatcher::new(MatchType::Equal, "a", "2").unwrap()];
@@ -1245,7 +1263,11 @@ mod tests {
                 continue;
             }
             for m in mf.get_metric() {
-                let r = m.get_label().iter().find(|l| l.get_name() == "reason").map(|l| l.get_value());
+                let r = m
+                    .get_label()
+                    .iter()
+                    .find(|l| l.get_name() == "reason")
+                    .map(|l| l.get_value());
                 if r == reason {
                     return if m.has_gauge() {
                         m.get_gauge().get_value()
@@ -1264,7 +1286,8 @@ mod tests {
     #[test]
     fn shared_metrics_are_aggregated_across_caches() {
         let reg = Registry::new();
-        let metrics = PostingsForMatchersCacheMetrics::new("cortex_ingester_tsdb_head_", Some(&reg));
+        let metrics =
+            PostingsForMatchersCacheMetrics::new("cortex_ingester_tsdb_head_", Some(&reg));
         let p = "cortex_ingester_tsdb_head_postings_for_matchers_cache_";
         for (suffix, reason) in [
             ("entries_total", None),
@@ -1281,7 +1304,11 @@ mod tests {
             ("evictions_total", Some("max-items-reached")),
             ("evictions_total", Some("unknown")),
         ] {
-            assert_eq!(sample(&reg, &format!("{p}{suffix}"), reason), 0.0, "{suffix} {reason:?}");
+            assert_eq!(
+                sample(&reg, &format!("{p}{suffix}"), reason),
+                0.0,
+                "{suffix} {reason:?}"
+            );
         }
 
         let cfg = PostingsForMatchersCacheConfig {
@@ -1312,7 +1339,14 @@ mod tests {
 
         // max_items 1: the second entry of `a` evicts its first one.
         a.get_or_compute(&m2, true, ok(vec![2])).unwrap();
-        assert_eq!(sample(&reg, &format!("{p}evictions_total"), Some("max-items-reached")), 1.0);
+        assert_eq!(
+            sample(
+                &reg,
+                &format!("{p}evictions_total"),
+                Some("max-items-reached")
+            ),
+            1.0
+        );
         assert_eq!(sample(&reg, &format!("{p}entries_total"), None), 2.0);
 
         // Invalidations are only counted when Go would track metric versions.
@@ -1328,7 +1362,10 @@ mod tests {
         // Calls that skip the cache are still counted as requests.
         a.get_or_compute(&[], true, ok(vec![])).unwrap();
         assert_eq!(sample(&reg, &format!("{p}requests_total"), None), 5.0);
-        assert_eq!(sample(&reg, &format!("{p}skips_total"), Some("ineligible")), 1.0);
+        assert_eq!(
+            sample(&reg, &format!("{p}skips_total"), Some("ineligible")),
+            1.0
+        );
 
         // Dropping `b` subtracts its remaining entries & bytes from shared gauges.
         drop(b);
@@ -1353,7 +1390,9 @@ mod tests {
 
         // First query initializes directory, but reads allocate 0 64 KiB pages.
         let m = [LabelMatcher::new(MatchType::Equal, "__name__", "hot_metric").unwrap()];
-        let r1 = cache.get_or_compute::<_, ()>(&m, true, || Ok(vec![10, 20])).unwrap();
+        let r1 = cache
+            .get_or_compute::<_, ()>(&m, true, || Ok(vec![10, 20]))
+            .unwrap();
         assert_eq!(&*r1, &[10, 20]);
         let mv = cache.metric_versions.get().unwrap();
         assert_eq!(mv.pages.len(), 256);
@@ -1362,7 +1401,9 @@ mod tests {
         // Invalidating a single metric faults only 1 64 KiB page (instead of 16 MiB!).
         cache.invalidate_metric("hot_metric");
         assert_eq!(mv.allocated_pages(), 1);
-        let r2 = cache.get_or_compute::<_, ()>(&m, true, || Ok(vec![10, 20, 30])).unwrap();
+        let r2 = cache
+            .get_or_compute::<_, ()>(&m, true, || Ok(vec![10, 20, 30]))
+            .unwrap();
         assert_eq!(&*r2, &[10, 20, 30]);
     }
 
@@ -1396,10 +1437,17 @@ mod tests {
         assert_eq!(&*r2, &[2]);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
         assert_eq!(
-            sample(&reg, "sq01_postings_for_matchers_cache_skips_total", Some("ineligible")),
+            sample(
+                &reg,
+                "sq01_postings_for_matchers_cache_skips_total",
+                Some("ineligible")
+            ),
             2.0
         );
-        assert_eq!(sample(&reg, "sq01_postings_for_matchers_cache_misses_total", None), 0.0);
+        assert_eq!(
+            sample(&reg, "sq01_postings_for_matchers_cache_misses_total", None),
+            0.0
+        );
 
         // With force=true, shared=false: non-concurrent calls DO use the cache.
         cache.set_eligibility(true, false);
@@ -1417,7 +1465,10 @@ mod tests {
             .unwrap();
         assert_eq!(&*r3, &[3]);
         assert_eq!(&*r4, &[3]);
-        assert_eq!(sample(&reg, "sq01_postings_for_matchers_cache_hits_total", None), 1.0);
+        assert_eq!(
+            sample(&reg, "sq01_postings_for_matchers_cache_hits_total", None),
+            1.0
+        );
 
         // With shared=true + enable_invalidation=true: queries without exact __name__ skip cache
         // even when concurrent=true or force=true.
@@ -1437,7 +1488,11 @@ mod tests {
         assert_eq!(&*r5, &[4]);
         assert_eq!(&*r6, &[5]);
         assert_eq!(
-            sample(&reg, "sq01_postings_for_matchers_cache_skips_total", Some("ineligible")),
+            sample(
+                &reg,
+                "sq01_postings_for_matchers_cache_skips_total",
+                Some("ineligible")
+            ),
             4.0
         );
     }
@@ -1447,63 +1502,89 @@ mod tests {
         let reg = Registry::new();
         let metrics = PostingsForMatchersCacheMetrics::new("f2_", Some(&reg));
         // Budget allows ~1 entry (CacheEntry + 8B postings + key ~= 120B).
-        let cache = Arc::new(PostingsForMatchersCache::new(PostingsForMatchersCacheConfig {
-            ttl: Duration::from_secs(60),
-            max_items: usize::MAX,
-            max_bytes: 180,
-            enable_invalidation: true,
-            num_metric_versions: 1024,
-            metrics: Some(metrics),
-            report_invalidations: true,
-        }));
+        let cache = Arc::new(PostingsForMatchersCache::new(
+            PostingsForMatchersCacheConfig {
+                ttl: Duration::from_secs(60),
+                max_items: usize::MAX,
+                max_bytes: 180,
+                enable_invalidation: true,
+                num_metric_versions: 1024,
+                metrics: Some(metrics),
+                report_invalidations: true,
+            },
+        ));
         cache.set_eligibility(true, true);
 
         let s1 = next_postings_cache_source_id();
         let s2 = next_postings_cache_source_id();
         let m_up = [LabelMatcher::new(MatchType::Equal, "__name__", "up").unwrap()];
 
-        let r1 = cache.get_or_compute_for_source::<_, ()>(s1, &m_up, true, || Ok(vec![101])).unwrap();
-        let r2 = cache.get_or_compute_for_source::<_, ()>(s2, &m_up, true, || Ok(vec![202])).unwrap();
+        let r1 = cache
+            .get_or_compute_for_source::<_, ()>(s1, &m_up, true, || Ok(vec![101]))
+            .unwrap();
+        let r2 = cache
+            .get_or_compute_for_source::<_, ()>(s2, &m_up, true, || Ok(vec![202]))
+            .unwrap();
         assert_eq!(&*r1, &[101]);
         assert_eq!(&*r2, &[202]);
         // Shared max_bytes (180B) only fits one entry, so inserting s2 evicted s1.
-        assert_eq!(sample(&reg, "f2_postings_for_matchers_cache_entries_total", None), 1.0);
-        assert_eq!(sample(&reg, "f2_postings_for_matchers_cache_evictions_total", Some("max-bytes-reached")), 1.0);
+        assert_eq!(
+            sample(&reg, "f2_postings_for_matchers_cache_entries_total", None),
+            1.0
+        );
+        assert_eq!(
+            sample(
+                &reg,
+                "f2_postings_for_matchers_cache_evictions_total",
+                Some("max-bytes-reached")
+            ),
+            1.0
+        );
 
         // With larger budget, both coexist without collision and invalidate independently.
-        let cache2 = Arc::new(PostingsForMatchersCache::new(PostingsForMatchersCacheConfig {
-            ttl: Duration::from_secs(60),
-            max_items: usize::MAX,
-            max_bytes: 1024 * 1024,
-            enable_invalidation: true,
-            num_metric_versions: 1024,
-            metrics: None,
-            report_invalidations: false,
-        }));
+        let cache2 = Arc::new(PostingsForMatchersCache::new(
+            PostingsForMatchersCacheConfig {
+                ttl: Duration::from_secs(60),
+                max_items: usize::MAX,
+                max_bytes: 1024 * 1024,
+                enable_invalidation: true,
+                num_metric_versions: 1024,
+                metrics: None,
+                report_invalidations: false,
+            },
+        ));
         cache2.set_eligibility(true, true);
         let c1 = AtomicUsize::new(0);
         let c2 = AtomicUsize::new(0);
-        let a1 = cache2.get_or_compute_for_source::<_, ()>(s1, &m_up, true, || {
-            c1.fetch_add(1, Ordering::Relaxed);
-            Ok(vec![1])
-        }).unwrap();
-        let b1 = cache2.get_or_compute_for_source::<_, ()>(s2, &m_up, true, || {
-            c2.fetch_add(1, Ordering::Relaxed);
-            Ok(vec![2])
-        }).unwrap();
+        let a1 = cache2
+            .get_or_compute_for_source::<_, ()>(s1, &m_up, true, || {
+                c1.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![1])
+            })
+            .unwrap();
+        let b1 = cache2
+            .get_or_compute_for_source::<_, ()>(s2, &m_up, true, || {
+                c2.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![2])
+            })
+            .unwrap();
         assert_eq!(&*a1, &[1]);
         assert_eq!(&*b1, &[2]);
 
         // Invalidating s1 "up" does NOT invalidate s2 "up".
         cache2.invalidate_metric_for_source(s1, "up");
-        let a2 = cache2.get_or_compute_for_source::<_, ()>(s1, &m_up, true, || {
-            c1.fetch_add(1, Ordering::Relaxed);
-            Ok(vec![1, 11])
-        }).unwrap();
-        let b2 = cache2.get_or_compute_for_source::<_, ()>(s2, &m_up, true, || {
-            c2.fetch_add(1, Ordering::Relaxed);
-            Ok(vec![999])
-        }).unwrap();
+        let a2 = cache2
+            .get_or_compute_for_source::<_, ()>(s1, &m_up, true, || {
+                c1.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![1, 11])
+            })
+            .unwrap();
+        let b2 = cache2
+            .get_or_compute_for_source::<_, ()>(s2, &m_up, true, || {
+                c2.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![999])
+            })
+            .unwrap();
         assert_eq!(&*a2, &[1, 11]);
         assert_eq!(&*b2, &[2]);
         assert_eq!(c1.load(Ordering::Relaxed), 2);
@@ -1511,10 +1592,12 @@ mod tests {
 
         // invalidate_source(s1) leaves s2 cached.
         cache2.invalidate_source(s1);
-        let b3 = cache2.get_or_compute_for_source::<_, ()>(s2, &m_up, true, || {
-            c2.fetch_add(1, Ordering::Relaxed);
-            Ok(vec![999])
-        }).unwrap();
+        let b3 = cache2
+            .get_or_compute_for_source::<_, ()>(s2, &m_up, true, || {
+                c2.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![999])
+            })
+            .unwrap();
         assert_eq!(&*b3, &[2]);
         assert_eq!(c2.load(Ordering::Relaxed), 1);
     }
@@ -1532,18 +1615,38 @@ mod tests {
         let m_up = [LabelMatcher::new(MatchType::Equal, "__name__", "up").unwrap()];
         let m_job = [LabelMatcher::new(MatchType::Equal, "job", "api").unwrap()];
         let calls = AtomicUsize::new(0);
-        cache.get_or_compute::<_, ()>(&m_up, true, || {
-            calls.fetch_add(1, Ordering::Relaxed);
-            Ok(vec![1])
-        }).unwrap();
-        cache.get_or_compute::<_, ()>(&m_job, true, || {
-            calls.fetch_add(1, Ordering::Relaxed);
-            Ok(vec![2])
-        }).unwrap();
+        cache
+            .get_or_compute::<_, ()>(&m_up, true, || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![1])
+            })
+            .unwrap();
+        cache
+            .get_or_compute::<_, ()>(&m_job, true, || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![2])
+            })
+            .unwrap();
         cache.invalidate_metric("up");
         cache.invalidate_metric("other");
-        assert_eq!(&*cache.get_or_compute::<_, ()>(&m_up, true, || { calls.fetch_add(1, Ordering::Relaxed); Ok(vec![9]) }).unwrap(), &[1]);
-        assert_eq!(&*cache.get_or_compute::<_, ()>(&m_job, true, || { calls.fetch_add(1, Ordering::Relaxed); Ok(vec![9]) }).unwrap(), &[2]);
+        assert_eq!(
+            &*cache
+                .get_or_compute::<_, ()>(&m_up, true, || {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Ok(vec![9])
+                })
+                .unwrap(),
+            &[1]
+        );
+        assert_eq!(
+            &*cache
+                .get_or_compute::<_, ()>(&m_job, true, || {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Ok(vec![9])
+                })
+                .unwrap(),
+            &[2]
+        );
         assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 
@@ -1551,14 +1654,16 @@ mod tests {
     fn f3b_ttl_zero_and_empty_matchers_coalesce_in_flight() {
         let reg = Registry::new();
         let metrics = PostingsForMatchersCacheMetrics::new("f3b_", Some(&reg));
-        let cache = Arc::new(PostingsForMatchersCache::new(PostingsForMatchersCacheConfig {
-            ttl: Duration::ZERO,
-            max_items: usize::MAX,
-            max_bytes: 1024 * 1024,
-            enable_invalidation: false,
-            metrics: Some(metrics),
-            ..Default::default()
-        }));
+        let cache = Arc::new(PostingsForMatchersCache::new(
+            PostingsForMatchersCacheConfig {
+                ttl: Duration::ZERO,
+                max_items: usize::MAX,
+                max_bytes: 1024 * 1024,
+                enable_invalidation: false,
+                metrics: Some(metrics),
+                ..Default::default()
+            },
+        ));
         cache.set_eligibility(true, false);
 
         let leader_entered = Arc::new(Barrier::new(2));
@@ -1575,7 +1680,8 @@ mod tests {
                 le1.wait();
                 rl1.wait();
                 Ok(vec![7, 8])
-            }).unwrap()
+            })
+            .unwrap()
         });
 
         leader_entered.wait();
@@ -1585,7 +1691,8 @@ mod tests {
             c2.get_or_compute::<_, ()>(&[], true, || {
                 calls2.fetch_add(1, Ordering::Relaxed);
                 Ok(vec![999])
-            }).unwrap()
+            })
+            .unwrap()
         });
         // Wait deterministically until the waiter has cloned the Arc<InFlightCall> from in_flight.
         while !cache
@@ -1603,18 +1710,32 @@ mod tests {
         assert_eq!(&*h1.join().unwrap(), &[7, 8]);
         assert_eq!(&*h2.join().unwrap(), &[7, 8]);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert_eq!(sample(&reg, "f3b_postings_for_matchers_cache_misses_total", None), 1.0);
-        assert_eq!(sample(&reg, "f3b_postings_for_matchers_cache_hits_total", None), 1.0);
-        assert_eq!(sample(&reg, "f3b_postings_for_matchers_cache_entries_total", None), 0.0);
+        assert_eq!(
+            sample(&reg, "f3b_postings_for_matchers_cache_misses_total", None),
+            1.0
+        );
+        assert_eq!(
+            sample(&reg, "f3b_postings_for_matchers_cache_hits_total", None),
+            1.0
+        );
+        assert_eq!(
+            sample(&reg, "f3b_postings_for_matchers_cache_entries_total", None),
+            0.0
+        );
 
         // Because ttl == 0, completed entry was deleted from in_flight, so next call misses again.
-        let r3 = cache.get_or_compute::<_, ()>(&[], true, || {
-            calls.fetch_add(1, Ordering::Relaxed);
-            Ok(vec![9])
-        }).unwrap();
+        let r3 = cache
+            .get_or_compute::<_, ()>(&[], true, || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![9])
+            })
+            .unwrap();
         assert_eq!(&*r3, &[9]);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
-        assert_eq!(sample(&reg, "f3b_postings_for_matchers_cache_misses_total", None), 2.0);
+        assert_eq!(
+            sample(&reg, "f3b_postings_for_matchers_cache_misses_total", None),
+            2.0
+        );
     }
 
     #[test]
@@ -1664,26 +1785,64 @@ mod tests {
 
         let m1 = [LabelMatcher::new(MatchType::Equal, "__name__", "m1").unwrap()];
         let m2 = [LabelMatcher::new(MatchType::Equal, "__name__", "m2").unwrap()];
-        cache.get_or_compute::<_, ()>(&m1, true, || Ok(vec![1])).unwrap();
-        assert_eq!(sample(&reg, "f3d_postings_for_matchers_cache_entries_total", None), 1.0);
+        cache
+            .get_or_compute::<_, ()>(&m1, true, || Ok(vec![1]))
+            .unwrap();
+        assert_eq!(
+            sample(&reg, "f3d_postings_for_matchers_cache_entries_total", None),
+            1.0
+        );
 
         std::thread::sleep(sleep);
         // Even an ineligible read does not expire, whereas an eligible read for m2 runs expire()
         // and evicts expired m1 first, or if expire_in_progress is contended, hitting expired m1
         // increments skips_total{reason="stale-cached-entry"}.
         cache.expire_in_progress.store(true, Ordering::Release);
-        let res = cache.get_or_compute::<_, ()>(&m1, true, || Ok(vec![2])).unwrap();
+        let res = cache
+            .get_or_compute::<_, ()>(&m1, true, || Ok(vec![2]))
+            .unwrap();
         assert_eq!(&*res, &[2]);
-        assert_eq!(sample(&reg, "f3d_postings_for_matchers_cache_skips_total", Some("stale-cached-entry")), 1.0);
+        assert_eq!(
+            sample(
+                &reg,
+                "f3d_postings_for_matchers_cache_skips_total",
+                Some("stale-cached-entry")
+            ),
+            1.0
+        );
         cache.expire_in_progress.store(false, Ordering::Release);
 
         // Ineligible read (concurrent=false, force=false) skips cache without running expire().
-        cache.get_or_compute::<_, ()>(&m2, false, || Ok(vec![3])).unwrap();
-        assert_eq!(sample(&reg, "f3d_postings_for_matchers_cache_evictions_total", Some("ttl-expired")), 0.0);
-        assert_eq!(sample(&reg, "f3d_postings_for_matchers_cache_entries_total", None), 1.0);
-        cache.get_or_compute::<_, ()>(&m2, true, || Ok(vec![3])).unwrap(); // runs expire(), evicts m1, inserts m2
-        assert_eq!(sample(&reg, "f3d_postings_for_matchers_cache_evictions_total", Some("ttl-expired")), 1.0);
-        assert_eq!(sample(&reg, "f3d_postings_for_matchers_cache_entries_total", None), 1.0);
+        cache
+            .get_or_compute::<_, ()>(&m2, false, || Ok(vec![3]))
+            .unwrap();
+        assert_eq!(
+            sample(
+                &reg,
+                "f3d_postings_for_matchers_cache_evictions_total",
+                Some("ttl-expired")
+            ),
+            0.0
+        );
+        assert_eq!(
+            sample(&reg, "f3d_postings_for_matchers_cache_entries_total", None),
+            1.0
+        );
+        cache
+            .get_or_compute::<_, ()>(&m2, true, || Ok(vec![3]))
+            .unwrap(); // runs expire(), evicts m1, inserts m2
+        assert_eq!(
+            sample(
+                &reg,
+                "f3d_postings_for_matchers_cache_evictions_total",
+                Some("ttl-expired")
+            ),
+            1.0
+        );
+        assert_eq!(
+            sample(&reg, "f3d_postings_for_matchers_cache_entries_total", None),
+            1.0
+        );
     }
 
     #[test]
@@ -1700,8 +1859,12 @@ mod tests {
         let s1 = next_postings_cache_source_id();
         let s2 = next_postings_cache_source_id();
         let m_up = [LabelMatcher::new(MatchType::Equal, "__name__", "up").unwrap()];
-        cache.get_or_compute_for_source::<_, ()>(s1, &m_up, true, || Ok(vec![1])).unwrap();
-        cache.get_or_compute_for_source::<_, ()>(s2, &m_up, true, || Ok(vec![2])).unwrap();
+        cache
+            .get_or_compute_for_source::<_, ()>(s1, &m_up, true, || Ok(vec![1]))
+            .unwrap();
+        cache
+            .get_or_compute_for_source::<_, ()>(s2, &m_up, true, || Ok(vec![2]))
+            .unwrap();
 
         cache.invalidate_source(s1);
         assert!(cache.has_source_epochs());

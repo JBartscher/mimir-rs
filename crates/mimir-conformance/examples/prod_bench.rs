@@ -47,8 +47,7 @@ use kafka_protocol::messages::{
     CreateTopicsResponse, FetchRequest, FetchResponse, FindCoordinatorRequest,
     FindCoordinatorResponse, ListOffsetsRequest, ListOffsetsResponse, MetadataRequest,
     MetadataResponse, OffsetCommitRequest, OffsetCommitResponse, OffsetFetchRequest,
-    OffsetFetchResponse, ProduceRequest, ProduceResponse, RequestHeader, ResponseHeader,
-    TopicName,
+    OffsetFetchResponse, ProduceRequest, ProduceResponse, RequestHeader, ResponseHeader, TopicName,
 };
 use kafka_protocol::protocol::{Decodable, Encodable, HeaderVersion, StrBytes};
 use kafka_protocol::records::{
@@ -57,16 +56,13 @@ use kafka_protocol::records::{
 };
 use mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME;
 use mimir_conformance::oracle::{
-    ensure_go_oracle_built, ensure_rust_mimir_release_built, go_mimir_bin,
-    rust_mimir_release_bin,
+    ensure_go_oracle_built, ensure_rust_mimir_release_built, go_mimir_bin, rust_mimir_release_bin,
 };
 use mimir_proto::cortexpb;
 use mimir_proto::ingesterpb;
 use mimir_proto::ingesterpb::ingester_client::IngesterClient;
 use mimir_proto::prost::Message as _;
-use mimir_proto::symbols::{
-    v2_common_symbols, RECORD_VERSION_HEADER_KEY, V2_RECORD_SYMBOL_OFFSET,
-};
+use mimir_proto::symbols::{v2_common_symbols, RECORD_VERSION_HEADER_KEY, V2_RECORD_SYMBOL_OFFSET};
 use mimir_proto::zerocopy::from_write_request_to_rw2;
 use mimir_storage::ingest::compression::{compress_record_batch, decompress_record_batch};
 use mimir_storage::ingest::{
@@ -203,7 +199,9 @@ impl ProcessGuard {
     }
 
     fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
-        self.child.as_mut().and_then(|c| c.try_wait().ok().flatten())
+        self.child
+            .as_mut()
+            .and_then(|c| c.try_wait().ok().flatten())
     }
 
     fn sigkill_and_reap(&mut self) {
@@ -419,8 +417,10 @@ async fn scrape_metrics(http: &reqwest::Client, http_port: u16) -> Option<Scrape
     } else {
         &proc_buckets_pusher
     };
-    out.record_proc_p50_ms = histogram_quantile_from_buckets(proc_buckets, 0.50).map(|s| s * 1000.0);
-    out.record_proc_p99_ms = histogram_quantile_from_buckets(proc_buckets, 0.99).map(|s| s * 1000.0);
+    out.record_proc_p50_ms =
+        histogram_quantile_from_buckets(proc_buckets, 0.50).map(|s| s * 1000.0);
+    out.record_proc_p99_ms =
+        histogram_quantile_from_buckets(proc_buckets, 0.99).map(|s| s * 1000.0);
 
     Some(out)
 }
@@ -539,7 +539,8 @@ impl InMemoryKafkaBroker {
             .into_iter()
             .enumerate()
             .map(|(i, r)| {
-                let mut headers = kafka_protocol::indexmap::IndexMap::with_capacity(r.headers.len());
+                let mut headers =
+                    kafka_protocol::indexmap::IndexMap::with_capacity(r.headers.len());
                 for (k, v) in r.headers {
                     headers.insert(StrBytes::from_string(k), Some(v));
                 }
@@ -638,7 +639,10 @@ fn evict_committed_batches(g: &mut PartitionLog) {
     }
 }
 
-async fn handle_kafka_conn(broker: Arc<InMemoryKafkaBroker>, stream: TcpStream) -> anyhow::Result<()> {
+async fn handle_kafka_conn(
+    broker: Arc<InMemoryKafkaBroker>,
+    stream: TcpStream,
+) -> anyhow::Result<()> {
     let (mut reader, mut writer) = stream.into_split();
     let mut len_buf = [0u8; 4];
 
@@ -659,7 +663,8 @@ async fn handle_kafka_conn(broker: Arc<InMemoryKafkaBroker>, stream: TcpStream) 
         let api_version = i16::from_be_bytes([frame[2], frame[3]]);
         let mut cursor = frame.freeze();
 
-        let resp_bytes = dispatch_kafka_frame(&broker, api_key_raw, api_version, &mut cursor).await?;
+        let resp_bytes =
+            dispatch_kafka_frame(&broker, api_key_raw, api_version, &mut cursor).await?;
         writer.write_all(&resp_bytes).await?;
     }
     Ok(())
@@ -688,7 +693,8 @@ async fn dispatch_kafka_frame(
     api_version: i16,
     buf: &mut Bytes,
 ) -> anyhow::Result<Bytes> {
-    let api_key = ApiKey::try_from(api_key_raw).map_err(|_| anyhow::anyhow!("unknown api key {api_key_raw}"))?;
+    let api_key = ApiKey::try_from(api_key_raw)
+        .map_err(|_| anyhow::anyhow!("unknown api key {api_key_raw}"))?;
 
     match api_key {
         ApiKey::ApiVersions => {
@@ -802,10 +808,7 @@ async fn dispatch_kafka_frame(
                         lp.offset = g.next_offset;
                         lp.timestamp = -1;
                     } else {
-                        let found = g
-                            .batches
-                            .iter()
-                            .find(|b| b.max_timestamp >= rp.timestamp);
+                        let found = g.batches.iter().find(|b| b.max_timestamp >= rp.timestamp);
                         if let Some(b) = found {
                             lp.offset = b.base_offset;
                             lp.timestamp = b.max_timestamp;
@@ -1000,7 +1003,8 @@ async fn dispatch_kafka_frame(
             let mut resp = ProduceResponse::default();
             for td in req.topic_data {
                 let tname = td.name.0.as_str().to_owned();
-                let mut tr = kafka_protocol::messages::produce_response::TopicProduceResponse::default();
+                let mut tr =
+                    kafka_protocol::messages::produce_response::TopicProduceResponse::default();
                 tr.name = TopicName(StrBytes::from_string(tname.clone()));
                 for pd in td.partition_data {
                     let mut pr = kafka_protocol::messages::produce_response::PartitionProduceResponse::default();
@@ -1024,7 +1028,9 @@ async fn dispatch_kafka_frame(
                                     headers: r
                                         .headers
                                         .into_iter()
-                                        .map(|(k, v)| (k.as_str().to_owned(), v.unwrap_or_default()))
+                                        .map(|(k, v)| {
+                                            (k.as_str().to_owned(), v.unwrap_or_default())
+                                        })
                                         .collect(),
                                     timestamp_ms: Some(r.timestamp),
                                 });
@@ -1075,7 +1081,16 @@ async fn dispatch_kafka_frame(
 // ---------------------------------------------------------------------------
 
 const CLUSTERS: &[&str] = &["prod-us-east-1", "prod-us-west-2", "prod-eu-west-1"];
-const CONTAINERS: &[&str] = &["app", "envoy", "otel-sidecar", "worker", "proxy", "auth", "db-pool", "cache"];
+const CONTAINERS: &[&str] = &[
+    "app",
+    "envoy",
+    "otel-sidecar",
+    "worker",
+    "proxy",
+    "auth",
+    "db-pool",
+    "cache",
+];
 const STATUS_CODES: &[&str] = &["200", "201", "204", "400", "404", "500", "503"];
 
 #[derive(Clone, Debug)]
@@ -1140,7 +1155,11 @@ impl SeriesLayout {
         let pod = Self::pod_name(pod_idx);
         let svc = Self::service_name(svc_idx);
         let ns = format!("ns-{ns_idx:02}");
-        let node = format!("ip-10-42-{}-{}.ec2.internal", (node_idx >> 8) & 0xff, node_idx & 0xff);
+        let node = format!(
+            "ip-10-42-{}-{}.ec2.internal",
+            (node_idx >> 8) & 0xff,
+            node_idx & 0xff
+        );
         let job = format!("{ns}/service-{job_idx:03}");
         let instance = format!(
             "10.42.{}.{}:8080",
@@ -1262,17 +1281,15 @@ fn generate_local_blocks(
                             )
                         })
                         .collect();
-                    let labels = Labels::from_pairs(
-                        str_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-                    );
+                    let labels =
+                        Labels::from_pairs(str_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
 
                     let mut xc = XorChunk::new();
                     {
                         let mut app = xc.appender().unwrap();
                         for step in 0..10i64 {
                             let ts = mint + 60_000 + step * 600_000;
-                            app.append(0, ts, (s as f64) + (step as f64) * 1.5)
-                                .unwrap();
+                            app.append(0, ts, (s as f64) + (step as f64) * 1.5).unwrap();
                         }
                     }
                     comp_series.push(CompactionSeries {
@@ -1653,7 +1670,10 @@ fn spawn_read_workers(
                         } else {
                             // Avoid heavy_count slice so __name__ matches the pod's metric
                             (lay.heavy_count / SERIES_PER_POD)
-                                + ((q_idx * 131) % max_pods.saturating_sub(lay.heavy_count / SERIES_PER_POD).max(1))
+                                + ((q_idx * 131)
+                                    % max_pods
+                                        .saturating_sub(lay.heavy_count / SERIES_PER_POD)
+                                        .max(1))
                         }
                         .min(max_pods - 1);
                         let metric_idx = lay.metric_idx(pod_id * SERIES_PER_POD);
@@ -1706,8 +1726,8 @@ fn spawn_read_workers(
             let stop = Arc::clone(&stop_flag);
             let st = Arc::clone(&stats);
             handles.push(tokio::spawn(async move {
-                let mut client = IngesterClient::new(ch)
-                    .max_decoding_message_size(128 * 1024 * 1024);
+                let mut client =
+                    IngesterClient::new(ch).max_decoding_message_size(128 * 1024 * 1024);
                 let mut count = 0usize;
                 while count < 3 || !stop.load(Ordering::Relaxed) {
                     if count > 0 {
@@ -1759,8 +1779,8 @@ fn spawn_read_workers(
             let stop = Arc::clone(&stop_flag);
             let st = Arc::clone(&stats);
             handles.push(tokio::spawn(async move {
-                let mut client = IngesterClient::new(ch)
-                    .max_decoding_message_size(128 * 1024 * 1024);
+                let mut client =
+                    IngesterClient::new(ch).max_decoding_message_size(128 * 1024 * 1024);
                 let mut count = 0usize;
                 while count < 3 || !stop.load(Ordering::Relaxed) {
                     if count > 0 {
@@ -1844,7 +1864,9 @@ fn spawn_read_workers(
         for h in handles {
             let _ = h.await;
         }
-        Arc::try_unwrap(stats).unwrap_or_else(|_| panic!("stats ref")).into_inner()
+        Arc::try_unwrap(stats)
+            .unwrap_or_else(|_| panic!("stats ref"))
+            .into_inner()
     })
 }
 
@@ -1914,10 +1936,7 @@ async fn produce_record_batches_parallel(
 
     // Encode in parallel on blocking pool in chunks of 5 records per Kafka RecordBatch
     let chunk_size = 5usize;
-    let chunks: Vec<Vec<RecordPlanItem>> = items
-        .chunks(chunk_size)
-        .map(|c| c.to_vec())
-        .collect();
+    let chunks: Vec<Vec<RecordPlanItem>> = items.chunks(chunk_size).map(|c| c.to_vec()).collect();
 
     let workers = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
@@ -1933,23 +1952,21 @@ async fn produce_record_batches_parallel(
         let idx_ctr = Arc::clone(&next_idx);
         let raw_ctr = Arc::clone(&total_raw);
         let tx_c = tx.clone();
-        enc_handles.push(tokio::task::spawn_blocking(move || {
-            loop {
-                let idx = idx_ctr.fetch_add(1, Ordering::Relaxed);
-                let Some(batch) = ch_arc.get(idx) else {
-                    break;
-                };
-                let mut precs = Vec::with_capacity(batch.len());
-                let mut raw_sum = 0u64;
-                for (tenant, pts, md_off) in batch {
-                    let (pr, rlen) = encode_v2_record(&lay, tenant, pts, *md_off);
-                    raw_sum += rlen as u64;
-                    precs.push(pr);
-                }
-                raw_ctr.fetch_add(raw_sum, Ordering::Relaxed);
-                if tx_c.blocking_send(precs).is_err() {
-                    break;
-                }
+        enc_handles.push(tokio::task::spawn_blocking(move || loop {
+            let idx = idx_ctr.fetch_add(1, Ordering::Relaxed);
+            let Some(batch) = ch_arc.get(idx) else {
+                break;
+            };
+            let mut precs = Vec::with_capacity(batch.len());
+            let mut raw_sum = 0u64;
+            for (tenant, pts, md_off) in batch {
+                let (pr, rlen) = encode_v2_record(&lay, tenant, pts, *md_off);
+                raw_sum += rlen as u64;
+                precs.push(pr);
+            }
+            raw_ctr.fetch_add(raw_sum, Ordering::Relaxed);
+            if tx_c.blocking_send(precs).is_err() {
+                break;
             }
         }));
     }
@@ -1961,7 +1978,11 @@ async fn produce_record_batches_parallel(
     for h in enc_handles {
         let _ = h.await;
     }
-    (total_records, total_samples, total_raw.load(Ordering::Relaxed))
+    (
+        total_records,
+        total_samples,
+        total_raw.load(Ordering::Relaxed),
+    )
 }
 
 async fn run_engine(
@@ -1995,11 +2016,7 @@ async fn run_engine(
     );
 
     // Setup Kafka broker / sink
-    let unique_topic = format!(
-        "{}-{}",
-        cfg.topic,
-        if is_go { "go" } else { "rust" }
-    );
+    let unique_topic = format!("{}-{}", cfg.topic, if is_go { "go" } else { "rust" });
     let (sink, broker_addr, in_proc_broker): (
         Arc<KafkaSink>,
         String,
@@ -2027,7 +2044,11 @@ async fn run_engine(
     } else {
         let b = InMemoryKafkaBroker::start(unique_topic.clone()).await;
         let addr = b.addr.clone();
-        (Arc::new(KafkaSink::InProcess(Arc::clone(&b))), addr, Some(b))
+        (
+            Arc::new(KafkaSink::InProcess(Arc::clone(&b))),
+            addr,
+            Some(b),
+        )
     };
 
     // Timestamps:
@@ -2044,7 +2065,11 @@ async fn run_engine(
     let mut s = 0usize;
     while s < extra_chunk_series {
         let end = (s + SAMPLES_PER_RECORD).min(extra_chunk_series);
-        let tenant = if (rec_seq % 200) == 199 { "preprod" } else { "prod" };
+        let tenant = if (rec_seq % 200) == 199 {
+            "preprod"
+        } else {
+            "prod"
+        };
         let pts: Vec<(usize, i64, f64)> = (s..end)
             .map(|idx| (idx, t_p1_c1, idx as f64 * 0.5))
             .collect();
@@ -2059,7 +2084,11 @@ async fn run_engine(
     let mut s = 0usize;
     while s < cfg.series {
         let end = (s + SAMPLES_PER_RECORD).min(cfg.series);
-        let tenant = if (rec_seq % 200) == 199 { "preprod" } else { "prod" };
+        let tenant = if (rec_seq % 200) == 199 {
+            "preprod"
+        } else {
+            "prod"
+        };
         let pts: Vec<(usize, i64, f64)> = (s..end)
             .map(|idx| (idx, t_p1_c2, idx as f64 + 1.0))
             .collect();
@@ -2101,7 +2130,9 @@ async fn run_engine(
     let (p1_records, p1_samples, p1_raw_bytes, p1_last_offset) = p1_target_offset;
     let p1_wire_bytes = match &*sink {
         KafkaSink::InProcess(b) => b.stats().3,
-        KafkaSink::External { total_wire_bytes, .. } => total_wire_bytes.load(Ordering::Relaxed),
+        KafkaSink::External {
+            total_wire_bytes, ..
+        } => total_wire_bytes.load(Ordering::Relaxed),
     };
 
     let http_port = free_tcp_port();
@@ -2149,7 +2180,10 @@ async fn run_engine(
                 break;
             }
         }
-        assert!(Instant::now() < p1_deadline, "{name} Phase 1 catch-up timeout");
+        assert!(
+            Instant::now() < p1_deadline,
+            "{name} Phase 1 catch-up timeout"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let p1_wall = p1_start.elapsed().as_secs_f64();
@@ -2259,7 +2293,11 @@ async fn run_engine(
                     let mut r_idx = r_in;
                     let mut batch_plan = Vec::with_capacity(batch_records);
                     for _ in 0..batch_records {
-                        let tenant = if (r_idx % 200) == 199 { "preprod" } else { "prod" };
+                        let tenant = if (r_idx % 200) == 199 {
+                            "preprod"
+                        } else {
+                            "prod"
+                        };
                         let round = sc / base_series;
                         let base_ts =
                             t_p1_c2 + 15_000 + (round as i64) * 15_000 + ((r_idx % 1000) as i64);
@@ -2310,8 +2348,13 @@ async fn run_engine(
             while !stop_c.load(Ordering::Relaxed) {
                 while inflight.len() < 3 {
                     let do_ooo = !ooo_pause_c.load(Ordering::Relaxed);
-                    let (fut, sc, ca, cid, r) =
-                        spawn_encode_batch(series_cursor, churn_accum, next_churn_id, rec_idx, do_ooo);
+                    let (fut, sc, ca, cid, r) = spawn_encode_batch(
+                        series_cursor,
+                        churn_accum,
+                        next_churn_id,
+                        rec_idx,
+                        do_ooo,
+                    );
                     series_cursor = sc;
                     churn_accum = ca;
                     next_churn_id = cid;
@@ -2430,7 +2473,9 @@ async fn run_engine(
 
     let p3_start = Instant::now();
     let flush_resp = http
-        .post(format!("http://127.0.0.1:{http_port}/ingester/flush?wait=true"))
+        .post(format!(
+            "http://127.0.0.1:{http_port}/ingester/flush?wait=true"
+        ))
         .timeout(Duration::from_secs(600))
         .send()
         .await
@@ -2522,7 +2567,10 @@ async fn run_engine(
                 break;
             }
         }
-        assert!(Instant::now() < p4_deadline, "{name} Phase 4 catchup timeout");
+        assert!(
+            Instant::now() < p4_deadline,
+            "{name} Phase 4 catchup timeout"
+        );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     let p4_catchup_s = p4_spawn_t0.elapsed().as_secs_f64();
@@ -2599,7 +2647,9 @@ async fn main() {
         cfg.local_blocks,
         cfg.rate_samples_per_sec,
         cfg.steady_secs,
-        cfg.brokers.as_deref().unwrap_or("in-process TCP Kafka v2 (Zstd)"),
+        cfg.brokers
+            .as_deref()
+            .unwrap_or("in-process TCP Kafka v2 (Zstd)"),
         layout.heavy_count
     );
 
@@ -2626,10 +2676,9 @@ async fn main() {
     };
 
     let print_engine = |r: &EngineProdResult| {
-        let p1_rss_per_series =
-            (r.p1_stats.rss_anon_mib * 1024.0 * 1024.0) / (cfg.series as f64);
-        let p2_rss_per_series = (r.p2_stats.rss_anon_mib * 1024.0 * 1024.0)
-            / r.p2_metrics.memory_series.max(1.0);
+        let p1_rss_per_series = (r.p1_stats.rss_anon_mib * 1024.0 * 1024.0) / (cfg.series as f64);
+        let p2_rss_per_series =
+            (r.p2_stats.rss_anon_mib * 1024.0 * 1024.0) / r.p2_metrics.memory_series.max(1.0);
         let cache_hit_pct = match (
             r.p2_metrics.postings_cache_hits,
             r.p2_metrics.postings_cache_misses,

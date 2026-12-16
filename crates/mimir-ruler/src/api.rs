@@ -199,9 +199,7 @@ impl API {
         }
         let parsed = match parse_rule_group(payload) {
             Ok(parsed) => parsed,
-            Err(_) => {
-                return http_error(StatusCode::BAD_REQUEST, "unable to decode rule group")
-            }
+            Err(_) => return http_error(StatusCode::BAD_REQUEST, "unable to decode rule group"),
         };
         if let (Some(delay), Some(offset)) = (parsed.evaluation_delay, parsed.query_offset) {
             if delay != offset {
@@ -382,7 +380,10 @@ pub struct QueryParams(pub Vec<(String, String)>);
 impl QueryParams {
     /// url.Values.Get: the first value, or "".
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        self.0
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     }
 
     pub fn all(&self, key: &str) -> Vec<String> {
@@ -409,7 +410,11 @@ impl API {
             v => match parse_go_bool(v) {
                 Some(b) => b,
                 None => {
-                    return json_error(StatusCode::BAD_REQUEST, "bad_data", "invalid exclude_alerts parameter")
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        "bad_data",
+                        "invalid exclude_alerts parameter",
+                    )
                 }
             },
         };
@@ -417,7 +422,13 @@ impl API {
         if let Some(v) = query.get("group_limit").filter(|v| !v.is_empty()) {
             match v.parse::<i32>() {
                 Ok(n) if n >= 0 => max_groups = n,
-                _ => return json_error(StatusCode::BAD_REQUEST, "bad_data", "invalid group limit value"),
+                _ => {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        "bad_data",
+                        "invalid group limit value",
+                    )
+                }
             }
         }
         let mut req = mimir_proto::rulerpb::RulesRequest {
@@ -444,7 +455,11 @@ impl API {
             "alert" => req.filter = 1,
             "record" => req.filter = 2,
             other => {
-                return json_error(StatusCode::BAD_REQUEST, "bad_data", &format!("not supported value {other:?}"))
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "bad_data",
+                    &format!("not supported value {other:?}"),
+                )
             }
         }
         let (resp, token) = match self.ruler.get_rules_distributed(user, req).await {
@@ -521,7 +536,10 @@ impl API {
                 }
             }
         }
-        success_json(&format!("{{\"alerts\":[{}]}}", alerts.join(",")), &resp.warnings)
+        success_json(
+            &format!("{{\"alerts\":[{}]}}", alerts.join(",")),
+            &resp.warnings,
+        )
     }
 
     /// POST /ruler/delete_tenant_config (Ruler.DeleteTenantConfiguration).
@@ -531,7 +549,13 @@ impl API {
         };
         match self.store.delete_namespace(user, "").await {
             Ok(()) | Err(RuleStoreError::NamespaceNotFound) => {}
-            Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", &e.to_string()),
+            Err(e) => {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "server_error",
+                    &e.to_string(),
+                )
+            }
         }
         self.ruler.notify_sync_rules_async(user).await;
         let mut response = Response::new(Body::empty());
@@ -542,7 +566,9 @@ impl API {
     /// GET /ruler/rule_groups (Ruler.ListAllRules): one YAML document per
     /// tenant, \`{user: {namespace: [groups]}}\`, streamed back to back.
     pub async fn list_all_rules(&self) -> Response<Body> {
-        let opts = Options { disable_cache: true };
+        let opts = Options {
+            disable_cache: true,
+        };
         let users = match self.store.list_all_users(opts).await {
             Ok(u) => u,
             Err(e) => {
@@ -554,7 +580,11 @@ impl API {
         };
         let mut body = String::new();
         for user in users {
-            let groups = match self.store.list_rule_groups_for_user_and_namespace(&user, "", opts).await {
+            let groups = match self
+                .store
+                .list_rule_groups_for_user_and_namespace(&user, "", opts)
+                .await
+            {
                 Ok(g) => g,
                 Err(e) => {
                     tracing::error!(err = %format!("failed to fetch ruler config for user {user}: {e}"), "failed to list all ruler configs");
@@ -576,7 +606,9 @@ impl API {
             }
             let groups = map.remove(&user).unwrap_or_default();
             let ns = crate::model::namespaces_node(&groups.formatted_by_namespace());
-            body.push_str(&crate::model::yaml_marshal(&crate::model::YamlNode::Map(vec![(user, ns)])));
+            body.push_str(&crate::model::yaml_marshal(&crate::model::YamlNode::Map(
+                vec![(user, ns)],
+            )));
         }
         let mut response = Response::new(Body::from(body));
         response
@@ -596,7 +628,8 @@ fn parse_go_bool(v: &str) -> Option<bool> {
 }
 
 fn success_json(data: &str, warnings: &[String]) -> Response<Body> {
-    let mut body = format!("{{\"status\":\"success\",\"data\":{data},\"errorType\":\"\",\"error\":\"\"");
+    let mut body =
+        format!("{{\"status\":\"success\",\"data\":{data},\"errorType\":\"\",\"error\":\"\"");
     if !warnings.is_empty() {
         let w: Vec<String> = warnings.iter().map(|w| gojson::string(w)).collect();
         body.push_str(&format!(",\"warnings\":[{}]", w.join(",")));
@@ -630,9 +663,15 @@ fn alert_json(a: &mimir_proto::rulerpb::AlertStateDesc) -> String {
         gojson::time(crate::model::go_timestamp_unix_nanos(&a.active_at))
     );
     if crate::model::go_timestamp_unix_nanos(&a.keep_firing_since) != 0 {
-        out.push_str(&format!(",\"keepFiringSince\":{}", gojson::time(crate::model::go_timestamp_unix_nanos(&a.keep_firing_since))));
+        out.push_str(&format!(
+            ",\"keepFiringSince\":{}",
+            gojson::time(crate::model::go_timestamp_unix_nanos(&a.keep_firing_since))
+        ));
     }
-    out.push_str(&format!(",\"value\":{}}}", gojson::string(&format_go_e(a.value))));
+    out.push_str(&format!(
+        ",\"value\":{}}}",
+        gojson::string(&format_go_e(a.value))
+    ));
     out
 }
 
@@ -746,7 +785,11 @@ fn is_local_path(path: &str) -> bool {
         return false;
     }
     let has_dots = path.split('/').any(|p| p == "." || p == "..");
-    let cleaned = if has_dots { clean_path(path) } else { path.to_string() };
+    let cleaned = if has_dots {
+        clean_path(path)
+    } else {
+        path.to_string()
+    };
     !(cleaned == ".." || cleaned.starts_with("../"))
 }
 
@@ -802,11 +845,15 @@ pub fn alert_state_to_alert(desc: &mimir_proto::rulerpb::AlertStateDesc) -> Aler
         labels: labels_to_map(&desc.labels),
         annotations: labels_to_map(&desc.annotations),
         state: desc.state.clone(),
-        active_at: Some(format_time_nanos(crate::model::go_timestamp_unix_nanos(&desc.active_at))),
+        active_at: Some(format_time_nanos(crate::model::go_timestamp_unix_nanos(
+            &desc.active_at,
+        ))),
         keep_firing_since: if crate::model::go_timestamp_unix_nanos(&desc.keep_firing_since) == 0 {
             None
         } else {
-            Some(format_time_nanos(crate::model::go_timestamp_unix_nanos(&desc.keep_firing_since)))
+            Some(format_time_nanos(crate::model::go_timestamp_unix_nanos(
+                &desc.keep_firing_since,
+            )))
         },
         value: format_go_e(desc.value),
     }
@@ -936,9 +983,10 @@ pub fn text_response(status: StatusCode, body: String) -> Response<Body> {
         "Content-Type",
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
-    response
-        .headers_mut()
-        .insert("X-Content-Type-Options", HeaderValue::from_static("nosniff"));
+    response.headers_mut().insert(
+        "X-Content-Type-Options",
+        HeaderValue::from_static("nosniff"),
+    );
     response
 }
 
@@ -956,8 +1004,12 @@ pub fn validate_tenant_id(id: &str) -> Result<(), String> {
         return Err("tenant ID is '.' or '..'".into());
     }
     for c in id.chars() {
-        if !(c.is_ascii_alphanumeric() || matches!(c, '!' | '-' | '_' | '.' | '*' | '\'' | '(' | ')')) {
-            return Err(format!("tenant ID '{id}' contains unsupported character '{c}'"));
+        if !(c.is_ascii_alphanumeric()
+            || matches!(c, '!' | '-' | '_' | '.' | '*' | '\'' | '(' | ')'))
+        {
+            return Err(format!(
+                "tenant ID '{id}' contains unsupported character '{c}'"
+            ));
         }
     }
     Ok(())
@@ -1192,14 +1244,20 @@ pub async fn handle_request(
             if *method != Method::GET {
                 return method_not_allowed();
             }
-            let Some(user) = user else { return invalid_org() };
-            return api.prometheus_rules(&user, &query_map(Some(raw_query))).await;
+            let Some(user) = user else {
+                return invalid_org();
+            };
+            return api
+                .prometheus_rules(&user, &query_map(Some(raw_query)))
+                .await;
         }
         "/api/v1/alerts" | "/prometheus/api/v1/alerts" => {
             if *method != Method::GET {
                 return method_not_allowed();
             }
-            let Some(user) = user else { return invalid_org() };
+            let Some(user) = user else {
+                return invalid_org();
+            };
             return api.prometheus_alerts(&user).await;
         }
         _ => {}
@@ -1229,7 +1287,9 @@ pub async fn handle_request(
     if !allowed.contains(method) {
         return method_not_allowed();
     }
-    let Some(user) = user else { return invalid_org() };
+    let Some(user) = user else {
+        return invalid_org();
+    };
     let mut params = HashMap::new();
     if let Some(ns) = segments.first() {
         params.insert("namespace".to_string(), ns.to_string());
@@ -1254,9 +1314,15 @@ pub async fn handle_request(
     match (method, segments.len()) {
         (&Method::GET, 0) | (&Method::GET, 1) => api.list_rules(&user, &namespace, headers).await,
         (&Method::GET, _) => api.get_rule_group(&user, &namespace, &group).await,
-        (&Method::POST, _) => api.create_rule_group(&user, &namespace, body, headers).await,
+        (&Method::POST, _) => {
+            api.create_rule_group(&user, &namespace, body, headers)
+                .await
+        }
         (&Method::DELETE, 1) => api.delete_namespace(&user, &namespace, headers).await,
-        _ => api.delete_rule_group(&user, &namespace, &group, headers).await,
+        _ => {
+            api.delete_rule_group(&user, &namespace, &group, headers)
+                .await
+        }
     }
 }
 

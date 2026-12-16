@@ -339,7 +339,10 @@ const MAX_QUERY_PARALLELISM: usize = 2;
 /// A frontend whose engine handler is `engine` and whose range requests split into one
 /// downstream sub-request per hour, dispatched at most `MAX_QUERY_PARALLELISM` at a time.
 fn splitting_frontend(
-    engine: impl Fn(&Context, &MetricsQueryRequest) -> mimir_frontend::querymiddleware::roundtrip::HandlerResult
+    engine: impl Fn(
+            &Context,
+            &MetricsQueryRequest,
+        ) -> mimir_frontend::querymiddleware::roundtrip::HandlerResult
         + Send
         + Sync
         + 'static,
@@ -361,7 +364,9 @@ fn splitting_frontend(
         mimir_frontend::querymiddleware::Codec::default(),
     )
     .with_engine_handler(Arc::new(engine))
-    .build()(Arc::new(|_: &http::Request<Vec<u8>>| unreachable!("HTTP terminal")))
+    .build()(Arc::new(|_: &http::Request<Vec<u8>>| {
+        unreachable!("HTTP terminal")
+    }))
 }
 
 fn day_long_request() -> http::Request<Vec<u8>> {
@@ -404,7 +409,10 @@ fn wait_flight(flight: &SharedFlight, what: &str, mut cond: impl FnMut(&Flight) 
     let mut f = lock.lock();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !cond(&f) {
-        assert!(!cv.wait_until(&mut f, deadline).timed_out(), "timed out waiting for {what}");
+        assert!(
+            !cv.wait_until(&mut f, deadline).timed_out(),
+            "timed out waiting for {what}"
+        );
     }
 }
 
@@ -419,7 +427,11 @@ fn test_limited_round_tripper_max_query_parallelism() {
         let (lock, cv) = handler_flight.as_ref();
         let mut f = lock.lock();
         if f.started <= MAX_QUERY_PARALLELISM {
-            cv.wait_while_for(&mut f, |f| f.in_flight < MAX_QUERY_PARALLELISM, Duration::from_secs(5));
+            cv.wait_while_for(
+                &mut f,
+                |f| f.in_flight < MAX_QUERY_PARALLELISM,
+                Duration::from_secs(5),
+            );
         }
         drop(f);
         std::thread::sleep(Duration::from_millis(20));
@@ -430,7 +442,11 @@ fn test_limited_round_tripper_max_query_parallelism() {
     transport.round_trip(&day_long_request()).unwrap();
 
     let f = flight.0.lock();
-    assert!(f.started >= 24, "the day must split into hourly sub-requests, got {}", f.started);
+    assert!(
+        f.started >= 24,
+        "the day must split into hourly sub-requests, got {}",
+        f.started
+    );
     assert_eq!(f.started, f.finished);
     assert_eq!(0, f.in_flight);
     assert_eq!(
@@ -457,14 +473,20 @@ fn test_limited_round_tripper_max_query_parallelism_late_scheduling() {
         leave(&handler_flight);
         Ok(new_empty_prometheus_response())
     });
-    let round_trip = std::thread::spawn(move || transport.round_trip(&day_long_request()).map(|_| ()));
+    let round_trip =
+        std::thread::spawn(move || transport.round_trip(&day_long_request()).map(|_| ()));
 
     // The first sub-requests occupy every slot; the others must be held back, not dropped.
-    wait_flight(&flight, "all slots to be busy", |f| f.in_flight == MAX_QUERY_PARALLELISM);
+    wait_flight(&flight, "all slots to be busy", |f| {
+        f.in_flight == MAX_QUERY_PARALLELISM
+    });
     std::thread::sleep(Duration::from_millis(150));
     {
         let f = flight.0.lock();
-        assert_eq!(MAX_QUERY_PARALLELISM, f.started, "work beyond the limit must wait for a slot");
+        assert_eq!(
+            MAX_QUERY_PARALLELISM, f.started,
+            "work beyond the limit must wait for a slot"
+        );
         assert_eq!(MAX_QUERY_PARALLELISM, f.peak);
     }
     {
@@ -509,7 +531,9 @@ fn test_limited_round_tripper_original_request_context_cancellation() {
     let round_trip = std::thread::spawn(move || transport.round_trip(&request).map(|_| ()));
 
     // Each sub-request is either blocked in the handler or waiting for a slot.
-    wait_flight(&flight, "all slots to be busy", |f| f.in_flight == MAX_QUERY_PARALLELISM);
+    wait_flight(&flight, "all slots to be busy", |f| {
+        f.in_flight == MAX_QUERY_PARALLELISM
+    });
     std::thread::sleep(Duration::from_millis(100));
 
     let canceled_at = std::time::Instant::now();
@@ -524,7 +548,10 @@ fn test_limited_round_tripper_original_request_context_cancellation() {
     let err = result.expect_err("a canceled request must not succeed");
     assert!(err.to_string().contains("context canceled"), "{err}");
     let f = flight.0.lock();
-    assert_eq!(0, f.in_flight, "no sub-request may keep running after the parent was canceled");
+    assert_eq!(
+        0, f.in_flight,
+        "no sub-request may keep running after the parent was canceled"
+    );
     assert_eq!(
         MAX_QUERY_PARALLELISM, f.started,
         "sub-requests waiting for a slot must not start once the parent is canceled"

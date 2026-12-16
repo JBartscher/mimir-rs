@@ -14,8 +14,8 @@ use axum::routing::get;
 use axum::Router;
 use mimir_common::logging::Logger;
 use mimir_common::services::Service;
-use mimir_ring::kv::memberlist::MemberlistKv;
 use mimir_config::{GoDuration, MimirConfig};
+use mimir_ring::kv::memberlist::MemberlistKv;
 use mimir_scheduler::schedulerdiscovery::config::{Config as DiscoveryConfig, MODE_DNS};
 use mimir_scheduler::schedulerdiscovery::ring::RingConfig;
 use mimir_scheduler::{Config, Limits, Scheduler};
@@ -53,7 +53,8 @@ fn duration_field(cfg: &MimirConfig, path: &[&str], flag: &str, default: Duratio
 
 fn ring_config(cfg: &MimirConfig) -> Result<RingConfig> {
     let mut c = RingConfig::default();
-    c.kvstore = crate::targets_storegateway::kv_store_config_csv(cfg, "query_scheduler", &["ring"])?;
+    c.kvstore =
+        crate::targets_storegateway::kv_store_config_csv(cfg, "query_scheduler", &["ring"])?;
     c.instance_interface_names = crate::targets_storegateway::effective_string_list(
         cfg,
         &["query_scheduler", "ring", "instance_interface_names"],
@@ -511,7 +512,9 @@ mod tests {
         .map(|s| s.to_string())
         .collect();
         let outcome = crate::cli::parse_cli_for_run("mimir", &args);
-        let cfg = outcome.config.unwrap_or_else(|| panic!("{}", outcome.stderr));
+        let cfg = outcome
+            .config
+            .unwrap_or_else(|| panic!("{}", outcome.stderr));
         let sc = scheduler_config(&cfg).unwrap();
         let g = &sc.grpc_client_config;
         assert_eq!(g.max_recv_msg_size, 1000);
@@ -531,6 +534,10 @@ mod tests {
         assert_eq!(g.keepalive_time, Duration::from_secs(31));
         assert_eq!(g.keepalive_timeout, Duration::from_secs(11));
         assert_eq!(g.cluster_validation_label, "cluster-a");
-        assert!(sc.discovery.ring.instance_interface_names.contains(&"ethA".to_string()));
+        assert!(sc
+            .discovery
+            .ring
+            .instance_interface_names
+            .contains(&"ethA".to_string()));
     }
 }

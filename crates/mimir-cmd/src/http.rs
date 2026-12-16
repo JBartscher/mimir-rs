@@ -108,7 +108,8 @@ fn ingester_ring_pages_router(cfg: &MimirConfig, pages: &IngesterRingPages) -> R
                 watcher.key(),
                 Arc::clone(watcher.kv_client()),
             ));
-            let reader: Arc<dyn PartitionRingReader> = Arc::clone(watcher) as Arc<dyn PartitionRingReader>;
+            let reader: Arc<dyn PartitionRingReader> =
+                Arc::clone(watcher) as Arc<dyn PartitionRingReader>;
             router = router.merge(partition_ring_router_at(
                 &format!("/ingester/partition-ring/compartment-{compartment_id}"),
                 reader,
@@ -120,7 +121,8 @@ fn ingester_ring_pages_router(cfg: &MimirConfig, pages: &IngesterRingPages) -> R
             watcher.key(),
             Arc::clone(watcher.kv_client()),
         ));
-        let reader: Arc<dyn PartitionRingReader> = Arc::clone(watcher) as Arc<dyn PartitionRingReader>;
+        let reader: Arc<dyn PartitionRingReader> =
+            Arc::clone(watcher) as Arc<dyn PartitionRingReader>;
         router = router.merge(partition_ring_router(reader, editor));
     }
     router
@@ -246,7 +248,10 @@ pub fn build_http_router_with_custom_config(
                 .route("/debug/pprof/symbol", any(crate::pprof::symbol_handler))
                 .route("/debug/pprof", any(crate::pprof::index_redirect_handler))
                 .route("/debug/pprof/", any(crate::pprof::index_handler))
-                .route("/debug/pprof/*name", any(crate::pprof::unknown_profile_handler));
+                .route(
+                    "/debug/pprof/*name",
+                    any(crate::pprof::unknown_profile_handler),
+                );
         }
 
         let cache = Arc::new(MetricsCache::new(
@@ -259,9 +264,13 @@ pub fn build_http_router_with_custom_config(
         ));
         router = router.route(
             "/metrics",
-            any(move |st: AxumState<AppHttpState>, RawQuery(raw_query): RawQuery, headers: HeaderMap| {
-                metrics_handler(st, RawQuery(raw_query), headers, Arc::clone(&cache))
-            }),
+            any(
+                move |st: AxumState<AppHttpState>,
+                      RawQuery(raw_query): RawQuery,
+                      headers: HeaderMap| {
+                    metrics_handler(st, RawQuery(raw_query), headers, Arc::clone(&cache))
+                },
+            ),
         );
     }
     if has_memberlist {
@@ -269,7 +278,11 @@ pub fn build_http_router_with_custom_config(
     }
     let mut cost_attribution_path: Option<String> = None;
     if let Some((path, reg)) = state.cost_attribution_registry.clone() {
-        let path = if path.starts_with('/') { path } else { format!("/{path}") };
+        let path = if path.starts_with('/') {
+            path
+        } else {
+            format!("/{path}")
+        };
         cost_attribution_path = Some(path.clone());
         router = router.route(
             &path,
@@ -294,7 +307,10 @@ pub fn build_http_router_with_custom_config(
 
     // pkg/api/api.go newRoute: `gziphandler.GzipHandler` on every gzip-enabled route.
     let gzip = crate::server::gzip::GzipConfig {
-        level: state_for_root.config.api_response_compression_level().unwrap_or(-1),
+        level: state_for_root
+            .config
+            .api_response_compression_level()
+            .unwrap_or(-1),
         cost_attribution_path,
     };
     app = app
@@ -302,7 +318,10 @@ pub fn build_http_router_with_custom_config(
             path_prefix.clone(),
             reject_head_on_gorilla_mux_routes,
         ))
-        .route_layer(axum::middleware::from_fn_with_state(gzip.clone(), crate::server::gzip::gzip_handler))
+        .route_layer(axum::middleware::from_fn_with_state(
+            gzip.clone(),
+            crate::server::gzip::gzip_handler,
+        ))
         // gorilla/mux answers a known path with an unsupported method with an empty 405 and
         // reports it as an unmatched route.
         .method_not_allowed_fallback(crate::server::http_middleware::method_not_allowed)
@@ -481,7 +500,18 @@ fn go_should_escape_path(b: u8) -> bool {
     !(b.is_ascii_alphanumeric()
         || matches!(
             b,
-            b'-' | b'_' | b'.' | b'~' | b'$' | b'&' | b'+' | b',' | b'/' | b':' | b';' | b'=' | b'@'
+            b'-' | b'_'
+                | b'.'
+                | b'~'
+                | b'$'
+                | b'&'
+                | b'+'
+                | b','
+                | b'/'
+                | b':'
+                | b';'
+                | b'='
+                | b'@'
         ))
 }
 
@@ -564,7 +594,8 @@ async fn clean_path_middleware(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    if let Some(PendingCleanPathRedirect(loc)) = req.extensions().get::<PendingCleanPathRedirect>() {
+    if let Some(PendingCleanPathRedirect(loc)) = req.extensions().get::<PendingCleanPathRedirect>()
+    {
         return clean_path_redirect_response(loc);
     }
     let uri = req.uri();
@@ -619,7 +650,9 @@ fn percent_decode_form(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-pub(crate) fn parse_name_filter(raw_query: Option<&str>) -> Option<std::collections::HashSet<String>> {
+pub(crate) fn parse_name_filter(
+    raw_query: Option<&str>,
+) -> Option<std::collections::HashSet<String>> {
     let q = raw_query?;
     let mut names = std::collections::HashSet::new();
     for part in q.split('&') {
@@ -691,7 +724,11 @@ pub(crate) fn encode_families(
     let format = crate::expfmt::negotiate_with_options(accept.as_deref(), enable_open_metrics);
     let encoded = if format.kind == crate::expfmt::FormatType::OpenMetrics {
         if let Some(cache) = created_tracker {
-            Ok(encode_openmetrics_with_created(&filtered, cache, format.escaping_scheme()))
+            Ok(encode_openmetrics_with_created(
+                &filtered,
+                cache,
+                format.escaping_scheme(),
+            ))
         } else {
             crate::expfmt::encode(&filtered, &format)
         }
@@ -742,7 +779,12 @@ pub(crate) fn gzip_bytes(data: &[u8]) -> Vec<u8> {
 /// `-server.metrics-cache-duration` (0 disables caching).
 pub struct MetricsCache {
     duration: std::time::Duration,
-    cached: parking_lot::Mutex<Option<(std::time::Instant, Arc<Vec<prometheus::proto::MetricFamily>>)>>,
+    cached: parking_lot::Mutex<
+        Option<(
+            std::time::Instant,
+            Arc<Vec<prometheus::proto::MetricFamily>>,
+        )>,
+    >,
     created_timestamps: parking_lot::Mutex<std::collections::HashMap<String, f64>>,
 }
 
@@ -798,7 +840,12 @@ async fn services_handler(AxumState(st): AxumState<AppHttpState>, headers: Heade
         .into_iter()
         .map(|(name, state)| RenderService {
             name,
-            status: if state == State::New { State::Starting } else { state }.to_string(),
+            status: if state == State::New {
+                State::Starting
+            } else {
+                state
+            }
+            .to_string(),
         })
         .collect();
 
@@ -809,7 +856,11 @@ async fn services_handler(AxumState(st): AxumState<AppHttpState>, headers: Heade
         .is_some_and(|s| s.contains("application/json"));
     if accepts_json {
         let now = format_rfc3339_nano(&now_local);
-        return Json(StatusPageContents { now, services: svcs }).into_response();
+        return Json(StatusPageContents {
+            now,
+            services: svcs,
+        })
+        .into_response();
     }
 
     let now_html = html_escape(&format_go_time_string_with_monotonic(&now_local));
@@ -855,7 +906,11 @@ pub fn default_config_handler_values(
     let yaml = match mode {
         Some("diff") => {
             if !default_val.is_mapping() || !actual_val.is_mapping() {
-                let bad = if !actual_val.is_mapping() { actual_val } else { default_val };
+                let bad = if !actual_val.is_mapping() {
+                    actual_val
+                } else {
+                    default_val
+                };
                 let tag = match bad {
                     Value::String(s) => format!("!!str `{s}`"),
                     Value::Number(n) => format!("!!int `{n}`"),
@@ -1037,13 +1092,19 @@ fn runtime_config_to_yaml(cfg: &mimir_config::RuntimeConfigValues) -> Value {
         .as_ref()
         .and_then(|ing| serde_yaml::to_value(ing).ok())
         .unwrap_or(Value::Null);
-    root.insert(Value::String("ingester_limits".to_string()), ingester_limits);
+    root.insert(
+        Value::String("ingester_limits".to_string()),
+        ingester_limits,
+    );
     let distributor_limits = cfg
         .distributor_limits
         .as_ref()
         .and_then(|dist| serde_yaml::to_value(dist).ok())
         .unwrap_or(Value::Null);
-    root.insert(Value::String("distributor_limits".to_string()), distributor_limits);
+    root.insert(
+        Value::String("distributor_limits".to_string()),
+        distributor_limits,
+    );
     Value::Mapping(root)
 }
 
@@ -1110,7 +1171,11 @@ async fn user_limits_handler(
     headers: HeaderMap,
 ) -> Response {
     let org_bytes: &[u8] = if st.config.multitenancy_enabled {
-        match raw_org_id.as_ref().map(|e| &e.0).filter(|r| !r.0.is_empty()) {
+        match raw_org_id
+            .as_ref()
+            .map(|e| &e.0)
+            .filter(|r| !r.0.is_empty())
+        {
             Some(raw) => raw.0.as_slice(),
             None => match extract_org_id_bytes_from_http_headers(&headers) {
                 Ok(b) => b,
@@ -1201,9 +1266,20 @@ fn extra_section_bool(cfg: &MimirConfig, path: &[&str], flag: &str, default: boo
 /// pkg/mimir/modules.go `initAPI` (`version.BuildInfoHandler("Grafana Mimir", ...)`).
 pub(crate) fn buildinfo_response(cfg: &MimirConfig) -> Response {
     let features = BuildInfoFeatures {
-        ruler_config_api: extra_section_bool(cfg, &["ruler", "enable_api"], "ruler.enable-api", true).to_string(),
-        alertmanager_config_api: extra_section_bool(cfg, &["alertmanager", "enable_api"], "alertmanager.enable-api", true)
-            .to_string(),
+        ruler_config_api: extra_section_bool(
+            cfg,
+            &["ruler", "enable_api"],
+            "ruler.enable-api",
+            true,
+        )
+        .to_string(),
+        alertmanager_config_api: extra_section_bool(
+            cfg,
+            &["alertmanager", "enable_api"],
+            "alertmanager.enable-api",
+            true,
+        )
+        .to_string(),
         query_sharding: extra_section_bool(
             cfg,
             &["frontend", "parallelize_shardable_queries"],
@@ -1277,7 +1353,8 @@ async fn memberlist_handler(
         render_memberlist_status_page,
     );
     let mut resp = Response::new(axum::body::Body::from(res.body));
-    *resp.status_mut() = StatusCode::from_u16(res.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    *resp.status_mut() =
+        StatusCode::from_u16(res.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     for (name, value) in res.headers {
         if let Ok(v) = header::HeaderValue::from_str(&value) {
             resp.headers_mut().insert(name, v);
@@ -1518,7 +1595,9 @@ pub fn render_index_html(content: &IndexPageContent) -> String {
                 html_escape(&l.desc)
             ));
             if l.dangerous {
-                html.push_str(" <span class=\"badge bg-danger rounded-pill align-middle\">Dangerous</span>");
+                html.push_str(
+                    " <span class=\"badge bg-danger rounded-pill align-middle\">Dangerous</span>",
+                );
             }
             html.push_str("</li>\n");
         }
@@ -1723,16 +1802,17 @@ fn encode_openmetrics_with_created(
             let mut key_buf = Vec::new();
             write_name_labels(&mut key_buf, &compliant, &labels, None);
             let series_key = String::from_utf8_lossy(&key_buf).into_owned();
-            let emit_sample = |out: &mut Vec<u8>, sname: &str, extra: Option<(&str, &str)>, val: &str| {
-                write_name_labels(out, sname, &labels, extra);
-                out.push(b' ');
-                out.extend_from_slice(val.as_bytes());
-                if let Some(ts) = ts {
+            let emit_sample =
+                |out: &mut Vec<u8>, sname: &str, extra: Option<(&str, &str)>, val: &str| {
+                    write_name_labels(out, sname, &labels, extra);
                     out.push(b' ');
-                    out.extend_from_slice(om_float(ts as f64 / 1000.0).as_bytes());
-                }
-                out.push(b'\n');
-            };
+                    out.extend_from_slice(val.as_bytes());
+                    if let Some(ts) = ts {
+                        out.push(b' ');
+                        out.extend_from_slice(om_float(ts as f64 / 1000.0).as_bytes());
+                    }
+                    out.push(b'\n');
+                };
             let emit_created = |out: &mut Vec<u8>| {
                 let created = cache.created_ts(&series_key, now_secs);
                 write_name_labels(out, &format!("{compliant}_created"), &labels, None);
@@ -1742,23 +1822,53 @@ fn encode_openmetrics_with_created(
             };
             match typ {
                 MetricType::COUNTER => {
-                    emit_sample(&mut out, &sample_name, None, &om_float(m.get_counter().get_value()));
+                    emit_sample(
+                        &mut out,
+                        &sample_name,
+                        None,
+                        &om_float(m.get_counter().get_value()),
+                    );
                     emit_created(&mut out);
                 }
                 MetricType::GAUGE => {
-                    emit_sample(&mut out, &sample_name, None, &om_float(m.get_gauge().get_value()));
+                    emit_sample(
+                        &mut out,
+                        &sample_name,
+                        None,
+                        &om_float(m.get_gauge().get_value()),
+                    );
                 }
                 MetricType::UNTYPED => {
-                    emit_sample(&mut out, &sample_name, None, &om_float(m.get_untyped().get_value()));
+                    emit_sample(
+                        &mut out,
+                        &sample_name,
+                        None,
+                        &om_float(m.get_untyped().get_value()),
+                    );
                 }
                 MetricType::SUMMARY => {
                     let s = m.get_summary();
                     for q in s.get_quantile() {
                         let qv = om_float(q.get_quantile());
-                        emit_sample(&mut out, &sample_name, Some(("quantile", &qv)), &om_float(q.get_value()));
+                        emit_sample(
+                            &mut out,
+                            &sample_name,
+                            Some(("quantile", &qv)),
+                            &om_float(q.get_value()),
+                        );
                     }
-                    emit_sample(&mut out, &format!("{sample_name}_sum"), None, &om_float(s.get_sample_sum()));
-                    emit_sample(&mut out, &format!("{sample_name}_count"), None, &s.get_sample_count().to_string());
+                    emit_sample(
+                        &mut out,
+                        &format!("{sample_name}_sum"),
+                        None,
+                        &om_float(s.get_sample_sum()),
+                    );
+                    emit_sample(
+                        &mut out,
+                        &format!("{sample_name}_count"),
+                        None,
+                        &s.get_sample_count().to_string(),
+                    );
                     emit_created(&mut out);
                 }
                 MetricType::HISTOGRAM => {
@@ -1767,16 +1877,36 @@ fn encode_openmetrics_with_created(
                     let mut inf_seen = false;
                     for b in h.get_bucket() {
                         let le = om_float(b.get_upper_bound());
-                        emit_sample(&mut out, &bucket_name, Some(("le", &le)), &b.get_cumulative_count().to_string());
+                        emit_sample(
+                            &mut out,
+                            &bucket_name,
+                            Some(("le", &le)),
+                            &b.get_cumulative_count().to_string(),
+                        );
                         if b.get_upper_bound().is_infinite() && b.get_upper_bound() > 0.0 {
                             inf_seen = true;
                         }
                     }
                     if !inf_seen {
-                        emit_sample(&mut out, &bucket_name, Some(("le", "+Inf")), &h.get_sample_count().to_string());
+                        emit_sample(
+                            &mut out,
+                            &bucket_name,
+                            Some(("le", "+Inf")),
+                            &h.get_sample_count().to_string(),
+                        );
                     }
-                    emit_sample(&mut out, &format!("{sample_name}_sum"), None, &om_float(h.get_sample_sum()));
-                    emit_sample(&mut out, &format!("{sample_name}_count"), None, &h.get_sample_count().to_string());
+                    emit_sample(
+                        &mut out,
+                        &format!("{sample_name}_sum"),
+                        None,
+                        &om_float(h.get_sample_sum()),
+                    );
+                    emit_sample(
+                        &mut out,
+                        &format!("{sample_name}_count"),
+                        None,
+                        &h.get_sample_count().to_string(),
+                    );
                     emit_created(&mut out);
                 }
             }
@@ -1828,7 +1958,10 @@ mod tests {
             ("//a;b,c:d@e&f=g$h", Some("/a;b,c:d@e&f=g$h")),
             ("//a~b_c-d.e", Some("/a~b_c-d.e")),
             ("//a%25b", Some("/a%2525b")),
-            ("//a[b]{c}|d^e", Some("/a%255Bb%255D%257Bc%257D%257Cd%255Ee")),
+            (
+                "//a[b]{c}|d^e",
+                Some("/a%255Bb%255D%257Bc%257D%257Cd%255Ee"),
+            ),
             ("/", None),
             ("//", Some("/")),
         ];
@@ -1920,7 +2053,9 @@ mod tests {
                 );
             }
             assert_eq!(
-                resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+                resp.headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
                 Some("text/plain; charset=utf-8")
             );
             assert_eq!(
@@ -1944,7 +2079,10 @@ mod tests {
             .unwrap();
         let resp = router.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers().get(header::CONTENT_ENCODING).unwrap(), "gzip");
+        assert_eq!(
+            resp.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
         assert_eq!(resp.headers().get(header::VARY).unwrap(), "Accept-Encoding");
         let gz_bytes = resp.into_body().collect().await.unwrap().to_bytes();
         let mut dec = flate2::read::GzDecoder::new(&gz_bytes[..]);
@@ -1955,7 +2093,11 @@ mod tests {
         assert!(!html.contains(r#"href="/mimir/"#));
 
         // 5. /mimir/debug/pprof and /mimir/debug/pprof/ both return 404.
-        for p in ["/mimir/debug/pprof", "/mimir/debug/pprof/", "/mimir/debug/pprof/cmdline"] {
+        for p in [
+            "/mimir/debug/pprof",
+            "/mimir/debug/pprof/",
+            "/mimir/debug/pprof/cmdline",
+        ] {
             let req = Request::builder()
                 .method(Method::GET)
                 .uri(p)
@@ -1974,7 +2116,10 @@ mod tests {
             .uri("/mimir/ready")
             .body(Body::empty())
             .unwrap();
-        assert_eq!(router.clone().oneshot(req).await.unwrap().status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            router.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
 
         let req = Request::builder()
             .method(Method::GET)
@@ -2003,7 +2148,15 @@ mod tests {
             .unwrap();
         let resp = router.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        let body = String::from_utf8(
+            resp.into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
         assert!(body.contains("<td>activity-tracker</td>"));
         assert!(body.contains("Current time: "));
         assert!(!body.contains("T00:") && !body.ends_with("Z</p>"));
@@ -2039,8 +2192,14 @@ mod tests {
             crate::expfmt::EscapingScheme::NoEscaping,
         ))
         .unwrap();
-        assert!(out.contains("# HELP \"http.server.requests\" Requests\n"), "{out}");
-        assert!(out.contains("# TYPE \"http.server.requests\" counter\n"), "{out}");
+        assert!(
+            out.contains("# HELP \"http.server.requests\" Requests\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("# TYPE \"http.server.requests\" counter\n"),
+            "{out}"
+        );
         assert!(
             out.contains("{\"http.server.requests_total\",\"k8s.namespace.name\"=\"prod\",method=\"GET\"} 7.0\n"),
             "{out}"
@@ -2096,7 +2255,10 @@ mod tests {
             .unwrap();
         let resp = router.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers().get(header::CONTENT_ENCODING).unwrap(), "gzip");
+        assert_eq!(
+            resp.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
         let vary_vals: Vec<&str> = resp
             .headers()
             .get_all(header::VARY)
@@ -2114,7 +2276,15 @@ mod tests {
             .unwrap();
         let resp = router.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        let body = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        let body = String::from_utf8(
+            resp.into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
         assert_eq!(body, "multiple org IDs present\n");
 
         let req = Request::builder()
@@ -2125,8 +2295,19 @@ mod tests {
             .unwrap();
         let resp = router.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let body = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-        assert_eq!(body, "too many tenant IDs present in the request. max: 2 actual: 3\n");
+        let body = String::from_utf8(
+            resp.into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+        assert_eq!(
+            body,
+            "too many tenant IDs present in the request. max: 2 actual: 3\n"
+        );
     }
 
     #[tokio::test]
@@ -2139,24 +2320,48 @@ mod tests {
         st.modules = mods;
         let router = build_http_router(st.clone());
         let resp = router
-            .oneshot(Request::builder().method(Method::GET).uri("/ready").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/ready")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
-        assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "text/plain; charset=utf-8");
+        assert_eq!(
+            resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8"
+        );
 
         // 2. /ready 503 when shutdown_requested -> X-Content-Type-Options: nosniff.
         let st_shut = test_state("", false);
         st_shut.shutdown_requested.store(true, Ordering::Release);
         let router_shut = build_http_router(st_shut);
         let resp = router_shut
-            .oneshot(Request::builder().method(Method::GET).uri("/ready").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/ready")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
-        assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "text/plain; charset=utf-8");
+        assert_eq!(
+            resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8"
+        );
 
         // 3. /ready 503 when ingester not ready + GET /ingester/prepare-shutdown Content-Type: text/plain.
         let tmp = tempfile::tempdir().unwrap();
@@ -2183,12 +2388,24 @@ mod tests {
         // Ingester in State::New -> check_ready() fails -> 503 with nosniff.
         let resp = router_ing
             .clone()
-            .oneshot(Request::builder().method(Method::GET).uri("/ready").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/ready")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
-        assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "text/plain; charset=utf-8");
+        assert_eq!(
+            resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8"
+        );
 
         // Ingester Running -> GET /ingester/prepare-shutdown emits Content-Type: text/plain (matching Go util.WriteTextResponse).
         ing.set_state_for_test(State::Running);
@@ -2203,7 +2420,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers().get(header::CONTENT_TYPE).unwrap(), "text/plain");
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/plain"
+        );
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(body.as_ref(), b"unset\n");
     }
@@ -2212,7 +2432,11 @@ mod tests {
     async fn d_admin_01_config_and_runtime_config_follow_go_parse_query_and_500_headers() {
         let tmp = tempfile::tempdir().unwrap();
         let rc_path = tmp.path().join("runtime.yaml");
-        std::fs::write(&rc_path, "overrides:\n  tenant-a:\n    max_global_series_per_user: 42\n").unwrap();
+        std::fs::write(
+            &rc_path,
+            "overrides:\n  tenant-a:\n    max_global_series_per_user: 42\n",
+        )
+        .unwrap();
         let mut st = test_state("", false);
         let mut rc_cfg = st.config.runtime_config.clone();
         rc_cfg.file.0 = vec![rc_path.to_string_lossy().into_owned()];
@@ -2228,7 +2452,12 @@ mod tests {
 
         let full_cfg = router
             .clone()
-            .oneshot(Request::builder().uri("/config").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/config")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap()
             .into_body()
@@ -2291,7 +2520,10 @@ mod tests {
             .await
             .unwrap()
             .to_bytes();
-        assert_eq!(String::from_utf8(bad_pct.to_vec()).unwrap(), defaults_cfg_str);
+        assert_eq!(
+            String::from_utf8(bad_pct.to_vec()).unwrap(),
+            defaults_cfg_str
+        );
 
         // Same Go ParseQuery semantics on /runtime_config.
         let full_rc = router
@@ -2370,11 +2602,17 @@ mod tests {
             "text/plain; charset=utf-8"
         );
         assert_eq!(
-            err_resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            err_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
             "nosniff"
         );
         let err_body = err_resp.into_body().collect().await.unwrap().to_bytes();
-        assert_eq!(err_body.as_ref(), b"marshal failed
-");
+        assert_eq!(
+            err_body.as_ref(),
+            b"marshal failed
+"
+        );
     }
 }

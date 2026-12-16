@@ -23,8 +23,8 @@ use bytes::{Bytes, BytesMut};
 use kafka_protocol::indexmap::IndexMap;
 use kafka_protocol::protocol::StrBytes;
 use kafka_protocol::records::{
-    Compression, Record, RecordBatchDecoder, RecordBatchEncoder, RecordEncodeOptions, TimestampType,
-    NO_PARTITION_LEADER_EPOCH, NO_PRODUCER_EPOCH, NO_PRODUCER_ID,
+    Compression, Record, RecordBatchDecoder, RecordBatchEncoder, RecordEncodeOptions,
+    TimestampType, NO_PARTITION_LEADER_EPOCH, NO_PRODUCER_EPOCH, NO_PRODUCER_ID,
 };
 use mimir_conformance::oracle::{
     ensure_go_oracle_built, invoke_oracle, BytesB64Response, DecodeWriteRequest, ExemplarJson,
@@ -52,8 +52,8 @@ use mimir_ring::kv::memberlist::wire::{
     decode_nack_resp, decode_ping, decode_push_pull, decode_user_msg_stream, decompress_buffer,
     encode_ack_resp, encode_alive, encode_dead, encode_err_resp, encode_indirect_ping,
     encode_nack_resp, encode_ping, encode_push_pull, encode_user_msg_stream, make_compound_message,
-    remove_label_header, unwrap_crc32, wrap_crc32, AckResp, Alive, CompressionType as MlComp,
-    Dead, ErrResp, IndirectPingReq, NackResp, NodeStateType, Ping, PushNodeState,
+    remove_label_header, unwrap_crc32, wrap_crc32, AckResp, Alive, CompressionType as MlComp, Dead,
+    ErrResp, IndirectPingReq, NackResp, NodeStateType, Ping, PushNodeState,
 };
 use mimir_ring::kv::ProtoSnappyCodec;
 use mimir_ring::partition_ring::model::partition_ring_desc_codec;
@@ -258,7 +258,11 @@ fn gen_write_request_json(rng: &mut Rng, long_labels: bool) -> WriteRequestJson 
         if rng.gen_bool() {
             let is_float = rng.gen_bool();
             let nhcb = rng.gen_bool();
-            let schema = if nhcb { -53 } else { rng.gen_range(0, 5) as i32 - 2 };
+            let schema = if nhcb {
+                -53
+            } else {
+                rng.gen_range(0, 5) as i32 - 2
+            };
             let mut h = HistogramJson {
                 timestamp_ms: base_ts + 1000,
                 schema,
@@ -296,11 +300,7 @@ fn gen_write_request_json(rng: &mut Rng, long_labels: bool) -> WriteRequestJson 
             samples,
             exemplars,
             histograms,
-            created_timestamp: if rng.gen_bool() {
-                base_ts - 60_000
-            } else {
-                0
-            },
+            created_timestamp: if rng.gen_bool() { base_ts - 60_000 } else { 0 },
         });
     }
 
@@ -601,11 +601,7 @@ fn fuzz_02_zerocopy_rw2_stream_kafka_v0_v1_v2() {
             },
             ..DecodeOptions::rw2()
         };
-        for mode in [
-            DecodeOptions::rw2(),
-            DecodeOptions::kafka_v2(),
-            custom_opts,
-        ] {
+        for mode in [DecodeOptions::rw2(), DecodeOptions::kafka_v2(), custom_opts] {
             let _ = decode_write_request(&buf, mode, &mut scratch);
             label_bytes.clear();
             samples.clear();
@@ -634,13 +630,8 @@ fn fuzz_02_zerocopy_rw2_stream_kafka_v0_v1_v2() {
         let mut rw2_wire = Vec::new();
         encode_write_request_rw2_bytes(&req, 0, None, &mut rw2_wire).unwrap();
         let mut kv2_wire = Vec::new();
-        encode_write_request_rw2_bytes(
-            &req,
-            V2_RECORD_SYMBOL_OFFSET,
-            Some(v2_syms),
-            &mut kv2_wire,
-        )
-        .unwrap();
+        encode_write_request_rw2_bytes(&req, V2_RECORD_SYMBOL_OFFSET, Some(v2_syms), &mut kv2_wire)
+            .unwrap();
 
         for (wire, opts) in [
             (&rw2_wire, DecodeOptions::rw2()),
@@ -802,10 +793,7 @@ fn fuzz_03_query_stream_batch_builder_prost_parity() {
                 3 => i64::MAX,
                 _ => (rng.next_u64() & 0xffff) as i64,
             };
-            builder.push_series_pairs(
-                pairs.iter().map(|(k, v)| (k.as_slice(), v.as_slice())),
-                cc,
-            );
+            builder.push_series_pairs(pairs.iter().map(|(k, v)| (k.as_slice(), v.as_slice())), cc);
             prost_series.push(ingesterpb::QueryStreamSeries {
                 labels: pairs
                     .iter()
@@ -1283,9 +1271,11 @@ fn fuzz_07_tsdb_head_chunks_and_block_chunks_readers() {
         blk_ref = metas[0].ref_id;
         bw.close().unwrap();
     }
-    let blk_tpl_bytes =
-        std::fs::read(mimir_tsdb::chunks_block::block_chunk_file_path(blk_tpl_dir.path(), 1))
-            .unwrap();
+    let blk_tpl_bytes = std::fs::read(mimir_tsdb::chunks_block::block_chunk_file_path(
+        blk_tpl_dir.path(),
+        1,
+    ))
+    .unwrap();
 
     let cases = case_count(256);
     let work_dir = tempfile::tempdir().unwrap();
@@ -1376,15 +1366,7 @@ fn fuzz_08_tsdb_index_reader() {
     let tpl_path = tpl_dir.path().join(INDEX_FILENAME);
     {
         let mut w = IndexWriter::new(&tpl_path).unwrap();
-        let syms = [
-            "",
-            "__name__",
-            "api",
-            "db",
-            "http_requests",
-            "job",
-            "up",
-        ];
+        let syms = ["", "__name__", "api", "db", "http_requests", "job", "up"];
         for s in syms {
             w.add_symbol(s).unwrap();
         }
@@ -1445,7 +1427,8 @@ fn fuzz_08_tsdb_index_reader() {
                     tpl_toc.postings_table as usize
                 };
                 if sec_off + 12 < b.len() {
-                    let len = u32::from_be_bytes(b[sec_off..sec_off + 4].try_into().unwrap()) as usize;
+                    let len =
+                        u32::from_be_bytes(b[sec_off..sec_off + 4].try_into().unwrap()) as usize;
                     if len > 0 && sec_off + 4 + len <= b.len() {
                         let mut_pos = sec_off + 4 + rng.gen_range(0, len);
                         b[mut_pos] ^= 0xff;
@@ -1565,14 +1548,18 @@ fn build_sample_chunks() -> SampleChunks {
     let mut fhc = FloatHistogramChunk::new();
     {
         let mut app = fhc.appender().unwrap();
-        app.append_float_histogram(None, 0, 1_000, &fh, true).unwrap();
-        app.append_float_histogram(None, 0, 2_000, &fh, true).unwrap();
+        app.append_float_histogram(None, 0, 1_000, &fh, true)
+            .unwrap();
+        app.append_float_histogram(None, 0, 2_000, &fh, true)
+            .unwrap();
     }
     let mut fhst = FloatHistogramStChunk::new();
     {
         let mut app = fhst.appender().unwrap();
-        app.append_float_histogram(None, 500, 1_000, &fh, true).unwrap();
-        app.append_float_histogram(None, 500, 2_000, &fh, true).unwrap();
+        app.append_float_histogram(None, 500, 1_000, &fh, true)
+            .unwrap();
+        app.append_float_histogram(None, 500, 2_000, &fh, true)
+            .unwrap();
     }
 
     SampleChunks {

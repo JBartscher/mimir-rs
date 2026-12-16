@@ -223,7 +223,11 @@ fn expand_globs(patterns: &[String]) -> Result<Vec<PathBuf>, String> {
     let mut paths = Vec::new();
     for pattern in patterns {
         let matches = go_glob(pattern.as_bytes())?;
-        paths.extend(matches.into_iter().map(|m| PathBuf::from(OsString::from_vec(m))));
+        paths.extend(
+            matches
+                .into_iter()
+                .map(|m| PathBuf::from(OsString::from_vec(m))),
+        );
     }
     Ok(paths)
 }
@@ -449,9 +453,16 @@ fn go_glob_with_limit(pattern: &[u8], depth: usize) -> Result<Vec<Vec<u8>>, Stri
     go_match(pattern, b"").map_err(str::to_string)?;
     if !has_meta(pattern) {
         let exists = std::fs::symlink_metadata(Path::new(OsStr::from_bytes(pattern))).is_ok();
-        return Ok(if exists { vec![pattern.to_vec()] } else { Vec::new() });
+        return Ok(if exists {
+            vec![pattern.to_vec()]
+        } else {
+            Vec::new()
+        });
     }
-    let split = pattern.iter().rposition(|b| *b == b'/').map_or(0, |i| i + 1);
+    let split = pattern
+        .iter()
+        .rposition(|b| *b == b'/')
+        .map_or(0, |i| i + 1);
     let (dir, file) = pattern.split_at(split);
     let dir: Vec<u8> = match dir {
         b"" => b".".to_vec(),

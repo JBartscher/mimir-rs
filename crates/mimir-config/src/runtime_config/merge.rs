@@ -173,7 +173,8 @@ pub(crate) fn unmarshal_maybe_gzipped(name: &str, data: &[u8]) -> Result<Mapping
                 "uncompress/unmarshal gzipped file: decompressed runtime config exceeds maximum size of {MAX_DECOMPRESSED_RUNTIME_CONFIG_BYTES} bytes"
             ));
         }
-        return unmarshal_yaml_map(&out).map_err(|e| format!("uncompress/unmarshal gzipped file: {e}"));
+        return unmarshal_yaml_map(&out)
+            .map_err(|e| format!("uncompress/unmarshal gzipped file: {e}"));
     }
     unmarshal_json_or_yaml(data).map_err(|e| {
         if is_gzip(data) {
@@ -217,8 +218,7 @@ pub(crate) fn merge_config_maps(a: &Mapping, b: &Mapping, path: &str) -> Result<
             if b_is_map {
                 if let Some(existing @ Value::Mapping(existing_map)) = out.get(k) {
                     if is_string_map(existing) {
-                        let merged =
-                            merge_config_maps(existing_map, vm, &format!("{path}.{key}"))?;
+                        let merged = merge_config_maps(existing_map, vm, &format!("{path}.{key}"))?;
                         out.insert(k.clone(), Value::Mapping(merged));
                         continue;
                     }
@@ -256,9 +256,15 @@ mod tests {
         let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         enc.write_all(b"a: 1\n").unwrap();
         let gz = enc.finish().unwrap();
-        assert_eq!(unmarshal_maybe_gzipped("x.yaml.gz", &gz).unwrap(), m("a: 1\n"));
+        assert_eq!(
+            unmarshal_maybe_gzipped("x.yaml.gz", &gz).unwrap(),
+            m("a: 1\n")
+        );
         let err = unmarshal_maybe_gzipped("x.yaml", &gz).unwrap_err();
-        assert!(err.starts_with("file looks gzipped but doesn't have a .gz extension"), "{err}");
+        assert!(
+            err.starts_with("file looks gzipped but doesn't have a .gz extension"),
+            "{err}"
+        );
     }
 
     #[test]

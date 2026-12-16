@@ -89,8 +89,6 @@ fn new_serv(conf: ServConf) -> Arc<ManagedBasicService> {
     basic_service(Some(start_fn), Some(run_fn), Some(stop_fn))
 }
 
-
-
 struct ChanListener {
     tx: Mutex<Option<mpsc::UnboundedSender<String>>>,
 }
@@ -276,7 +274,12 @@ async fn test_all_functionality() {
             await_running_errs: vec![],
             await_terminated_err: None,
             failure_case: None,
-            listener_log: vec!["starting", "running", "stopping: Running", "terminated: Stopping"],
+            listener_log: vec![
+                "starting",
+                "running",
+                "stopping: Running",
+                "terminated: Stopping",
+            ],
         },
         Case {
             name: "start returns error",
@@ -525,7 +528,6 @@ async fn test_all_functionality() {
         let expected_log: Vec<String> = tc.listener_log.into_iter().map(str::to_string).collect();
         assert_eq!(log, expected_log, "{}", tc.name);
     }
-
 }
 
 // Upstream: github.com/grafana/dskit/services/basic_service_test.go::TestFailureCaseFromRunningIsPassedToStopping
@@ -759,8 +761,16 @@ async fn test_service_failure_watcher_close() {
     stop_manager_and_await_stopped(ServiceContext::background(), &m)
         .await
         .unwrap();
-    assert!(stop_and_await_terminated(ServiceContext::background(), s3.as_ref()).await.is_err());
-    assert!(stop_and_await_terminated(ServiceContext::background(), s4.as_ref()).await.is_err());
+    assert!(
+        stop_and_await_terminated(ServiceContext::background(), s3.as_ref())
+            .await
+            .is_err()
+    );
+    assert!(
+        stop_and_await_terminated(ServiceContext::background(), s4.as_ref())
+            .await
+            .is_err()
+    );
 }
 
 // ============================================================================
@@ -927,7 +937,10 @@ async fn test_manager_that_fails_to_start() {
     );
 
     let states = m.services_by_state();
-    assert_eq!(merge_states(&states, &[State::Failed]), svc_ptrs(std::slice::from_ref(&s3)));
+    assert_eq!(
+        merge_states(&states, &[State::Failed]),
+        svc_ptrs(std::slice::from_ref(&s3))
+    );
     assert_eq!(
         merge_states(&states, &[State::New, State::Starting, State::Running]),
         svc_ptrs(&[s1.clone(), s2.clone()])
@@ -937,7 +950,10 @@ async fn test_manager_that_fails_to_start() {
     m.await_stopped().await.unwrap();
 
     let states = m.services_by_state();
-    assert_eq!(merge_states(&states, &[State::Terminated]), svc_ptrs(&[s1, s2]));
+    assert_eq!(
+        merge_states(&states, &[State::Terminated]),
+        svc_ptrs(&[s1, s2])
+    );
     assert_eq!(merge_states(&states, &[State::Failed]), svc_ptrs(&[s3]));
     assert_eq!(drain_rx(rx).await, vec!["failed", "stopped"]);
 }
@@ -1239,7 +1255,9 @@ async fn test_helper_functions_stop_too_slow() {
 
     let ctx = ServiceContext::background().with_timeout(Duration::from_millis(30));
     assert_eq!(
-        stop_and_await_terminated(ctx, s.as_ref()).await.unwrap_err(),
+        stop_and_await_terminated(ctx, s.as_ref())
+            .await
+            .unwrap_err(),
         ServiceError::DeadlineExceeded
     );
     stop_and_await_terminated(ServiceContext::background(), s.as_ref())
@@ -1335,7 +1353,8 @@ async fn test_limited_concurrency_single_flight_for_each_not_in_flight_concurren
 
 // Upstream: github.com/grafana/dskit/concurrency/limited_concurrency_singleflight_test.go::TestLimitedConcurrencySingleFlight_ForEachNotInFlight_ReturnsWhenAllTokensAreInflight
 #[tokio::test]
-async fn test_limited_concurrency_single_flight_for_each_not_in_flight_returns_when_all_tokens_are_inflight() {
+async fn test_limited_concurrency_single_flight_for_each_not_in_flight_returns_when_all_tokens_are_inflight(
+) {
     let ctx = ServiceContext::background();
     let sf = Arc::new(LimitedConcurrencySingleFlight::new(10));
     let workers_wait = ServiceContext::background();
@@ -1390,7 +1409,8 @@ async fn test_limited_concurrency_single_flight_for_each_not_in_flight_returns_w
 
 // Upstream: github.com/grafana/dskit/concurrency/limited_concurrency_singleflight_test.go::TestLimitedConcurrencySingleFlight_ForEachNotInFlight_CallsOnlyNotInFlightTokens
 #[tokio::test]
-async fn test_limited_concurrency_single_flight_for_each_not_in_flight_calls_only_not_in_flight_tokens() {
+async fn test_limited_concurrency_single_flight_for_each_not_in_flight_calls_only_not_in_flight_tokens(
+) {
     let ctx = ServiceContext::background();
     let sf = Arc::new(LimitedConcurrencySingleFlight::new(10));
     let workers_wait = ServiceContext::background();
@@ -1446,7 +1466,8 @@ async fn test_limited_concurrency_single_flight_for_each_not_in_flight_calls_onl
 
 // Upstream: github.com/grafana/dskit/concurrency/limited_concurrency_singleflight_test.go::TestLimitedConcurrencySingleFlight_ForEachNotInFlight_ReturnsWhenTokensAreEmpty
 #[tokio::test]
-async fn test_limited_concurrency_single_flight_for_each_not_in_flight_returns_when_tokens_are_empty() {
+async fn test_limited_concurrency_single_flight_for_each_not_in_flight_returns_when_tokens_are_empty(
+) {
     let invocations = Arc::new(AtomicUsize::new(0));
     let inv_c = Arc::clone(&invocations);
     let sf = LimitedConcurrencySingleFlight::new(10);
@@ -1559,7 +1580,9 @@ async fn test_for_each_user_should_continue_on_error_but_return_it() {
     let err = for_each_user(&ServiceContext::background(), &input, 2, move |ctx, _| {
         let p = Arc::clone(&proc_c);
         async move {
-            if p.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            if p.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
                 return Err(err_box("the first request is failing"));
             }
             tokio::select! {
@@ -1582,9 +1605,11 @@ async fn test_for_each_user_should_continue_on_error_but_return_it() {
 // Upstream: github.com/grafana/dskit/concurrency/runner_test.go::TestForEachUser_ShouldReturnImmediatelyOnNoUsersProvided
 #[tokio::test]
 async fn test_for_each_user_should_return_immediately_on_no_users_provided() {
-    for_each_user(&ServiceContext::background(), &[], 2, |_, _| async { Ok(()) })
-        .await
-        .unwrap();
+    for_each_user(&ServiceContext::background(), &[], 2, |_, _| async {
+        Ok(())
+    })
+    .await
+    .unwrap();
 }
 
 // Upstream: github.com/grafana/dskit/concurrency/runner_test.go::TestForEachJob
@@ -1593,13 +1618,18 @@ async fn test_for_each_job() {
     let jobs = ["a", "b", "c"];
     let processed = Arc::new(Mutex::new(vec![String::new(); jobs.len()]));
     let proc_c = Arc::clone(&processed);
-    for_each_job(&ServiceContext::background(), jobs.len(), 2, move |_, idx| {
-        let p = Arc::clone(&proc_c);
-        async move {
-            p.lock()[idx] = ["a", "b", "c"][idx].to_string();
-            Ok(())
-        }
-    })
+    for_each_job(
+        &ServiceContext::background(),
+        jobs.len(),
+        2,
+        move |_, idx| {
+            let p = Arc::clone(&proc_c);
+            async move {
+                p.lock()[idx] = ["a", "b", "c"][idx].to_string();
+                Ok(())
+            }
+        },
+    )
     .await
     .unwrap();
     assert_eq!(&*processed.lock(), &["a", "b", "c"]);
@@ -1613,7 +1643,9 @@ async fn test_for_each_job_should_break_on_first_error_context_cancellation_hand
     let err = for_each_job(&ServiceContext::background(), 3, 2, move |ctx, _| {
         let p = Arc::clone(&proc_c);
         async move {
-            if p.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            if p.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
                 return Err(err_box("the first request is failing"));
             }
             tokio::select! {
@@ -1650,7 +1682,9 @@ async fn test_for_each_job_should_break_on_first_error_context_cancellation_unha
             if st.fetch_add(1, Ordering::SeqCst) + 1 >= 2 {
                 n.notify_waiters();
             }
-            if p.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            if p.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
                 while st.load(Ordering::SeqCst) < 2 {
                     n.notified().await;
                 }
@@ -1691,14 +1725,19 @@ async fn test_for_each_job_should_cancel_context_passed_to_callback_once_done() 
         for concurrency in 1..=jobs {
             let contexts = Arc::new(Mutex::new(Vec::new()));
             let ctxs_c = Arc::clone(&contexts);
-            for_each_job(&ServiceContext::background(), jobs, concurrency, move |ctx, _| {
-                let cs = Arc::clone(&ctxs_c);
-                async move {
-                    assert!(ctx.err().is_none());
-                    cs.lock().push(ctx);
-                    Ok(())
-                }
-            })
+            for_each_job(
+                &ServiceContext::background(),
+                jobs,
+                concurrency,
+                move |ctx, _| {
+                    let cs = Arc::clone(&ctxs_c);
+                    async move {
+                        assert!(ctx.err().is_none());
+                        cs.lock().push(ctx);
+                        Ok(())
+                    }
+                },
+            )
             .await
             .unwrap();
             let guard = contexts.lock();
@@ -1738,7 +1777,9 @@ async fn test_for_each_should_break_on_first_error_context_cancellation_handled(
     let err = for_each(&ServiceContext::background(), &jobs, 2, move |ctx, _| {
         let p = Arc::clone(&proc_c);
         async move {
-            if p.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            if p.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
                 return Err(err_box("the first request is failing"));
             }
             tokio::select! {
@@ -1776,7 +1817,9 @@ async fn test_for_each_should_break_on_first_error_context_cancellation_unhandle
             if st.fetch_add(1, Ordering::SeqCst) + 1 >= 2 {
                 n.notify_waiters();
             }
-            if p.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            if p.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
                 while st.load(Ordering::SeqCst) < 2 {
                     n.notified().await;
                 }
@@ -1797,9 +1840,11 @@ async fn test_for_each_should_break_on_first_error_context_cancellation_unhandle
 #[tokio::test]
 async fn test_for_each_should_return_immediately_on_no_jobs_provided() {
     let jobs: Vec<String> = vec![];
-    for_each(&ServiceContext::background(), &jobs, 2, |_, _| async { Ok(()) })
-        .await
-        .unwrap();
+    for_each(&ServiceContext::background(), &jobs, 2, |_, _| async {
+        Ok(())
+    })
+    .await
+    .unwrap();
 }
 
 // Upstream: github.com/grafana/dskit/concurrency/runner_test.go::TestForEachJobMergeResults
@@ -1807,22 +1852,26 @@ async fn test_for_each_should_return_immediately_on_no_jobs_provided() {
 async fn test_for_each_job_merge_results() {
     // 1. no jobs
     let empty: Vec<Vec<String>> = vec![];
-    let res: Vec<String> =
-        for_each_job_merge_results(&ServiceContext::background(), &empty, 0, |_, j| async move {
-            Ok(j)
-        })
-        .await
-        .unwrap();
+    let res: Vec<String> = for_each_job_merge_results(
+        &ServiceContext::background(),
+        &empty,
+        0,
+        |_, j| async move { Ok(j) },
+    )
+    .await
+    .unwrap();
     assert!(res.is_empty());
 
     // 2. single job
     let jobs1 = vec![vec!["1".to_string(), "2".to_string()]];
-    let mut res =
-        for_each_job_merge_results(&ServiceContext::background(), &jobs1, 0, |_, j| async move {
-            Ok(j)
-        })
-        .await
-        .unwrap();
+    let mut res = for_each_job_merge_results(
+        &ServiceContext::background(),
+        &jobs1,
+        0,
+        |_, j| async move { Ok(j) },
+    )
+    .await
+    .unwrap();
     res.sort();
     assert_eq!(res, vec!["1", "2"]);
 
@@ -1832,25 +1881,31 @@ async fn test_for_each_job_merge_results() {
         vec!["3".to_string()],
         vec!["4".to_string(), "5".to_string()],
     ];
-    let mut res =
-        for_each_job_merge_results(&ServiceContext::background(), &jobs3, 0, |_, j| async move {
-            Ok(j)
-        })
-        .await
-        .unwrap();
+    let mut res = for_each_job_merge_results(
+        &ServiceContext::background(),
+        &jobs3,
+        0,
+        |_, j| async move { Ok(j) },
+    )
+    .await
+    .unwrap();
     res.sort();
     assert_eq!(res, vec!["1", "2", "3", "4", "5"]);
 
     // 4. concurrent execution
     let jobs5: Vec<Vec<String>> = (1..=5).map(|i| vec![i.to_string()]).collect();
     let start = Instant::now();
-    let mut res =
-        for_each_job_merge_results(&ServiceContext::background(), &jobs5, 0, |_, j| async move {
+    let mut res = for_each_job_merge_results(
+        &ServiceContext::background(),
+        &jobs5,
+        0,
+        |_, j| async move {
             tokio::time::sleep(Duration::from_millis(80)).await;
             Ok(j)
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
     assert!(start.elapsed() < Duration::from_millis(200));
     res.sort();
     assert_eq!(res, vec!["1", "2", "3", "4", "5"]);
@@ -1895,11 +1950,8 @@ async fn test_for_each_job_merge_results() {
         r_c.notify_waiters();
     });
 
-    let err = for_each_job_merge_results(
-        &ServiceContext::background(),
-        &jobs_err,
-        0,
-        move |_, _| {
+    let err =
+        for_each_job_merge_results(&ServiceContext::background(), &jobs_err, 0, move |_, _| {
             let st = Arc::clone(&started);
             let n = Arc::clone(&notify);
             let r = Arc::clone(&release);
@@ -1913,10 +1965,9 @@ async fn test_for_each_job_merge_results() {
                 }
                 Err::<Vec<String>, BoxError>(err_box("mocked error"))
             }
-        },
-    )
-    .await
-    .unwrap_err();
+        })
+        .await
+        .unwrap_err();
     assert_eq!(err.to_string(), "mocked error");
 }
 

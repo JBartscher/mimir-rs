@@ -158,7 +158,9 @@ fn main() {
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|&n| n > 0)
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 16)));
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 16))
+        });
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(main_workers)

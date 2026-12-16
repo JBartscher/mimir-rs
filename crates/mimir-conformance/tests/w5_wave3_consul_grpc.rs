@@ -34,7 +34,7 @@ use mimir_common::logging::{LogLevel, Logger};
 use mimir_config::ingester::ConsulConfig;
 use mimir_config::server::{ServerConfig, TLSConfig as ServerTlsConfig};
 use mimir_conformance::free_test_port;
-use mimir_conformance::oracle::{KfakeBrokerRequest, SpawnedKfakeBroker, workspace_root};
+use mimir_conformance::oracle::{workspace_root, KfakeBrokerRequest, SpawnedKfakeBroker};
 use mimir_conformance::twin::{
     http_get, ingester_ring, start_mimir, start_mimir_with_env, wait_ready, Impl,
 };
@@ -407,9 +407,7 @@ fn start_https_consul(
     };
     let srv = DskitServer::new(&srv_cfg, &Registry::new(), Arc::new(NoopLogger)).unwrap();
     let app = Router::new().fallback(handle_consul).with_state(mc);
-    let running = srv
-        .start(app, tonic::service::Routes::default())
-        .unwrap();
+    let running = srv.start(app, tonic::service::Routes::default()).unwrap();
     (tls_port, running)
 }
 
@@ -686,7 +684,9 @@ async fn w3_06_07_consul_url_encoding_env_tls_scheme_and_metrics_parity() {
 
     // --- Part B: Invalid URL scheme ('ftp://127.0.0.1:8500') fails startup with exit 1 on both ---
     for which in IMPLS {
-        let dir = tmp.path().join(format!("consul-bad-scheme-{}", which.name()));
+        let dir = tmp
+            .path()
+            .join(format!("consul-bad-scheme-{}", which.name()));
         let yaml = consul_ingester_yaml(
             &dir,
             free_test_port(),
@@ -1104,8 +1104,10 @@ blocks_storage:
         let mut req = tonic::Request::new(ingesterpb::LabelNamesRequest::default());
         req.metadata_mut()
             .insert("x-scope-orgid", MetadataValue::from_static("t-cancel"));
-        req.metadata_mut()
-            .insert("__consistency_level__", MetadataValue::from_static("strong"));
+        req.metadata_mut().insert(
+            "__consistency_level__",
+            MetadataValue::from_static("strong"),
+        );
         req.metadata_mut().insert(
             "__consistency_offsets__",
             MetadataValue::from_static("v1=0:999999"),

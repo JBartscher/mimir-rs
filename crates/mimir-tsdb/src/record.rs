@@ -8,13 +8,13 @@ use hashbrown::HashMap;
 use parking_lot::Mutex;
 use thiserror::Error;
 
+use crate::chunkenc::float_histogram::reduce_float_resolution;
+use crate::chunkenc::histogram::reduce_int_resolution;
+use crate::chunkenc::histogram_meta::checked_count_spans;
 use crate::chunkenc::histogram_model::{
     is_custom_buckets_schema, is_known_schema, CounterResetHint, FloatHistogram, Histogram,
     HistogramSpan, EXPONENTIAL_SCHEMA_MAX, EXPONENTIAL_SCHEMA_MAX_RESERVED,
 };
-use crate::chunkenc::float_histogram::reduce_float_resolution;
-use crate::chunkenc::histogram::reduce_int_resolution;
-use crate::chunkenc::histogram_meta::checked_count_spans;
 use crate::chunkenc::{is_stale_nan, ChunkError};
 use crate::encoding::{Decbuf, Encbuf, EncodingError};
 use crate::labels::Labels;
@@ -284,9 +284,9 @@ impl RecordDecoder {
             RecordType::Metadata => Ok(DecodedRecord::Metadata(self.metadata(rec)?)),
             RecordType::HistogramSamples
             | RecordType::CustomBucketsHistogramSamples
-            | RecordType::HistogramSamplesV2 => {
-                Ok(DecodedRecord::HistogramSamples(self.histogram_samples(rec)?))
-            }
+            | RecordType::HistogramSamplesV2 => Ok(DecodedRecord::HistogramSamples(
+                self.histogram_samples(rec)?,
+            )),
             RecordType::FloatHistogramSamples
             | RecordType::CustomBucketsFloatHistogramSamples
             | RecordType::FloatHistogramSamplesV2 => Ok(DecodedRecord::FloatHistogramSamples(
@@ -481,7 +481,11 @@ impl RecordDecoder {
         Ok(out)
     }
 
-    pub fn exemplars_into(&self, rec: &[u8], out: &mut Vec<RefExemplar>) -> Result<(), RecordError> {
+    pub fn exemplars_into(
+        &self,
+        rec: &[u8],
+        out: &mut Vec<RefExemplar>,
+    ) -> Result<(), RecordError> {
         let mut dec = Decbuf::new(rec);
         let typ = dec.byte()?;
         if typ != RecordType::Exemplars as u8 {
@@ -577,7 +581,11 @@ impl RecordDecoder {
             let t = base_time.wrapping_add(dtime);
             let mut h = decode_histogram(dec)?;
             if !is_known_schema(h.schema) {
-                tracing::warn!(schema = h.schema, timestamp = t, "skipping histogram with unknown schema in WAL record");
+                tracing::warn!(
+                    schema = h.schema,
+                    timestamp = t,
+                    "skipping histogram with unknown schema in WAL record"
+                );
                 continue;
             }
             if h.schema > EXPONENTIAL_SCHEMA_MAX && h.schema <= EXPONENTIAL_SCHEMA_MAX_RESERVED {
@@ -622,7 +630,11 @@ impl RecordDecoder {
 
             let mut h = decode_histogram(dec)?;
             if !is_known_schema(h.schema) {
-                tracing::warn!(schema = h.schema, timestamp = t, "skipping histogram with unknown schema in WAL record");
+                tracing::warn!(
+                    schema = h.schema,
+                    timestamp = t,
+                    "skipping histogram with unknown schema in WAL record"
+                );
                 continue;
             }
             if h.schema > EXPONENTIAL_SCHEMA_MAX && h.schema <= EXPONENTIAL_SCHEMA_MAX_RESERVED {
@@ -676,7 +688,11 @@ impl RecordDecoder {
             let t = base_time.wrapping_add(dtime);
             let mut fh = decode_float_histogram(dec)?;
             if !is_known_schema(fh.schema) {
-                tracing::warn!(schema = fh.schema, timestamp = t, "skipping histogram with unknown schema in WAL record");
+                tracing::warn!(
+                    schema = fh.schema,
+                    timestamp = t,
+                    "skipping histogram with unknown schema in WAL record"
+                );
                 continue;
             }
             if fh.schema > EXPONENTIAL_SCHEMA_MAX && fh.schema <= EXPONENTIAL_SCHEMA_MAX_RESERVED {
@@ -721,7 +737,11 @@ impl RecordDecoder {
 
             let mut fh = decode_float_histogram(dec)?;
             if !is_known_schema(fh.schema) {
-                tracing::warn!(schema = fh.schema, timestamp = t, "skipping histogram with unknown schema in WAL record");
+                tracing::warn!(
+                    schema = fh.schema,
+                    timestamp = t,
+                    "skipping histogram with unknown schema in WAL record"
+                );
                 continue;
             }
             if fh.schema > EXPONENTIAL_SCHEMA_MAX && fh.schema <= EXPONENTIAL_SCHEMA_MAX_RESERVED {
@@ -754,8 +774,9 @@ fn write_st_marker(buf: &mut Encbuf, st: i64, first_st: i64, prev_st: i64) {
 
 pub fn decode_labels(dec: &mut Decbuf<'_>) -> Result<Labels, EncodingError> {
     let n = dec.uvarint()?;
-    let mut pairs: smallvec::SmallVec<[(std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>); 24]> =
-        smallvec::SmallVec::with_capacity(n.min(256));
+    let mut pairs: smallvec::SmallVec<
+        [(std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>); 24],
+    > = smallvec::SmallVec::with_capacity(n.min(256));
     for _ in 0..n {
         let name_bytes = dec.uvarint_bytes()?;
         let value_bytes = dec.uvarint_bytes()?;
@@ -772,8 +793,10 @@ pub fn decode_labels(dec: &mut Decbuf<'_>) -> Result<Labels, EncodingError> {
         pairs.push((name, value));
     }
     if pairs.windows(2).all(|w| w[0].0 < w[1].0) && pairs.iter().all(|(_, v)| !v.is_empty()) {
-        let refs: smallvec::SmallVec<[(&str, &str); 24]> =
-            pairs.iter().map(|(k, v)| (k.as_ref(), v.as_ref())).collect();
+        let refs: smallvec::SmallVec<[(&str, &str); 24]> = pairs
+            .iter()
+            .map(|(k, v)| (k.as_ref(), v.as_ref()))
+            .collect();
         return Ok(Labels::from_sorted_slice(&refs));
     }
     // Canonicalize: sort by label name (stable so last duplicate wins, matching Go
@@ -1813,8 +1836,14 @@ mod tests {
             b_fhcb[0],
             RecordType::CustomBucketsFloatHistogramSamples as u8
         );
-        assert_eq!(dec.float_histogram_samples(&b_fh1).unwrap()[0].fh, fh_exp.fh);
-        assert_eq!(dec.float_histogram_samples(&b_fhcb).unwrap()[0].fh, fh_cb.fh);
+        assert_eq!(
+            dec.float_histogram_samples(&b_fh1).unwrap()[0].fh,
+            fh_exp.fh
+        );
+        assert_eq!(
+            dec.float_histogram_samples(&b_fhcb).unwrap()[0].fh,
+            fh_cb.fh
+        );
 
         let b_fhv2 = enc_v2.float_histogram_samples(&all_fh, Vec::new()).0;
         assert_eq!(b_fhv2[0], RecordType::FloatHistogramSamplesV2 as u8);
@@ -1963,7 +1992,10 @@ mod tests {
             zero_count: 5,
             count: 25,
             sum: 42.5,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 2,
+            }],
             negative_spans: Vec::new(),
             positive_buckets: vec![3, -1],
             negative_buckets: Vec::new(),
@@ -1976,7 +2008,10 @@ mod tests {
             zero_count: 5.5,
             count: 25.5,
             sum: 42.5,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 2,
+            }],
             negative_spans: Vec::new(),
             positive_buckets: vec![3.5, 2.0],
             negative_buckets: Vec::new(),
@@ -1993,13 +2028,28 @@ mod tests {
 
             // 1. Metadata
             let metas = vec![
-                RefMetadata { ref_id: 1, metric_type: 1, unit: "s".into(), help: "dur".into() },
-                RefMetadata { ref_id: 9, metric_type: 2, unit: "".into(), help: "cnt".into() },
+                RefMetadata {
+                    ref_id: 1,
+                    metric_type: 1,
+                    unit: "s".into(),
+                    help: "dur".into(),
+                },
+                RefMetadata {
+                    ref_id: 9,
+                    metric_type: 2,
+                    unit: "".into(),
+                    help: "cnt".into(),
+                },
             ];
             assert_eq!(
                 enc.metadata(&metas, Vec::new()),
                 enc.metadata_iter(
-                    metas.iter().map(|m| (m.ref_id, m.metric_type, m.unit.as_str(), m.help.as_str())),
+                    metas.iter().map(|m| (
+                        m.ref_id,
+                        m.metric_type,
+                        m.unit.as_str(),
+                        m.help.as_str()
+                    )),
                     Vec::new()
                 )
             );
@@ -2035,22 +2085,72 @@ mod tests {
             let cases: Vec<Vec<RefHistogramSample>> = vec![
                 vec![],
                 vec![
-                    RefHistogramSample { ref_id: 1, st: 900, t: 1000, h: normal_h.clone() },
-                    RefHistogramSample { ref_id: 3, st: 900, t: 2000, h: normal_h.clone() },
+                    RefHistogramSample {
+                        ref_id: 1,
+                        st: 900,
+                        t: 1000,
+                        h: normal_h.clone(),
+                    },
+                    RefHistogramSample {
+                        ref_id: 3,
+                        st: 900,
+                        t: 2000,
+                        h: normal_h.clone(),
+                    },
                 ],
                 vec![
-                    RefHistogramSample { ref_id: 2, st: 800, t: 1000, h: custom_h.clone() },
-                    RefHistogramSample { ref_id: 5, st: 850, t: 2000, h: custom_h.clone() },
+                    RefHistogramSample {
+                        ref_id: 2,
+                        st: 800,
+                        t: 1000,
+                        h: custom_h.clone(),
+                    },
+                    RefHistogramSample {
+                        ref_id: 5,
+                        st: 850,
+                        t: 2000,
+                        h: custom_h.clone(),
+                    },
                 ],
                 vec![
-                    RefHistogramSample { ref_id: 2, st: 800, t: 1000, h: custom_h.clone() },
-                    RefHistogramSample { ref_id: 4, st: 850, t: 1500, h: normal_h.clone() },
-                    RefHistogramSample { ref_id: 7, st: 900, t: 2000, h: custom_h.clone() },
+                    RefHistogramSample {
+                        ref_id: 2,
+                        st: 800,
+                        t: 1000,
+                        h: custom_h.clone(),
+                    },
+                    RefHistogramSample {
+                        ref_id: 4,
+                        st: 850,
+                        t: 1500,
+                        h: normal_h.clone(),
+                    },
+                    RefHistogramSample {
+                        ref_id: 7,
+                        st: 900,
+                        t: 2000,
+                        h: custom_h.clone(),
+                    },
                 ],
                 vec![
-                    RefHistogramSample { ref_id: 2, st: 800, t: 1000, h: normal_h.clone() },
-                    RefHistogramSample { ref_id: 4, st: 850, t: 1500, h: custom_h.clone() },
-                    RefHistogramSample { ref_id: 7, st: 900, t: 2000, h: normal_h.clone() },
+                    RefHistogramSample {
+                        ref_id: 2,
+                        st: 800,
+                        t: 1000,
+                        h: normal_h.clone(),
+                    },
+                    RefHistogramSample {
+                        ref_id: 4,
+                        st: 850,
+                        t: 1500,
+                        h: custom_h.clone(),
+                    },
+                    RefHistogramSample {
+                        ref_id: 7,
+                        st: 900,
+                        t: 2000,
+                        h: normal_h.clone(),
+                    },
                 ],
             ];
             for case in &cases {
@@ -2065,25 +2165,66 @@ mod tests {
                     Vec::new(),
                     Vec::new(),
                 );
-                assert_eq!(got_n, exp_n, "int hist normal mismatch (enable_st={enable_st})");
-                assert_eq!(got_cb, exp_cb, "int hist custom mismatch (enable_st={enable_st})");
+                assert_eq!(
+                    got_n, exp_n,
+                    "int hist normal mismatch (enable_st={enable_st})"
+                );
+                assert_eq!(
+                    got_cb, exp_cb,
+                    "int hist custom mismatch (enable_st={enable_st})"
+                );
             }
 
             // 4. Float histograms: all same shapes
             let fcases: Vec<Vec<RefFloatHistogramSample>> = vec![
                 vec![],
                 vec![
-                    RefFloatHistogramSample { ref_id: 1, st: 900, t: 1000, fh: normal_fh.clone() },
-                    RefFloatHistogramSample { ref_id: 3, st: 900, t: 2000, fh: normal_fh.clone() },
+                    RefFloatHistogramSample {
+                        ref_id: 1,
+                        st: 900,
+                        t: 1000,
+                        fh: normal_fh.clone(),
+                    },
+                    RefFloatHistogramSample {
+                        ref_id: 3,
+                        st: 900,
+                        t: 2000,
+                        fh: normal_fh.clone(),
+                    },
                 ],
                 vec![
-                    RefFloatHistogramSample { ref_id: 2, st: 800, t: 1000, fh: custom_fh.clone() },
-                    RefFloatHistogramSample { ref_id: 5, st: 850, t: 2000, fh: custom_fh.clone() },
+                    RefFloatHistogramSample {
+                        ref_id: 2,
+                        st: 800,
+                        t: 1000,
+                        fh: custom_fh.clone(),
+                    },
+                    RefFloatHistogramSample {
+                        ref_id: 5,
+                        st: 850,
+                        t: 2000,
+                        fh: custom_fh.clone(),
+                    },
                 ],
                 vec![
-                    RefFloatHistogramSample { ref_id: 2, st: 800, t: 1000, fh: custom_fh.clone() },
-                    RefFloatHistogramSample { ref_id: 4, st: 850, t: 1500, fh: normal_fh.clone() },
-                    RefFloatHistogramSample { ref_id: 7, st: 900, t: 2000, fh: custom_fh.clone() },
+                    RefFloatHistogramSample {
+                        ref_id: 2,
+                        st: 800,
+                        t: 1000,
+                        fh: custom_fh.clone(),
+                    },
+                    RefFloatHistogramSample {
+                        ref_id: 4,
+                        st: 850,
+                        t: 1500,
+                        fh: normal_fh.clone(),
+                    },
+                    RefFloatHistogramSample {
+                        ref_id: 7,
+                        st: 900,
+                        t: 2000,
+                        fh: custom_fh.clone(),
+                    },
                 ],
             ];
             for case in &fcases {
@@ -2098,8 +2239,14 @@ mod tests {
                     Vec::new(),
                     Vec::new(),
                 );
-                assert_eq!(got_n, exp_n, "float hist normal mismatch (enable_st={enable_st})");
-                assert_eq!(got_cb, exp_cb, "float hist custom mismatch (enable_st={enable_st})");
+                assert_eq!(
+                    got_n, exp_n,
+                    "float hist normal mismatch (enable_st={enable_st})"
+                );
+                assert_eq!(
+                    got_cb, exp_cb,
+                    "float hist custom mismatch (enable_st={enable_st})"
+                );
             }
         }
     }

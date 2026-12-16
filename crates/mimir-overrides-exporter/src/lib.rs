@@ -599,8 +599,8 @@ impl OverridesExporter {
                     multi_config_provider,
                 )
                 .map_err(|e| {
-                        ExporterError::Ring(format!("failed to create ring/lifecycler: {e}"))
-                    })?,
+                    ExporterError::Ring(format!("failed to create ring/lifecycler: {e}"))
+                })?,
             )
         } else {
             None

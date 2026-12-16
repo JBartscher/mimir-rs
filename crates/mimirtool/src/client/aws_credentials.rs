@@ -52,7 +52,10 @@ pub(crate) fn validate_imds_v1_disabled_env(env: &Env) -> Result<Option<bool>, S
     }
 }
 
-pub(crate) fn resolve_default_chain(config: &SigV4Config, env: &Env) -> Result<Credentials, String> {
+pub(crate) fn resolve_default_chain(
+    config: &SigV4Config,
+    env: &Env,
+) -> Result<Credentials, String> {
     validate_imds_v1_disabled_env(env)?;
     let chain = Chain::load(config, env);
     if !config.profile.is_empty() {
@@ -65,7 +68,11 @@ pub(crate) fn resolve_default_chain(config: &SigV4Config, env: &Env) -> Result<C
         let role_arn = env("AWS_ROLE_ARN").ok_or_else(|| {
             "AWS_WEB_IDENTITY_TOKEN_FILE is set but AWS_ROLE_ARN is missing".to_string()
         })?;
-        return chain.web_identity(&token_file, &role_arn, env("AWS_ROLE_SESSION_NAME").as_deref());
+        return chain.web_identity(
+            &token_file,
+            &role_arn,
+            env("AWS_ROLE_SESSION_NAME").as_deref(),
+        );
     }
     match env("AWS_PROFILE").or_else(|| env("AWS_DEFAULT_PROFILE")) {
         Some(profile) => chain.resolve_profile(&profile, &mut Vec::new(), false),
@@ -95,7 +102,10 @@ fn parse_ini(content: &str) -> HashMap<String, Profile> {
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
-        if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
             let name = name.trim();
             let name = name.strip_prefix("profile ").map(str::trim).unwrap_or(name);
             sections.entry(name.to_string()).or_default();
@@ -114,7 +124,9 @@ fn parse_ini(content: &str) -> HashMap<String, Profile> {
 
 impl<'a> Chain<'a> {
     fn load(config: &'a SigV4Config, env: &'a Env) -> Self {
-        let home = env("HOME").or_else(|| env("USERPROFILE")).unwrap_or_default();
+        let home = env("HOME")
+            .or_else(|| env("USERPROFILE"))
+            .unwrap_or_default();
         let credentials_file = env("AWS_SHARED_CREDENTIALS_FILE")
             .unwrap_or_else(|| format!("{home}/.aws/credentials"));
         let config_file = env("AWS_CONFIG_FILE").unwrap_or_else(|| format!("{home}/.aws/config"));
@@ -168,9 +180,16 @@ impl<'a> Chain<'a> {
                 self.credentials_file, self.config_file
             )
         })?;
-        let get = |key: &str| profile.get(key).map(String::as_str).filter(|v| !v.is_empty());
+        let get = |key: &str| {
+            profile
+                .get(key)
+                .map(String::as_str)
+                .filter(|v| !v.is_empty())
+        };
         if get("mfa_serial").is_some() {
-            return Err(format!("shared config profile {name} uses mfa_serial, which is not supported"));
+            return Err(format!(
+                "shared config profile {name} uses mfa_serial, which is not supported"
+            ));
         }
         if let Some(token_file) = get("web_identity_token_file") {
             let role_arn = get("role_arn").ok_or_else(|| {
@@ -208,7 +227,9 @@ impl<'a> Chain<'a> {
                 "shared config profile {name} uses credential_process, which is not supported"
             ));
         } else if get("sso_session").is_some() || get("sso_start_url").is_some() {
-            return Err(format!("shared config profile {name} uses SSO, which is not supported"));
+            return Err(format!(
+                "shared config profile {name} uses SSO, which is not supported"
+            ));
         } else if linked {
             return Err(format!(
                 "source profile {name} has no credentials and cannot fall back to ambient providers"
@@ -311,7 +332,9 @@ impl<'a> Chain<'a> {
         let token = match (self.env)("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE") {
             Some(file) => Some(
                 std::fs::read_to_string(&file)
-                    .map_err(|err| format!("failed to read container authorization token file {file}: {err}"))?
+                    .map_err(|err| {
+                        format!("failed to read container authorization token file {file}: {err}")
+                    })?
                     .trim()
                     .to_string(),
             ),
@@ -320,16 +343,22 @@ impl<'a> Chain<'a> {
         if let Some(token) = token {
             request = request.header("Authorization", token);
         }
-        let (status, body) = send(request).map_err(|err| format!("ECS container credentials: {err}"))?;
+        let (status, body) =
+            send(request).map_err(|err| format!("ECS container credentials: {err}"))?;
         if status != 200 {
-            return Err(format!("ECS container credentials: HTTP status {status}: {}", body.trim()));
+            return Err(format!(
+                "ECS container credentials: HTTP status {status}: {}",
+                body.trim()
+            ));
         }
         parse_json_credentials(&body).map_err(|err| format!("ECS container credentials: {err}"))
     }
 
     fn instance_metadata_credentials(&self) -> Result<Credentials, String> {
         if (self.env)("AWS_EC2_METADATA_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
-            return Err("EC2 instance metadata is disabled by AWS_EC2_METADATA_DISABLED".to_string());
+            return Err(
+                "EC2 instance metadata is disabled by AWS_EC2_METADATA_DISABLED".to_string(),
+            );
         }
         let base = (self.env)("AWS_EC2_METADATA_SERVICE_ENDPOINT")
             .unwrap_or_else(|| DEFAULT_IMDS_ENDPOINT.to_string());
@@ -355,7 +384,9 @@ impl<'a> Chain<'a> {
             .map(str::trim)
             .find(|line| !line.is_empty())
             .ok_or_else(|| "EC2 instance has no IAM role attached".to_string())?;
-        let body = get(&format!("/latest/meta-data/iam/security-credentials/{role}"))?;
+        let body = get(&format!(
+            "/latest/meta-data/iam/security-credentials/{role}"
+        ))?;
         parse_json_credentials(&body).map_err(|err| format!("EC2 metadata credentials: {err}"))
     }
 }
@@ -383,7 +414,9 @@ fn container_credentials_url(env: &Env) -> Result<reqwest::Url, String> {
     if url.scheme() == "http" {
         let allowed = match url.host() {
             Some(url::Host::Ipv4(ip)) => {
-                ip.is_loopback() || ip.octets() == [169, 254, 170, 2] || ip.octets() == [169, 254, 170, 23]
+                ip.is_loopback()
+                    || ip.octets() == [169, 254, 170, 2]
+                    || ip.octets() == [169, 254, 170, 23]
             }
             Some(url::Host::Ipv6(ip)) => {
                 ip.is_loopback() || ip == "fd00:ec2::23".parse::<std::net::Ipv6Addr>().unwrap()
@@ -438,9 +471,10 @@ fn imds_token(
     v1_disabled: bool,
 ) -> Result<Option<String>, String> {
     let (status, body) = imds_send(|| {
-        client
-            .put(format!("{base}/latest/api/token"))
-            .header("x-aws-ec2-metadata-token-ttl-seconds", IMDS_TOKEN_TTL_SECONDS)
+        client.put(format!("{base}/latest/api/token")).header(
+            "x-aws-ec2-metadata-token-ttl-seconds",
+            IMDS_TOKEN_TTL_SECONDS,
+        )
     })
     .map_err(|err| format!("failed to get an EC2 metadata token: {err}"))?;
     match status {
@@ -449,7 +483,9 @@ fn imds_token(
             "failed to get an EC2 metadata token: HTTP status {status} and IMDSv1 is disabled"
         )),
         403..=405 => Ok(None),
-        other => Err(format!("failed to get an EC2 metadata token: HTTP status {other}")),
+        other => Err(format!(
+            "failed to get an EC2 metadata token: HTTP status {other}"
+        )),
     }
 }
 
@@ -549,7 +585,10 @@ pub(crate) fn assume_role(
         .map_err(|err| err.to_string())?;
     let mut request = client
         .post(sts_endpoint(region, fips, env))
-        .header("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+        .header(
+            "Content-Type",
+            "application/x-www-form-urlencoded; charset=utf-8",
+        )
         .body(form.finish())
         .build()
         .map_err(|err| err.to_string())?;
@@ -566,7 +605,9 @@ pub(crate) fn assume_role_with_web_identity(
     session_name: Option<&str>,
     token: &str,
 ) -> Result<Credentials, String> {
-    let session_name = session_name.map(str::to_string).unwrap_or_else(default_session_name);
+    let session_name = session_name
+        .map(str::to_string)
+        .unwrap_or_else(default_session_name);
     let mut form = url::form_urlencoded::Serializer::new(String::new());
     form.append_pair("Action", "AssumeRoleWithWebIdentity")
         .append_pair("Version", "2011-06-15")
@@ -580,7 +621,10 @@ pub(crate) fn assume_role_with_web_identity(
     sts_credentials(
         client
             .post(sts_endpoint(region, fips, env))
-            .header("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+            .header(
+                "Content-Type",
+                "application/x-www-form-urlencoded; charset=utf-8",
+            )
             .body(form.finish())
             .send(),
     )
@@ -696,7 +740,12 @@ mod tests {
                 buffer.extend_from_slice(&chunk[..read]);
             }
             let body = String::from_utf8_lossy(&buffer[end + 4..end + 4 + length]).into_owned();
-            return Recorded { method, path, headers, body };
+            return Recorded {
+                method,
+                path,
+                headers,
+                body,
+            };
         }
     }
 
@@ -734,21 +783,32 @@ mod tests {
     }
 
     fn form(request: &Recorded) -> HashMap<String, String> {
-        url::form_urlencoded::parse(request.body.as_bytes()).into_owned().collect()
+        url::form_urlencoded::parse(request.body.as_bytes())
+            .into_owned()
+            .collect()
     }
 
     fn imds_server() -> MockServer {
-        MockServer::start(|request| match (request.method.as_str(), request.path.as_str()) {
-            ("PUT", "/latest/api/token") => (200, "imds-token".to_string()),
-            _ if request.headers.get("x-aws-ec2-metadata-token").map(String::as_str) != Some("imds-token") => {
-                (401, String::new())
-            }
-            ("GET", "/latest/meta-data/iam/security-credentials/") => (200, "my-role\n".to_string()),
-            ("GET", "/latest/meta-data/iam/security-credentials/my-role") => {
-                (200, json_credentials("ASIAIMDS"))
-            }
-            _ => (404, String::new()),
-        })
+        MockServer::start(
+            |request| match (request.method.as_str(), request.path.as_str()) {
+                ("PUT", "/latest/api/token") => (200, "imds-token".to_string()),
+                _ if request
+                    .headers
+                    .get("x-aws-ec2-metadata-token")
+                    .map(String::as_str)
+                    != Some("imds-token") =>
+                {
+                    (401, String::new())
+                }
+                ("GET", "/latest/meta-data/iam/security-credentials/") => {
+                    (200, "my-role\n".to_string())
+                }
+                ("GET", "/latest/meta-data/iam/security-credentials/my-role") => {
+                    (200, json_credentials("ASIAIMDS"))
+                }
+                _ => (404, String::new()),
+            },
+        )
     }
 
     struct Home(tempfile::TempDir);
@@ -772,7 +832,10 @@ mod tests {
     fn imds_v2_resolves_the_role_credentials_with_a_session_token() {
         let imds = imds_server();
         let home = Home::new();
-        let env = env_of(&[("HOME", &home.path("")), ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds.url)]);
+        let env = env_of(&[
+            ("HOME", &home.path("")),
+            ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds.url),
+        ]);
         let credentials = resolve_default_chain(&config("us-east-1"), &env).unwrap();
         assert_eq!("ASIAIMDS", credentials.access_key_id);
         assert_eq!("jsonsecret", credentials.secret_access_key);
@@ -782,22 +845,37 @@ mod tests {
         assert_eq!("PUT", requests[0].method);
         assert_eq!(
             Some("21600"),
-            requests[0].headers.get("x-aws-ec2-metadata-token-ttl-seconds").map(String::as_str)
+            requests[0]
+                .headers
+                .get("x-aws-ec2-metadata-token-ttl-seconds")
+                .map(String::as_str)
         );
         assert_eq!(3, requests.len(), "{requests:?}");
     }
 
     #[test]
     fn imds_falls_back_to_v1_when_the_token_endpoint_is_not_offered() {
-        let imds = MockServer::start(|request| match (request.method.as_str(), request.path.as_str()) {
-            ("PUT", _) => (405, String::new()),
-            _ if request.headers.contains_key("x-aws-ec2-metadata-token") => (400, String::new()),
-            ("GET", "/latest/meta-data/iam/security-credentials/") => (200, "role".to_string()),
-            ("GET", "/latest/meta-data/iam/security-credentials/role") => (200, json_credentials("ASIAV1")),
-            _ => (404, String::new()),
-        });
+        let imds =
+            MockServer::start(
+                |request| match (request.method.as_str(), request.path.as_str()) {
+                    ("PUT", _) => (405, String::new()),
+                    _ if request.headers.contains_key("x-aws-ec2-metadata-token") => {
+                        (400, String::new())
+                    }
+                    ("GET", "/latest/meta-data/iam/security-credentials/") => {
+                        (200, "role".to_string())
+                    }
+                    ("GET", "/latest/meta-data/iam/security-credentials/role") => {
+                        (200, json_credentials("ASIAV1"))
+                    }
+                    _ => (404, String::new()),
+                },
+            );
         let home = Home::new();
-        let env = env_of(&[("HOME", &home.path("")), ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds.url)]);
+        let env = env_of(&[
+            ("HOME", &home.path("")),
+            ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds.url),
+        ]);
         let credentials = resolve_default_chain(&config("us-east-1"), &env).unwrap();
         assert_eq!("ASIAV1", credentials.access_key_id);
     }
@@ -805,7 +883,10 @@ mod tests {
     #[test]
     fn imds_failures_and_the_disable_switch_are_explicit_errors() {
         let home = Home::new();
-        let env = env_of(&[("HOME", &home.path("")), ("AWS_EC2_METADATA_DISABLED", "true")]);
+        let env = env_of(&[
+            ("HOME", &home.path("")),
+            ("AWS_EC2_METADATA_DISABLED", "true"),
+        ]);
         let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
         assert!(err.starts_with("no AWS credentials found"), "{err}");
         assert!(err.contains("AWS_EC2_METADATA_DISABLED"), "{err}");
@@ -817,7 +898,10 @@ mod tests {
                 (404, String::new())
             }
         });
-        let env = env_of(&[("HOME", &home.path("")), ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds.url)]);
+        let env = env_of(&[
+            ("HOME", &home.path("")),
+            ("AWS_EC2_METADATA_SERVICE_ENDPOINT", &imds.url),
+        ]);
         let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
         assert!(err.starts_with("no AWS credentials found"), "{err}");
         assert!(err.contains("HTTP status 404"), "{err}");
@@ -826,7 +910,9 @@ mod tests {
     #[test]
     fn ecs_container_credentials_use_the_full_uri_and_authorization_token() {
         let ecs = MockServer::start(|request| {
-            if request.path == "/creds" && request.headers.get("authorization").map(String::as_str) == Some("secret-token") {
+            if request.path == "/creds"
+                && request.headers.get("authorization").map(String::as_str) == Some("secret-token")
+            {
                 (200, json_credentials("ASIAECS"))
             } else {
                 (403, String::new())
@@ -853,12 +939,20 @@ mod tests {
         ]);
         assert_eq!(
             "ASIAECS",
-            resolve_default_chain(&config("us-east-1"), &env).unwrap().access_key_id
+            resolve_default_chain(&config("us-east-1"), &env)
+                .unwrap()
+                .access_key_id
         );
 
-        let env = env_of(&[("HOME", &home.path("")), ("AWS_CONTAINER_CREDENTIALS_FULL_URI", &full_uri)]);
+        let env = env_of(&[
+            ("HOME", &home.path("")),
+            ("AWS_CONTAINER_CREDENTIALS_FULL_URI", &full_uri),
+        ]);
         let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
-        assert!(err.contains("ECS container credentials: HTTP status 403"), "{err}");
+        assert!(
+            err.contains("ECS container credentials: HTTP status 403"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -869,12 +963,24 @@ mod tests {
         )]))
         .unwrap();
         assert_eq!("http://169.254.170.2/v2/credentials/abc", url.as_str());
-        for allowed in ["http://127.0.0.1:1/x", "http://[::1]/x", "http://169.254.170.23/x", "https://example.com/x"] {
-            container_credentials_url(&env_of(&[("AWS_CONTAINER_CREDENTIALS_FULL_URI", allowed)])).unwrap();
+        for allowed in [
+            "http://127.0.0.1:1/x",
+            "http://[::1]/x",
+            "http://169.254.170.23/x",
+            "https://example.com/x",
+        ] {
+            container_credentials_url(&env_of(&[("AWS_CONTAINER_CREDENTIALS_FULL_URI", allowed)]))
+                .unwrap();
         }
-        let err = container_credentials_url(&env_of(&[("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://example.com/x")]))
-            .unwrap_err();
-        assert!(err.contains("must use https or a loopback/container host"), "{err}");
+        let err = container_credentials_url(&env_of(&[(
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "http://example.com/x",
+        )]))
+        .unwrap_err();
+        assert!(
+            err.contains("must use https or a loopback/container host"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -894,11 +1000,23 @@ mod tests {
         assert_eq!("ststoken", credentials.session_token);
         assert!(credentials.expires_at.is_some());
         let request = &sts.requests()[0];
-        assert!(!request.headers.contains_key("authorization"), "{request:?}");
+        assert!(
+            !request.headers.contains_key("authorization"),
+            "{request:?}"
+        );
         let form = form(request);
-        assert_eq!(Some("AssumeRoleWithWebIdentity"), form.get("Action").map(String::as_str));
-        assert_eq!(Some("jwt-token"), form.get("WebIdentityToken").map(String::as_str));
-        assert_eq!(Some("my-session"), form.get("RoleSessionName").map(String::as_str));
+        assert_eq!(
+            Some("AssumeRoleWithWebIdentity"),
+            form.get("Action").map(String::as_str)
+        );
+        assert_eq!(
+            Some("jwt-token"),
+            form.get("WebIdentityToken").map(String::as_str)
+        );
+        assert_eq!(
+            Some("my-session"),
+            form.get("RoleSessionName").map(String::as_str)
+        );
         assert_eq!(
             Some("arn:aws:iam::123456789012:role/web"),
             form.get("RoleArn").map(String::as_str)
@@ -917,14 +1035,20 @@ mod tests {
             ("AWS_ENDPOINT_URL_STS", &sts.url),
         ]);
         let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
-        assert!(err.contains("with web identity") && err.contains("InvalidIdentityToken"), "{err}");
+        assert!(
+            err.contains("with web identity") && err.contains("InvalidIdentityToken"),
+            "{err}"
+        );
         let env = env_of(&[
             ("HOME", &home.path("")),
             ("AWS_WEB_IDENTITY_TOKEN_FILE", &home.path("missing")),
             ("AWS_ROLE_ARN", "arn:aws:iam::1:role/web"),
         ]);
         let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
-        assert!(err.contains("failed to read web identity token file"), "{err}");
+        assert!(
+            err.contains("failed to read web identity token file"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -949,8 +1073,14 @@ mod tests {
         assert_eq!("ASIAPROFILE", credentials.access_key_id);
         let request = &sts.requests()[0];
         let authorization = request.headers.get("authorization").unwrap();
-        assert!(authorization.contains("Credential=BASEKEY/"), "{authorization}");
-        assert!(authorization.contains("/ap-south-1/sts/aws4_request"), "{authorization}");
+        assert!(
+            authorization.contains("Credential=BASEKEY/"),
+            "{authorization}"
+        );
+        assert!(
+            authorization.contains("/ap-south-1/sts/aws4_request"),
+            "{authorization}"
+        );
         let form = form(request);
         assert_eq!(Some("AssumeRole"), form.get("Action").map(String::as_str));
         assert_eq!(
@@ -958,14 +1088,21 @@ mod tests {
             form.get("RoleArn").map(String::as_str)
         );
         assert_eq!(Some("ext"), form.get("ExternalId").map(String::as_str));
-        assert_eq!(Some("sess"), form.get("RoleSessionName").map(String::as_str));
+        assert_eq!(
+            Some("sess"),
+            form.get("RoleSessionName").map(String::as_str)
+        );
         assert_eq!(Some("900"), form.get("DurationSeconds").map(String::as_str));
     }
 
     #[test]
     fn chained_source_profiles_assume_each_role_in_turn_and_cycles_are_rejected() {
         let sts = MockServer::start(|request| {
-            let authorization = request.headers.get("authorization").cloned().unwrap_or_default();
+            let authorization = request
+                .headers
+                .get("authorization")
+                .cloned()
+                .unwrap_or_default();
             if authorization.contains("Credential=BASEKEY/") {
                 (200, sts_body("ASIAHOP1"))
             } else if authorization.contains("Credential=ASIAHOP1/") {
@@ -986,7 +1123,10 @@ mod tests {
         ]);
         let mut cfg = config("us-east-1");
         cfg.profile = "hop2".to_string();
-        assert_eq!("ASIAHOP2", resolve_default_chain(&cfg, &env).unwrap().access_key_id);
+        assert_eq!(
+            "ASIAHOP2",
+            resolve_default_chain(&cfg, &env).unwrap().access_key_id
+        );
         assert_eq!(2, sts.requests().len());
         cfg.profile = "loop-a".to_string();
         let err = resolve_default_chain(&cfg, &env).unwrap_err();
@@ -1010,8 +1150,15 @@ mod tests {
         ]);
         let credentials = resolve_default_chain(&config("us-east-1"), &env).unwrap();
         assert_eq!("ASIAVIAIMDS", credentials.access_key_id);
-        let authorization = sts.requests()[0].headers.get("authorization").cloned().unwrap();
-        assert!(authorization.contains("Credential=ASIAIMDS/"), "{authorization}");
+        let authorization = sts.requests()[0]
+            .headers
+            .get("authorization")
+            .cloned()
+            .unwrap();
+        assert!(
+            authorization.contains("Credential=ASIAIMDS/"),
+            "{authorization}"
+        );
     }
 
     #[test]
@@ -1040,15 +1187,35 @@ mod tests {
         cfg.profile = "from-env".to_string();
         let err = resolve_default_chain(&cfg, &env_with(&[])).unwrap_err();
         assert!(err.contains("credential_source Environment needs"), "{err}");
-        let env = env_with(&[("AWS_ACCESS_KEY_ID", "ENVKEY"), ("AWS_SECRET_ACCESS_KEY", "ENVSECRET")]);
-        assert_eq!("ASIAFROMENV", resolve_default_chain(&cfg, &env).unwrap().access_key_id);
-        let authorization = sts.requests()[0].headers.get("authorization").cloned().unwrap();
-        assert!(authorization.contains("Credential=ENVKEY/"), "{authorization}");
+        let env = env_with(&[
+            ("AWS_ACCESS_KEY_ID", "ENVKEY"),
+            ("AWS_SECRET_ACCESS_KEY", "ENVSECRET"),
+        ]);
+        assert_eq!(
+            "ASIAFROMENV",
+            resolve_default_chain(&cfg, &env).unwrap().access_key_id
+        );
+        let authorization = sts.requests()[0]
+            .headers
+            .get("authorization")
+            .cloned()
+            .unwrap();
+        assert!(
+            authorization.contains("Credential=ENVKEY/"),
+            "{authorization}"
+        );
 
         cfg.profile = "from-ecs".to_string();
         resolve_default_chain(&cfg, &env_with(&[])).unwrap();
-        let authorization = sts.requests()[1].headers.get("authorization").cloned().unwrap();
-        assert!(authorization.contains("Credential=ASIAFROMECS/"), "{authorization}");
+        let authorization = sts.requests()[1]
+            .headers
+            .get("authorization")
+            .cloned()
+            .unwrap();
+        assert!(
+            authorization.contains("Credential=ASIAFROMECS/"),
+            "{authorization}"
+        );
 
         cfg.profile = "bad".to_string();
         let err = resolve_default_chain(&cfg, &env_with(&[])).unwrap_err();
@@ -1077,8 +1244,14 @@ mod tests {
         let requests = sts.requests();
         assert_eq!(1, requests.len());
         let form = form(&requests[0]);
-        assert_eq!(Some("AssumeRoleWithWebIdentity"), form.get("Action").map(String::as_str));
-        assert_eq!(Some("profile-jwt"), form.get("WebIdentityToken").map(String::as_str));
+        assert_eq!(
+            Some("AssumeRoleWithWebIdentity"),
+            form.get("Action").map(String::as_str)
+        );
+        assert_eq!(
+            Some("profile-jwt"),
+            form.get("WebIdentityToken").map(String::as_str)
+        );
         assert_eq!(Some("pod"), form.get("RoleSessionName").map(String::as_str));
     }
 
@@ -1098,20 +1271,41 @@ mod tests {
         ];
         let mut cfg = config("us-east-1");
         // Environment keys beat AWS_PROFILE, like the SDK's resolveCredentialChain.
-        assert_eq!("ENVKEY", resolve_default_chain(&cfg, &env_of(&pairs)).unwrap().access_key_id);
+        assert_eq!(
+            "ENVKEY",
+            resolve_default_chain(&cfg, &env_of(&pairs))
+                .unwrap()
+                .access_key_id
+        );
         // An explicit profile in the config beats the environment keys.
         cfg.profile = "default".to_string();
-        assert_eq!("DEFKEY", resolve_default_chain(&cfg, &env_of(&pairs)).unwrap().access_key_id);
+        assert_eq!(
+            "DEFKEY",
+            resolve_default_chain(&cfg, &env_of(&pairs))
+                .unwrap()
+                .access_key_id
+        );
         // Without environment keys AWS_PROFILE picks the profile, else "default" is used.
         cfg.profile.clear();
         let no_keys = [pairs[0], pairs[1], pairs[4]];
-        assert_eq!("TEAMKEY", resolve_default_chain(&cfg, &env_of(&no_keys)).unwrap().access_key_id);
+        assert_eq!(
+            "TEAMKEY",
+            resolve_default_chain(&cfg, &env_of(&no_keys))
+                .unwrap()
+                .access_key_id
+        );
         assert_eq!(
             "DEFKEY",
-            resolve_default_chain(&cfg, &env_of(&no_keys[..2])).unwrap().access_key_id
+            resolve_default_chain(&cfg, &env_of(&no_keys[..2]))
+                .unwrap()
+                .access_key_id
         );
-        let err = resolve_default_chain(&cfg, &env_of(&[no_keys[0], ("AWS_PROFILE", "nope")])).unwrap_err();
-        assert!(err.contains("failed to get shared config profile, nope"), "{err}");
+        let err = resolve_default_chain(&cfg, &env_of(&[no_keys[0], ("AWS_PROFILE", "nope")]))
+            .unwrap_err();
+        assert!(
+            err.contains("failed to get shared config profile, nope"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1166,9 +1360,19 @@ mod tests {
         let cfg = config("us-east-1");
         let mut pairs = base.to_vec();
         pairs.push(("AWS_DEFAULT_PROFILE", "team"));
-        assert_eq!("TEAMKEY", resolve_default_chain(&cfg, &env_of(&pairs)).unwrap().access_key_id);
+        assert_eq!(
+            "TEAMKEY",
+            resolve_default_chain(&cfg, &env_of(&pairs))
+                .unwrap()
+                .access_key_id
+        );
         pairs.push(("AWS_PROFILE", "other"));
-        assert_eq!("OTHERKEY", resolve_default_chain(&cfg, &env_of(&pairs)).unwrap().access_key_id);
+        assert_eq!(
+            "OTHERKEY",
+            resolve_default_chain(&cfg, &env_of(&pairs))
+                .unwrap()
+                .access_key_id
+        );
     }
 
     #[test]
@@ -1190,9 +1394,19 @@ mod tests {
         ]);
         let mut cfg = config("us-east-1");
         cfg.profile = "work".to_string();
-        assert_eq!("ASIASELF", resolve_default_chain(&cfg, &env).unwrap().access_key_id);
-        let authorization = sts.requests()[0].headers.get("authorization").cloned().unwrap();
-        assert!(authorization.contains("Credential=WORKKEY/"), "{authorization}");
+        assert_eq!(
+            "ASIASELF",
+            resolve_default_chain(&cfg, &env).unwrap().access_key_id
+        );
+        let authorization = sts.requests()[0]
+            .headers
+            .get("authorization")
+            .cloned()
+            .unwrap();
+        assert!(
+            authorization.contains("Credential=WORKKEY/"),
+            "{authorization}"
+        );
         cfg.profile = "bare".to_string();
         let err = resolve_default_chain(&cfg, &env).unwrap_err();
         assert!(err.contains("source_profile cycle"), "{err}");
@@ -1234,7 +1448,10 @@ mod tests {
             })
         };
         let home = Home::new();
-        let config_file = home.write("config", "[profile strict]\nec2_metadata_v1_disabled = true\n");
+        let config_file = home.write(
+            "config",
+            "[profile strict]\nec2_metadata_v1_disabled = true\n",
+        );
 
         let imds = make();
         let env = env_of(&[
@@ -1245,7 +1462,11 @@ mod tests {
         ]);
         let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
         assert!(err.contains("IMDSv1 is disabled"), "{err}");
-        assert!(imds.requests().iter().all(|r| r.method == "PUT"), "{:?}", imds.requests());
+        assert!(
+            imds.requests().iter().all(|r| r.method == "PUT"),
+            "{:?}",
+            imds.requests()
+        );
 
         let imds = make();
         let env = env_of(&[
@@ -1256,7 +1477,11 @@ mod tests {
         ]);
         let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
         assert!(err.contains("IMDSv1 is disabled"), "{err}");
-        assert!(imds.requests().iter().all(|r| r.method == "PUT"), "{:?}", imds.requests());
+        assert!(
+            imds.requests().iter().all(|r| r.method == "PUT"),
+            "{:?}",
+            imds.requests()
+        );
     }
 
     #[test]
@@ -1268,7 +1493,10 @@ mod tests {
             })
         };
         let home = Home::new();
-        let strict = home.write("config", "[profile strict]\nec2_metadata_v1_disabled = true\n");
+        let strict = home.write(
+            "config",
+            "[profile strict]\nec2_metadata_v1_disabled = true\n",
+        );
 
         let imds = make();
         let env = env_of(&[
@@ -1280,7 +1508,11 @@ mod tests {
         ]);
         let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
         assert!(err.contains("invalid boolean value \"maybe\""), "{err}");
-        assert!(imds.requests().iter().all(|r| r.method == "PUT"), "{:?}", imds.requests());
+        assert!(
+            imds.requests().iter().all(|r| r.method == "PUT"),
+            "{:?}",
+            imds.requests()
+        );
 
         for invalid in ["yes", "tru", "1"] {
             let imds = make();
@@ -1292,15 +1524,24 @@ mod tests {
             ]);
             let err = resolve_default_chain(&config("us-east-1"), &env).unwrap_err();
             assert!(err.contains("invalid boolean value"), "{invalid}: {err}");
-            assert!(imds.requests().iter().all(|r| r.method == "PUT"), "{:?}", imds.requests());
+            assert!(
+                imds.requests().iter().all(|r| r.method == "PUT"),
+                "{:?}",
+                imds.requests()
+            );
         }
 
         // AWS SDK Go config/shared_config.go updateBoolPtr resolves non-boolean profile strings
         // to false rather than failing config load; only "true" (case-insensitive) disables IMDSv1.
-        let invalid_profile = home.write("config-invalid", "[profile nonbool]\nec2_metadata_v1_disabled = nope\n");
+        let invalid_profile = home.write(
+            "config-invalid",
+            "[profile nonbool]\nec2_metadata_v1_disabled = nope\n",
+        );
         let imds = MockServer::start(|request| match request.method.as_str() {
             "PUT" => (403, String::new()),
-            "GET" if request.path.ends_with("/security-credentials/") => (200, "test-role".to_string()),
+            "GET" if request.path.ends_with("/security-credentials/") => {
+                (200, "test-role".to_string())
+            }
             _ => (
                 200,
                 r#"{"AccessKeyId":"IMDSKEY","SecretAccessKey":"imdssecret","Token":"imdstok"}"#
@@ -1315,7 +1556,11 @@ mod tests {
         ]);
         let creds = resolve_default_chain(&config("us-east-1"), &env).unwrap();
         assert_eq!(creds.access_key_id, "IMDSKEY");
-        assert!(imds.requests().iter().any(|r| r.method == "GET"), "{:?}", imds.requests());
+        assert!(
+            imds.requests().iter().any(|r| r.method == "GET"),
+            "{:?}",
+            imds.requests()
+        );
     }
 
     #[test]
@@ -1340,7 +1585,12 @@ mod tests {
             ("AWS_CONFIG_FILE", &nonbool_profile),
             ("AWS_PROFILE", "nonbool"),
         ]);
-        assert_eq!("AKIDP", resolve_default_chain(&config("us-east-1"), &env).unwrap().access_key_id);
+        assert_eq!(
+            "AKIDP",
+            resolve_default_chain(&config("us-east-1"), &env)
+                .unwrap()
+                .access_key_id
+        );
 
         let env = env_of(&[
             ("HOME", &home.path("")),
@@ -1348,6 +1598,11 @@ mod tests {
             ("AWS_SECRET_ACCESS_KEY", "secret"),
             ("AWS_EC2_METADATA_V1_DISABLED", "TRUE"),
         ]);
-        assert_eq!("AKID", resolve_default_chain(&config("us-east-1"), &env).unwrap().access_key_id);
+        assert_eq!(
+            "AKID",
+            resolve_default_chain(&config("us-east-1"), &env)
+                .unwrap()
+                .access_key_id
+        );
     }
 }

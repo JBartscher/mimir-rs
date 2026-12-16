@@ -16,7 +16,9 @@ use crate::engine::{
     classify_eval_failure, expand_template, is_stale_nan, parse_alert_template_test,
     AlertTemplateData, ERR_DUPLICATE_ALERT_LABEL_SET, ERR_DUPLICATE_RECORDING_LABEL_SET,
 };
-use crate::manager::{DefaultMultiTenantManager, GroupMetrics, ManagerMetrics, RuleGroupsByUser, RulesLimits};
+use crate::manager::{
+    DefaultMultiTenantManager, GroupMetrics, ManagerMetrics, RuleGroupsByUser, RulesLimits,
+};
 use crate::query::{
     NoopRuleQueryStats, QueryResult, RulePusher, RuleQueryable, RuleSample, RuleWrite,
     RuleWriteResponse,
@@ -73,7 +75,11 @@ struct UpQueryable;
 impl RuleQueryable for UpQueryable {
     async fn instant_query(&self, _query: &str, timestamp_ms: i64) -> Result<QueryResult, String> {
         Ok(QueryResult {
-            samples: vec![RuleSample::float(labels(&[("job", "a")]), 1.0, timestamp_ms)],
+            samples: vec![RuleSample::float(
+                labels(&[("job", "a")]),
+                1.0,
+                timestamp_ms,
+            )],
             ..Default::default()
         })
     }
@@ -95,7 +101,10 @@ fn manager_with(
     ))
 }
 
-fn tenant_families(manager: &DefaultMultiTenantManager, user: &str) -> HashMap<String, MetricFamily> {
+fn tenant_families(
+    manager: &DefaultMultiTenantManager,
+    user: &str,
+) -> HashMap<String, MetricFamily> {
     manager.user_managers.read()[user]
         .registry
         .gather()
@@ -123,7 +132,12 @@ fn child<'a>(
     })
 }
 
-fn counter(families: &HashMap<String, MetricFamily>, name: &str, key: &str, reason: Option<&str>) -> f64 {
+fn counter(
+    families: &HashMap<String, MetricFamily>,
+    name: &str,
+    key: &str,
+    reason: Option<&str>,
+) -> f64 {
     child(families, name, key, reason)
         .unwrap_or_else(|| panic!("missing child {name} {key} {reason:?}"))
         .get_counter()
@@ -141,18 +155,29 @@ fn gauge(families: &HashMap<String, MetricFamily>, name: &str, key: &str) -> f64
 #[test]
 fn deeply_nested_templates_are_rejected_instead_of_overflowing_the_stack() {
     let blocks = "{{if 1}}".repeat(20_000);
-    let err = parse_alert_template_test(&blocks, "A").unwrap_err().to_string();
+    let err = parse_alert_template_test(&blocks, "A")
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("exceeded maximum template depth"), "{err}");
 
     let parens = format!("{{{{ {}1{} }}}}", "(".repeat(20_000), ")".repeat(20_000));
-    let err = parse_alert_template_test(&parens, "A").unwrap_err().to_string();
+    let err = parse_alert_template_test(&parens, "A")
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("exceeded maximum template depth"), "{err}");
 
-    let chain = format!("{}x{}", "{{if 1}}".repeat(5_000), "{{else if 1}}".repeat(5_000));
+    let chain = format!(
+        "{}x{}",
+        "{{if 1}}".repeat(5_000),
+        "{{else if 1}}".repeat(5_000)
+    );
     assert!(parse_alert_template_test(&chain, "A").is_err());
 
     let err = expand_template(&blocks, &AlertTemplateData::default(), "A").unwrap_err();
-    assert!(err.to_string().contains("exceeded maximum template depth"), "{err}");
+    assert!(
+        err.to_string().contains("exceeded maximum template depth"),
+        "{err}"
+    );
 
     let moderate = format!("{}x{}", "{{if 1}}".repeat(50), "{{end}}".repeat(50));
     assert!(parse_alert_template_test(&moderate, "A").is_ok());
@@ -170,12 +195,19 @@ fn non_executable_pipeline_stages_are_rejected() {
         "{{ ($value | 1) }}",
         "{{ $value | humanize | 2 }}",
     ] {
-        let err = parse_alert_template_test(text, "A").unwrap_err().to_string();
-        assert!(err.contains("non executable command in pipeline stage"), "{text}: {err}");
+        let err = parse_alert_template_test(text, "A")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("non executable command in pipeline stage"),
+            "{text}: {err}"
+        );
     }
     assert!(parse_alert_template_test("{{ $value | humanize | printf \"%s\" }}", "A").is_ok());
     assert!(parse_alert_template_test("{{ 1 }}{{ \"a\" }}{{ . }}", "A").is_ok());
-    let err = parse_alert_template_test("{{ $value | humanize | 2 }}", "A").unwrap_err().to_string();
+    let err = parse_alert_template_test("{{ $value | humanize | 2 }}", "A")
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("stage 3"), "{err}");
 }
 
@@ -201,32 +233,50 @@ fn named_templates_define_template_and_block_are_supported() {
     assert_eq!(expand_template(late, &data(), "A").unwrap(), "n=7");
 
     let no_arg = "{{define \"x\"}}[{{.}}]{{end}}{{template \"x\"}}";
-    assert_eq!(expand_template(no_arg, &data(), "A").unwrap(), "[<no value>]");
+    assert_eq!(
+        expand_template(no_arg, &data(), "A").unwrap(),
+        "[<no value>]"
+    );
 
     let root_vars = "{{define \"x\"}}{{$labels}}{{end}}";
-    let err = parse_alert_template_test(root_vars, "A").unwrap_err().to_string();
+    let err = parse_alert_template_test(root_vars, "A")
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("undefined variable"), "{err}");
 
     let undefined = "{{template \"nope\" .}}";
     assert!(parse_alert_template_test(undefined, "A").is_ok());
-    let err = expand_template(undefined, &data(), "A").unwrap_err().to_string();
+    let err = expand_template(undefined, &data(), "A")
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("template \"nope\" not defined"), "{err}");
 
     let nested = "{{if 1}}{{define \"x\"}}a{{end}}{{end}}";
-    let err = parse_alert_template_test(nested, "A").unwrap_err().to_string();
+    let err = parse_alert_template_test(nested, "A")
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("unexpected <define> in command"), "{err}");
 
     let twice = "{{define \"x\"}}a{{end}}{{define \"x\"}}b{{end}}";
-    let err = parse_alert_template_test(twice, "A").unwrap_err().to_string();
-    assert!(err.contains("multiple definition of template \"x\""), "{err}");
+    let err = parse_alert_template_test(twice, "A")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("multiple definition of template \"x\""),
+        "{err}"
+    );
 
     let recursive = "{{define \"r\"}}{{template \"r\" .}}{{end}}{{template \"r\" .}}";
     assert!(parse_alert_template_test(recursive, "A").is_ok());
-    let err = expand_template(recursive, &data(), "A").unwrap_err().to_string();
+    let err = expand_template(recursive, &data(), "A")
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("exceeded maximum template depth"), "{err}");
 
     let failing = "{{define \"f\"}}{{index . 1}}{{end}}{{template \"f\" \"s\"}}";
-    let err = expand_template(failing, &data(), "A").unwrap_err().to_string();
+    let err = expand_template(failing, &data(), "A")
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("executing \"f\""), "{err}");
 }
 
@@ -248,7 +298,8 @@ impl RuleQueryable for LocalLike {
     }
 
     fn failed_query_reason(&self, err: &str) -> Option<&'static str> {
-        err.contains("storage").then_some(crate::query::FAILURE_REASON_SERVER_ERROR)
+        err.contains("storage")
+            .then_some(crate::query::FAILURE_REASON_SERVER_ERROR)
     }
 }
 
@@ -257,21 +308,111 @@ impl RuleQueryable for LocalLike {
 fn eval_failure_classifier_matches_upstream_case_table() {
     type Case<'a> = (&'a str, &'a str, bool, Option<&'a str>, Option<&'a str>);
     let cases: &[Case] = &[
-        ("500", "rpc error: code = Code(500) desc = internal error", false, Some("operator"), Some("operator")),
-        ("503", "rpc error: code = Code(503) desc = unavailable", false, Some("operator"), Some("operator")),
-        ("429", "rpc error: code = Code(429) desc = rate limited", false, Some("operator"), Some("operator")),
-        ("400", "rpc error: code = Code(400) desc = bad request", false, Some("user"), Some("user")),
-        ("422", "rpc error: code = Code(422) desc = unprocessable", false, Some("user"), Some("user")),
-        ("canceled", "context canceled", false, Some("user"), Some("user")),
-        ("generic", "some generic error", false, Some("user"), Some("operator")),
-        ("storage", "storage unavailable", false, Some("operator"), Some("operator")),
-        ("bad data", "rpc error: code = FailedPrecondition desc = bad data", true, Some("user"), Some("user")),
-        ("method not allowed", "rpc error: code = Unimplemented desc = nope", false, Some("operator"), Some("operator")),
-        ("tsdb unavailable", "rpc error: code = FailedPrecondition desc = tsdb", false, Some("operator"), Some("operator")),
-        ("internal", "rpc error: code = Internal desc = codes.Internal", false, Some("operator"), Some("operator")),
-        ("429 flagged client", "rpc error: code = Code(429) desc = rate limited", true, Some("operator"), Some("operator")),
-        ("dup alert", ERR_DUPLICATE_ALERT_LABEL_SET, false, Some("user"), Some("user")),
-        ("dup recording", ERR_DUPLICATE_RECORDING_LABEL_SET, false, Some("user"), Some("user")),
+        (
+            "500",
+            "rpc error: code = Code(500) desc = internal error",
+            false,
+            Some("operator"),
+            Some("operator"),
+        ),
+        (
+            "503",
+            "rpc error: code = Code(503) desc = unavailable",
+            false,
+            Some("operator"),
+            Some("operator"),
+        ),
+        (
+            "429",
+            "rpc error: code = Code(429) desc = rate limited",
+            false,
+            Some("operator"),
+            Some("operator"),
+        ),
+        (
+            "400",
+            "rpc error: code = Code(400) desc = bad request",
+            false,
+            Some("user"),
+            Some("user"),
+        ),
+        (
+            "422",
+            "rpc error: code = Code(422) desc = unprocessable",
+            false,
+            Some("user"),
+            Some("user"),
+        ),
+        (
+            "canceled",
+            "context canceled",
+            false,
+            Some("user"),
+            Some("user"),
+        ),
+        (
+            "generic",
+            "some generic error",
+            false,
+            Some("user"),
+            Some("operator"),
+        ),
+        (
+            "storage",
+            "storage unavailable",
+            false,
+            Some("operator"),
+            Some("operator"),
+        ),
+        (
+            "bad data",
+            "rpc error: code = FailedPrecondition desc = bad data",
+            true,
+            Some("user"),
+            Some("user"),
+        ),
+        (
+            "method not allowed",
+            "rpc error: code = Unimplemented desc = nope",
+            false,
+            Some("operator"),
+            Some("operator"),
+        ),
+        (
+            "tsdb unavailable",
+            "rpc error: code = FailedPrecondition desc = tsdb",
+            false,
+            Some("operator"),
+            Some("operator"),
+        ),
+        (
+            "internal",
+            "rpc error: code = Internal desc = codes.Internal",
+            false,
+            Some("operator"),
+            Some("operator"),
+        ),
+        (
+            "429 flagged client",
+            "rpc error: code = Code(429) desc = rate limited",
+            true,
+            Some("operator"),
+            Some("operator"),
+        ),
+        (
+            "dup alert",
+            ERR_DUPLICATE_ALERT_LABEL_SET,
+            false,
+            Some("user"),
+            Some("user"),
+        ),
+        (
+            "dup recording",
+            ERR_DUPLICATE_RECORDING_LABEL_SET,
+            false,
+            Some("user"),
+            Some("user"),
+        ),
     ];
     for (name, err, client_error, local, remote) in cases {
         assert_eq!(
@@ -301,17 +442,41 @@ impl RuleQueryable for FailingQueryable {
 async fn failure_counter_reason_follows_the_upstream_classifier() {
     for (error, reason, other) in [
         ("rpc error: code = Code(400) desc = bad", "user", "operator"),
-        ("rpc error: code = Code(503) desc = down", "operator", "user"),
-        ("rpc error: code = Code(429) desc = slow down", "operator", "user"),
-        ("rpc error: code = FailedPrecondition desc = no details", "operator", "user"),
+        (
+            "rpc error: code = Code(503) desc = down",
+            "operator",
+            "user",
+        ),
+        (
+            "rpc error: code = Code(429) desc = slow down",
+            "operator",
+            "user",
+        ),
+        (
+            "rpc error: code = FailedPrecondition desc = no details",
+            "operator",
+            "user",
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let manager = manager_with(config_for(dir.path()), None, None, Arc::new(FailingQueryable(error)));
+        let manager = manager_with(
+            config_for(dir.path()),
+            None,
+            None,
+            Arc::new(FailingQueryable(error)),
+        );
         manager.sync_full_rule_groups(&single_user(vec![group("g", "ns", vec![rule("r", "up")])]));
         let mut evaluated = manager.user_managers.read()["u"].groups[0].snapshot();
         let key = evaluated.key();
         evaluated
-            .eval(&FailingQueryable(error), None, 10_000, Duration::from_secs(60), Duration::from_secs(60), "http://r")
+            .eval(
+                &FailingQueryable(error),
+                None,
+                10_000,
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                "http://r",
+            )
             .await;
         let families = tenant_families(&manager, "u");
         let name = "prometheus_rule_evaluation_failures_total";
@@ -331,11 +496,18 @@ impl RulePusher for PushFailure {
         Err(self.error.clone())
     }
 
-    async fn push_for_tenant(&self, _tenant: &str, _write: RuleWrite) -> Result<RuleWriteResponse, String> {
+    async fn push_for_tenant(
+        &self,
+        _tenant: &str,
+        _write: RuleWrite,
+    ) -> Result<RuleWriteResponse, String> {
         Err(self.error.clone())
     }
 
-    async fn push_classified(&self, _write: RuleWrite) -> Result<RuleWriteResponse, (String, bool)> {
+    async fn push_classified(
+        &self,
+        _write: RuleWrite,
+    ) -> Result<RuleWriteResponse, (String, bool)> {
         Err((self.error.clone(), self.client))
     }
 }
@@ -343,8 +515,16 @@ impl RulePusher for PushFailure {
 #[tokio::test]
 async fn push_failure_counter_uses_the_client_error_classification() {
     for (error, client, reason) in [
-        ("rpc error: code = FailedPrecondition desc = bad data", true, "user"),
-        ("rpc error: code = Unimplemented desc = not allowed", false, "operator"),
+        (
+            "rpc error: code = FailedPrecondition desc = bad data",
+            true,
+            "user",
+        ),
+        (
+            "rpc error: code = Unimplemented desc = not allowed",
+            false,
+            "operator",
+        ),
         ("rpc error: code = Code(500) desc = boom", false, "operator"),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -352,9 +532,19 @@ async fn push_failure_counter_uses_the_client_error_classification() {
         manager.sync_full_rule_groups(&single_user(vec![group("g", "ns", vec![rule("r", "up")])]));
         let mut evaluated = manager.user_managers.read()["u"].groups[0].snapshot();
         let key = evaluated.key();
-        let pusher = PushFailure { error: error.into(), client };
+        let pusher = PushFailure {
+            error: error.into(),
+            client,
+        };
         evaluated
-            .eval(&UpQueryable, Some(&pusher), 10_000, Duration::from_secs(60), Duration::from_secs(60), "http://r")
+            .eval(
+                &UpQueryable,
+                Some(&pusher),
+                10_000,
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+                "http://r",
+            )
             .await;
         let families = tenant_families(&manager, "u");
         let name = "prometheus_rule_evaluation_failures_total";
@@ -382,7 +572,12 @@ fn new_group_materializes_every_zero_valued_series() {
     }
     for reason in ["user", "operator"] {
         assert_eq!(
-            counter(&families, "prometheus_rule_evaluation_failures_total", &key, Some(reason)),
+            counter(
+                &families,
+                "prometheus_rule_evaluation_failures_total",
+                &key,
+                Some(reason)
+            ),
             0.0
         );
     }
@@ -395,8 +590,17 @@ fn new_group_materializes_every_zero_valued_series() {
         assert_eq!(gauge(&families, name, &key), 0.0, "{name}");
     }
     assert_eq!(gauge(&families, "prometheus_rule_group_rules", &key), 2.0);
-    assert_eq!(gauge(&families, "prometheus_rule_group_interval_seconds", &key), 10.0);
-    assert!(child(&families, "prometheus_rule_group_last_restore_duration_seconds", &key, None).is_none());
+    assert_eq!(
+        gauge(&families, "prometheus_rule_group_interval_seconds", &key),
+        10.0
+    );
+    assert!(child(
+        &families,
+        "prometheus_rule_group_last_restore_duration_seconds",
+        &key,
+        None
+    )
+    .is_none());
 
     manager.sync_full_rule_groups(&single_user(vec![group(
         "g",
@@ -405,7 +609,10 @@ fn new_group_materializes_every_zero_valued_series() {
     )]));
     let families = tenant_families(&manager, "u");
     assert_eq!(gauge(&families, "prometheus_rule_group_rules", &key), 3.0);
-    assert_eq!(counter(&families, "prometheus_rule_evaluations_total", &key, None), 0.0);
+    assert_eq!(
+        counter(&families, "prometheus_rule_evaluations_total", &key, None),
+        0.0
+    );
 }
 
 // F15
@@ -420,7 +627,11 @@ fn retired_generation_cannot_recreate_or_delete_metric_children() {
         (g.key(), g.metrics.clone().unwrap())
     };
 
-    manager.sync_full_rule_groups(&single_user(vec![group("other", "ns", vec![rule("o", "up")])]));
+    manager.sync_full_rule_groups(&single_user(vec![group(
+        "other",
+        "ns",
+        vec![rule("o", "up")],
+    )]));
     let families = tenant_families(&manager, "u");
     assert!(child(&families, "prometheus_rule_evaluations_total", &key, None).is_none());
 
@@ -435,7 +646,10 @@ fn retired_generation_cannot_recreate_or_delete_metric_children() {
         "prometheus_rule_group_rules",
         "prometheus_rule_group_last_restore_duration_seconds",
     ] {
-        assert!(child(&families, name, &key, None).is_none(), "{name} was resurrected");
+        assert!(
+            child(&families, name, &key, None).is_none(),
+            "{name} was resurrected"
+        );
     }
 
     manager.sync_full_rule_groups(&single_user(vec![
@@ -446,9 +660,18 @@ fn retired_generation_cannot_recreate_or_delete_metric_children() {
     old.group_rules.set(9.0);
     old.set_restore_duration(2.0);
     let families = tenant_families(&manager, "u");
-    assert_eq!(counter(&families, "prometheus_rule_evaluations_total", &key, None), 0.0);
+    assert_eq!(
+        counter(&families, "prometheus_rule_evaluations_total", &key, None),
+        0.0
+    );
     assert_eq!(gauge(&families, "prometheus_rule_group_rules", &key), 1.0);
-    assert!(child(&families, "prometheus_rule_group_last_restore_duration_seconds", &key, None).is_none());
+    assert!(child(
+        &families,
+        "prometheus_rule_group_last_restore_duration_seconds",
+        &key,
+        None
+    )
+    .is_none());
 }
 
 struct GatedPusher {
@@ -464,7 +687,11 @@ impl RulePusher for GatedPusher {
         self.push_for_tenant("", write).await
     }
 
-    async fn push_for_tenant(&self, _tenant: &str, write: RuleWrite) -> Result<RuleWriteResponse, String> {
+    async fn push_for_tenant(
+        &self,
+        _tenant: &str,
+        write: RuleWrite,
+    ) -> Result<RuleWriteResponse, String> {
         if self.first.swap(false, Ordering::SeqCst) {
             self.entered.notify_one();
             self.release.notified().await;
@@ -515,7 +742,10 @@ async fn removal_during_in_flight_push_marks_the_final_series_stale() {
     let pending = manager.user_managers.read()["u"].pending_stale.clone();
     assert_eq!(pending.len(), 1);
     assert!(pending[0].awaiting_final);
-    assert!(pending[0].series.is_empty(), "the snapshot predates the in-flight push");
+    assert!(
+        pending[0].series.is_empty(),
+        "the snapshot predates the in-flight push"
+    );
 
     pusher.release.notify_one();
     wait_for("the retiring generation to report its series", || {
@@ -582,7 +812,9 @@ impl tracing::Subscriber for EventLog {
     fn event(&self, event: &tracing::Event<'_>) {
         let mut fields = Fields(String::new());
         event.record(&mut fields);
-        self.0.lock().push(format!("{} {}", event.metadata().level(), fields.0));
+        self.0
+            .lock()
+            .push(format!("{} {}", event.metadata().level(), fields.0));
     }
     fn enter(&self, _span: &tracing::span::Id) {}
     fn exit(&self, _span: &tracing::span::Id) {}
@@ -593,7 +825,12 @@ impl tracing::Subscriber for EventLog {
 fn failed_reload_keeps_old_rules_and_a_retry_applies_the_update() {
     let dir = tempfile::tempdir().unwrap();
     let registry = prometheus::Registry::new();
-    let manager = manager_with(config_for(dir.path()), Some(&registry), None, Arc::new(UpQueryable));
+    let manager = manager_with(
+        config_for(dir.path()),
+        Some(&registry),
+        None,
+        Arc::new(UpQueryable),
+    );
     let log = EventLog::default();
     let _guard = tracing::subscriber::set_default(log.clone());
 
@@ -609,14 +846,24 @@ fn failed_reload_keeps_old_rules_and_a_retry_applies_the_update() {
     assert_eq!(reload_values(&registry).get("u"), Some(&0.0));
     let rules = manager.get_rules("u");
     assert_eq!(rules.len(), 1);
-    assert_eq!(rules[0].rules[0].query().to_string(), "up", "the old rules keep running");
+    assert_eq!(
+        rules[0].rules[0].query().to_string(),
+        "up",
+        "the old rules keep running"
+    );
     let events = log.0.lock().clone();
     assert!(
-        events.iter().any(|e| e.starts_with("ERROR") && e.contains("user=") && e.contains("unable to map rule files")),
+        events.iter().any(|e| e.starts_with("ERROR")
+            && e.contains("user=")
+            && e.contains("unable to map rule files")),
         "{events:?}"
     );
 
-    manager.sync_full_rule_groups(&single_user(vec![group("g", "a", vec![rule("r", "up + 1")])]));
+    manager.sync_full_rule_groups(&single_user(vec![group(
+        "g",
+        "a",
+        vec![rule("r", "up + 1")],
+    )]));
     assert_eq!(reload_values(&registry).get("u"), Some(&1.0));
     let rules = manager.get_rules("u");
     assert_eq!(rules.len(), 1);
@@ -634,8 +881,12 @@ fn collector_exports_every_tenant_with_identical_group_keys() {
         let gm = GroupMetrics::new(Some(&tenant));
         let value = (i + 1) as f64;
         gm.group_rules.with_label_values(&["f;g"]).set(value);
-        gm.eval_total.with_label_values(&["f;g"]).inc_by(value * 10.0);
-        gm.iterations_missed.with_label_values(&["f;g"]).inc_by(value * 100.0);
+        gm.eval_total
+            .with_label_values(&["f;g"])
+            .inc_by(value * 10.0);
+        gm.iterations_missed
+            .with_label_values(&["f;g"])
+            .inc_by(value * 100.0);
         metrics.add_user_registry(user, Arc::clone(&tenant));
         tenant_registries.push((tenant, gm));
     }
@@ -663,19 +914,40 @@ fn collector_exports_every_tenant_with_identical_group_keys() {
 
     let all = scrape(&registry);
     let expected = |factor: f64, users: &[(&str, f64)]| -> HashMap<String, f64> {
-        users.iter().map(|(u, i)| (u.to_string(), i * factor)).collect()
+        users
+            .iter()
+            .map(|(u, i)| (u.to_string(), i * factor))
+            .collect()
     };
     let users = [("u1", 1.0), ("u2", 2.0), ("u3", 3.0), ("u4", 4.0)];
-    assert_eq!(all["cortex_prometheus_rule_group_rules"], expected(1.0, &users));
-    assert_eq!(all["cortex_prometheus_rule_evaluations_total"], expected(10.0, &users));
-    assert_eq!(all["cortex_prometheus_rule_group_iterations_missed_total"], expected(100.0, &users));
+    assert_eq!(
+        all["cortex_prometheus_rule_group_rules"],
+        expected(1.0, &users)
+    );
+    assert_eq!(
+        all["cortex_prometheus_rule_evaluations_total"],
+        expected(10.0, &users)
+    );
+    assert_eq!(
+        all["cortex_prometheus_rule_group_iterations_missed_total"],
+        expected(100.0, &users)
+    );
 
     metrics.remove_user_registry("u2");
     let remaining = [("u1", 1.0), ("u3", 3.0), ("u4", 4.0)];
     let after = scrape(&registry);
-    assert_eq!(after["cortex_prometheus_rule_group_rules"], expected(1.0, &remaining));
-    assert_eq!(after["cortex_prometheus_rule_evaluations_total"], expected(10.0, &remaining));
-    assert_eq!(after["cortex_prometheus_rule_group_iterations_missed_total"], expected(100.0, &remaining));
+    assert_eq!(
+        after["cortex_prometheus_rule_group_rules"],
+        expected(1.0, &remaining)
+    );
+    assert_eq!(
+        after["cortex_prometheus_rule_evaluations_total"],
+        expected(10.0, &remaining)
+    );
+    assert_eq!(
+        after["cortex_prometheus_rule_group_iterations_missed_total"],
+        expected(100.0, &remaining)
+    );
 }
 
 struct SlowFirstQueryable {
@@ -689,7 +961,11 @@ impl RuleQueryable for SlowFirstQueryable {
             tokio::time::sleep(Duration::from_millis(2_600)).await;
         }
         Ok(QueryResult {
-            samples: vec![RuleSample::float(labels(&[("job", "a")]), 1.0, timestamp_ms)],
+            samples: vec![RuleSample::float(
+                labels(&[("job", "a")]),
+                1.0,
+                timestamp_ms,
+            )],
             ..Default::default()
         })
     }
@@ -704,7 +980,9 @@ async fn scheduler_counts_missed_slots_without_test_help() {
         config_for(dir.path()),
         Some(&registry),
         None,
-        Arc::new(SlowFirstQueryable { slow: AtomicBool::new(true) }),
+        Arc::new(SlowFirstQueryable {
+            slow: AtomicBool::new(true),
+        }),
     );
     let mut desc = group("g", "ns", vec![rule("r", "up")]);
     desc.interval = GoDuration(1_000_000_000);
@@ -717,7 +995,11 @@ async fn scheduler_counts_missed_slots_without_test_help() {
     let read = |name: &str| -> f64 {
         tenant_families(&manager, "u")
             .get(name)
-            .and_then(|f| f.get_metric().iter().find(|m| label(m, "rule_group") == Some(key.as_str())))
+            .and_then(|f| {
+                f.get_metric()
+                    .iter()
+                    .find(|m| label(m, "rule_group") == Some(key.as_str()))
+            })
             .map(|m| m.get_counter().get_value())
             .unwrap_or(0.0)
     };
@@ -732,7 +1014,10 @@ async fn scheduler_counts_missed_slots_without_test_help() {
     let missed = read("prometheus_rule_group_iterations_missed_total");
     let scheduled = read("prometheus_rule_group_iterations_total");
     assert!(missed >= 1.0);
-    assert!(scheduled >= missed + evaluated, "scheduled {scheduled} missed {missed} evaluated {evaluated}");
+    assert!(
+        scheduled >= missed + evaluated,
+        "scheduled {scheduled} missed {missed} evaluated {evaluated}"
+    );
 }
 
 struct WireRecorder {
@@ -773,7 +1058,9 @@ async fn scheduled_evaluation_sends_consistency_headers_for_the_tenant_on_the_wi
     let dir = tempfile::tempdir().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let querier = Arc::new(RemoteQuerier::new(
-        WireRecorder { seen: Arc::clone(&seen) },
+        WireRecorder {
+            seen: Arc::clone(&seen),
+        },
         Duration::from_secs(5),
         0.0,
         FORMAT_JSON,
@@ -812,20 +1099,28 @@ async fn scheduled_evaluation_sends_consistency_headers_for_the_tenant_on_the_wi
     scheduler.notify_sync();
     wait_for("two evaluations and the restore query", || {
         let requests = seen.lock();
-        requests.len() >= 7
-            && requests.iter().any(|r| r.url.ends_with("/api/v1/read"))
+        requests.len() >= 7 && requests.iter().any(|r| r.url.ends_with("/api/v1/read"))
     })
     .await;
     scheduler.stop();
 
     let requests = seen.lock().clone();
-    let queries: Vec<&HttpRequest> = requests.iter().filter(|r| r.url.ends_with("/api/v1/query")).collect();
+    let queries: Vec<&HttpRequest> = requests
+        .iter()
+        .filter(|r| r.url.ends_with("/api/v1/query"))
+        .collect();
     let body = |r: &HttpRequest| String::from_utf8_lossy(&r.body).into_owned();
     for request in &queries {
         assert_eq!(header(request, "X-Scope-OrgID"), Some("t1|t2"));
     }
-    let independent: Vec<_> = queries.iter().filter(|r| body(r).starts_with("query=up")).collect();
-    let dependent: Vec<_> = queries.iter().filter(|r| body(r).starts_with("query=rec_a")).collect();
+    let independent: Vec<_> = queries
+        .iter()
+        .filter(|r| body(r).starts_with("query=up"))
+        .collect();
+    let dependent: Vec<_> = queries
+        .iter()
+        .filter(|r| body(r).starts_with("query=rec_a"))
+        .collect();
     assert!(!independent.is_empty() && !dependent.is_empty());
     for request in independent {
         assert_eq!(header(request, "X-Read-Consistency-Max-Delay"), Some("7s"));
@@ -835,12 +1130,17 @@ async fn scheduled_evaluation_sends_consistency_headers_for_the_tenant_on_the_wi
         assert_eq!(header(request, "X-Read-Consistency"), Some("strong"));
         assert_eq!(header(request, "X-Read-Consistency-Max-Delay"), None);
     }
-    let reads: Vec<&HttpRequest> = requests.iter().filter(|r| r.url.ends_with("/api/v1/read")).collect();
+    let reads: Vec<&HttpRequest> = requests
+        .iter()
+        .filter(|r| r.url.ends_with("/api/v1/read"))
+        .collect();
     assert!(!reads.is_empty());
     for request in reads {
         assert_eq!(header(request, "X-Read-Consistency"), Some("strong"));
         assert_eq!(header(request, "X-Scope-OrgID"), Some("u"));
-        let decoded = snap::raw::Decoder::new().decompress_vec(&request.body).unwrap();
+        let decoded = snap::raw::Decoder::new()
+            .decompress_vec(&request.body)
+            .unwrap();
         assert!(
             String::from_utf8_lossy(&decoded).contains("ALERTS_FOR_STATE"),
             "restore must select ALERTS_FOR_STATE"

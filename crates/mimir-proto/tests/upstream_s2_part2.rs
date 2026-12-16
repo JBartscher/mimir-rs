@@ -192,7 +192,11 @@ fn test_decode() {
             vec![0x02, 0x08, 0xff, 0xff, 0xff],
             None,
         ),
-        ("decodedLen=3; not enough src", vec![0x03, 0x08, 0xff, 0xff], None),
+        (
+            "decodedLen=3; not enough src",
+            vec![0x03, 0x08, 0xff, 0xff],
+            None,
+        ),
         ("decodedLen=40; tagLiteral", make_lit40(), Some(&lit40)),
         ("tagLiteral 1-byte; truncated", vec![0x01, 0xf0], None),
         (
@@ -206,7 +210,11 @@ fn test_decode() {
             vec![0x03, 0xf4, 0x02, 0x00, 0xff, 0xff, 0xff],
             Some(&[0xff, 0xff, 0xff]),
         ),
-        ("tagLiteral 3-byte; truncated", vec![0x01, 0xf8, 0x00, 0x00], None),
+        (
+            "tagLiteral 3-byte; truncated",
+            vec![0x01, 0xf8, 0x00, 0x00],
+            None,
+        ),
         (
             "tagLiteral 3-byte; valid",
             vec![0x03, 0xf8, 0x02, 0x00, 0x00, 0xff, 0xff, 0xff],
@@ -234,7 +242,11 @@ fn test_decode() {
         ),
         ("tagCopy1 truncated", vec![0x04, 0x01], None),
         ("tagCopy2 truncated", vec![0x04, 0x02, 0x00], None),
-        ("tagCopy4 truncated", vec![0x04, 0x03, 0x00, 0x00, 0x00], None),
+        (
+            "tagCopy4 truncated",
+            vec![0x04, 0x03, 0x00, 0x00, 0x00],
+            None,
+        ),
         (
             "literal abcd",
             vec![0x04, 0x0c, b'a', b'b', b'c', b'd'],
@@ -267,7 +279,9 @@ fn test_decode() {
         ),
         (
             "repeat offset as second match",
-            vec![0x0d, 0x0c, b'a', b'b', b'c', b'd', 0x01, 0x01, 0x00, b'z', 0x01, 0x00],
+            vec![
+                0x0d, 0x0c, b'a', b'b', b'c', b'd', 0x01, 0x01, 0x00, b'z', 0x01, 0x00,
+            ],
             Some(b"abcdddddzzzzz"),
         ),
         (
@@ -292,7 +306,9 @@ fn test_decode() {
         ),
         (
             "tagCopy4 valid",
-            vec![0x06, 0x0c, b'a', b'b', b'c', b'd', 0x07, 0x03, 0x00, 0x00, 0x00],
+            vec![
+                0x06, 0x0c, b'a', b'b', b'c', b'd', 0x07, 0x03, 0x00, 0x00, 0x00,
+            ],
             Some(b"abcdbc"),
         ),
     ];
@@ -325,7 +341,9 @@ fn test_decode() {
 // Upstream: github.com/klauspost/compress/s2/s2_test.go::TestDecodeCopy4
 #[test]
 fn test_decode_copy4() {
-    let mut input = vec![0x89u8, 0x80, 0x04, 0x0c, b'p', b'q', b'r', b's', 0xf4, 0xff, 0xff];
+    let mut input = vec![
+        0x89u8, 0x80, 0x04, 0x0c, b'p', b'q', b'r', b's', 0xf4, 0xff, 0xff,
+    ];
     input.extend(std::iter::repeat_n(b'.', 65536));
     input.extend_from_slice(&[0x13, 0x04, 0x00, 0x01, 0x00]);
     let got = decode(&input).unwrap();
@@ -381,8 +399,8 @@ fn test_decode_length_offset() {
 // Upstream: github.com/klauspost/compress/s2/s2_test.go::TestDecodeGoldenInput
 #[test]
 fn test_decode_golden_input() {
-    let src = std::fs::read(Path::new(S2_TESTDATA).join("Mark.Twain-Tom.Sawyer.txt.rawsnappy"))
-        .unwrap();
+    let src =
+        std::fs::read(Path::new(S2_TESTDATA).join("Mark.Twain-Tom.Sawyer.txt.rawsnappy")).unwrap();
     let want = std::fs::read(Path::new(S2_TESTDATA).join("Mark.Twain-Tom.Sawyer.txt")).unwrap();
     let got = decode(&src).unwrap();
     assert_eq!(got, want);
@@ -504,7 +522,9 @@ fn test_framing_format() {
     bw.close().unwrap();
 
     let mut dst = Vec::new();
-    Reader::new(Cursor::new(&buf)).read_to_end(&mut dst).unwrap();
+    Reader::new(Cursor::new(&buf))
+        .read_to_end(&mut dst)
+        .unwrap();
     assert_eq!(dst, src);
 }
 
@@ -532,7 +552,9 @@ fn test_framing_format_better() {
     bw.close().unwrap();
 
     let mut dst = Vec::new();
-    Reader::new(Cursor::new(&buf)).read_to_end(&mut dst).unwrap();
+    Reader::new(Cursor::new(&buf))
+        .read_to_end(&mut dst)
+        .unwrap();
     assert_eq!(dst, src);
 }
 
@@ -663,7 +685,9 @@ fn test_new_writer() {
         }
         w.close().unwrap();
         let mut got = Vec::new();
-        Reader::new(Cursor::new(&buf)).read_to_end(&mut got).unwrap();
+        Reader::new(Cursor::new(&buf))
+            .read_to_end(&mut got)
+            .unwrap();
         assert_eq!(got, want, "i={i:#04x}");
     }
 }
@@ -687,9 +711,13 @@ fn test_flush() {
 #[test]
 fn test_reader_uncompressed_data_ok() {
     let mut stream = MAGIC_STREAM_S2.to_vec();
-    stream.extend_from_slice(&[0x01, 0x08, 0x00, 0x00, 0x68, 0x10, 0xe6, 0xb6, b'a', b'b', b'c', b'd']);
+    stream.extend_from_slice(&[
+        0x01, 0x08, 0x00, 0x00, 0x68, 0x10, 0xe6, 0xb6, b'a', b'b', b'c', b'd',
+    ]);
     let mut got = Vec::new();
-    Reader::new(Cursor::new(&stream)).read_to_end(&mut got).unwrap();
+    Reader::new(Cursor::new(&stream))
+        .read_to_end(&mut got)
+        .unwrap();
     assert_eq!(&got, b"abcd");
 }
 
@@ -699,7 +727,9 @@ fn test_reader_uncompressed_data_no_payload() {
     let mut stream = MAGIC_STREAM_S2.to_vec();
     stream.extend_from_slice(&[0x01, 0x04, 0x00, 0x00]);
     let mut got = Vec::new();
-    assert!(Reader::new(Cursor::new(&stream)).read_to_end(&mut got).is_err());
+    assert!(Reader::new(Cursor::new(&stream))
+        .read_to_end(&mut got)
+        .is_err());
 }
 
 // Upstream: github.com/klauspost/compress/s2/s2_test.go::TestReaderUncompressedDataTooLong
@@ -714,8 +744,13 @@ fn test_reader_uncompressed_data_too_long() {
         ((n >> 16) & 0xff) as u8,
     ]);
     s1.resize(s1.len() + n, 0);
-    let err = Reader::new(Cursor::new(&s1)).read_to_end(&mut Vec::new()).unwrap_err();
-    let se = err.get_ref().and_then(|e| e.downcast_ref::<S2Error>()).unwrap();
+    let err = Reader::new(Cursor::new(&s1))
+        .read_to_end(&mut Vec::new())
+        .unwrap_err();
+    let se = err
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<S2Error>())
+        .unwrap();
     assert_eq!(*se, S2Error::CRC);
 
     let n2 = n + 1;
@@ -727,8 +762,13 @@ fn test_reader_uncompressed_data_too_long() {
         ((n2 >> 16) & 0xff) as u8,
     ]);
     s2.resize(s2.len() + n2, 0);
-    let err2 = Reader::new(Cursor::new(&s2)).read_to_end(&mut Vec::new()).unwrap_err();
-    let se2 = err2.get_ref().and_then(|e| e.downcast_ref::<S2Error>()).unwrap();
+    let err2 = Reader::new(Cursor::new(&s2))
+        .read_to_end(&mut Vec::new())
+        .unwrap_err();
+    let se2 = err2
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<S2Error>())
+        .unwrap();
     assert_eq!(*se2, S2Error::Corrupt);
 }
 
@@ -736,14 +776,17 @@ fn test_reader_uncompressed_data_too_long() {
 #[test]
 fn test_reader_reset() {
     let gold = b"All that is gold does not glitter,
-".repeat(10000);
+"
+    .repeat(10000);
     let mut enc_buf = Vec::new();
     let mut w = Writer::new(&mut enc_buf);
     w.write_all(&gold).unwrap();
     w.close().unwrap();
 
     let mut r = Reader::new(Cursor::new(Vec::<u8>::new()));
-    for mode in ["encoded", "invalid", "partial", "encoded", "partial", "invalid", "encoded"] {
+    for mode in [
+        "encoded", "invalid", "partial", "encoded", "partial", "invalid", "encoded",
+    ] {
         if mode == "partial" {
             r.reset(Cursor::new(enc_buf.clone()));
             let mut tmp = [0u8; 101];
@@ -766,7 +809,8 @@ fn test_reader_reset() {
 #[test]
 fn test_writer_reset() {
     let gold = b"Not all those who wander are lost;
-".repeat(10000);
+"
+    .repeat(10000);
     const N: usize = 20;
     let mut w = Writer::new(Vec::new());
     for i in 0..=N {
@@ -776,7 +820,9 @@ fn test_writer_reset() {
         w.flush().unwrap();
         let buf = w.reset(Vec::new()).unwrap();
         let mut got = Vec::new();
-        Reader::new(Cursor::new(&buf)).read_to_end(&mut got).unwrap();
+        Reader::new(Cursor::new(&buf))
+            .read_to_end(&mut got)
+            .unwrap();
         assert_eq!(got, want, "i={i}");
     }
 }
@@ -791,7 +837,9 @@ fn test_writer_reset_without_flush() {
     w.flush().unwrap();
     let buf1 = w.into_inner().unwrap();
     let mut got = Vec::new();
-    Reader::new(Cursor::new(&buf1)).read_to_end(&mut got).unwrap();
+    Reader::new(Cursor::new(&buf1))
+        .read_to_end(&mut got)
+        .unwrap();
     assert_eq!(&got, b"yyy");
 }
 
@@ -859,7 +907,9 @@ fn check_all_roundtrips(data: &[u8]) {
         enc.write_all(data).unwrap();
         enc.close().unwrap();
         let mut dec = Vec::new();
-        Reader::new(Cursor::new(&buf)).read_to_end(&mut dec).unwrap();
+        Reader::new(Cursor::new(&buf))
+            .read_to_end(&mut dec)
+            .unwrap();
         assert_eq!(dec, data, "stream/{level:?}");
     }
 
@@ -933,8 +983,15 @@ fn test_silesia_round_trip() {
     corpus.extend_from_slice(&tom);
     corpus.extend_from_slice(&tom);
     for i in 0..8192 {
-        corpus.extend_from_slice(format!(r#"metric_name{{job="ingester",idx="{}"}} {}
-"#, i % 64, i).as_bytes());
+        corpus.extend_from_slice(
+            format!(
+                r#"metric_name{{job="ingester",idx="{}"}} {}
+"#,
+                i % 64,
+                i
+            )
+            .as_bytes(),
+        );
     }
     check_all_roundtrips(&corpus);
 }

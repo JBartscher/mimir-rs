@@ -345,7 +345,10 @@ impl<'a> FloatHistogramStAppender<'a> {
         h: &FloatHistogram,
         append_only: bool,
     ) -> Result<
-        (AppendFloatHistogramStOutcome, (FloatHistogramAppenderState, StEncoder)),
+        (
+            AppendFloatHistogramStOutcome,
+            (FloatHistogramAppenderState, StEncoder),
+        ),
         ChunkError,
     > {
         let (out, next_cached) =
@@ -364,7 +367,10 @@ impl<'a> FloatHistogramStAppender<'a> {
         append_only: bool,
         return_new_state: bool,
     ) -> Result<
-        (AppendFloatHistogramStOutcome, Option<(FloatHistogramAppenderState, StEncoder)>),
+        (
+            AppendFloatHistogramStOutcome,
+            Option<(FloatHistogramAppenderState, StEncoder)>,
+        ),
         ChunkError,
     > {
         let num_samples = self.chunk.num_samples();
@@ -377,7 +383,10 @@ impl<'a> FloatHistogramStAppender<'a> {
             self.set_num_samples(n);
             if h.counter_reset_hint == CounterResetHint::GaugeType {
                 self.set_counter_reset_header(CounterResetHeader::GaugeType);
-                return Ok((AppendFloatHistogramStOutcome::Appended { recoded: false }, None));
+                return Ok((
+                    AppendFloatHistogramStOutcome::Appended { recoded: false },
+                    None,
+                ));
             }
             if h.counter_reset_hint == CounterResetHint::CounterReset {
                 self.set_counter_reset_header(CounterResetHeader::CounterReset);
@@ -389,7 +398,10 @@ impl<'a> FloatHistogramStAppender<'a> {
                     self.set_counter_reset_header(CounterResetHeader::NotCounterReset);
                 }
             }
-            return Ok((AppendFloatHistogramStOutcome::Appended { recoded: false }, None));
+            return Ok((
+                AppendFloatHistogramStOutcome::Appended { recoded: false },
+                None,
+            ));
         }
 
         let mut h_owned;
@@ -416,7 +428,10 @@ impl<'a> FloatHistogramStAppender<'a> {
                     app.set_num_samples(n);
                     return_new_state.then_some((app.state, app.st_enc))
                 };
-                return Ok((AppendFloatHistogramStOutcome::NewChunk(new_chunk), new_cached));
+                return Ok((
+                    AppendFloatHistogramStOutcome::NewChunk(new_chunk),
+                    new_cached,
+                ));
             }
 
             if !p_bwd.is_empty() || !n_bwd.is_empty() {
@@ -425,10 +440,8 @@ impl<'a> FloatHistogramStAppender<'a> {
                     h_owned.positive_spans = self.state.p_spans.clone();
                     h_owned.negative_spans = self.state.n_spans.clone();
                 } else {
-                    h_owned.positive_spans =
-                        adjust_for_inserts(&h_owned.positive_spans, &p_bwd);
-                    h_owned.negative_spans =
-                        adjust_for_inserts(&h_owned.negative_spans, &n_bwd);
+                    h_owned.positive_spans = adjust_for_inserts(&h_owned.positive_spans, &p_bwd);
+                    h_owned.negative_spans = adjust_for_inserts(&h_owned.negative_spans, &n_bwd);
                 }
                 FloatHistogramAppender::recode_histogram(&mut h_owned, &p_bwd, &n_bwd);
                 h_ref = &h_owned;
@@ -443,12 +456,18 @@ impl<'a> FloatHistogramStAppender<'a> {
                 self.recode_in_place(&p_fwd, &n_fwd, &h_ref.positive_spans, &h_ref.negative_spans)?;
                 let n = self.append_float_histogram_st(self.chunk.num_samples(), st, t, h_ref)?;
                 self.set_num_samples(n);
-                return Ok((AppendFloatHistogramStOutcome::Appended { recoded: true }, None));
+                return Ok((
+                    AppendFloatHistogramStOutcome::Appended { recoded: true },
+                    None,
+                ));
             }
 
             let n = self.append_float_histogram_st(num_samples, st, t, h_ref)?;
             self.set_num_samples(n);
-            return Ok((AppendFloatHistogramStOutcome::Appended { recoded: false }, None));
+            return Ok((
+                AppendFloatHistogramStOutcome::Appended { recoded: false },
+                None,
+            ));
         }
 
         // Gauge float histogram
@@ -473,7 +492,10 @@ impl<'a> FloatHistogramStAppender<'a> {
                 app.set_num_samples(n);
                 return_new_state.then_some((app.state, app.st_enc))
             };
-            return Ok((AppendFloatHistogramStOutcome::NewChunk(new_chunk), new_cached));
+            return Ok((
+                AppendFloatHistogramStOutcome::NewChunk(new_chunk),
+                new_cached,
+            ));
         }
 
         if !p_bwd.is_empty() || !n_bwd.is_empty() {
@@ -496,12 +518,18 @@ impl<'a> FloatHistogramStAppender<'a> {
             self.recode_in_place(&p_fwd, &n_fwd, &h_ref.positive_spans, &h_ref.negative_spans)?;
             let n = self.append_float_histogram_st(self.chunk.num_samples(), st, t, h_ref)?;
             self.set_num_samples(n);
-            return Ok((AppendFloatHistogramStOutcome::Appended { recoded: true }, None));
+            return Ok((
+                AppendFloatHistogramStOutcome::Appended { recoded: true },
+                None,
+            ));
         }
 
         let n = self.append_float_histogram_st(num_samples, st, t, h_ref)?;
         self.set_num_samples(n);
-        Ok((AppendFloatHistogramStOutcome::Appended { recoded: false }, None))
+        Ok((
+            AppendFloatHistogramStOutcome::Appended { recoded: false },
+            None,
+        ))
     }
 }
 
@@ -601,7 +629,10 @@ mod tests {
             schema: 0,
             count: 2.0,
             sum: 3.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![2.0],
             ..Default::default()
         };
@@ -609,7 +640,10 @@ mod tests {
             schema: 0,
             count: 5.0,
             sum: 7.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![5.0],
             ..Default::default()
         };

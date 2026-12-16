@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 use mimir_conformance::twin::Impl;
 use serde_json::{json, Value};
 
-use super::blocks::{copy_dir, read_blocks, read_bucket_index_json, write_block, write_bucket_index, SeriesSpec};
+use super::blocks::{
+    copy_dir, read_blocks, read_bucket_index_json, write_block, write_bucket_index, SeriesSpec,
+};
 use super::common::*;
 
 const M30: i64 = 30 * 60_000;
@@ -88,13 +90,19 @@ limits:
 fn sources_key(meta: &Value) -> String {
     let mut s: Vec<String> = meta["compaction"]["sources"]
         .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     s.sort();
     format!(
         "{}|{}",
         s.join(","),
-        meta["thanos"]["labels"]["__compactor_shard_id__"].as_str().unwrap_or("-")
+        meta["thanos"]["labels"]["__compactor_shard_id__"]
+            .as_str()
+            .unwrap_or("-")
     )
 }
 
@@ -137,8 +145,14 @@ pub fn bucket_state(bucket: &Path, tenant: &str) -> Option<BucketState> {
     let mut index_block_keys = BTreeSet::new();
     for b in idx["blocks"].as_array().cloned().unwrap_or_default() {
         let id = b["block_id"].as_str().unwrap_or_default().to_string();
-        let key = by_id.get(&id).cloned().unwrap_or_else(|| format!("missing-dir:{id}"));
-        let mut keys: Vec<String> = b.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+        let key = by_id
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("missing-dir:{id}"));
+        let mut keys: Vec<String> = b
+            .as_object()
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default();
         keys.sort();
         index_block_keys.insert(keys);
         let mut norm = b.clone();
@@ -155,10 +169,16 @@ pub fn bucket_state(bucket: &Path, tenant: &str) -> Option<BucketState> {
         .iter()
         .map(|m| {
             let id = m["block_id"].as_str().unwrap_or_default();
-            by_id.get(id).cloned().unwrap_or_else(|| format!("missing-dir:{id}"))
+            by_id
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| format!("missing-dir:{id}"))
         })
         .collect();
-    let mut index_top_keys: Vec<String> = idx.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+    let mut index_top_keys: Vec<String> = idx
+        .as_object()
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default();
     index_top_keys.sort();
     Some(BucketState {
         blocks,
@@ -186,7 +206,10 @@ pub async fn compact(which: Impl, root: &Path, bucket: &Path) -> BTreeMap<String
     let p = ports();
     let yaml = merged(&[
         &base_layer("compactor", "compactor-0", &p, p.memberlist),
-        &storage_layer(bucket, &root.join(format!("{}-compactor-sync", which.name()))),
+        &storage_layer(
+            bucket,
+            &root.join(format!("{}-compactor-sync", which.name())),
+        ),
         &compactor_layer(&root.join(format!("{}-compactor-data", which.name()))),
     ]);
     let node = boot(which, "compactor", root, &yaml, p, true).await;
@@ -197,7 +220,13 @@ pub async fn compact(which: Impl, root: &Path, bucket: &Path) -> BTreeMap<String
         let m = node.metrics(&c).await;
         let runs = metric_sum(&m, "cortex_compactor_runs_completed_total", &[]);
         let failed = metric_sum(&m, "cortex_compactor_runs_failed_total", &[]);
-        assert_eq!(failed, 0.0, "{} compaction run failed:\n{}", node.name, node.log_tail());
+        assert_eq!(
+            failed,
+            0.0,
+            "{} compaction run failed:\n{}",
+            node.name,
+            node.log_tail()
+        );
         let states: BTreeMap<String, BucketState> = TENANTS
             .iter()
             .filter_map(|t| bucket_state(bucket, t).map(|s| (t.to_string(), s)))
@@ -246,11 +275,19 @@ pub fn read_paths(day: i64) -> Vec<String> {
         "/prometheus/api/v1/series?match[]={}&start={s}&end={end}",
         enc("{__name__=~\"w5c_.+\"}")
     ));
-    out.push(format!("/prometheus/api/v1/label/series/values?start={s}&end={end}"));
+    out.push(format!(
+        "/prometheus/api/v1/label/series/values?start={s}&end={end}"
+    ));
     out
 }
 
-pub async fn read_through(which: Impl, root: &Path, bucket: &Path, name: &str, day: i64) -> BTreeMap<String, Vec<(String, u16, String)>> {
+pub async fn read_through(
+    which: Impl,
+    root: &Path,
+    bucket: &Path,
+    name: &str,
+    day: i64,
+) -> BTreeMap<String, Vec<(String, u16, String)>> {
     let root = root.join(name);
     let gp = ports();
     let qp = ports();
@@ -258,7 +295,10 @@ pub async fn read_through(which: Impl, root: &Path, bucket: &Path, name: &str, d
         which,
         "store-gateway",
         &root,
-        &merged(&[&base_layer("store-gateway", &format!("{name}-sg"), &gp, gp.memberlist), &storage_layer(bucket, &root.join("sg-sync"))]),
+        &merged(&[
+            &base_layer("store-gateway", &format!("{name}-sg"), &gp, gp.memberlist),
+            &storage_layer(bucket, &root.join("sg-sync")),
+        ]),
         gp,
         true,
     )
@@ -267,7 +307,10 @@ pub async fn read_through(which: Impl, root: &Path, bucket: &Path, name: &str, d
         which,
         "querier",
         &root,
-        &merged(&[&base_layer("querier", &format!("{name}-q"), &qp, gp.memberlist), &storage_layer(bucket, &root.join("q-sync"))]),
+        &merged(&[
+            &base_layer("querier", &format!("{name}-q"), &qp, gp.memberlist),
+            &storage_layer(bucket, &root.join("q-sync")),
+        ]),
         qp,
         true,
     )
@@ -275,8 +318,16 @@ pub async fn read_through(which: Impl, root: &Path, bucket: &Path, name: &str, d
     let c = client();
     let mut out = BTreeMap::new();
     for tenant in TENANTS {
-        let probe = format!("/prometheus/api/v1/query?query={}&time={}", enc("count(w5c_metric)"), day / 1000 + 3600);
-        let want = if tenant == "tenant-a" { "\"90\"" } else { "\"45\"" };
+        let probe = format!(
+            "/prometheus/api/v1/query?query={}&time={}",
+            enc("count(w5c_metric)"),
+            day / 1000 + 3600
+        );
+        let want = if tenant == "tenant-a" {
+            "\"90\""
+        } else {
+            "\"45\""
+        };
         eventually(
             "querier reading blocks through the store-gateway",
             Duration::from_secs(120),
@@ -292,7 +343,13 @@ pub async fn read_through(which: Impl, root: &Path, bucket: &Path, name: &str, d
                     }
                 }
             },
-            || format!("querier:\n{}\nstore-gateway:\n{}", querier.log_tail(), gateway.log_tail()),
+            || {
+                format!(
+                    "querier:\n{}\nstore-gateway:\n{}",
+                    querier.log_tail(),
+                    gateway.log_tail()
+                )
+            },
         )
         .await;
         let mut res = Vec::new();
@@ -326,16 +383,26 @@ pub fn run() {
             let shards: BTreeSet<String> = g
                 .blocks
                 .values()
-                .filter_map(|v| v["labels"]["__compactor_shard_id__"].as_str().map(str::to_string))
+                .filter_map(|v| {
+                    v["labels"]["__compactor_shard_id__"]
+                        .as_str()
+                        .map(str::to_string)
+                })
                 .collect();
             if shards.len() != 4 {
-                errs.push(format!("[{tenant}] Go output does not carry 4 compactor shards: {shards:?}"));
+                errs.push(format!(
+                    "[{tenant}] Go output does not carry 4 compactor shards: {shards:?}"
+                ));
             }
             for (k, gv) in &g.blocks {
                 match r.blocks.get(k) {
                     Some(rv) if rv == gv => {}
-                    Some(rv) => errs.push(format!("[{tenant}] block from sources {k} differs:\n  go:   {gv}\n  rust: {rv}")),
-                    None => errs.push(format!("[{tenant}] Rust compactor did not produce block from sources {k}: {gv}")),
+                    Some(rv) => errs.push(format!(
+                        "[{tenant}] block from sources {k} differs:\n  go:   {gv}\n  rust: {rv}"
+                    )),
+                    None => errs.push(format!(
+                        "[{tenant}] Rust compactor did not produce block from sources {k}: {gv}"
+                    )),
                 }
             }
             for (k, rv) in &r.blocks {
@@ -363,16 +430,38 @@ pub fn run() {
             }
         }
         let truth = read_through(Impl::Go, tmp.path(), &input, "read-input-go", day).await;
-        let rust_out_go_read = read_through(Impl::Go, tmp.path(), &rust_bucket, "read-rust-output-go", day).await;
-        let go_out_rust_read = read_through(Impl::Rust, tmp.path(), &go_bucket, "read-go-output-rust", day).await;
+        let rust_out_go_read = read_through(
+            Impl::Go,
+            tmp.path(),
+            &rust_bucket,
+            "read-rust-output-go",
+            day,
+        )
+        .await;
+        let go_out_rust_read = read_through(
+            Impl::Rust,
+            tmp.path(),
+            &go_bucket,
+            "read-go-output-rust",
+            day,
+        )
+        .await;
         for (label, got) in [
-            ("Rust compactor output via Go store-gateway + Go querier", &rust_out_go_read),
-            ("Go compactor output via Rust store-gateway + Rust querier", &go_out_rust_read),
+            (
+                "Rust compactor output via Go store-gateway + Go querier",
+                &rust_out_go_read,
+            ),
+            (
+                "Go compactor output via Rust store-gateway + Rust querier",
+                &go_out_rust_read,
+            ),
         ] {
             for tenant in TENANTS {
                 for ((p, tc, tb), (_, gc, gb)) in truth[tenant].iter().zip(&got[tenant]) {
                     if *tc != 200 {
-                        errs.push(format!("[{tenant}] Go read of uncompacted input {p}: {tc} {tb}"));
+                        errs.push(format!(
+                            "[{tenant}] Go read of uncompacted input {p}: {tc} {tb}"
+                        ));
                     }
                     if tc != gc || tb != gb {
                         errs.push(format!("[{label}] [{tenant}] {p}\n  input/go: {tc} {tb}\n  got:      {gc} {gb}"));
@@ -380,6 +469,11 @@ pub fn run() {
                 }
             }
         }
-        assert!(errs.is_empty(), "{} mismatches:\n{}", errs.len(), errs.join("\n"));
+        assert!(
+            errs.is_empty(),
+            "{} mismatches:\n{}",
+            errs.len(),
+            errs.join("\n")
+        );
     });
 }

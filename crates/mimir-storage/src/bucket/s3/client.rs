@@ -141,7 +141,11 @@ pub(crate) fn err_invalid_argument(message: impl Into<String>) -> S3Error {
 pub(crate) enum Body {
     Empty,
     Bytes(Bytes),
-    File { path: PathBuf, offset: u64, len: u64 },
+    File {
+        path: PathBuf,
+        offset: u64,
+        len: u64,
+    },
 }
 
 impl Body {
@@ -184,10 +188,7 @@ impl Body {
     }
 
     /// Streams the body in `chunk` sized pieces.
-    fn stream(
-        &self,
-        chunk: usize,
-    ) -> futures::stream::BoxStream<'static, std::io::Result<Bytes>> {
+    fn stream(&self, chunk: usize) -> futures::stream::BoxStream<'static, std::io::Result<Bytes>> {
         match self.clone() {
             Body::Empty => futures::stream::empty().boxed(),
             Body::Bytes(b) => {
@@ -460,13 +461,19 @@ pub(crate) fn http_resp_to_error_response(
                 code: code.into(),
                 message: message.into(),
                 bucket_name: bucket_name.into(),
-                key: if key { object_name.into() } else { String::new() },
+                key: if key {
+                    object_name.into()
+                } else {
+                    String::new()
+                },
                 ..Default::default()
             };
             resp = match status {
-                404 if object_name.is_empty() => {
-                    base("NoSuchBucket", "The specified bucket does not exist.", false)
-                }
+                404 if object_name.is_empty() => base(
+                    "NoSuchBucket",
+                    "The specified bucket does not exist.",
+                    false,
+                ),
                 404 => base("NoSuchKey", "The specified key does not exist.", true),
                 403 => base("AccessDenied", "Access Denied.", true),
                 409 => base("Conflict", "Bucket not empty.", false),
@@ -521,8 +528,14 @@ pub(crate) fn http_resp_to_error_response(
 }
 
 fn trim_ascii(b: &[u8]) -> &[u8] {
-    let start = b.iter().position(|c| !c.is_ascii_whitespace()).unwrap_or(b.len());
-    let end = b.iter().rposition(|c| !c.is_ascii_whitespace()).map_or(start, |e| e + 1);
+    let start = b
+        .iter()
+        .position(|c| !c.is_ascii_whitespace())
+        .unwrap_or(b.len());
+    let end = b
+        .iter()
+        .rposition(|c| !c.is_ascii_whitespace())
+        .map_or(start, |e| e + 1);
     &b[start..end]
 }
 
@@ -532,8 +545,9 @@ pub(crate) fn process_bucket_location_response(
     bucket_name: &str,
 ) -> Result<String, S3Error> {
     if resp.status != 200 {
-        let err = http_resp_to_error_response(resp.status, &resp.headers, &resp.body, bucket_name, "")
-            .unwrap_or_default();
+        let err =
+            http_resp_to_error_response(resp.status, &resp.headers, &resp.body, bucket_name, "")
+                .unwrap_or_default();
         match err.code.as_str() {
             "NotImplemented" => match err.server.as_str() {
                 "AmazonSnowball" => return Ok("snowball".to_string()),
@@ -642,7 +656,8 @@ impl Client {
         };
         // minio.New: Amazon endpoints are dual-stack by default; thanos switches it off with
         // SetS3EnableDualstack(false) (only effective for Amazon endpoints).
-        let dualstack = s3utils::is_amazon_endpoint(&opts.endpoint.hostname) && opts.dualstack_enabled;
+        let dualstack =
+            s3utils::is_amazon_endpoint(&opts.endpoint.hostname) && opts.dualstack_enabled;
         Self {
             endpoint: opts.endpoint,
             secure: opts.secure,
@@ -671,7 +686,9 @@ impl Client {
         match self.lookup {
             S3BucketLookupType::VirtualHost => true,
             S3BucketLookupType::Path => false,
-            S3BucketLookupType::Auto => s3utils::is_virtual_host_supported(&self.endpoint, bucket_name),
+            S3BucketLookupType::Auto => {
+                s3utils::is_virtual_host_supported(&self.endpoint, bucket_name)
+            }
         }
     }
 
@@ -684,8 +701,11 @@ impl Client {
         virtual_host: bool,
     ) -> (String, String) {
         let host = if s3utils::is_amazon_express_regional_endpoint(&self.endpoint.hostname) {
-            express::endpoint(bucket_location, super::is_s3_express_bucket(bucket_name)).unwrap_or_default()
-        } else { s3utils::target_host(&self.endpoint, bucket_location, self.dualstack) };
+            express::endpoint(bucket_location, super::is_s3_express_bucket(bucket_name))
+                .unwrap_or_default()
+        } else {
+            s3utils::target_host(&self.endpoint, bucket_location, self.dualstack)
+        };
         if bucket_name.is_empty() {
             return (host, "/".to_string());
         }
@@ -728,7 +748,8 @@ impl Client {
             query: vec![("location".to_string(), String::new())],
             headers: HeaderMap::new(),
         };
-        req.headers.insert("user-agent", header_value(&self.user_agent));
+        req.headers
+            .insert("user-agent", header_value(&self.user_agent));
         let value = self.credentials.get().await.map_err(S3Error::Other)?;
         let mut raw_query = if virtual_style {
             // `/?location` literally; signing rewrites it to `location=`.
@@ -742,7 +763,8 @@ impl Client {
             } else {
                 signer::EMPTY_SHA256_HEX
             };
-            req.set_header("X-Amz-Content-Sha256", sha).map_err(S3Error::Other)?;
+            req.set_header("X-Amz-Content-Sha256", sha)
+                .map_err(S3Error::Other)?;
             let region = if s3utils::is_amazon_outposts_endpoint(&self.endpoint.hostname) {
                 s3utils::get_default_location(&self.endpoint.hostname, &self.region)
             } else {
@@ -788,15 +810,22 @@ impl Client {
                 location = s3utils::get_default_location(&self.endpoint.hostname, &self.region);
             }
         }
-        let is_make_bucket = meta.object_name.is_empty() && method == "PUT" && meta.query.is_empty();
+        let is_make_bucket =
+            meta.object_name.is_empty() && method == "PUT" && meta.query.is_empty();
         let virtual_host = self.is_virtual_host_style_request(&meta.bucket_name) && !is_make_bucket;
-        let (host, path) =
-            self.make_target_url(&meta.bucket_name, &meta.object_name, &location, virtual_host);
+        let (host, path) = self.make_target_url(
+            &meta.bucket_name,
+            &meta.object_name,
+            &location,
+            virtual_host,
+        );
 
         let directory = super::is_s3_express_bucket(&meta.bucket_name);
         let value = if directory && s3utils::is_amazon_endpoint(&self.endpoint.hostname) {
             self.express_session(&meta.bucket_name).await?
-        } else { self.credentials.get().await.map_err(S3Error::Other)? };
+        } else {
+            self.credentials.get().await.map_err(S3Error::Other)?
+        };
         let mut req = SignableRequest {
             method,
             host,
@@ -804,12 +833,14 @@ impl Client {
             query: meta.query.clone(),
             headers: HeaderMap::new(),
         };
-        req.headers.insert("user-agent", header_value(&self.user_agent));
+        req.headers
+            .insert("user-agent", header_value(&self.user_agent));
         for (k, v) in meta.custom_header.iter() {
             req.headers.insert(k.clone(), v.clone());
         }
         if directory && !value.session_token.is_empty() {
-            req.set_header("x-amz-s3session-token", &value.session_token).map_err(S3Error::Other)?;
+            req.set_header("x-amz-s3session-token", &value.session_token)
+                .map_err(S3Error::Other)?;
         }
         let content_length = meta.body.len();
         if !meta.content_md5_base64.is_empty() {
@@ -826,7 +857,9 @@ impl Client {
         }
         let service = if s3utils::is_amazon_express_regional_endpoint(&self.endpoint.hostname) {
             express::SERVICE
-        } else { self.service_type() };
+        } else {
+            self.service_type()
+        };
         if meta.stream_sha256 && !self.secure {
             let (chunk_signer, wire_len) = signer::streaming_sign_v4(
                 &mut req,
@@ -854,7 +887,8 @@ impl Client {
         } else {
             meta.content_sha256_hex.clone()
         };
-        req.set_header("X-Amz-Content-Sha256", &sha).map_err(S3Error::Other)?;
+        req.set_header("X-Amz-Content-Sha256", &sha)
+            .map_err(S3Error::Other)?;
         signer::sign_v4(
             &mut req,
             &value.access_key_id,
@@ -903,7 +937,8 @@ impl Client {
                         Some(p) => format!("{}:{p}", sni.sni_host),
                         None => sni.sni_host.clone(),
                     };
-                    let mut u = format!("{}://{}{}", self.endpoint.scheme, dial_host, canonical_path);
+                    let mut u =
+                        format!("{}://{}{}", self.endpoint.scheme, dial_host, canonical_path);
                     if !query.is_empty() {
                         u.push('?');
                         u.push_str(&query);
@@ -947,10 +982,11 @@ impl Client {
                 let (stream, len) = wire.into_stream(done_tx.take());
                 match len {
                     Some(len) => {
-                        let val = HeaderValue::from_str(&len.to_string()).map_err(|e| SendError {
-                            message: format!("invalid content-length header: {e}"),
-                            retryable: false,
-                        })?;
+                        let val =
+                            HeaderValue::from_str(&len.to_string()).map_err(|e| SendError {
+                                message: format!("invalid content-length header: {e}"),
+                                retryable: false,
+                            })?;
                         headers.insert("content-length", val);
                     }
                     None => {
@@ -1038,7 +1074,8 @@ impl Client {
                         Some(p) => format!("{}:{p}", sni.sni_host),
                         None => sni.sni_host.clone(),
                     };
-                    let mut u = format!("{}://{}{}", self.endpoint.scheme, dial_host, canonical_path);
+                    let mut u =
+                        format!("{}://{}{}", self.endpoint.scheme, dial_host, canonical_path);
                     if !query.is_empty() {
                         u.push('?');
                         u.push_str(&query);
@@ -1399,25 +1436,22 @@ impl WireBody {
                 let inner = body.stream(signer::PAYLOAD_CHUNK_SIZE as usize);
                 // minio-go StreamingReader: 64KiB chunks, each signature chained to the
                 // previous one, terminated by a signed zero-length chunk.
-                let signed = futures::stream::unfold(
-                    Some((inner, signer)),
-                    |state| async move {
-                        let (mut inner, mut signer) = state?;
-                        match inner.next().await {
-                            Some(Ok(data)) => {
-                                let mut out = Vec::with_capacity(data.len() + 100);
-                                signer.sign_chunk(&data, &mut out);
-                                Some((Ok(Bytes::from(out)), Some((inner, signer))))
-                            }
-                            Some(Err(e)) => Some((Err(e), None)),
-                            None => {
-                                let mut out = Vec::new();
-                                signer.sign_chunk(&[], &mut out);
-                                Some((Ok(Bytes::from(out)), None))
-                            }
+                let signed = futures::stream::unfold(Some((inner, signer)), |state| async move {
+                    let (mut inner, mut signer) = state?;
+                    match inner.next().await {
+                        Some(Ok(data)) => {
+                            let mut out = Vec::with_capacity(data.len() + 100);
+                            signer.sign_chunk(&data, &mut out);
+                            Some((Ok(Bytes::from(out)), Some((inner, signer))))
                         }
-                    },
-                )
+                        Some(Err(e)) => Some((Err(e), None)),
+                        None => {
+                            let mut out = Vec::new();
+                            signer.sign_chunk(&[], &mut out);
+                            Some((Ok(Bytes::from(out)), None))
+                        }
+                    }
+                })
                 .boxed();
                 let len = if data_len == 0 { None } else { Some(wire_len) };
                 (signed, len)
@@ -1439,10 +1473,10 @@ impl WireBody {
 #[cfg(test)]
 mod d_tls_03_tests {
     use super::*;
-    use std::sync::Arc;
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio_rustls::LazyConfigAcceptor;
@@ -1583,20 +1617,26 @@ mod d_tls_03_tests {
         };
 
         // Request 1 hits host A and leaves an idle keep-alive connection open in A's pool.
-        let r1 = tokio::time::timeout(std::time::Duration::from_secs(3), client.send(&req_a, None, None))
-            .await
-            .expect("r1 timed out")
-            .unwrap();
+        let r1 = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            client.send(&req_a, None, None),
+        )
+        .await
+        .expect("r1 timed out")
+        .unwrap();
         assert_eq!(r1.body.as_ref(), b"from-a");
         assert_eq!(hits_a.load(Ordering::SeqCst), 1);
         assert_eq!(hits_b.load(Ordering::SeqCst), 0);
 
         // Request 2 targets host B through the SAME S3 client with pooling enabled: must NOT
         // reuse host A's idle connection.
-        let r2 = tokio::time::timeout(std::time::Duration::from_secs(3), client.send(&req_b, None, None))
-            .await
-            .expect("r2 timed out")
-            .unwrap();
+        let r2 = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            client.send(&req_b, None, None),
+        )
+        .await
+        .expect("r2 timed out")
+        .unwrap();
         assert_eq!(r2.body.as_ref(), b"from-b");
         assert_eq!(hits_a.load(Ordering::SeqCst), 1);
         assert_eq!(hits_b.load(Ordering::SeqCst), 1);
@@ -1617,4 +1657,3 @@ mod d_tls_03_tests {
         srv_b.abort();
     }
 }
-

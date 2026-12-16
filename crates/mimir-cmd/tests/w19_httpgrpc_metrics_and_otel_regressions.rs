@@ -124,20 +124,19 @@ fn make_test_ingester(dir: &std::path::Path, multitenancy: bool) -> Arc<Ingester
     cfg.ring.instance_id = "w19-ing-0".to_string();
     let mut blocks_cfg = BlocksStorageConfig::default();
     blocks_cfg.tsdb.dir = dir.to_string_lossy().into_owned();
-    let ing =
-        Ingester::new(
-            cfg,
-            blocks_cfg,
-            IngestStorageConfig::default(),
-            Overrides::new(LimitsConfig::default()),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+    let ing = Ingester::new(
+        cfg,
+        blocks_cfg,
+        IngestStorageConfig::default(),
+        Overrides::new(LimitsConfig::default()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
     ing.set_multitenancy(multitenancy, "anonymous".to_string());
     ing.set_state_for_test(State::Running);
     ing
@@ -225,9 +224,19 @@ async fn w19_rkn_03_metrics_name_filter_and_multi_accept_encoding() {
         .unwrap();
     let resp = router.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let body = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec())
-        .unwrap();
-    assert!(body.is_empty(), "expected empty filtered body, got {body:?}");
+    let body = String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        body.is_empty(),
+        "expected empty filtered body, got {body:?}"
+    );
 
     // 3. Cost attribution route with ?name[]= and multi-value Accept-Encoding.
     let req = Request::builder()
@@ -286,10 +295,20 @@ async fn w19_rkn_03_metrics_name_filter_and_multi_accept_encoding() {
         .unwrap();
     let resp = router.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let body = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec())
-        .unwrap();
+    let body = String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
     assert!(body.contains("prometheus_tsdb_head_series"), "{body}");
-    assert!(!body.contains("prometheus_tsdb_head_samples_appended_total"), "{body}");
+    assert!(
+        !body.contains("prometheus_tsdb_head_samples_appended_total"),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -303,10 +322,8 @@ async fn w19_rkn_04_gorilla_mux_clean_path_redirects_fragment_span_and_shutdown(
         None,
         Arc::clone(&shutdown),
     ));
-    let http_router = mimir_cmd::server::with_shutdown_close_layer(
-        router.clone(),
-        Arc::clone(&shutdown),
-    );
+    let http_router =
+        mimir_cmd::server::with_shutdown_close_layer(router.clone(), Arc::clone(&shutdown));
 
     // Direct HTTP cleanPath 301 redirects with Connection: close (HTTP listener layer only).
     for (uri, expected_loc) in [
@@ -356,7 +373,10 @@ async fn w19_rkn_04_gorilla_mux_clean_path_redirects_fragment_span_and_shutdown(
         ("/ingester//ring?a=1", "/ingester/ring?a=1"),
         ("/ready/.", "/ready"),
         ("/ingester/../ready", "/ready"),
-        ("http://example.com?mode=diff", "http://example.com/?mode=diff"),
+        (
+            "http://example.com?mode=diff",
+            "http://example.com/?mode=diff",
+        ),
         ("ingester//ring#sec", "/ingester/ring#sec"),
         ("//ready#frag", "//ready/#frag"),
         ("///ready#frag", "/ready#frag"),
@@ -388,7 +408,8 @@ async fn w19_rkn_04_gorilla_mux_clean_path_redirects_fragment_span_and_shutdown(
             !hresp
                 .headers
                 .iter()
-                .any(|h| h.key.eq_ignore_ascii_case("connection") || h.key.eq_ignore_ascii_case("content-length")),
+                .any(|h| h.key.eq_ignore_ascii_case("connection")
+                    || h.key.eq_ignore_ascii_case("content-length")),
             "unexpected Connection or Content-Length on httpgrpc 301 redirect for url={url}: {:?}",
             hresp.headers
         );
@@ -407,7 +428,8 @@ async fn w19_rkn_04_gorilla_mux_clean_path_redirects_fragment_span_and_shutdown(
     assert_eq!(err.code(), tonic::Code::NotFound);
 
     let expected_tid = [
-        0x4b, 0xf9, 0x2f, 0x35, 0x77, 0xb3, 0x4d, 0xa6, 0xa3, 0xce, 0x92, 0x9d, 0x0e, 0x0e, 0x47, 0x04,
+        0x4b, 0xf9, 0x2f, 0x35, 0x77, 0xb3, 0x4d, 0xa6, 0xa3, 0xce, 0x92, 0x9d, 0x0e, 0x0e, 0x47,
+        0x04,
     ];
     let recorded: Vec<ExportedSpan> = spans
         .lock()
@@ -416,7 +438,11 @@ async fn w19_rkn_04_gorilla_mux_clean_path_redirects_fragment_span_and_shutdown(
         .filter(|s| s.trace_id == expected_tid)
         .cloned()
         .collect();
-    assert_eq!(recorded.len(), 10, "expected 10 redirect spans: {recorded:?}");
+    assert_eq!(
+        recorded.len(),
+        10,
+        "expected 10 redirect spans: {recorded:?}"
+    );
     assert_eq!(recorded[6].name, "HTTP GET");
     assert!(recorded[6].attributes.iter().any(|a| {
         a.key == "url.path" && matches!(&a.value, SpanAttrValue::String(v) if v == "ingester//ring")
@@ -470,7 +496,9 @@ async fn w19_rkn_05_utf8_headers_and_control_byte_org_id_over_httpgrpc() {
                 },
                 HttpGrpcHeader {
                     key: "traceparent".to_string(),
-                    values: vec!["00-4bf92f3577b34da6a3ce929d0e0e4705-00f067aa0ba902b7-01".to_string()],
+                    values: vec![
+                        "00-4bf92f3577b34da6a3ce929d0e0e4705-00f067aa0ba902b7-01".to_string()
+                    ],
                 },
             ],
             body: Bytes::new(),
@@ -489,7 +517,8 @@ async fn w19_rkn_05_utf8_headers_and_control_byte_org_id_over_httpgrpc() {
     );
 
     let expected_tid = [
-        0x4b, 0xf9, 0x2f, 0x35, 0x77, 0xb3, 0x4d, 0xa6, 0xa3, 0xce, 0x92, 0x9d, 0x0e, 0x0e, 0x47, 0x05,
+        0x4b, 0xf9, 0x2f, 0x35, 0x77, 0xb3, 0x4d, 0xa6, 0xa3, 0xce, 0x92, 0x9d, 0x0e, 0x0e, 0x47,
+        0x05,
     ];
     let recorded: Vec<ExportedSpan> = spans
         .lock()
@@ -567,10 +596,8 @@ async fn w19_rkn_08_grpc_server_span_error_status_and_httpgrpc_parent_attrs() {
     let health_modules = ModuleStates::new();
     let srv_state = mimir_cmd::modules::StateCell::new(State::Running);
     health_modules.add("server", srv_state.state_fn());
-    let health = mimir_cmd::grpc::HealthService::new(
-        Arc::new(AtomicBool::new(false)),
-        health_modules,
-    );
+    let health =
+        mimir_cmd::grpc::HealthService::new(Arc::new(AtomicBool::new(false)), health_modules);
     let routes = tonic::service::Routes::new(bridge).add_service(health);
     let running = server.start(Router::new(), routes).unwrap();
 
@@ -670,7 +697,10 @@ async fn w19_rkn_08_grpc_server_span_error_status_and_httpgrpc_parent_attrs() {
         if count >= 6 {
             break;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for spans (got {count})");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for spans (got {count})"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let exported = spans.lock().unwrap_or_else(|e| e.into_inner())[start_idx..].to_vec();
@@ -691,7 +721,8 @@ async fn w19_rkn_08_grpc_server_span_error_status_and_httpgrpc_parent_attrs() {
     let watch_span = find_span(0xaa, "grpc.health.v1.Health/Watch");
     assert!(watch_span.status_error);
     assert_eq!(
-        span_to_otlp_json(&watch_span)["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["status"]["code"],
+        span_to_otlp_json(&watch_span)["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["status"]
+            ["code"],
         2
     );
 
@@ -706,10 +737,17 @@ async fn w19_rkn_08_grpc_server_span_error_status_and_httpgrpc_parent_attrs() {
     assert!(has_attr(&boom_parent, "http.request.method", "GET"));
     assert!(has_attr(&boom_parent, "http.route", "boom"));
     assert!(has_attr(&boom_parent, "url.path", "/boom"));
-    assert!(has_attr(&boom_parent, "user_agent.original", "w19-httpgrpc/2.0"));
+    assert!(has_attr(
+        &boom_parent,
+        "user_agent.original",
+        "w19-httpgrpc/2.0"
+    ));
 
     let miss_parent = find_span(0xdd, "httpgrpc.HTTP/Handle");
-    assert!(!miss_parent.status_error, "404 httpgrpc parent span should not be status_error");
+    assert!(
+        !miss_parent.status_error,
+        "404 httpgrpc parent span should not be status_error"
+    );
     assert!(has_attr(&miss_parent, "http.route", "notfound"));
 
     running.shutdown().await;
@@ -760,8 +798,14 @@ async fn w19_rkn_10_otlp_headers_tls_mtls_timeout_and_jaeger_endpoint_exporter()
             ("X-Org".to_string(), "prod".to_string()),
         ]
     );
-    std::env::set_var("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Basic%20old,X-Base=1");
-    std::env::set_var("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "Authorization=Basic%20new");
+    std::env::set_var(
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "Authorization=Basic%20old,X-Base=1",
+    );
+    std::env::set_var(
+        "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+        "Authorization=Basic%20new",
+    );
     std::env::set_var("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "2500");
     assert_eq!(
         otlp_headers_from_env(),
@@ -773,15 +817,16 @@ async fn w19_rkn_10_otlp_headers_tls_mtls_timeout_and_jaeger_endpoint_exporter()
     assert_eq!(otlp_timeout_from_env(), Some(Duration::from_millis(2500)));
 
     // 2. OTLP HTTP exporter defaults to http/protobuf and sends configured auth headers.
-    let captured: Arc<Mutex<Vec<(HeaderMap, Bytes)>>> =
-        Arc::new(Mutex::new(Vec::new()));
+    let captured: Arc<Mutex<Vec<(HeaderMap, Bytes)>>> = Arc::new(Mutex::new(Vec::new()));
     let cap_clone = Arc::clone(&captured);
     let mock_app = Router::new().route(
         "/v1/traces",
         axum::routing::post(move |headers: HeaderMap, body: Bytes| {
             let cap = Arc::clone(&cap_clone);
             async move {
-                cap.lock().unwrap_or_else(|e| e.into_inner()).push((headers, body));
+                cap.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((headers, body));
                 StatusCode::OK
             }
         }),
@@ -812,7 +857,11 @@ async fn w19_rkn_10_otlp_headers_tls_mtls_timeout_and_jaeger_endpoint_exporter()
     exporter(sample_span.clone());
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        if !captured.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        if !captured
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+        {
             break;
         }
         assert!(Instant::now() < deadline, "OTLP span not received");
@@ -857,40 +906,77 @@ async fn w19_rkn_10_otlp_headers_tls_mtls_timeout_and_jaeger_endpoint_exporter()
         );
     };
     run_openssl(&[
-        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-        "-subj", "/CN=w19-ca",
-        "-keyout", ca_key.to_str().unwrap(),
-        "-out", ca_crt.to_str().unwrap(),
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=w19-ca",
+        "-keyout",
+        ca_key.to_str().unwrap(),
+        "-out",
+        ca_crt.to_str().unwrap(),
     ]);
     run_openssl(&[
-        "req", "-newkey", "rsa:2048", "-nodes",
-        "-subj", "/CN=localhost",
-        "-keyout", srv_key.to_str().unwrap(),
-        "-out", srv_csr.to_str().unwrap(),
+        "req",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-subj",
+        "/CN=localhost",
+        "-keyout",
+        srv_key.to_str().unwrap(),
+        "-out",
+        srv_csr.to_str().unwrap(),
     ]);
     run_openssl(&[
-        "x509", "-req", "-days", "1",
-        "-in", srv_csr.to_str().unwrap(),
-        "-CA", ca_crt.to_str().unwrap(),
-        "-CAkey", ca_key.to_str().unwrap(),
+        "x509",
+        "-req",
+        "-days",
+        "1",
+        "-in",
+        srv_csr.to_str().unwrap(),
+        "-CA",
+        ca_crt.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
         "-CAcreateserial",
-        "-extfile", srv_ext.to_str().unwrap(),
-        "-out", srv_crt.to_str().unwrap(),
+        "-extfile",
+        srv_ext.to_str().unwrap(),
+        "-out",
+        srv_crt.to_str().unwrap(),
     ]);
     run_openssl(&[
-        "req", "-newkey", "rsa:2048", "-nodes",
-        "-subj", "/CN=w19-client",
-        "-keyout", cli_key.to_str().unwrap(),
-        "-out", cli_csr.to_str().unwrap(),
+        "req",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-subj",
+        "/CN=w19-client",
+        "-keyout",
+        cli_key.to_str().unwrap(),
+        "-out",
+        cli_csr.to_str().unwrap(),
     ]);
     run_openssl(&[
-        "x509", "-req", "-days", "1",
-        "-in", cli_csr.to_str().unwrap(),
-        "-CA", ca_crt.to_str().unwrap(),
-        "-CAkey", ca_key.to_str().unwrap(),
+        "x509",
+        "-req",
+        "-days",
+        "1",
+        "-in",
+        cli_csr.to_str().unwrap(),
+        "-CA",
+        ca_crt.to_str().unwrap(),
+        "-CAkey",
+        ca_key.to_str().unwrap(),
         "-CAcreateserial",
-        "-extfile", cli_ext.to_str().unwrap(),
-        "-out", cli_crt.to_str().unwrap(),
+        "-extfile",
+        cli_ext.to_str().unwrap(),
+        "-out",
+        cli_crt.to_str().unwrap(),
     ]);
 
     use rustls_pki_types::pem::PemObject as _;
@@ -942,7 +1028,10 @@ async fn w19_rkn_10_otlp_headers_tls_mtls_timeout_and_jaeger_endpoint_exporter()
         "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
         format!("https://{tls_addr}/v1/traces"),
     );
-    std::env::set_var("OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE", ca_crt.to_str().unwrap());
+    std::env::set_var(
+        "OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE",
+        ca_crt.to_str().unwrap(),
+    );
     std::env::set_var(
         "OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE",
         cli_crt.to_str().unwrap(),
@@ -975,7 +1064,10 @@ async fn w19_rkn_10_otlp_headers_tls_mtls_timeout_and_jaeger_endpoint_exporter()
         axum::routing::post(move |headers: HeaderMap, _body: Bytes| {
             let j_cap = Arc::clone(&j_cap);
             async move {
-                j_cap.lock().unwrap_or_else(|e| e.into_inner()).push(headers);
+                j_cap
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(headers);
                 StatusCode::ACCEPTED
             }
         }),
@@ -997,15 +1089,25 @@ async fn w19_rkn_10_otlp_headers_tls_mtls_timeout_and_jaeger_endpoint_exporter()
     j_exp(sample_span);
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        if !j_captured.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        if !j_captured
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+        {
             break;
         }
         assert!(Instant::now() < deadline, "Jaeger span not received");
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
-    let j_hdrs = j_captured.lock().unwrap_or_else(|e| e.into_inner()).remove(0);
+    let j_hdrs = j_captured
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(0);
     // base64("alice:secret") == "YWxpY2U6c2VjcmV0"
-    assert_eq!(j_hdrs.get("authorization").unwrap(), "Basic YWxpY2U6c2VjcmV0");
+    assert_eq!(
+        j_hdrs.get("authorization").unwrap(),
+        "Basic YWxpY2U6c2VjcmV0"
+    );
     assert_eq!(j_hdrs.get("content-type").unwrap(), "application/x-thrift");
     j_task.abort();
     clear_env();
@@ -1126,9 +1228,7 @@ async fn w19_mod_04_strict_rfc3339_and_usagestats_mode_reset() {
         .unwrap();
     assert!(read_seed_file(&bucket).await.is_err());
     let ctx = ServiceContext::background();
-    let recreated = init_seed_file(&ctx, &bucket, Duration::ZERO)
-        .await
-        .unwrap();
+    let recreated = init_seed_file(&ctx, &bucket, Duration::ZERO).await.unwrap();
     assert_ne!(recreated.uid, "bad-uid");
 
     // 3. usagestats::set_mode resets MODE_CLASSIC when ingest_storage.enabled=false.
@@ -1158,7 +1258,11 @@ async fn w19_mod_04_strict_rfc3339_and_usagestats_mode_reset() {
         "-server.grpc-listen-port=0".to_string(),
     ];
     let outcome = parse_cli_for_run("mimir", &args);
-    assert!(outcome.config.is_some(), "CLI parse failed: {:?}", outcome.action);
+    assert!(
+        outcome.config.is_some(),
+        "CLI parse failed: {:?}",
+        outcome.action
+    );
     let _ = run_mimir(outcome).await;
     assert_eq!(
         common_usagestats::get_string(common_usagestats::MODE_KEY).value(),

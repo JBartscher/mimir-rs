@@ -190,8 +190,14 @@ impl KgoTelemetryMetrics {
         let mut count = 0usize;
 
         for (name, rate_m) in [
-            ("org.apache.kafka.producer.connection.creation", &mut self.p_conn_creation),
-            ("org.apache.kafka.consumer.connection.creation", &mut self.c_conn_creation),
+            (
+                "org.apache.kafka.producer.connection.creation",
+                &mut self.p_conn_creation,
+            ),
+            (
+                "org.apache.kafka.consumer.connection.creation",
+                &mut self.c_conn_creation,
+            ),
         ] {
             let (rate, tot, last_tot) = rate_m.roll_nums(agg_dur);
             if rate != 0.0 {

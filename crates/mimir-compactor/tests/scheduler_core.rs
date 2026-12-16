@@ -965,7 +965,10 @@ fn TestJobTracker_JobsAreFreedOnCompleteWhilePlanIsLeased() {
         "completed copy leaked after the plan was removed"
     );
     let (_, _, weak_b) = &handles[1];
-    assert!(weak_b.strong_count() > 0, "untouched pending job is still tracked");
+    assert!(
+        weak_b.strong_count() > 0,
+        "untouched pending job is still tracked"
+    );
 }
 
 #[test]
@@ -1002,7 +1005,13 @@ fn TestJobTracker_JobsAreFreedWhenExpiredOverMaxLeases() {
 
     clock.set(at(4, 0));
     tracker
-        .maintenance(Duration::from_secs(60), true, false, Duration::from_secs(3600), Duration::ZERO)
+        .maintenance(
+            Duration::from_secs(60),
+            true,
+            false,
+            Duration::from_secs(3600),
+            Duration::ZERO,
+        )
         .unwrap();
     assert_eq!(leased.strong_count(), 0, "expired leased copy leaked");
     let (lease, _) = tracker.lease(Lane::Compaction).unwrap();

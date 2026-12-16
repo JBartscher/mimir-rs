@@ -1417,57 +1417,69 @@ pub fn encode_block_best(dst: &mut [u8], src: &[u8], dict: Option<&Dict>) -> usi
             let cand_l = l_table[hl];
             let cand_s = s_table[hs];
 
-            let match_at = |offset: usize, ms: usize, first: u32, rep: bool, cur_best: &Match| -> Match {
-                if offset >= ms {
-                    return Match::default();
-                }
-                if cur_best.length != 0 && cur_best.s as isize - cur_best.offset == (ms - offset) as isize {
-                    return Match::default();
-                }
-                if offset + 4 > src.len() || load32(src, offset) != first {
-                    return Match::default();
-                }
-                let mut m_end = 4 + offset;
-                let mut ps = ms + 4;
-                while ps < src.len() {
-                    if src.len() - ps < 8 {
-                        if src[ps] == src[m_end] {
-                            m_end += 1;
-                            ps += 1;
-                            continue;
+            let match_at =
+                |offset: usize, ms: usize, first: u32, rep: bool, cur_best: &Match| -> Match {
+                    if offset >= ms {
+                        return Match::default();
+                    }
+                    if cur_best.length != 0
+                        && cur_best.s as isize - cur_best.offset == (ms - offset) as isize
+                    {
+                        return Match::default();
+                    }
+                    if offset + 4 > src.len() || load32(src, offset) != first {
+                        return Match::default();
+                    }
+                    let mut m_end = 4 + offset;
+                    let mut ps = ms + 4;
+                    while ps < src.len() {
+                        if src.len() - ps < 8 {
+                            if src[ps] == src[m_end] {
+                                m_end += 1;
+                                ps += 1;
+                                continue;
+                            }
+                            break;
                         }
-                        break;
+                        let diff = load64(src, ps) ^ load64(src, m_end);
+                        if diff != 0 {
+                            m_end += (diff.trailing_zeros() >> 3) as usize;
+                            break;
+                        }
+                        ps += 8;
+                        m_end += 8;
                     }
-                    let diff = load64(src, ps) ^ load64(src, m_end);
-                    if diff != 0 {
-                        m_end += (diff.trailing_zeros() >> 3) as usize;
-                        break;
+                    let length = m_end - offset;
+                    let mut m = Match {
+                        offset: offset as isize,
+                        s: ms,
+                        length,
+                        score: 0,
+                        rep,
+                        dict: false,
+                    };
+                    m.score = score_fn(&m, next_emit);
+                    if m.score <= -(m.s as isize) {
+                        m.length = 0;
                     }
-                    ps += 8;
-                    m_end += 8;
-                }
-                let length = m_end - offset;
-                let mut m = Match {
-                    offset: offset as isize,
-                    s: ms,
-                    length,
-                    score: 0,
-                    rep,
-                    dict: false,
+                    m
                 };
-                m.score = score_fn(&m, next_emit);
-                if m.score <= -(m.s as isize) {
-                    m.length = 0;
-                }
-                m
-            };
 
-            let match_dict = |dk: &Dict, cand: usize, ms: usize, first: u32, rep: bool, cur_best: &Match| -> Match {
+            let match_dict = |dk: &Dict,
+                              cand: usize,
+                              ms: usize,
+                              first: u32,
+                              rep: bool,
+                              cur_best: &Match|
+             -> Match {
                 if ms >= MAX_DICT_SRC_OFFSET || cand + 4 > dk.dict.len() {
                     return Match::default();
                 }
                 let off = -(dk.dict.len() as isize) + cand as isize;
-                if cur_best.length != 0 && cur_best.s as isize - cur_best.offset == ms as isize - off && !rep {
+                if cur_best.length != 0
+                    && cur_best.s as isize - cur_best.offset == ms as isize - off
+                    && !rep
+                {
                     return Match::default();
                 }
                 if load32(&dk.dict, cand) != first {
@@ -1534,7 +1546,10 @@ pub fn encode_block_best(dst: &mut [u8], src: &[u8], dict: Option<&Dict>) -> usi
                 if (s as isize - repeat) < -4 {
                     let cand = (dk.dict.len() as isize - (repeat - s as isize)) as usize;
                     best = best_of(best, match_dict(dk, cand, s, cv as u32, true, &best));
-                    best = best_of(best, match_dict(dk, cand + 1, s + 1, (cv >> 8) as u32, true, &best));
+                    best = best_of(
+                        best,
+                        match_dict(dk, cand + 1, s + 1, (cv >> 8) as u32, true, &best),
+                    );
                 }
             }
 
@@ -1545,10 +1560,34 @@ pub fn encode_block_best(dst: &mut [u8], src: &[u8], dict: Option<&Dict>) -> usi
                 let cv1 = load64(src, s1);
                 let hl1 = hash8(cv1, L_BITS);
                 let next_long = l_table[hl1];
-                best = best_of(best, match_at((next_short & 0xffff_ffff) as usize, s1, cv1 as u32, false, &best));
-                best = best_of(best, match_at((next_short >> 32) as usize, s1, cv1 as u32, false, &best));
-                best = best_of(best, match_at((next_long & 0xffff_ffff) as usize, s1, cv1 as u32, false, &best));
-                best = best_of(best, match_at((next_long >> 32) as usize, s1, cv1 as u32, false, &best));
+                best = best_of(
+                    best,
+                    match_at(
+                        (next_short & 0xffff_ffff) as usize,
+                        s1,
+                        cv1 as u32,
+                        false,
+                        &best,
+                    ),
+                );
+                best = best_of(
+                    best,
+                    match_at((next_short >> 32) as usize, s1, cv1 as u32, false, &best),
+                );
+                best = best_of(
+                    best,
+                    match_at(
+                        (next_long & 0xffff_ffff) as usize,
+                        s1,
+                        cv1 as u32,
+                        false,
+                        &best,
+                    ),
+                );
+                best = best_of(
+                    best,
+                    match_at((next_long >> 32) as usize, s1, cv1 as u32, false, &best),
+                );
                 if let Some(dk) = active_dict {
                     let (dl1, ds1) = dk.best_candidates(cv1);
                     if let Some(&c) = dl1.first() {
@@ -1569,7 +1608,10 @@ pub fn encode_block_best(dst: &mut [u8], src: &[u8], dict: Option<&Dict>) -> usi
 
         // Extend backwards (not needed for repeats/dict)
         if !best.rep && !best.dict {
-            while best.offset > 0 && best.s > next_emit && src[best.offset as usize - 1] == src[best.s - 1] {
+            while best.offset > 0
+                && best.s > next_emit
+                && src[best.offset as usize - 1] == src[best.s - 1]
+            {
                 best.offset -= 1;
                 best.s -= 1;
                 best.length += 1;
@@ -1660,8 +1702,7 @@ pub fn estimate_block_size(src: &[u8]) -> isize {
             let h2 = hash6(cv >> 16, TABLE_BITS);
 
             const CHECK_REP: usize = 1;
-            if s >= repeat
-                && (cv >> (CHECK_REP * 8)) as u32 == load32(src, s - repeat + CHECK_REP)
+            if s >= repeat && (cv >> (CHECK_REP * 8)) as u32 == load32(src, s - repeat + CHECK_REP)
             {
                 let mut base = s + CHECK_REP;
                 let mut i = base - repeat;

@@ -18,7 +18,9 @@ use mimir_ring::kv::inmemory::InMemoryKv;
 use mimir_ring::ring::model::ring_desc_codec;
 use mimir_ring::ring::replication_strategy::DefaultReplicationStrategy;
 use mimir_ring::ring::{Ring, RingSettings};
-use mimir_storage::lazyquery::{Context as LazyContext, LabelHints, Querier, Queryable, SelectHints};
+use mimir_storage::lazyquery::{
+    Context as LazyContext, LabelHints, Querier, Queryable, SelectHints,
+};
 use mimir_storage::series::{Annotations, Series, SeriesSet};
 use mimir_tsdb::matcher::LabelMatcher;
 
@@ -51,12 +53,17 @@ async fn vary_origin_is_set_only_on_prometheus_router_routes_not_custom_or_auth_
         ),
         ("GET", "/prometheus/api/v1/labels", 200),
         ("GET", "/prometheus/api/v1/label/job/values", 200),
-        ("GET", "/prometheus/api/v1/series?match[]=audit_counter", 200),
+        (
+            "GET",
+            "/prometheus/api/v1/series?match[]=audit_counter",
+            200,
+        ),
         ("GET", "/prometheus/api/v1/format_query?query=1%2B1", 200),
     ] {
         let resp = worker(&h, method, path, Some("tenant-a")).await;
         assert_eq!(
-            resp.status, expected_status,
+            resp.status,
+            expected_status,
             "unexpected status for promRouter {method} {path}: {}",
             resp.text()
         );
@@ -91,7 +98,8 @@ async fn vary_origin_is_set_only_on_prometheus_router_routes_not_custom_or_auth_
     ] {
         let resp = worker(&h, method, path, Some("tenant-a")).await;
         assert_eq!(
-            resp.status, expected_status,
+            resp.status,
+            expected_status,
             "unexpected status for custom route {method} {path}: {}",
             resp.text()
         );
@@ -301,8 +309,9 @@ async fn mimir_remote_read_route_does_not_observe_prometheus_vendor_gate_metrics
         }),
     );
     // Register operational metrics into the EXACT SAME registry owned by the routed QuerierModule.
-    let _ops = crate::targets_querier::register_querier_operational_metrics(&h.registry, None, true)
-        .expect("register querier operational metrics");
+    let _ops =
+        crate::targets_querier::register_querier_operational_metrics(&h.registry, None, true)
+            .expect("register querier operational metrics");
 
     let req = request(
         "POST",
@@ -311,7 +320,8 @@ async fn mimir_remote_read_route_does_not_observe_prometheus_vendor_gate_metrics
         Some(("application/x-protobuf", read_request(vec![0]))),
     );
     let module = Arc::clone(&h.module);
-    let inflight = tokio::spawn(async move { capture(route_query_request(module, req).await).await });
+    let inflight =
+        tokio::spawn(async move { capture(route_query_request(module, req).await).await });
 
     // Wait until Mimir's custom /read handler is actively executing inside BlockingQuerier::select.
     tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
@@ -336,7 +346,10 @@ async fn mimir_remote_read_route_does_not_observe_prometheus_vendor_gate_metrics
             .unwrap();
         let hist = gate.get_metric()[0].get_histogram();
         assert_eq!(hist.get_sample_count(), 0, "{phase}");
-        assert!(hist.get_bucket().is_empty(), "{phase}: native-only histogram has no classic buckets");
+        assert!(
+            hist.get_bucket().is_empty(),
+            "{phase}: native-only histogram has no classic buckets"
+        );
 
         // Verify upstream native histogram fields (read_handler.go:73-75: factor=1.1 -> schema=3,
         // zero_threshold=2^-128, zero_count=0) are encoded on the protobuf Histogram message.
@@ -370,7 +383,12 @@ async fn mimir_remote_read_route_does_not_observe_prometheus_vendor_gate_metrics
         .await
         .expect("remote read must complete")
         .expect("join");
-    assert_eq!(resp.status, 200, "valid /read must succeed: {}", resp.text());
+    assert_eq!(
+        resp.status,
+        200,
+        "valid /read must succeed: {}",
+        resp.text()
+    );
 
     // Scrape again AFTER completion.
     assert_native_gate_and_zero_inflight("post-completion");

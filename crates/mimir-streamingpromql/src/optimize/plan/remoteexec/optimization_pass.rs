@@ -146,7 +146,8 @@ impl Pass {
         };
         let child_time_range = n.children_time_range(time_range);
         for child in self.graph.children(node) {
-            max_version = max_version.max(self.minimum_required_plan_version(*child, child_time_range)?);
+            max_version =
+                max_version.max(self.minimum_required_plan_version(*child, child_time_range)?);
         }
         Ok(max_version)
     }
@@ -160,7 +161,9 @@ impl Pass {
     ) -> Result<NodeRef, String> {
         let required_version = self
             .minimum_required_plan_version(root, time_range)
-            .map_err(|err| format!("determine the minimum plan version for remote execution: {err}"))?;
+            .map_err(|err| {
+                format!("determine the minimum plan version for remote execution: {err}")
+            })?;
         if required_version <= maximum_supported_query_plan_version {
             return self.apply_to_root_node(root, eager_load);
         }
@@ -186,7 +189,12 @@ impl Pass {
 
         for idx in 0..self.graph.child_count(node) {
             let child = self.graph.child(node, idx);
-            if self.graph.node(child).as_any().is::<RemoteExecutionConsumer>() {
+            if self
+                .graph
+                .node(child)
+                .as_any()
+                .is::<RemoteExecutionConsumer>()
+            {
                 continue;
             }
             if !inspect_node_selectors(self.graph.subtree(child)?.as_ref()).has_selectors {
@@ -210,7 +218,11 @@ impl Pass {
     /// If the expression beneath the root is sharded, each sharded leg is wrapped in a remote
     /// execution group. Otherwise the entire child is wrapped, beneath any splitting and caching
     /// nodes, which run on the query-frontend.
-    fn apply_to_root_node(&mut self, root: NodeRef, mut eager_load: bool) -> Result<NodeRef, String> {
+    fn apply_to_root_node(
+        &mut self,
+        root: NodeRef,
+        mut eager_load: bool,
+    ) -> Result<NodeRef, String> {
         if self.wrap_sharded_expressions(root)? {
             return Ok(root);
         }
@@ -281,7 +293,12 @@ impl Pass {
             return Ok(());
         }
         let first = self.graph.child(call, 0);
-        if self.graph.node(first).as_any().is::<RemoteExecutionConsumer>() {
+        if self
+            .graph
+            .node(first)
+            .as_any()
+            .is::<RemoteExecutionConsumer>()
+        {
             // Already wrapped: a duplicated sharded expression can be visited more than once.
             return Ok(());
         }
@@ -305,7 +322,11 @@ impl Pass {
                 go_type_name(self.graph.node(node))
             ));
         };
-        if let Some(group) = self.groups.as_ref().and_then(|groups| groups.get(&selector)) {
+        if let Some(group) = self
+            .groups
+            .as_ref()
+            .and_then(|groups| groups.get(&selector))
+        {
             return Ok(*group);
         }
         let group = self.create_group(eager_load);

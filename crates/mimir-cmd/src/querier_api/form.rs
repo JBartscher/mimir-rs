@@ -16,7 +16,12 @@ pub(crate) struct Form {
 }
 
 impl Form {
-    pub(crate) fn parse(method: &Method, headers: &HeaderMap, query: Option<&str>, body: &[u8]) -> Self {
+    pub(crate) fn parse(
+        method: &Method,
+        headers: &HeaderMap,
+        query: Option<&str>,
+        body: &[u8],
+    ) -> Self {
         let mut error = None;
         let mut post = Vec::new();
         if *method == Method::POST || *method == Method::PUT || *method == Method::PATCH {
@@ -129,7 +134,10 @@ fn unescape(s: &str, plus_is_space: bool) -> Result<String, String> {
         match bytes[idx] {
             b'%' => {
                 let hex = |b: u8| (b as char).to_digit(16);
-                match (bytes.get(idx + 1).copied().and_then(hex), bytes.get(idx + 2).copied().and_then(hex)) {
+                match (
+                    bytes.get(idx + 1).copied().and_then(hex),
+                    bytes.get(idx + 2).copied().and_then(hex),
+                ) {
                     (Some(hi), Some(lo)) => {
                         out.push((hi * 16 + lo) as u8);
                         idx += 3;
@@ -273,7 +281,11 @@ pub(crate) fn go_parse_float(s: &str) -> Option<f64> {
     }
     match unsigned {
         "inf" | "infinity" => {
-            return Some(if lower.starts_with('-') { f64::NEG_INFINITY } else { f64::INFINITY })
+            return Some(if lower.starts_with('-') {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            })
         }
         "nan" => return Some(f64::NAN),
         _ => {}
@@ -306,7 +318,10 @@ pub(crate) fn parse_limit(s: &str) -> Result<usize, String> {
 pub(crate) fn go_atoi(s: &str) -> Result<i64, String> {
     let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("strconv.Atoi: parsing {}: invalid syntax", go_quote(s)));
+        return Err(format!(
+            "strconv.Atoi: parsing {}: invalid syntax",
+            go_quote(s)
+        ));
     }
     s.parse::<i64>()
         .map_err(|_| format!("strconv.Atoi: parsing {}: value out of range", go_quote(s)))
@@ -317,7 +332,10 @@ pub(crate) fn go_parse_bool(s: &str) -> Result<bool, String> {
     match s {
         "1" | "t" | "T" | "true" | "TRUE" | "True" => Ok(true),
         "0" | "f" | "F" | "false" | "FALSE" | "False" => Ok(false),
-        _ => Err(format!("strconv.ParseBool: parsing {}: invalid syntax", go_quote(s))),
+        _ => Err(format!(
+            "strconv.ParseBool: parsing {}: invalid syntax",
+            go_quote(s)
+        )),
     }
 }
 
@@ -336,7 +354,9 @@ pub(crate) fn go_quote(s: &str) -> String {
             '\u{8}' => out.push_str("\\b"),
             '\u{c}' => out.push_str("\\f"),
             '\u{b}' => out.push_str("\\v"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32))
+            }
             c => out.push(c),
         }
     }

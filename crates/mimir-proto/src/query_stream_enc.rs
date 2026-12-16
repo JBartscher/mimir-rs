@@ -212,7 +212,12 @@ fn encode_stringlabels_message_single_pass(
                     }
                 }
                 let pair_len = label_pair_payload_len(klen, vlen);
-                write_label_pair(dst, &stringlabels[kstart..kend], &stringlabels[vstart..vend], pair_len);
+                write_label_pair(
+                    dst,
+                    &stringlabels[kstart..kend],
+                    &stringlabels[vstart..vend],
+                    pair_len,
+                );
                 continue;
             }
         }
@@ -323,7 +328,7 @@ where
 {
     dst.reserve(256);
     dst.put_u8(0x1a); // field 3 (QueryStreamResponse.streaming_series), wire type 2
-    // Reserve 2 bytes for the varint length (exact for 128..=16383 byte series, single copy_within otherwise).
+                      // Reserve 2 bytes for the varint length (exact for 128..=16383 byte series, single copy_within otherwise).
     dst.put_u16(0);
     let body_start = dst.len();
 
@@ -546,7 +551,10 @@ mod tests {
         buf
     }
 
-    fn make_prost_series(pairs: &[(&[u8], &[u8])], chunk_count: i64) -> ingesterpb::QueryStreamSeries {
+    fn make_prost_series(
+        pairs: &[(&[u8], &[u8])],
+        chunk_count: i64,
+    ) -> ingesterpb::QueryStreamSeries {
         ingesterpb::QueryStreamSeries {
             labels: pairs
                 .iter()
@@ -589,12 +597,7 @@ mod tests {
         ];
         let s4: Vec<(&[u8], &[u8])> = vec![(&long_k, &long_v)];
 
-        let cases = vec![
-            (s1, 0i64),
-            (s2, -1i64),
-            (s3, 42i64),
-            (s4, i64::MIN),
-        ];
+        let cases = vec![(s1, 0i64), (s2, -1i64), (s3, 42i64), (s4, i64::MIN)];
 
         let encoded_sl: Vec<(Vec<u8>, i64)> = cases
             .iter()
@@ -629,8 +632,16 @@ mod tests {
             };
             let prost_bytes = prost_msg.encode_to_vec();
 
-            assert_eq!(&dst[..], &prost_bytes[..], "stringlabels wire mismatch (end={end_flag})");
-            assert_eq!(&pairs_bytes[..], &prost_bytes[..], "pairs wire mismatch (end={end_flag})");
+            assert_eq!(
+                &dst[..],
+                &prost_bytes[..],
+                "stringlabels wire mismatch (end={end_flag})"
+            );
+            assert_eq!(
+                &pairs_bytes[..],
+                &prost_bytes[..],
+                "pairs wire mismatch (end={end_flag})"
+            );
 
             let decoded = ingesterpb::QueryStreamResponse::decode(&dst[..]).unwrap();
             assert_eq!(decoded, prost_msg);
@@ -718,7 +729,8 @@ mod tests {
         }
 
         let big_chunk = vec![0x5a; 4096];
-        let mut builder = QueryStreamBatchBuilder::with_capacity(if cfg!(miri) { 4096 } else { 64 * 1024 });
+        let mut builder =
+            QueryStreamBatchBuilder::with_capacity(if cfg!(miri) { 4096 } else { 64 * 1024 });
         for (sl, cc) in &sl_items {
             builder.push_series_stringlabels(sl, *cc).unwrap();
         }
@@ -745,7 +757,11 @@ mod tests {
         }
 
         let wire = builder.finish();
-        let min_wire_len = if cfg!(miri) { 32 * 1024 } else { 4 * 1024 * 1024 };
+        let min_wire_len = if cfg!(miri) {
+            32 * 1024
+        } else {
+            4 * 1024 * 1024
+        };
         assert!(wire.len() > min_wire_len);
 
         let prost_msg = ingesterpb::QueryStreamResponse {
@@ -784,7 +800,11 @@ mod tests {
         let series_cases: Vec<Vec<(&[u8], &[u8])>> = vec![
             vec![],
             vec![(b"__name__", b"up")],
-            vec![(b"__name__", b"http_requests_total"), (b"empty_val", b""), (b"job", b"api")],
+            vec![
+                (b"__name__", b"http_requests_total"),
+                (b"empty_val", b""),
+                (b"job", b"api"),
+            ],
             vec![(b"__name__", b"long_metric"), (b"payload", &long_val)],
         ];
 

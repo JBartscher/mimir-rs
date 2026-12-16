@@ -120,7 +120,11 @@ impl Side {
             Side::Go => go_mimir_bin(),
             Side::Rust => rust_bin_override().unwrap_or_else(rust_mimir_release_bin),
         };
-        let p = if p.is_absolute() { p } else { workspace_root().join(p) };
+        let p = if p.is_absolute() {
+            p
+        } else {
+            workspace_root().join(p)
+        };
         p.canonicalize().unwrap_or(p)
     }
 }
@@ -162,7 +166,12 @@ struct Pod {
 impl Pod {
     async fn start(side: Side, scenario: &str, yaml: &str) -> Result<Self> {
         let bin = side.bin();
-        anyhow::ensure!(bin.exists(), "{} binary {} missing", side.label(), bin.display());
+        anyhow::ensure!(
+            bin.exists(),
+            "{} binary {} missing",
+            side.label(),
+            bin.display()
+        );
         let container = GenericImage::new(DISTROLESS_IMAGE, DISTROLESS_TAG)
             .with_wait_for(WaitFor::Nothing)
             .with_entrypoint("/mimir")
@@ -181,7 +190,10 @@ impl Pod {
             .start()
             .await
             .with_context(|| {
-                format!("starting {} {scenario} container (is Docker running?)", side.label())
+                format!(
+                    "starting {} {scenario} container (is Docker running?)",
+                    side.label()
+                )
             })?;
         Ok(Self { side, container })
     }
@@ -280,7 +292,10 @@ impl Pod {
             }
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        bail!("{}: no memberlist advertise address (last: {last})", self.side.label())
+        bail!(
+            "{}: no memberlist advertise address (last: {last})",
+            self.side.label()
+        )
     }
 
     /// Waits for the process to exit and returns its exit code.
@@ -341,7 +356,9 @@ async fn assert_ring_addr_is_eth0(go: &Pod, rust: &Pod, errs: &mut Vec<String>) 
     let go_form = go_addr.replace(&go_ip.to_string(), "<eth0>");
     let rust_form = rust_addr.replace(&rust_ip.to_string(), "<eth0>");
     if go_form != rust_form {
-        errs.push(format!("ring address form differs: Go {go_form:?}, Rust {rust_form:?}"));
+        errs.push(format!(
+            "ring address form differs: Go {go_form:?}, Rust {rust_form:?}"
+        ));
     }
     Ok(())
 }
@@ -430,7 +447,11 @@ fn w8_ring_addr_explicit_ipv6_is_bracketed() {
         go.remove().await;
         rust.remove().await;
         let (go_addr, rust_addr) = (go_addr.unwrap(), rust_addr.unwrap());
-        assert_eq!(go_addr, format!("[fd00:1234::7]:{GRPC_PORT}"), "harness: Go");
+        assert_eq!(
+            go_addr,
+            format!("[fd00:1234::7]:{GRPC_PORT}"),
+            "harness: Go"
+        );
         assert_eq!(rust_addr, go_addr, "Rust ring address differs from Go");
     });
 }
@@ -456,11 +477,17 @@ fn w8_ring_addr_nonexistent_interface_fails_startup() {
         let rust_code = rust_code.unwrap();
         const MSG: &str = "no useable address found for interfaces [nope0]";
         assert_ne!(go_code, 0, "harness: Go must fail to start:\n{go_logs}");
-        assert!(go_logs.contains(MSG), "harness: Go error message:\n{go_logs}");
+        assert!(
+            go_logs.contains(MSG),
+            "harness: Go error message:\n{go_logs}"
+        );
         assert_eq!(
             rust_code, go_code,
             "exit code differs (Go {go_code}, Rust {rust_code}).\nGo:\n{go_logs}\nRust:\n{rust_logs}"
         );
-        assert!(rust_logs.contains(MSG), "Rust must report {MSG:?}:\n{rust_logs}");
+        assert!(
+            rust_logs.contains(MSG),
+            "Rust must report {MSG:?}:\n{rust_logs}"
+        );
     });
 }

@@ -1308,7 +1308,10 @@ async fn block_upload_user_bucket_carries_tenant_sse_kms() {
     .with_tenant_config_provider(Arc::new(TenantSseConfigProvider(sse_provider())));
     upload
         .user_bucket("user-1")
-        .upload("01ARZ3NDEKTSV4RRFFQ69G5FAV/uploading-meta.json", b"{}".to_vec())
+        .upload(
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV/uploading-meta.json",
+            b"{}".to_vec(),
+        )
         .await
         .unwrap();
     let st = state.lock().unwrap();

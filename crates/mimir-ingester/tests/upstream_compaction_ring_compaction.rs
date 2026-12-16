@@ -102,8 +102,7 @@ async fn setup_test_ingester_ring(
             cfg.ingester.ring.zone_awareness_enabled = true;
             cfg.ingester.ring.instance_availability_zone = zone.to_string();
             cfg.blocks.tsdb.dir = tsdb_dir.to_string_lossy().to_string();
-            cfg.blocks.bucket.backend_cfg.filesystem.dir =
-                bucket_dir.to_string_lossy().to_string();
+            cfg.blocks.bucket.backend_cfg.filesystem.dir = bucket_dir.to_string_lossy().to_string();
 
             let (ing, ring, ring_svc) =
                 prepare_ingester_with_blocks_storage(cfg, Some(limits.clone()), None).await;
@@ -183,10 +182,26 @@ fn test_ingester_filter_users_to_compact_to_reduce_in_memory_series() {
         80,
         20,
         vec![
-            SeriesReductionEstimation { user_id: "1".into(), estimated_count: 1, estimated_percentage: 9 },
-            SeriesReductionEstimation { user_id: "2".into(), estimated_count: 2, estimated_percentage: 10 },
-            SeriesReductionEstimation { user_id: "3".into(), estimated_count: 3, estimated_percentage: 11 },
-            SeriesReductionEstimation { user_id: "4".into(), estimated_count: 4, estimated_percentage: 50 },
+            SeriesReductionEstimation {
+                user_id: "1".into(),
+                estimated_count: 1,
+                estimated_percentage: 9,
+            },
+            SeriesReductionEstimation {
+                user_id: "2".into(),
+                estimated_count: 2,
+                estimated_percentage: 10,
+            },
+            SeriesReductionEstimation {
+                user_id: "3".into(),
+                estimated_count: 3,
+                estimated_percentage: 11,
+            },
+            SeriesReductionEstimation {
+                user_id: "4".into(),
+                estimated_count: 4,
+                estimated_percentage: 50,
+            },
         ],
     );
     assert!(res1.is_empty());
@@ -197,10 +212,26 @@ fn test_ingester_filter_users_to_compact_to_reduce_in_memory_series() {
         80,
         20,
         vec![
-            SeriesReductionEstimation { user_id: "1".into(), estimated_count: 1, estimated_percentage: 19 },
-            SeriesReductionEstimation { user_id: "2".into(), estimated_count: 2, estimated_percentage: 20 },
-            SeriesReductionEstimation { user_id: "3".into(), estimated_count: 3, estimated_percentage: 21 },
-            SeriesReductionEstimation { user_id: "4".into(), estimated_count: 50, estimated_percentage: 50 },
+            SeriesReductionEstimation {
+                user_id: "1".into(),
+                estimated_count: 1,
+                estimated_percentage: 19,
+            },
+            SeriesReductionEstimation {
+                user_id: "2".into(),
+                estimated_count: 2,
+                estimated_percentage: 20,
+            },
+            SeriesReductionEstimation {
+                user_id: "3".into(),
+                estimated_count: 3,
+                estimated_percentage: 21,
+            },
+            SeriesReductionEstimation {
+                user_id: "4".into(),
+                estimated_count: 50,
+                estimated_percentage: 50,
+            },
         ],
     );
     res2.sort();
@@ -212,10 +243,26 @@ fn test_ingester_filter_users_to_compact_to_reduce_in_memory_series() {
         80,
         20,
         vec![
-            SeriesReductionEstimation { user_id: "1".into(), estimated_count: 6, estimated_percentage: 1 },
-            SeriesReductionEstimation { user_id: "2".into(), estimated_count: 7, estimated_percentage: 2 },
-            SeriesReductionEstimation { user_id: "3".into(), estimated_count: 8, estimated_percentage: 3 },
-            SeriesReductionEstimation { user_id: "4".into(), estimated_count: 15, estimated_percentage: 4 },
+            SeriesReductionEstimation {
+                user_id: "1".into(),
+                estimated_count: 6,
+                estimated_percentage: 1,
+            },
+            SeriesReductionEstimation {
+                user_id: "2".into(),
+                estimated_count: 7,
+                estimated_percentage: 2,
+            },
+            SeriesReductionEstimation {
+                user_id: "3".into(),
+                estimated_count: 8,
+                estimated_percentage: 3,
+            },
+            SeriesReductionEstimation {
+                user_id: "4".into(),
+                estimated_count: 15,
+                estimated_percentage: 4,
+            },
         ],
     );
     res3.sort();
@@ -228,7 +275,9 @@ async fn test_compact_blocks_to_reduce_in_memory_series_percentage_gate() {
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = default_ingester_test_config(tmp.path());
     cfg.ingester.active_series.active_series_metrics_enabled = true;
-    cfg.ingester.active_series.active_series_metrics_idle_timeout = GoDuration::from_mins(20);
+    cfg.ingester
+        .active_series
+        .active_series_metrics_idle_timeout = GoDuration::from_mins(20);
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.blocks.tsdb.early_head_compaction_min_in_memory_series = 1;
     cfg.blocks
@@ -244,9 +293,13 @@ async fn test_compact_blocks_to_reduce_in_memory_series_percentage_gate() {
 
     for sid in 0..10 {
         let name = format!("metric_{sid}");
-        push_series_to_ingester(&ing, USER_ID, &[(&[("__name__", &name)], &[(sample_ts, 0.0)])])
-            .await
-            .unwrap();
+        push_series_to_ingester(
+            &ing,
+            USER_ID,
+            &[(&[("__name__", &name)], &[(sample_ts, 0.0)])],
+        )
+        .await
+        .unwrap();
     }
 
     // No inactive series yet -> no block
@@ -262,9 +315,13 @@ async fn test_compact_blocks_to_reduce_in_memory_series_percentage_gate() {
     // Push 20 more series
     for sid in 10..30 {
         let name = format!("metric_{sid}");
-        push_series_to_ingester(&ing, USER_ID, &[(&[("__name__", &name)], &[(sample_ts, 0.0)])])
-            .await
-            .unwrap();
+        push_series_to_ingester(
+            &ing,
+            USER_ID,
+            &[(&[("__name__", &name)], &[(sample_ts, 0.0)])],
+        )
+        .await
+        .unwrap();
     }
 
     // Only 33% inactive < 50% -> should not compact
@@ -291,7 +348,9 @@ async fn test_compact_blocks_to_reduce_in_memory_series_limit_precedence() {
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = default_ingester_test_config(tmp.path());
     cfg.ingester.active_series.active_series_metrics_enabled = true;
-    cfg.ingester.active_series.active_series_metrics_idle_timeout = GoDuration::from_mins(20);
+    cfg.ingester
+        .active_series
+        .active_series_metrics_idle_timeout = GoDuration::from_mins(20);
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.blocks.tsdb.early_head_compaction_min_in_memory_series = 1000;
     cfg.blocks
@@ -310,9 +369,13 @@ async fn test_compact_blocks_to_reduce_in_memory_series_limit_precedence() {
 
     for sid in 0..10 {
         let name = format!("metric_{sid}");
-        push_series_to_ingester(&ing, USER_ID, &[(&[("__name__", &name)], &[(sample_ts, 0.0)])])
-            .await
-            .unwrap();
+        push_series_to_ingester(
+            &ing,
+            USER_ID,
+            &[(&[("__name__", &name)], &[(sample_ts, 0.0)])],
+        )
+        .await
+        .unwrap();
     }
 
     now += Duration::from_secs(30 * 60);
@@ -322,7 +385,9 @@ async fn test_compact_blocks_to_reduce_in_memory_series_limit_precedence() {
     assert!(list_blocks_in_dir(&user_blocks_dir).is_empty());
 
     // Instance limit set -> takes precedence over config threshold
-    instance_limits.lock().early_head_compaction_min_in_memory_series = 5;
+    instance_limits
+        .lock()
+        .early_head_compaction_min_in_memory_series = 5;
     ing.compact_blocks_to_reduce_in_memory_series(now).await;
     assert_eq!(list_blocks_in_dir(&user_blocks_dir).len(), 1);
 
@@ -337,7 +402,9 @@ async fn test_compact_blocks_to_reduce_in_memory_series_compacts_up_until_cutoff
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = default_ingester_test_config(tmp.path());
     cfg.ingester.active_series.active_series_metrics_enabled = true;
-    cfg.ingester.active_series.active_series_metrics_idle_timeout = GoDuration::from_mins(20);
+    cfg.ingester
+        .active_series
+        .active_series_metrics_idle_timeout = GoDuration::from_mins(20);
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.blocks.tsdb.early_head_compaction_min_in_memory_series = 1;
     cfg.blocks
@@ -347,8 +414,7 @@ async fn test_compact_blocks_to_reduce_in_memory_series_compacts_up_until_cutoff
     let mut limits = default_limits_test_config();
     limits.creation_grace_period = ModelDuration::from_hours(24);
 
-    let (ing, ring, ring_svc) =
-        prepare_ingester_with_blocks_storage(cfg, Some(limits), None).await;
+    let (ing, ring, ring_svc) = prepare_ingester_with_blocks_storage(cfg, Some(limits), None).await;
     start_and_wait_healthy(&ing, &ring).await;
 
     let metric_name = "metric_1";
@@ -481,7 +547,9 @@ async fn test_compact_blocks_to_reduce_in_memory_series_honors_block_range_perio
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = default_ingester_test_config(tmp.path());
     cfg.ingester.active_series.active_series_metrics_enabled = true;
-    cfg.ingester.active_series.active_series_metrics_idle_timeout = GoDuration::ZERO;
+    cfg.ingester
+        .active_series
+        .active_series_metrics_idle_timeout = GoDuration::ZERO;
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.blocks.tsdb.early_head_compaction_min_in_memory_series = 1;
     cfg.blocks
@@ -500,7 +568,10 @@ async fn test_compact_blocks_to_reduce_in_memory_series_honors_block_range_perio
         push_series_to_ingester(
             &ing,
             USER_ID,
-            &[(&[("__name__", metric_name)], &[(start_ms + i * hour_ms, i as f64)])],
+            &[(
+                &[("__name__", metric_name)],
+                &[(start_ms + i * hour_ms, i as f64)],
+            )],
         )
         .await
         .unwrap();
@@ -548,11 +619,14 @@ async fn test_compact_blocks_to_reduce_in_memory_series_honors_block_range_perio
 
 // Upstream: pkg/ingester/ingester_early_compaction_test.go::TestIngester_compactBlocksToReduceInMemorySeries_ShouldFailIngestingSamplesOlderThanActiveSeriesIdleTimeoutAfterEarlyCompaction
 #[tokio::test]
-async fn test_compact_blocks_to_reduce_in_memory_series_rejects_old_samples_after_early_compaction() {
+async fn test_compact_blocks_to_reduce_in_memory_series_rejects_old_samples_after_early_compaction()
+{
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = default_ingester_test_config(tmp.path());
     cfg.ingester.active_series.active_series_metrics_enabled = true;
-    cfg.ingester.active_series.active_series_metrics_idle_timeout = GoDuration::from_mins(20);
+    cfg.ingester
+        .active_series
+        .active_series_metrics_idle_timeout = GoDuration::from_mins(20);
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.blocks.tsdb.early_head_compaction_min_in_memory_series = 1;
     cfg.blocks
@@ -575,13 +649,17 @@ async fn test_compact_blocks_to_reduce_in_memory_series_rejects_old_samples_afte
     push_series_to_ingester(
         &ing,
         USER_ID,
-        &[(&[("__name__", "metric_1")], &[(start_ms + 20 * min_ms, 2.0)])],
+        &[(
+            &[("__name__", "metric_1")],
+            &[(start_ms + 20 * min_ms, 2.0)],
+        )],
     )
     .await
     .unwrap();
 
     let comp_time = UNIX_EPOCH + Duration::from_millis((start_ms + 30 * min_ms) as u64);
-    ing.compact_blocks_to_reduce_in_memory_series(comp_time).await;
+    ing.compact_blocks_to_reduce_in_memory_series(comp_time)
+        .await;
 
     let user_blocks_dir = Path::new(&ing.blocks_cfg.tsdb.dir).join(USER_ID);
     let block_ids = list_blocks_in_dir(&user_blocks_dir);
@@ -613,14 +691,20 @@ async fn test_compact_blocks_to_reduce_in_memory_series_rejects_old_samples_afte
     push_series_to_ingester(
         &ing,
         USER_ID,
-        &[(&[("__name__", "metric_2")], &[(start_ms + 20 * min_ms, 2.0)])],
+        &[(
+            &[("__name__", "metric_2")],
+            &[(start_ms + 20 * min_ms, 2.0)],
+        )],
     )
     .await
     .unwrap();
     push_series_to_ingester(
         &ing,
         USER_ID,
-        &[(&[("__name__", "metric_1")], &[(start_ms + 30 * min_ms, 3.0)])],
+        &[(
+            &[("__name__", "metric_1")],
+            &[(start_ms + 30 * min_ms, 3.0)],
+        )],
     )
     .await
     .unwrap();
@@ -643,7 +727,9 @@ async fn test_compact_blocks_to_reduce_in_memory_series_concurrency() {
         let tmp = tempfile::tempdir().unwrap();
         let mut cfg = default_ingester_test_config(tmp.path());
         cfg.ingester.active_series.active_series_metrics_enabled = true;
-        cfg.ingester.active_series.active_series_metrics_idle_timeout = GoDuration::ZERO;
+        cfg.ingester
+            .active_series
+            .active_series_metrics_idle_timeout = GoDuration::ZERO;
         cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
         cfg.blocks.tsdb.early_head_compaction_min_in_memory_series = 1;
         cfg.blocks
@@ -811,22 +897,27 @@ async fn test_compact_blocks_to_reduce_owned_series_disabled_by_default() {
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = default_ingester_test_config(tmp.path());
     cfg.ingester.active_series.active_series_metrics_enabled = true;
-    cfg.ingester.active_series.active_series_metrics_idle_timeout = GoDuration::from_mins(20);
+    cfg.ingester
+        .active_series
+        .active_series_metrics_idle_timeout = GoDuration::from_mins(20);
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.ingester.use_ingester_owned_series_for_limits = true;
 
     let limits = default_limits_test_config();
-    let (ing, ring, ring_svc) =
-        prepare_ingester_with_blocks_storage(cfg, Some(limits), None).await;
+    let (ing, ring, ring_svc) = prepare_ingester_with_blocks_storage(cfg, Some(limits), None).await;
     start_and_wait_healthy(&ing, &ring).await;
 
     let now = SystemTime::now();
     let user_blocks_dir = Path::new(&ing.blocks_cfg.tsdb.dir).join(USER_ID);
     for sid in 0..10 {
         let name = format!("metric_{sid}");
-        push_series_to_ingester(&ing, USER_ID, &[(&[("__name__", &name)], &[(unix_ms(now), 0.0)])])
-            .await
-            .unwrap();
+        push_series_to_ingester(
+            &ing,
+            USER_ID,
+            &[(&[("__name__", &name)], &[(unix_ms(now), 0.0)])],
+        )
+        .await
+        .unwrap();
     }
 
     ing.get_tsdb(USER_ID)
@@ -849,7 +940,9 @@ async fn test_compact_blocks_to_reduce_owned_series_triggers_when_threshold_exce
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = default_ingester_test_config(tmp.path());
     cfg.ingester.active_series.active_series_metrics_enabled = true;
-    cfg.ingester.active_series.active_series_metrics_idle_timeout = GoDuration::from_mins(20);
+    cfg.ingester
+        .active_series
+        .active_series_metrics_idle_timeout = GoDuration::from_mins(20);
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.ingester.use_ingester_owned_series_for_limits = true;
 
@@ -871,9 +964,13 @@ async fn test_compact_blocks_to_reduce_owned_series_triggers_when_threshold_exce
 
     for sid in 0..12 {
         let name = format!("metric_{sid}");
-        push_series_to_ingester(ing0, USER_ID, &[(&[("__name__", &name)], &[(unix_ms(now), 0.0)])])
-            .await
-            .unwrap();
+        push_series_to_ingester(
+            ing0,
+            USER_ID,
+            &[(&[("__name__", &name)], &[(unix_ms(now), 0.0)])],
+        )
+        .await
+        .unwrap();
     }
 
     let db0 = ing0.get_tsdb(USER_ID).unwrap();
@@ -881,11 +978,15 @@ async fn test_compact_blocks_to_reduce_owned_series_triggers_when_threshold_exce
 
     let owned_state = db0.owned_series_state();
     assert_eq!(owned_state.owned_series_count, 12);
-    let local_threshold = ing0
-        .limiter
-        .convert_global_to_local_limit(USER_ID, limits.early_head_compaction_owned_series_threshold as usize);
+    let local_threshold = ing0.limiter.convert_global_to_local_limit(
+        USER_ID,
+        limits.early_head_compaction_owned_series_threshold as usize,
+    );
     assert_eq!(local_threshold, 10);
-    assert!(owned_state.owned_series_count < limits.early_head_compaction_owned_series_threshold as usize);
+    assert!(
+        owned_state.owned_series_count
+            < limits.early_head_compaction_owned_series_threshold as usize
+    );
     assert!(owned_state.owned_series_count >= local_threshold);
 
     ing0.compact_blocks_to_reduce_per_tenant_owned_series(now + Duration::from_secs(30 * 60))
@@ -901,7 +1002,9 @@ async fn test_compact_blocks_to_reduce_owned_series_respects_cooldown() {
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = default_ingester_test_config(tmp.path());
     cfg.ingester.active_series.active_series_metrics_enabled = true;
-    cfg.ingester.active_series.active_series_metrics_idle_timeout = GoDuration::from_mins(20);
+    cfg.ingester
+        .active_series
+        .active_series_metrics_idle_timeout = GoDuration::from_mins(20);
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.ingester.use_ingester_owned_series_for_limits = true;
 
@@ -910,23 +1013,22 @@ async fn test_compact_blocks_to_reduce_owned_series_respects_cooldown() {
     limits.early_head_compaction_min_estimated_series_reduction_percentage = 10;
     limits.creation_grace_period = ModelDuration::from_hours(24);
 
-    let ingesters = setup_test_ingester_ring(
-        tmp.path(),
-        &["zone-a", "zone-b", "zone-c"],
-        2,
-        &cfg,
-        limits,
-    )
-    .await;
+    let ingesters =
+        setup_test_ingester_ring(tmp.path(), &["zone-a", "zone-b", "zone-c"], 2, &cfg, limits)
+            .await;
     let ing0 = &ingesters[0].0;
     let user_blocks_dir = Path::new(&ing0.blocks_cfg.tsdb.dir).join(USER_ID);
     let now = SystemTime::now();
 
     for sid in 0..12 {
         let name = format!("metric_{sid}");
-        push_series_to_ingester(ing0, USER_ID, &[(&[("__name__", &name)], &[(unix_ms(now), 0.0)])])
-            .await
-            .unwrap();
+        push_series_to_ingester(
+            ing0,
+            USER_ID,
+            &[(&[("__name__", &name)], &[(unix_ms(now), 0.0)])],
+        )
+        .await
+        .unwrap();
     }
 
     let db0 = ing0.get_tsdb(USER_ID).unwrap();
@@ -943,7 +1045,10 @@ async fn test_compact_blocks_to_reduce_owned_series_respects_cooldown() {
         push_series_to_ingester(
             ing0,
             USER_ID,
-            &[(&[("__name__", &name)], &[(unix_ms(now + Duration::from_secs(40 * 60)), 0.0)])],
+            &[(
+                &[("__name__", &name)],
+                &[(unix_ms(now + Duration::from_secs(40 * 60)), 0.0)],
+            )],
         )
         .await
         .unwrap();
@@ -969,30 +1074,31 @@ async fn test_compact_blocks_to_reduce_owned_series_requires_owned_series_for_li
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = default_ingester_test_config(tmp.path());
     cfg.ingester.active_series.active_series_metrics_enabled = true;
-    cfg.ingester.active_series.active_series_metrics_idle_timeout = GoDuration::from_mins(20);
+    cfg.ingester
+        .active_series
+        .active_series_metrics_idle_timeout = GoDuration::from_mins(20);
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.ingester.use_ingester_owned_series_for_limits = false;
 
     let mut limits = default_limits_test_config();
     limits.early_head_compaction_owned_series_threshold = 5;
 
-    let ingesters = setup_test_ingester_ring(
-        tmp.path(),
-        &["zone-a", "zone-b", "zone-c"],
-        2,
-        &cfg,
-        limits,
-    )
-    .await;
+    let ingesters =
+        setup_test_ingester_ring(tmp.path(), &["zone-a", "zone-b", "zone-c"], 2, &cfg, limits)
+            .await;
     let ing0 = &ingesters[0].0;
     let user_blocks_dir = Path::new(&ing0.blocks_cfg.tsdb.dir).join(USER_ID);
     let now = SystemTime::now();
 
     for sid in 0..12 {
         let name = format!("metric_{sid}");
-        push_series_to_ingester(ing0, USER_ID, &[(&[("__name__", &name)], &[(unix_ms(now), 0.0)])])
-            .await
-            .unwrap();
+        push_series_to_ingester(
+            ing0,
+            USER_ID,
+            &[(&[("__name__", &name)], &[(unix_ms(now), 0.0)])],
+        )
+        .await
+        .unwrap();
     }
     ing0.get_tsdb(USER_ID)
         .unwrap()
@@ -1037,7 +1143,8 @@ async fn test_compact_blocks_due_to_non_owned_series_disabled() {
     assert_eq!(db.owned_series_state().owned_series_count, 1);
     assert_eq!(db.pending_non_owned_refs_len(), 0);
 
-    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+        .await;
     let user_blocks_dir = Path::new(&ing.blocks_cfg.tsdb.dir).join(USER_ID);
     assert!(list_blocks_in_dir(&user_blocks_dir).is_empty());
 
@@ -1054,21 +1161,26 @@ async fn test_compact_blocks_due_to_non_owned_series_no_pending() {
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.ingester.track_ingester_owned_series = true;
     cfg.ingester.early_compaction_non_owned_series_enabled = true;
-    cfg.ingester.early_compaction_non_owned_series_min_grace_period = GoDuration::ZERO;
+    cfg.ingester
+        .early_compaction_non_owned_series_min_grace_period = GoDuration::ZERO;
 
     let mut limits = default_limits_test_config();
     limits.early_head_compaction_owned_series_threshold = 1;
 
-    let (ing, ring, ring_svc) =
-        prepare_ingester_with_blocks_storage(cfg, Some(limits), None).await;
+    let (ing, ring, ring_svc) = prepare_ingester_with_blocks_storage(cfg, Some(limits), None).await;
     start_and_wait_healthy(&ing, &ring).await;
 
     let t1 = parse_rfc3339_ms("2026-05-05T00:00:00Z");
-    push_series_to_ingester(&ing, USER_ID, &[(&[("__name__", "metric_1")], &[(t1, 1.0)])])
-        .await
-        .unwrap();
+    push_series_to_ingester(
+        &ing,
+        USER_ID,
+        &[(&[("__name__", "metric_1")], &[(t1, 1.0)])],
+    )
+    .await
+    .unwrap();
 
-    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+        .await;
     let user_blocks_dir = Path::new(&ing.blocks_cfg.tsdb.dir).join(USER_ID);
     assert!(list_blocks_in_dir(&user_blocks_dir).is_empty());
 
@@ -1085,19 +1197,15 @@ async fn test_compact_blocks_due_to_non_owned_series_flushes_data_to_block() {
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.ingester.track_ingester_owned_series = true;
     cfg.ingester.early_compaction_non_owned_series_enabled = true;
-    cfg.ingester.early_compaction_non_owned_series_min_grace_period = GoDuration::ZERO;
+    cfg.ingester
+        .early_compaction_non_owned_series_min_grace_period = GoDuration::ZERO;
 
     let mut limits = default_limits_test_config();
     limits.early_head_compaction_owned_series_threshold = 1;
 
-    let ingesters = setup_test_ingester_ring(
-        tmp.path(),
-        &["zone-a", "zone-b", "zone-c"],
-        1,
-        &cfg,
-        limits,
-    )
-    .await;
+    let ingesters =
+        setup_test_ingester_ring(tmp.path(), &["zone-a", "zone-b", "zone-c"], 1, &cfg, limits)
+            .await;
     let ing = &ingesters[0].0;
 
     let t1 = parse_rfc3339_ms("2026-05-05T00:00:00Z");
@@ -1120,7 +1228,8 @@ async fn test_compact_blocks_due_to_non_owned_series_flushes_data_to_block() {
     assert!(db.recompute_owned_series(0, "test"));
     assert_eq!(db.owned_series_state().owned_series_count, 1);
 
-    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+        .await;
 
     let user_blocks_dir = Path::new(&ing.blocks_cfg.tsdb.dir).join(USER_ID);
     let block_ids = list_blocks_in_dir(&user_blocks_dir);
@@ -1139,7 +1248,8 @@ async fn test_compact_blocks_due_to_non_owned_series_flushes_data_to_block() {
     assert_eq!(db.db.head().num_series(), 1);
 
     // Second call creates no new block
-    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+        .await;
     assert_eq!(list_blocks_in_dir(&user_blocks_dir).len(), 1);
     assert_eq!(db.last_early_compaction_ms(), 0);
 
@@ -1174,19 +1284,15 @@ async fn test_compact_blocks_due_to_non_owned_series_flushes_only_non_owned() {
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.ingester.track_ingester_owned_series = true;
     cfg.ingester.early_compaction_non_owned_series_enabled = true;
-    cfg.ingester.early_compaction_non_owned_series_min_grace_period = GoDuration::ZERO;
+    cfg.ingester
+        .early_compaction_non_owned_series_min_grace_period = GoDuration::ZERO;
 
     let mut limits = default_limits_test_config();
     limits.early_head_compaction_owned_series_threshold = 1;
 
-    let ingesters = setup_test_ingester_ring(
-        tmp.path(),
-        &["zone-a", "zone-b", "zone-c"],
-        1,
-        &cfg,
-        limits,
-    )
-    .await;
+    let ingesters =
+        setup_test_ingester_ring(tmp.path(), &["zone-a", "zone-b", "zone-c"], 1, &cfg, limits)
+            .await;
     let ing = &ingesters[0].0;
 
     let t1 = parse_rfc3339_ms("2026-05-05T00:00:00Z");
@@ -1209,7 +1315,8 @@ async fn test_compact_blocks_due_to_non_owned_series_flushes_only_non_owned() {
     assert!(db.recompute_owned_series(0, "test"));
     assert_eq!(db.owned_series_state().owned_series_count, 1);
 
-    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+        .await;
     assert_eq!(db.db.head().num_series(), 1);
 
     let user_blocks_dir = Path::new(&ing.blocks_cfg.tsdb.dir).join(USER_ID);
@@ -1258,20 +1365,16 @@ async fn test_compact_blocks_due_to_non_owned_series_handles_ooo_samples() {
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.ingester.track_ingester_owned_series = true;
     cfg.ingester.early_compaction_non_owned_series_enabled = true;
-    cfg.ingester.early_compaction_non_owned_series_min_grace_period = GoDuration::ZERO;
+    cfg.ingester
+        .early_compaction_non_owned_series_min_grace_period = GoDuration::ZERO;
 
     let mut limits = default_limits_test_config();
     limits.early_head_compaction_owned_series_threshold = 1;
     limits.out_of_order_time_window = ModelDuration::from_hours(1);
 
-    let ingesters = setup_test_ingester_ring(
-        tmp.path(),
-        &["zone-a", "zone-b", "zone-c"],
-        1,
-        &cfg,
-        limits,
-    )
-    .await;
+    let ingesters =
+        setup_test_ingester_ring(tmp.path(), &["zone-a", "zone-b", "zone-c"], 1, &cfg, limits)
+            .await;
     let ing = &ingesters[0].0;
 
     let t1 = parse_rfc3339_ms("2026-05-05T00:00:00Z");
@@ -1298,7 +1401,8 @@ async fn test_compact_blocks_due_to_non_owned_series_handles_ooo_samples() {
     assert!(db.recompute_owned_series(0, "test"));
     assert_eq!(db.owned_series_state().owned_series_count, 1);
 
-    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+        .await;
     assert_eq!(db.db.head().num_series(), 1);
 
     let user_blocks_dir = Path::new(&ing.blocks_cfg.tsdb.dir).join(USER_ID);
@@ -1373,20 +1477,17 @@ async fn test_compact_blocks_due_to_non_owned_series_respects_grace_period() {
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.ingester.track_ingester_owned_series = true;
     cfg.ingester.early_compaction_non_owned_series_enabled = true;
-    cfg.ingester.early_compaction_non_owned_series_min_grace_period = GoDuration::from_hours(1);
-    cfg.ingester.early_compaction_non_owned_series_max_grace_period = GoDuration::ZERO;
+    cfg.ingester
+        .early_compaction_non_owned_series_min_grace_period = GoDuration::from_hours(1);
+    cfg.ingester
+        .early_compaction_non_owned_series_max_grace_period = GoDuration::ZERO;
 
     let mut limits = default_limits_test_config();
     limits.early_head_compaction_owned_series_threshold = 1;
 
-    let ingesters = setup_test_ingester_ring(
-        tmp.path(),
-        &["zone-a", "zone-b", "zone-c"],
-        1,
-        &cfg,
-        limits,
-    )
-    .await;
+    let ingesters =
+        setup_test_ingester_ring(tmp.path(), &["zone-a", "zone-b", "zone-c"], 1, &cfg, limits)
+            .await;
     let ing = &ingesters[0].0;
 
     let t1 = parse_rfc3339_ms("2026-05-05T00:00:00Z");
@@ -1408,13 +1509,15 @@ async fn test_compact_blocks_due_to_non_owned_series_respects_grace_period() {
     assert_eq!(db.owned_series_state().owned_series_count, 1);
 
     let user_blocks_dir = Path::new(&ing.blocks_cfg.tsdb.dir).join(USER_ID);
-    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+        .await;
     assert!(list_blocks_in_dir(&user_blocks_dir).is_empty());
     assert_eq!(db.db.head().num_series(), 2);
 
     // Backdate pending refs by 2 hours
     db.backdate_pending_non_owned_refs(SystemTime::now() - Duration::from_secs(2 * 3600));
-    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+        .await;
     assert_eq!(list_blocks_in_dir(&user_blocks_dir).len(), 1);
     assert_eq!(db.db.head().num_series(), 1);
 
@@ -1442,10 +1545,14 @@ async fn test_compact_blocks_due_to_non_owned_series_handles_scale_up() {
         cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
         cfg.ingester.track_ingester_owned_series = true;
         cfg.ingester.early_compaction_non_owned_series_enabled = true;
-        cfg.ingester.early_compaction_non_owned_series_min_grace_period = GoDuration::ZERO;
-        cfg.ingester.early_compaction_non_owned_series_max_grace_period = max_grace;
+        cfg.ingester
+            .early_compaction_non_owned_series_min_grace_period = GoDuration::ZERO;
+        cfg.ingester
+            .early_compaction_non_owned_series_max_grace_period = max_grace;
         cfg.ingester.active_series.active_series_metrics_enabled = true;
-        cfg.ingester.active_series.active_series_metrics_idle_timeout = GoDuration::from_mins(20);
+        cfg.ingester
+            .active_series
+            .active_series_metrics_idle_timeout = GoDuration::from_mins(20);
         cfg.ingester.use_ingester_owned_series_for_limits = true;
 
         let mut limits = default_limits_test_config();
@@ -1468,12 +1575,18 @@ async fn test_compact_blocks_due_to_non_owned_series_handles_scale_up() {
             let name = format!("metric_{i}");
             batch1.push(cortexpb::TimeSeries {
                 labels: vec![cortexpb::LabelPair::from_strs("__name__", &name)],
-                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: t1 }],
+                samples: vec![cortexpb::Sample {
+                    value: 1.0,
+                    timestamp_ms: t1,
+                }],
                 ..Default::default()
             });
             batch2.push(cortexpb::TimeSeries {
                 labels: vec![cortexpb::LabelPair::from_strs("__name__", &name)],
-                samples: vec![cortexpb::Sample { value: 2.0, timestamp_ms: t2 }],
+                samples: vec![cortexpb::Sample {
+                    value: 2.0,
+                    timestamp_ms: t2,
+                }],
                 ..Default::default()
             });
         }
@@ -1519,7 +1632,8 @@ async fn test_compact_blocks_due_to_non_owned_series_handles_scale_up() {
         let ing = &ingesters[0].0;
         let db = ing.get_tsdb(USER_ID).unwrap();
         let blocks_dir = Path::new(&ing.blocks_cfg.tsdb.dir).join(USER_ID);
-        ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+        ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+            .await;
         assert!(list_blocks_in_dir(&blocks_dir).is_empty());
         assert_eq!(db.db.head().num_series(), NUM_SERIES as u64);
         stop_ring_ingesters(ingesters).await;
@@ -1541,7 +1655,8 @@ async fn test_compact_blocks_due_to_non_owned_series_handles_scale_up() {
         assert!(list_blocks_in_dir(&blocks_dir).is_empty());
         assert_eq!(db.db.head().num_series(), NUM_SERIES as u64);
 
-        ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+        ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+            .await;
         assert_eq!(list_blocks_in_dir(&blocks_dir).len(), 1);
         assert_eq!(db.db.head().num_series(), post_owned as u64);
         stop_ring_ingesters(ingesters).await;
@@ -1555,12 +1670,14 @@ async fn test_compact_blocks_due_to_non_owned_series_handles_scale_up() {
         let db = ing.get_tsdb(USER_ID).unwrap();
         let blocks_dir = Path::new(&ing.blocks_cfg.tsdb.dir).join(USER_ID);
 
-        ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+        ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+            .await;
         assert!(list_blocks_in_dir(&blocks_dir).is_empty());
         assert_eq!(db.db.head().num_series(), NUM_SERIES as u64);
 
         db.backdate_pending_non_owned_refs(SystemTime::now() - Duration::from_secs(120));
-        ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+        ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+            .await;
         assert_eq!(list_blocks_in_dir(&blocks_dir).len(), 1);
         assert!(db.db.head().num_series() < NUM_SERIES as u64);
         stop_ring_ingesters(ingesters).await;
@@ -1575,24 +1692,23 @@ async fn test_compact_blocks_due_to_non_owned_series_stale_refs() {
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.ingester.track_ingester_owned_series = true;
     cfg.ingester.early_compaction_non_owned_series_enabled = true;
-    cfg.ingester.early_compaction_non_owned_series_min_grace_period = GoDuration::ZERO;
-    cfg.ingester.early_compaction_non_owned_series_max_grace_period = GoDuration::ZERO;
+    cfg.ingester
+        .early_compaction_non_owned_series_min_grace_period = GoDuration::ZERO;
+    cfg.ingester
+        .early_compaction_non_owned_series_max_grace_period = GoDuration::ZERO;
     cfg.ingester.active_series.active_series_metrics_enabled = true;
     cfg.ingester.use_ingester_owned_series_for_limits = true;
-    cfg.ingester.active_series.active_series_metrics_idle_timeout = GoDuration::from_mins(20);
+    cfg.ingester
+        .active_series
+        .active_series_metrics_idle_timeout = GoDuration::from_mins(20);
 
     let mut limits = default_limits_test_config();
     limits.early_head_compaction_owned_series_threshold = 1;
     limits.early_head_compaction_min_estimated_series_reduction_percentage = 0;
 
-    let ingesters = setup_test_ingester_ring(
-        tmp.path(),
-        &["zone-a", "zone-b", "zone-c"],
-        1,
-        &cfg,
-        limits,
-    )
-    .await;
+    let ingesters =
+        setup_test_ingester_ring(tmp.path(), &["zone-a", "zone-b", "zone-c"], 1, &cfg, limits)
+            .await;
     let ing = &ingesters[0].0;
 
     let t1 = parse_rfc3339_ms("2026-05-05T00:00:00Z");
@@ -1632,7 +1748,8 @@ async fn test_compact_blocks_due_to_non_owned_series_stale_refs() {
     assert_eq!(db.db.head().num_series(), 1);
     assert_eq!(db.pending_non_owned_refs_len(), 1);
 
-    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+        .await;
     assert_eq!(list_blocks_in_dir(&user_blocks_dir), blocks_after_old);
     assert_eq!(db.db.head().num_series(), 1);
 
@@ -1651,23 +1768,22 @@ async fn test_compact_blocks_due_to_non_owned_series_evicts_aged_refs_despite_fr
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_hours(1);
     cfg.ingester.track_ingester_owned_series = true;
     cfg.ingester.early_compaction_non_owned_series_enabled = true;
-    cfg.ingester.early_compaction_non_owned_series_min_grace_period = GoDuration::from_hours(1);
-    cfg.ingester.early_compaction_non_owned_series_max_grace_period = GoDuration::ZERO;
+    cfg.ingester
+        .early_compaction_non_owned_series_min_grace_period = GoDuration::from_hours(1);
+    cfg.ingester
+        .early_compaction_non_owned_series_max_grace_period = GoDuration::ZERO;
     cfg.ingester.active_series.active_series_metrics_enabled = true;
     cfg.ingester.use_ingester_owned_series_for_limits = true;
-    cfg.ingester.active_series.active_series_metrics_idle_timeout = GoDuration::from_mins(20);
+    cfg.ingester
+        .active_series
+        .active_series_metrics_idle_timeout = GoDuration::from_mins(20);
 
     let mut limits = default_limits_test_config();
     limits.early_head_compaction_owned_series_threshold = 1;
 
-    let ingesters = setup_test_ingester_ring(
-        tmp.path(),
-        &["zone-a", "zone-b", "zone-c"],
-        1,
-        &cfg,
-        limits,
-    )
-    .await;
+    let ingesters =
+        setup_test_ingester_ring(tmp.path(), &["zone-a", "zone-b", "zone-c"], 1, &cfg, limits)
+            .await;
     let ing = &ingesters[0].0;
 
     let t1 = parse_rfc3339_ms("2026-05-05T00:00:00Z");
@@ -1714,7 +1830,8 @@ async fn test_compact_blocks_due_to_non_owned_series_evicts_aged_refs_despite_fr
     assert_eq!(newer_stamped, NEWER_COUNT);
 
     let user_blocks_dir = Path::new(&ing.blocks_cfg.tsdb.dir).join(USER_ID);
-    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO).await;
+    ing.compact_blocks_due_to_non_owned_series(Duration::ZERO)
+        .await;
 
     assert_eq!(list_blocks_in_dir(&user_blocks_dir).len(), 1);
     assert_eq!(db.db.head().num_series(), NEWER_COUNT as u64);
@@ -1758,8 +1875,7 @@ async fn test_ingester_reopened_tsdb_without_in_order_samples_is_not_idle() {
             let mut c = default_ingester_test_config(tmp.path());
             c.ring_kv = ring_kv;
             c.blocks.tsdb.dir = data_dir.to_string_lossy().to_string();
-            c.blocks.bucket.backend_cfg.filesystem.dir =
-                bucket_dir.to_string_lossy().to_string();
+            c.blocks.bucket.backend_cfg.filesystem.dir = bucket_dir.to_string_lossy().to_string();
             c.blocks.tsdb.ship_interval = GoDuration::ZERO;
             c.blocks.tsdb.close_idle_tsdb_when_shipping_disabled = true;
             c.blocks.tsdb.close_idle_tsdb_timeout =
@@ -1781,12 +1897,9 @@ async fn test_ingester_reopened_tsdb_without_in_order_samples_is_not_idle() {
         // First ingester run
         {
             let kv: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(ring_desc_codec()));
-            let (ing, ring, ring_svc) = prepare_ingester_with_blocks_storage(
-                make_cfg(kv),
-                Some(limits.clone()),
-                None,
-            )
-            .await;
+            let (ing, ring, ring_svc) =
+                prepare_ingester_with_blocks_storage(make_cfg(kv), Some(limits.clone()), None)
+                    .await;
             start_and_wait_healthy(&ing, &ring).await;
 
             // Series 0 with exemplar
@@ -1904,7 +2017,10 @@ async fn test_ingester_reopened_tsdb_without_in_order_samples_is_not_idle() {
                     .await,
                 TsdbCloseCheckResult::IdleClosed
             );
-            assert!(dir.exists(), "case {name}: local TSDB should not have been deleted");
+            assert!(
+                dir.exists(),
+                "case {name}: local TSDB should not have been deleted"
+            );
 
             let _ = ing.stop().await;
             ring_svc.stop_async();

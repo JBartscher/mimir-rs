@@ -35,8 +35,8 @@ use mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME;
 use mimir_config::storage::KafkaConfig;
 use mimir_config::{parse_go_duration, StringSliceCSV};
 use mimir_conformance::oracle::{
-    ensure_go_oracle_built, ensure_rust_mimir_release_built, go_mimir_bin,
-    rust_mimir_release_bin, workspace_root,
+    ensure_go_oracle_built, ensure_rust_mimir_release_built, go_mimir_bin, rust_mimir_release_bin,
+    workspace_root,
 };
 use mimir_proto::cortexpb;
 use mimir_proto::httpgrpcpb::http_client::HttpClient;
@@ -44,9 +44,7 @@ use mimir_proto::httpgrpcpb::HttpRequest;
 use mimir_proto::ingesterpb;
 use mimir_proto::ingesterpb::ingester_client::IngesterClient;
 use mimir_proto::prost::Message as _;
-use mimir_proto::symbols::{
-    v2_common_symbols, RECORD_VERSION_HEADER_KEY, V2_RECORD_SYMBOL_OFFSET,
-};
+use mimir_proto::symbols::{v2_common_symbols, RECORD_VERSION_HEADER_KEY, V2_RECORD_SYMBOL_OFFSET};
 use mimir_proto::zerocopy::from_write_request_to_rw2;
 use mimir_storage::ingest::{
     record_version_header, KafkaClient, KafkaCompression, ProduceRecord, RecordVersion,
@@ -217,7 +215,9 @@ fn parse_args() -> Result<Option<SoakConfig>> {
                 cfg.churn_rate_per_min = next_str(&mut i, "--churn-rate")?.parse::<f64>()?.max(0.0);
             }
             "--ooo-rate" => {
-                cfg.ooo_rate = next_str(&mut i, "--ooo-rate")?.parse::<f64>()?.clamp(0.0, 0.5);
+                cfg.ooo_rate = next_str(&mut i, "--ooo-rate")?
+                    .parse::<f64>()?
+                    .clamp(0.0, 0.5);
             }
             "--query-rps" => {
                 cfg.query_rps = next_str(&mut i, "--query-rps")?.parse::<f64>()?.max(0.5);
@@ -232,8 +232,9 @@ fn parse_args() -> Result<Option<SoakConfig>> {
                 cfg.warmup_secs = Some(next_str(&mut i, "--warmup-secs")?.parse::<u64>()?);
             }
             "--parity-interval-secs" => {
-                cfg.parity_interval_secs =
-                    next_str(&mut i, "--parity-interval-secs")?.parse::<u64>()?.max(5);
+                cfg.parity_interval_secs = next_str(&mut i, "--parity-interval-secs")?
+                    .parse::<u64>()?
+                    .max(5);
             }
             "--retention-period" => {
                 cfg.retention_period = next_str(&mut i, "--retention-period")?;
@@ -344,12 +345,18 @@ fn patch_soak_limits(mimir_yaml: &str, cfg: &SoakConfig) -> Result<String> {
 
     let overrides = [
         ("max_global_series_per_user", Yaml::Number(0.into())),
-        ("max_global_exemplars_per_user", Yaml::Number(100_000.into())),
+        (
+            "max_global_exemplars_per_user",
+            Yaml::Number(100_000.into()),
+        ),
         ("out_of_order_time_window", Yaml::String("1h".to_string())),
         ("native_histograms_ingestion_enabled", Yaml::Bool(true)),
         ("ingestion_rate", Yaml::Number(10_000_000.into())),
         ("ingestion_burst_size", Yaml::Number(10_000_000.into())),
-        ("max_fetched_chunks_per_query", Yaml::Number(2_000_000.into())),
+        (
+            "max_fetched_chunks_per_query",
+            Yaml::Number(2_000_000.into()),
+        ),
     ];
     for (k, v) in overrides {
         limits.insert(Yaml::String(k.to_string()), v);
@@ -636,7 +643,9 @@ impl SoakCluster {
                 cfg.retention_period
             ));
             if let Some(ref hci) = cfg.head_compaction_interval {
-                args_vec.push(format!("-blocks-storage.tsdb.head-compaction-interval={hci}"));
+                args_vec.push(format!(
+                    "-blocks-storage.tsdb.head-compaction-interval={hci}"
+                ));
             }
             let args: Vec<String> = args_vec.iter().map(|a| q(a)).collect();
             let env: Vec<String> = sts
@@ -821,7 +830,8 @@ impl SoakCluster {
         }
 
         // Wait for memberlist & partition ring convergence so both own partition 0.
-        let want_hosts: BTreeSet<String> = [Side::Go.host(), Side::Rust.host()].into_iter().collect();
+        let want_hosts: BTreeSet<String> =
+            [Side::Go.host(), Side::Rust.host()].into_iter().collect();
         loop {
             let mut all_ok = true;
             for ep in [&self.go, &self.rust] {
@@ -837,7 +847,10 @@ impl SoakCluster {
                 let mut diag = String::new();
                 for ep in [&self.go, &self.rust] {
                     let ring_body = http
-                        .get(format!("http://127.0.0.1:{}/ingester/partition-ring", ep.http_port))
+                        .get(format!(
+                            "http://127.0.0.1:{}/ingester/partition-ring",
+                            ep.http_port
+                        ))
                         .header("Accept", "application/json")
                         .timeout(Duration::from_secs(2))
                         .send()
@@ -917,7 +930,9 @@ async fn check_ring_converged(
     want_hosts: &BTreeSet<String>,
 ) -> bool {
     let Ok(resp) = http
-        .get(format!("http://127.0.0.1:{http_port}/ingester/partition-ring"))
+        .get(format!(
+            "http://127.0.0.1:{http_port}/ingester/partition-ring"
+        ))
         .header("Accept", "application/json")
         .timeout(Duration::from_secs(2))
         .send()
@@ -1028,7 +1043,12 @@ fn clk_tck() -> f64 {
             .arg("CLK_TCK")
             .output()
             .ok()
-            .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok())
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+            })
             .filter(|&v| v > 0.0)
             .unwrap_or(100.0)
     })
@@ -1633,12 +1653,7 @@ async fn run_producer_loop(
                 eph_epoch += 1;
                 let tid = format!("{TENANT_EPHEMERAL_PREFIX}{eph_epoch:06}");
                 let active_until = now_inst + eph_active_dur;
-                current_eph = Some((
-                    tid,
-                    active_until,
-                    now_inst - Duration::from_secs(10),
-                    false,
-                ));
+                current_eph = Some((tid, active_until, now_inst - Duration::from_secs(10), false));
                 while next_eph_start <= now_inst {
                     next_eph_start += eph_interval;
                 }
@@ -1709,9 +1724,7 @@ async fn run_producer_loop(
                     counters
                         .produced_exemplars
                         .fetch_add(tick_exemplars, Ordering::Relaxed);
-                    counters
-                        .produced_ooo
-                        .fetch_add(tick_ooo, Ordering::Relaxed);
+                    counters.produced_ooo.fetch_add(tick_ooo, Ordering::Relaxed);
                     counters
                         .kafka_last_offset
                         .store(last_offset, Ordering::Release);
@@ -2102,7 +2115,10 @@ async fn exercise_single_rpc(
             let st = rpc_health_check(ch.clone()).await?;
             ensure!(st == 1, "expected Health SERVING (1), got {st}");
             let code = rpc_httpgrpc_ready(ch).await?;
-            ensure!(code == 200, "expected /httpgrpc.HTTP/Handle /ready 200, got {code}");
+            ensure!(
+                code == 200,
+                "expected /httpgrpc.HTTP/Handle /ready 200, got {code}"
+            );
         }
     }
     Ok(())
@@ -2218,8 +2234,9 @@ async fn query_stream_decoded(
         for sc in msg.streaming_series_chunks {
             let entry = samples.entry(sc.series_index).or_default();
             for c in sc.chunks {
-                let chunk = EncodedChunk::from_bytes(wire_enc_to_tsdb(c.encoding)?, c.data.to_vec())
-                    .map_err(|e| anyhow!("decode chunk: {e:?}"))?;
+                let chunk =
+                    EncodedChunk::from_bytes(wire_enc_to_tsdb(c.encoding)?, c.data.to_vec())
+                        .map_err(|e| anyhow!("decode chunk: {e:?}"))?;
                 for s in decode_chunk_samples(&chunk).map_err(|e| anyhow!("{e:?}"))? {
                     // QueryStream sets DisableTrimming = true, so open head chunks may include
                     // samples outside [start_ms, end_ms]; filter to the requested window like PromQL.
@@ -2431,7 +2448,13 @@ async fn run_parity_sweep(
         eq_matcher("status_code", "200"),
     ];
     let (go_hq, rust_hq) = tokio::join!(
-        query_stream_decoded(go_ch.clone(), offset, start_ms, end_ms, hist_matchers.clone()),
+        query_stream_decoded(
+            go_ch.clone(),
+            offset,
+            start_ms,
+            end_ms,
+            hist_matchers.clone()
+        ),
         query_stream_decoded(rust_ch.clone(), offset, start_ms, end_ms, hist_matchers)
     );
     let go_hq = go_hq.context("go histogram QueryStream parity")?;
@@ -2465,7 +2488,10 @@ async fn run_parity_sweep(
     let mut rust_vals = rust_lv?.into_inner().label_values;
     go_vals.sort();
     rust_vals.sort();
-    ensure!(go_vals == rust_vals, "LabelValues mismatch: {go_vals:?} vs {rust_vals:?}");
+    ensure!(
+        go_vals == rust_vals,
+        "LabelValues mismatch: {go_vals:?} vs {rust_vals:?}"
+    );
 
     // LabelNames
     let ln_req = || {
@@ -2486,7 +2512,10 @@ async fn run_parity_sweep(
     let mut rust_names = rust_ln?.into_inner().label_names;
     go_names.sort();
     rust_names.sort();
-    ensure!(go_names == rust_names, "LabelNames mismatch: {go_names:?} vs {rust_names:?}");
+    ensure!(
+        go_names == rust_names,
+        "LabelNames mismatch: {go_names:?} vs {rust_names:?}"
+    );
 
     // AllUserStats + /ingester/tenants parity (accounting for ephemeral idle-close jitter)
     let aus_req = || {
@@ -2605,7 +2634,10 @@ async fn run_parity_sweep(
     );
 
     // Health/Check & httpgrpc.HTTP/Handle
-    let (gh, rh) = tokio::join!(rpc_health_check(go_ch.clone()), rpc_health_check(rust_ch.clone()));
+    let (gh, rh) = tokio::join!(
+        rpc_health_check(go_ch.clone()),
+        rpc_health_check(rust_ch.clone())
+    );
     ensure!(gh? == 1 && rh? == 1, "Health/Check not SERVING");
     let (ghg, rhg) = tokio::join!(rpc_httpgrpc_ready(go_ch), rpc_httpgrpc_ready(rust_ch));
     ensure!(ghg? == 200 && rhg? == 200, "httpgrpc /ready not 200");
@@ -2755,7 +2787,11 @@ fn analyze_rss_trend(
         }
         let last_trough = *out.cycle_troughs_mib.last().unwrap();
         out.trough_monotonic_run = run;
-        out.trough_monotonic_gain_mib = if run >= 2 { last_trough - run_start } else { 0.0 };
+        out.trough_monotonic_gain_mib = if run >= 2 {
+            last_trough - run_start
+        } else {
+            0.0
+        };
         let trough_thresh = (run_start * 0.05).max(16.0);
         if run >= 3 && out.trough_monotonic_gain_mib > trough_thresh {
             out.sawtooth_leak_flagged = true;
@@ -2831,7 +2867,13 @@ struct AnomalyTracker {
 }
 
 impl AnomalyTracker {
-    fn observe(&mut self, elapsed_secs: u64, duration_secs: u64, go: &EngineSample, rust: &EngineSample) {
+    fn observe(
+        &mut self,
+        elapsed_secs: u64,
+        duration_secs: u64,
+        go: &EngineSample,
+        rust: &EngineSample,
+    ) {
         let settle_after = 30.min(duration_secs / 3);
         self.go.observe("Go", elapsed_secs, settle_after, go);
         self.rust.observe("Rust", elapsed_secs, settle_after, rust);
@@ -2928,10 +2970,12 @@ fn detect_anomalies(
     }
     let parity_err = counters.parity_failures.load(Ordering::Relaxed);
     if parity_err > 0 {
-        let last = counters.last_parity_error.lock().clone().unwrap_or_default();
-        anomalies.push(format!(
-            "parity_failures = {parity_err} (last: {last})"
-        ));
+        let last = counters
+            .last_parity_error
+            .lock()
+            .clone()
+            .unwrap_or_default();
+        anomalies.push(format!("parity_failures = {parity_err} (last: {last})"));
     }
 
     anomalies
@@ -3131,13 +3175,19 @@ fn write_summary_file(
             "proc VmRSS (MiB)",
             format!("{:.1}", mib(go.proc_stats.vm_rss_bytes)),
             format!("{:.1}", mib(rust.proc_stats.vm_rss_bytes)),
-            ratio(rust.proc_stats.vm_rss_bytes as f64, go.proc_stats.vm_rss_bytes as f64),
+            ratio(
+                rust.proc_stats.vm_rss_bytes as f64,
+                go.proc_stats.vm_rss_bytes as f64,
+            ),
         ),
         (
             "proc RssAnon (MiB)",
             format!("{:.1}", mib(go.proc_stats.rss_anon_bytes)),
             format!("{:.1}", mib(rust.proc_stats.rss_anon_bytes)),
-            ratio(rust.proc_stats.rss_anon_bytes as f64, go.proc_stats.rss_anon_bytes as f64),
+            ratio(
+                rust.proc_stats.rss_anon_bytes as f64,
+                go.proc_stats.rss_anon_bytes as f64,
+            ),
         ),
         (
             "proc RssFile (MiB)",
@@ -3149,7 +3199,10 @@ fn write_summary_file(
             "proc VmData (MiB)",
             format!("{:.1}", mib(go.proc_stats.vm_data_bytes)),
             format!("{:.1}", mib(rust.proc_stats.vm_data_bytes)),
-            ratio(rust.proc_stats.vm_data_bytes as f64, go.proc_stats.vm_data_bytes as f64),
+            ratio(
+                rust.proc_stats.vm_data_bytes as f64,
+                go.proc_stats.vm_data_bytes as f64,
+            ),
         ),
         (
             "proc open FDs",
@@ -3159,8 +3212,14 @@ fn write_summary_file(
         ),
         (
             "proc mmaps (deleted)",
-            format!("{} ({})", go.proc_stats.mmap_count, go.proc_stats.deleted_mmap_count),
-            format!("{} ({})", rust.proc_stats.mmap_count, rust.proc_stats.deleted_mmap_count),
+            format!(
+                "{} ({})",
+                go.proc_stats.mmap_count, go.proc_stats.deleted_mmap_count
+            ),
+            format!(
+                "{} ({})",
+                rust.proc_stats.mmap_count, rust.proc_stats.deleted_mmap_count
+            ),
             "-".to_string(),
         ),
         (
@@ -3189,8 +3248,14 @@ fn write_summary_file(
         ),
         (
             "compactions (ok/fail)",
-            format!("{:.0}/{:.0}", go.metrics.compactions_total, go.metrics.compactions_failed),
-            format!("{:.0}/{:.0}", rust.metrics.compactions_total, rust.metrics.compactions_failed),
+            format!(
+                "{:.0}/{:.0}",
+                go.metrics.compactions_total, go.metrics.compactions_failed
+            ),
+            format!(
+                "{:.0}/{:.0}",
+                rust.metrics.compactions_total, rust.metrics.compactions_failed
+            ),
             "-".to_string(),
         ),
         (
@@ -3207,20 +3272,38 @@ fn write_summary_file(
         ),
         (
             "objstore uploads/fail",
-            format!("{:.0}/{:.0}", go.metrics.objstore_uploads, go.metrics.objstore_failures),
-            format!("{:.0}/{:.0}", rust.metrics.objstore_uploads, rust.metrics.objstore_failures),
+            format!(
+                "{:.0}/{:.0}",
+                go.metrics.objstore_uploads, go.metrics.objstore_failures
+            ),
+            format!(
+                "{:.0}/{:.0}",
+                rust.metrics.objstore_uploads, rust.metrics.objstore_failures
+            ),
             "-".to_string(),
         ),
         (
             "request_duration cnt/err",
-            format!("{:.0}/{:.0}", go.metrics.request_duration_count, go.metrics.request_duration_errors),
-            format!("{:.0}/{:.0}", rust.metrics.request_duration_count, rust.metrics.request_duration_errors),
+            format!(
+                "{:.0}/{:.0}",
+                go.metrics.request_duration_count, go.metrics.request_duration_errors
+            ),
+            format!(
+                "{:.0}/{:.0}",
+                rust.metrics.request_duration_count, rust.metrics.request_duration_errors
+            ),
             "-".to_string(),
         ),
         (
             "queried_series (cnt/sum)",
-            format!("{:.0}/{:.0}", go.metrics.queried_series_count, go.metrics.queried_series_sum),
-            format!("{:.0}/{:.0}", rust.metrics.queried_series_count, rust.metrics.queried_series_sum),
+            format!(
+                "{:.0}/{:.0}",
+                go.metrics.queried_series_count, go.metrics.queried_series_sum
+            ),
+            format!(
+                "{:.0}/{:.0}",
+                rust.metrics.queried_series_count, rust.metrics.queried_series_sum
+            ),
             "-".to_string(),
         ),
         (
@@ -3357,10 +3440,8 @@ async fn main() -> Result<()> {
     let mut rust_rss_pts: Vec<RssPoint> = Vec::new();
     let mut anomaly_tracker = AnomalyTracker::default();
 
-    let mut sigterm =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut sighup =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
 
     loop {
         if start.elapsed() >= total_dur {
@@ -3585,11 +3666,16 @@ async fn main() -> Result<()> {
     eprintln!("[soak] tearing down containers...");
     cluster.teardown().await;
 
-    let summary_txt = fs::read_to_string(cfg.out_dir.join("latest-summary.txt")).unwrap_or_default();
+    let summary_txt =
+        fs::read_to_string(cfg.out_dir.join("latest-summary.txt")).unwrap_or_default();
     println!("{summary_txt}");
 
     if !last_anomalies.is_empty() {
-        bail!("soak detected {} anomalies: {:?}", last_anomalies.len(), last_anomalies);
+        bail!(
+            "soak detected {} anomalies: {:?}",
+            last_anomalies.len(),
+            last_anomalies
+        );
     }
     Ok(())
 }
@@ -3693,7 +3779,15 @@ mod tests {
         let rust_s = mk_sample(true, 700.0, 40, 0);
         let counters = WorkloadCounters::new();
         let tracker = AnomalyTracker::default();
-        let anomalies = detect_anomalies(&cfg, &go_s, &rust_s, &counters, &go_trend, &rust_trend, &tracker);
+        let anomalies = detect_anomalies(
+            &cfg,
+            &go_s,
+            &rust_s,
+            &counters,
+            &go_trend,
+            &rust_trend,
+            &tracker,
+        );
         assert!(anomalies.iter().any(|a| a.contains("exceeds Go")));
     }
 
@@ -3710,7 +3804,10 @@ mod tests {
         let r1 = mk_sample(true, 80.0, 40, 0);
         tracker.observe(30, cfg.duration_secs, &g1, &r1);
         let a1 = detect_anomalies(&cfg, &g1, &r1, &counters, &trend, &trend, &tracker);
-        assert!(a1.is_empty(), "single transient deleted_mmap must not flag: {a1:?}");
+        assert!(
+            a1.is_empty(),
+            "single transient deleted_mmap must not flag: {a1:?}"
+        );
 
         // Next tick resets go deleted mmap, rust has fd jump + deleted mmap tick 1
         let g2 = mk_sample(true, 100.0, 40, 0);

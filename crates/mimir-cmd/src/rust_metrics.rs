@@ -215,7 +215,10 @@ impl RustMetricsCollector {
         } else {
             None
         };
-        Self::with_sources(proc_status_path, Box::new(mimir_common::read_jemalloc_stats))
+        Self::with_sources(
+            proc_status_path,
+            Box::new(mimir_common::read_jemalloc_stats),
+        )
     }
 
     fn with_sources(
@@ -224,7 +227,12 @@ impl RustMetricsCollector {
     ) -> (Self, RustRuntimeMetricsHandle) {
         let handle = RustRuntimeMetricsHandle::new();
         let mut descs = Vec::new();
-        for group in [JEMALLOC_SPECS, PROC_STATUS_SPECS, TOKIO_SPECS, INTERNAL_SPECS] {
+        for group in [
+            JEMALLOC_SPECS,
+            PROC_STATUS_SPECS,
+            TOKIO_SPECS,
+            INTERNAL_SPECS,
+        ] {
             for spec in group {
                 let variable_labels: Vec<String> =
                     spec.labels.iter().map(|s| (*s).to_string()).collect();
@@ -572,8 +580,12 @@ RssShmem:\t2000 kB
         assert!(!names.iter().any(|n| n.starts_with("mimir_rs_jemalloc_")));
         assert!(!names.iter().any(|n| n.starts_with("mimir_rs_process_")));
         assert!(!names.iter().any(|n| n.starts_with("mimir_rs_tokio_")));
-        assert!(names.iter().any(|n| n == "mimir_rs_nanos_slab_mapped_bytes"));
-        assert!(names.iter().any(|n| n == "mimir_rs_scoped_worker_pool_threads"));
+        assert!(names
+            .iter()
+            .any(|n| n == "mimir_rs_nanos_slab_mapped_bytes"));
+        assert!(names
+            .iter()
+            .any(|n| n == "mimir_rs_scoped_worker_pool_threads"));
     }
 
     #[cfg(target_os = "linux")]
@@ -589,7 +601,12 @@ RssShmem:\t2000 kB
                 Some((name, v))
             })
             .collect();
-        assert!(map.get("mimir_rs_process_rss_anon_bytes").copied().unwrap_or(0.0) > 0.0);
+        assert!(
+            map.get("mimir_rs_process_rss_anon_bytes")
+                .copied()
+                .unwrap_or(0.0)
+                > 0.0
+        );
         assert!(map.get("mimir_rs_process_threads").copied().unwrap_or(0.0) >= 1.0);
     }
 }

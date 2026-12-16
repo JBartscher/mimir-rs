@@ -63,16 +63,20 @@ impl RunningMimir {
                 panic!(
                     "mimir exited prematurely with {status}; stderr:
 {}",
-                    self.stderr.lock().unwrap().join("
-")
+                    self.stderr.lock().unwrap().join(
+                        "
+"
+                    )
                 );
             }
             assert!(
                 Instant::now() < deadline,
                 "timed out waiting for HTTP listen addr; stderr:
 {}",
-                self.stderr.lock().unwrap().join("
-")
+                self.stderr.lock().unwrap().join(
+                    "
+"
+                )
             );
             std::thread::sleep(Duration::from_millis(15));
         }
@@ -81,23 +85,33 @@ impl RunningMimir {
     fn wait_for_line(&mut self, needle: &str, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         loop {
-            if self.stderr.lock().unwrap().iter().any(|l| l.contains(needle)) {
+            if self
+                .stderr
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains(needle))
+            {
                 return;
             }
             if let Some(status) = self.child.try_wait().unwrap() {
                 panic!(
                     "mimir exited with {status} before {needle:?}; stderr:
 {}",
-                    self.stderr.lock().unwrap().join("
-")
+                    self.stderr.lock().unwrap().join(
+                        "
+"
+                    )
                 );
             }
             assert!(
                 Instant::now() < deadline,
                 "timed out waiting for {needle:?}; stderr:
 {}",
-                self.stderr.lock().unwrap().join("
-")
+                self.stderr.lock().unwrap().join(
+                    "
+"
+                )
             );
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -124,8 +138,10 @@ impl RunningMimir {
                 panic!(
                     "mimir did not exit; stderr:
 {}",
-                    self.stderr.lock().unwrap().join("
-")
+                    self.stderr.lock().unwrap().join(
+                        "
+"
+                    )
                 );
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -224,7 +240,8 @@ activity_tracker:
         .await
         .unwrap();
     assert!(
-        services_body.contains("<td>memberlist-kv</td>") && services_body.contains("<td>Running</td>"),
+        services_body.contains("<td>memberlist-kv</td>")
+            && services_body.contains("<td>Running</td>"),
         "services:\n{services_body}"
     );
     assert!(
@@ -346,7 +363,11 @@ activity_tracker:
 
     let client = reqwest::Client::new();
     for addr in [&http_a, &http_b] {
-        let r = client.get(format!("http://{addr}/ready")).send().await.unwrap();
+        let r = client
+            .get(format!("http://{addr}/ready"))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), reqwest::StatusCode::OK);
     }
 
@@ -364,8 +385,11 @@ activity_tracker:
         if body.contains("sym-a") && body.contains("sym-b") {
             break;
         }
-        assert!(Instant::now() < deadline, "sym-a did not discover sym-b:
-{body}");
+        assert!(
+            Instant::now() < deadline,
+            "sym-a did not discover sym-b:
+{body}"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
@@ -396,17 +420,26 @@ activity_tracker:
     );
     let proc_fail = RunningMimir::spawn(&[format!("-config.file={}", fail_cfg.display())]);
     let (code, lines) = proc_fail.wait();
-    assert_eq!(code, Some(1), "stderr:
-{}", lines.join("
-"));
+    assert_eq!(
+        code,
+        Some(1),
+        "stderr:
+{}",
+        lines.join(
+            "
+"
+        )
+    );
     assert!(
         lines
             .iter()
             .any(|l| l.contains("module=memberlist-kv") && l.contains("level=error")),
         "expected memberlist-kv failure log; stderr:
 {}",
-        lines.join("
-")
+        lines.join(
+            "
+"
+        )
     );
 }
 
@@ -470,7 +503,11 @@ activity_tracker:
 
     // While MemberlistKv fast-join is stalled (1.5s), /ready MUST stay 503 (ingester-ring waits
     // on await_kv_running_or_stopping).
-    let r = client.get(format!("http://{http_addr}/ready")).send().await.unwrap();
+    let r = client
+        .get(format!("http://{http_addr}/ready"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(
         r.status(),
         reqwest::StatusCode::SERVICE_UNAVAILABLE,
@@ -480,7 +517,11 @@ activity_tracker:
     proc.wait_for_line(r#"msg="Application started""#, Duration::from_secs(15));
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let r = client.get(format!("http://{http_addr}/ready")).send().await.unwrap();
+        let r = client
+            .get(format!("http://{http_addr}/ready"))
+            .send()
+            .await
+            .unwrap();
         if r.status() == reqwest::StatusCode::OK {
             break;
         }
@@ -518,11 +559,20 @@ activity_tracker:
         "-memberlist.watch-prefix-buffer-size=0".to_string(),
     ]);
     let (code, lines) = proc.wait();
-    assert_eq!(code, Some(1), "stderr:
-{}", lines.join("
-"));
-    let joined = lines.join("
-");
+    assert_eq!(
+        code,
+        Some(1),
+        "stderr:
+{}",
+        lines.join(
+            "
+"
+        )
+    );
+    let joined = lines.join(
+        "
+",
+    );
     assert!(
         joined.contains("failed to initialise memberlist client instance:")
             && joined.contains("invalid WatchPrefixBufferSize: must be greater than 0"),
@@ -540,8 +590,12 @@ activity_tracker:
             "-print.config".to_string(),
         ],
     );
-    assert_eq!(ok.exit_code, 0, "stderr:
-{}", ok.stderr);
+    assert_eq!(
+        ok.exit_code, 0,
+        "stderr:
+{}",
+        ok.stderr
+    );
 
     for (flag, want_err) in [
         (
@@ -555,12 +609,23 @@ activity_tracker:
     ] {
         let bad = run_cli_test_mode(
             "mimir",
-            &[format!("-config.file={}", ml_cfg.display()), flag.to_string()],
+            &[
+                format!("-config.file={}", ml_cfg.display()),
+                flag.to_string(),
+            ],
         );
-        assert_eq!(bad.exit_code, 2, "stderr:
-{}", bad.stderr);
-        assert!(bad.stderr.contains(want_err), "stderr:
-{}", bad.stderr);
+        assert_eq!(
+            bad.exit_code, 2,
+            "stderr:
+{}",
+            bad.stderr
+        );
+        assert!(
+            bad.stderr.contains(want_err),
+            "stderr:
+{}",
+            bad.stderr
+        );
     }
 
     // YAML integer for flagext.Bytes rejected like Go.
@@ -573,12 +638,13 @@ activity_tracker:
 ",
     )
     .unwrap();
-    let bad_res = run_cli_test_mode(
-        "mimir",
-        &[format!("-config.file={}", bad_yaml.display())],
+    let bad_res = run_cli_test_mode("mimir", &[format!("-config.file={}", bad_yaml.display())]);
+    assert_eq!(
+        bad_res.exit_code, 1,
+        "stderr:
+{}",
+        bad_res.stderr
     );
-    assert_eq!(bad_res.exit_code, 1, "stderr:
-{}", bad_res.stderr);
     assert!(
         bad_res.stderr.contains("units: unknown unit  in 1048576"),
         "stderr:

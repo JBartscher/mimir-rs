@@ -93,8 +93,12 @@ impl DataPlan<'_> {
                 let body = double_len(1, *value) + int64_len(2, *timestamp_ms);
                 key_len(6) + encoded_len_varint(body as u64) + body
             }
-            DataPlan::Vector { body_len } => key_len(5) + encoded_len_varint(*body_len as u64) + body_len,
-            DataPlan::Matrix { body_len } => key_len(7) + encoded_len_varint(*body_len as u64) + body_len,
+            DataPlan::Vector { body_len } => {
+                key_len(5) + encoded_len_varint(*body_len as u64) + body_len
+            }
+            DataPlan::Matrix { body_len } => {
+                key_len(7) + encoded_len_varint(*body_len as u64) + body_len
+            }
         }
     }
 
@@ -118,7 +122,10 @@ impl DataPlan<'_> {
                 timestamp_ms,
             } => {
                 encode_key(6, WireType::LengthDelimited, buf);
-                encode_varint((double_len(1, *value) + int64_len(2, *timestamp_ms)) as u64, buf);
+                encode_varint(
+                    (double_len(1, *value) + int64_len(2, *timestamp_ms)) as u64,
+                    buf,
+                );
                 put_double(1, *value, buf);
                 put_int64(2, *timestamp_ms, buf);
             }
@@ -489,137 +496,135 @@ mod legacy {
     use mimir_proto::queryrangepb::{PrometheusResponse, SampleStream};
     use prost::Message;
 
-pub fn encode_query_response(resp: &PrometheusResponse) -> Result<Vec<u8>, String> {
-    let status = QueryStatus::from_prometheus_string(&resp.status)? as i32;
-    let error_type = QueryErrorType::from_prometheus_string(&resp.error_type)? as i32;
-    let data = match &resp.data {
-        None => None,
-        Some(data) => Some(match data.result_type.as_str() {
-            "string" => query_response::Data::String(encode_string_data(&data.result)?),
-            "scalar" => query_response::Data::Scalar(encode_scalar_data(&data.result)?),
-            "vector" => query_response::Data::Vector(encode_vector_data(&data.result)?),
-            "matrix" => query_response::Data::Matrix(encode_matrix_data(&data.result)),
-            other => return Err(format!("unknown result type '{other}'")),
-        }),
-    };
-    let response = QueryResponse {
-        status,
-        error_type,
-        error: resp.error.clone(),
-        warnings: resp.warnings.clone(),
-        infos: resp.infos.clone(),
-        data,
-    };
-    Ok(response.encode_to_vec())
-}
+    pub fn encode_query_response(resp: &PrometheusResponse) -> Result<Vec<u8>, String> {
+        let status = QueryStatus::from_prometheus_string(&resp.status)? as i32;
+        let error_type = QueryErrorType::from_prometheus_string(&resp.error_type)? as i32;
+        let data = match &resp.data {
+            None => None,
+            Some(data) => Some(match data.result_type.as_str() {
+                "string" => query_response::Data::String(encode_string_data(&data.result)?),
+                "scalar" => query_response::Data::Scalar(encode_scalar_data(&data.result)?),
+                "vector" => query_response::Data::Vector(encode_vector_data(&data.result)?),
+                "matrix" => query_response::Data::Matrix(encode_matrix_data(&data.result)),
+                other => return Err(format!("unknown result type '{other}'")),
+            }),
+        };
+        let response = QueryResponse {
+            status,
+            error_type,
+            error: resp.error.clone(),
+            warnings: resp.warnings.clone(),
+            infos: resp.infos.clone(),
+            data,
+        };
+        Ok(response.encode_to_vec())
+    }
 
-fn encode_string_data(streams: &[SampleStream]) -> Result<StringData, String> {
-    if streams.len() != 1 {
-        return Err(format!(
-            "expected string response to contain exactly one stream, but it has {}",
-            streams.len()
-        ));
-    }
-    let stream = &streams[0];
-    if stream.samples.len() != 1 {
-        return Err(format!(
-            "expected string response stream to contain exactly one sample, but it has {}",
-            stream.samples.len()
-        ));
-    }
-    if stream.labels.len() != 1 {
-        return Err(format!(
-            "expected string response stream to contain exactly one label, but it has {}",
-            stream.labels.len()
-        ));
-    }
-    let label = &stream.labels[0];
-    if label.name != "value" {
-        return Err(format!(
-            "expected string response stream label to have name 'value', but it has name '{}'",
-            label.name
-        ));
-    }
-    Ok(StringData {
-        value: label.value.clone(),
-        timestamp_ms: stream.samples[0].timestamp_ms,
-    })
-}
-
-fn encode_scalar_data(streams: &[SampleStream]) -> Result<ScalarData, String> {
-    if streams.len() != 1 {
-        return Err(format!(
-            "expected scalar response to contain exactly one stream, but it has {}",
-            streams.len()
-        ));
-    }
-    let stream = &streams[0];
-    if stream.samples.len() != 1 {
-        return Err(format!(
-            "expected scalar response stream to contain exactly one sample, but it has {}",
-            stream.samples.len()
-        ));
-    }
-    Ok(ScalarData {
-        value: stream.samples[0].value,
-        timestamp_ms: stream.samples[0].timestamp_ms,
-    })
-}
-
-fn encode_vector_data(streams: &[SampleStream]) -> Result<VectorData, String> {
-    let mut samples = Vec::new();
-    let mut histograms = Vec::new();
-    for stream in streams {
-        let metric = labels_to_string_array(&stream.labels);
-        if stream.samples.len() == 1 {
-            samples.push(VectorSample {
-                metric,
-                value: stream.samples[0].value,
-                timestamp_ms: stream.samples[0].timestamp_ms,
-            });
-        } else if stream.histograms.len() == 1 {
-            histograms.push(VectorHistogram {
-                metric,
-                histogram: stream.histograms[0].histogram.clone(),
-                timestamp_ms: stream.histograms[0].timestamp_ms,
-            });
-        } else {
+    fn encode_string_data(streams: &[SampleStream]) -> Result<StringData, String> {
+        if streams.len() != 1 {
             return Err(format!(
+                "expected string response to contain exactly one stream, but it has {}",
+                streams.len()
+            ));
+        }
+        let stream = &streams[0];
+        if stream.samples.len() != 1 {
+            return Err(format!(
+                "expected string response stream to contain exactly one sample, but it has {}",
+                stream.samples.len()
+            ));
+        }
+        if stream.labels.len() != 1 {
+            return Err(format!(
+                "expected string response stream to contain exactly one label, but it has {}",
+                stream.labels.len()
+            ));
+        }
+        let label = &stream.labels[0];
+        if label.name != "value" {
+            return Err(format!(
+                "expected string response stream label to have name 'value', but it has name '{}'",
+                label.name
+            ));
+        }
+        Ok(StringData {
+            value: label.value.clone(),
+            timestamp_ms: stream.samples[0].timestamp_ms,
+        })
+    }
+
+    fn encode_scalar_data(streams: &[SampleStream]) -> Result<ScalarData, String> {
+        if streams.len() != 1 {
+            return Err(format!(
+                "expected scalar response to contain exactly one stream, but it has {}",
+                streams.len()
+            ));
+        }
+        let stream = &streams[0];
+        if stream.samples.len() != 1 {
+            return Err(format!(
+                "expected scalar response stream to contain exactly one sample, but it has {}",
+                stream.samples.len()
+            ));
+        }
+        Ok(ScalarData {
+            value: stream.samples[0].value,
+            timestamp_ms: stream.samples[0].timestamp_ms,
+        })
+    }
+
+    fn encode_vector_data(streams: &[SampleStream]) -> Result<VectorData, String> {
+        let mut samples = Vec::new();
+        let mut histograms = Vec::new();
+        for stream in streams {
+            let metric = labels_to_string_array(&stream.labels);
+            if stream.samples.len() == 1 {
+                samples.push(VectorSample {
+                    metric,
+                    value: stream.samples[0].value,
+                    timestamp_ms: stream.samples[0].timestamp_ms,
+                });
+            } else if stream.histograms.len() == 1 {
+                histograms.push(VectorHistogram {
+                    metric,
+                    histogram: stream.histograms[0].histogram.clone(),
+                    timestamp_ms: stream.histograms[0].timestamp_ms,
+                });
+            } else {
+                return Err(format!(
                 "expected vector response series to contain exactly one float sample or one histogram, but it contains {} float sample(s) and {} histogram(s)",
                 stream.samples.len(),
                 stream.histograms.len()
             ));
+            }
+        }
+        Ok(VectorData {
+            samples,
+            histograms,
+        })
+    }
+
+    fn encode_matrix_data(streams: &[SampleStream]) -> MatrixData {
+        MatrixData {
+            series: streams
+                .iter()
+                .map(|stream| MatrixSeries {
+                    metric: labels_to_string_array(&stream.labels),
+                    samples: stream.samples.clone(),
+                    histograms: stream.histograms.clone(),
+                })
+                .collect(),
         }
     }
-    Ok(VectorData {
-        samples,
-        histograms,
-    })
-}
 
-fn encode_matrix_data(streams: &[SampleStream]) -> MatrixData {
-    MatrixData {
-        series: streams
-            .iter()
-            .map(|stream| MatrixSeries {
-                metric: labels_to_string_array(&stream.labels),
-                samples: stream.samples.clone(),
-                histograms: stream.histograms.clone(),
-            })
-            .collect(),
+    fn labels_to_string_array(labels: &[LabelAdapter]) -> Vec<String> {
+        let mut values = Vec::with_capacity(labels.len() * 2);
+        for label in labels {
+            values.push(label.name.clone());
+            values.push(label.value.clone());
+        }
+        values
     }
-}
-
-fn labels_to_string_array(labels: &[LabelAdapter]) -> Vec<String> {
-    let mut values = Vec::with_capacity(labels.len() * 2);
-    for label in labels {
-        values.push(label.name.clone());
-        values.push(label.value.clone());
-    }
-    values
-}
-
-
 }
 
 #[cfg(test)]
@@ -699,11 +704,20 @@ mod tests {
         let mut timeout = failed.clone();
         timeout.error_type = "timeout".to_string();
         vec![
-            response("scalar", vec![stream(&[], &[(1_700_000_000_123, 2.5)], Vec::new())]),
+            response(
+                "scalar",
+                vec![stream(&[], &[(1_700_000_000_123, 2.5)], Vec::new())],
+            ),
             response("scalar", vec![stream(&[], &[(0, 0.0)], Vec::new())]),
             response("scalar", vec![stream(&[], &[(-5, -0.0)], Vec::new())]),
-            response("string", vec![stream(&[("value", "héllo")], &[(1500, 0.0)], Vec::new())]),
-            response("string", vec![stream(&[("value", "")], &[(0, 0.0)], Vec::new())]),
+            response(
+                "string",
+                vec![stream(&[("value", "héllo")], &[(1500, 0.0)], Vec::new())],
+            ),
+            response(
+                "string",
+                vec![stream(&[("value", "")], &[(0, 0.0)], Vec::new())],
+            ),
             response(
                 "vector",
                 vec![
@@ -766,10 +780,16 @@ mod tests {
             response("string", vec![one_sample(), one_sample()]),
             response("string", vec![stream(&[("value", "v")], &[], Vec::new())]),
             response("string", vec![stream(&[], &[(1, 1.0)], Vec::new())]),
-            response("string", vec![stream(&[("other", "v")], &[(1, 1.0)], Vec::new())]),
+            response(
+                "string",
+                vec![stream(&[("other", "v")], &[(1, 1.0)], Vec::new())],
+            ),
             response("scalar", Vec::new()),
             response("scalar", vec![stream(&[], &[], Vec::new())]),
-            response("scalar", vec![stream(&[], &[(1, 1.0), (2, 2.0)], Vec::new())]),
+            response(
+                "scalar",
+                vec![stream(&[], &[(1, 1.0), (2, 2.0)], Vec::new())],
+            ),
             response("vector", vec![stream(&[("a", "b")], &[], Vec::new())]),
             response(
                 "vector",
@@ -777,7 +797,11 @@ mod tests {
             ),
             response(
                 "vector",
-                vec![stream(&[("a", "b")], &[], vec![histogram_pair(1), histogram_pair(2)])],
+                vec![stream(
+                    &[("a", "b")],
+                    &[],
+                    vec![histogram_pair(1), histogram_pair(2)],
+                )],
             ),
         ];
         for resp in cases {
@@ -801,11 +825,7 @@ mod tests {
                 continue;
             }
             let decoded = decode_query_response(&bytes).unwrap();
-            assert_eq!(
-                encode_query_response(&decoded).unwrap(),
-                bytes,
-                "{resp:?}"
-            );
+            assert_eq!(encode_query_response(&decoded).unwrap(), bytes, "{resp:?}");
         }
     }
 
@@ -819,7 +839,10 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(labels.len(), 2);
-        assert_eq!((labels[1].name.as_str(), labels[1].value.as_str()), ("b", "2"));
+        assert_eq!(
+            (labels[1].name.as_str(), labels[1].value.as_str()),
+            ("b", "2")
+        );
         assert!(labels_from_string_array(Vec::new()).unwrap().is_empty());
         assert_eq!(
             labels_from_string_array(vec!["a".to_string()]),

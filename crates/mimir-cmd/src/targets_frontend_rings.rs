@@ -119,9 +119,7 @@ fn duration_field(cfg: &MimirConfig, path: &[&str], flag: &str, default: Duratio
 }
 
 /// pkg/util/ring_config.go CommonRingConfig for querier.ring.
-pub(crate) fn querier_ring_config(
-    cfg: &MimirConfig,
-) -> Result<mimir_config::ingester::RingConfig> {
+pub(crate) fn querier_ring_config(cfg: &MimirConfig) -> Result<mimir_config::ingester::RingConfig> {
     Ok(mimir_config::ingester::RingConfig {
         kvstore: crate::targets_storegateway::kv_store_config_csv(cfg, "querier", &["ring"])?,
         instance_interface_names: crate::targets_storegateway::effective_string_list(
@@ -451,10 +449,7 @@ pub(crate) fn build_rings(
     })
 }
 
-pub(crate) fn router(
-    rings: &QueryFrontendRings,
-    ingester_http_serves_ring: bool,
-) -> Router {
+pub(crate) fn router(rings: &QueryFrontendRings, ingester_http_serves_ring: bool) -> Router {
     let mut router = Router::new();
     let mut routes = Vec::new();
     // When the ingester module runs in this process it registers /ingester/ring on the

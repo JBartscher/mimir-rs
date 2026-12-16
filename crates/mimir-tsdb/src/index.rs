@@ -430,7 +430,11 @@ impl IndexWriter {
     pub fn add_symbol(&mut self, sym: &str) -> Result<(), IndexError> {
         self.ensure_stage(WriterStage::Symbols)?;
         if self.num_symbols != 0 {
-            let last_bytes = symbol_bytes(&self.symbols_arena, &self.symbol_offsets, self.num_symbols - 1);
+            let last_bytes = symbol_bytes(
+                &self.symbols_arena,
+                &self.symbol_offsets,
+                self.num_symbols - 1,
+            );
             if sym.as_bytes() <= last_bytes {
                 return Err(IndexError::OutOfOrderSymbol(sym.to_string()));
             }
@@ -582,8 +586,9 @@ impl IndexWriter {
                     .ok_or_else(|| IndexError::UnknownSymbol(value.to_string()))?,
             };
 
-            self.next_label_cache
-                .push((n_start, n_end, name_idx, count_slot, v_start, v_end, val_idx));
+            self.next_label_cache.push((
+                n_start, n_end, name_idx, count_slot, v_start, v_end, val_idx,
+            ));
             self.buf2.put_uvarint32(name_idx);
             self.buf2.put_uvarint32(val_idx);
         }
@@ -591,14 +596,16 @@ impl IndexWriter {
         self.buf2.put_uvarint(chunks.len());
         if let Some(c0) = chunks.first() {
             self.buf2.put_varint64(c0.min_time);
-            self.buf2
-                .put_uvarint64(u64::from_ne_bytes(c0.max_time.wrapping_sub(c0.min_time).to_ne_bytes()));
+            self.buf2.put_uvarint64(u64::from_ne_bytes(
+                c0.max_time.wrapping_sub(c0.min_time).to_ne_bytes(),
+            ));
             self.buf2.put_uvarint64(c0.ref_id);
             let mut t0 = c0.max_time;
             let mut ref0 = i64::from_ne_bytes(c0.ref_id.to_ne_bytes());
             for c in &chunks[1..] {
-                self.buf2
-                    .put_uvarint64(u64::from_ne_bytes(c.min_time.wrapping_sub(t0).to_ne_bytes()));
+                self.buf2.put_uvarint64(u64::from_ne_bytes(
+                    c.min_time.wrapping_sub(t0).to_ne_bytes(),
+                ));
                 self.buf2.put_uvarint64(u64::from_ne_bytes(
                     c.max_time.wrapping_sub(c.min_time).to_ne_bytes(),
                 ));
@@ -801,8 +808,7 @@ impl IndexWriter {
                         let lno = dec.uvarint32()?;
                         let lvo = dec.uvarint32()?;
                         if let Some(&slot) = lno_to_slot.get(&lno) {
-                            batch_packed[slot]
-                                .push((u64::from(lvo) << 32) | u64::from(series_id));
+                            batch_packed[slot].push((u64::from(lvo) << 32) | u64::from(series_id));
                         }
                     }
                     cur += header_consumed + entry_len + 4;
@@ -1096,7 +1102,8 @@ impl IndexReader {
                 parse_postings_offset_table_v1(&mmap, postings_table_off)?;
             let mut name_cache = HashMap::with_capacity(name_offsets.len());
             for (name, (name_off, name_len)) in name_offsets {
-                let sid = reverse_lookup_symbol(&mmap, &symbol_offsets, num_symbols, &name, version)?;
+                let sid =
+                    reverse_lookup_symbol(&mmap, &symbol_offsets, num_symbols, &name, version)?;
                 name_cache.insert(sid, (name_off, name_len));
             }
             (Vec::new(), postings_v1, name_cache)
@@ -1538,7 +1545,8 @@ impl IndexReader {
 
     #[inline]
     fn series_offset(&self, ref_id: u64) -> Result<usize, IndexError> {
-        let r = usize::try_from(ref_id).map_err(|_| IndexError::Encoding(EncodingError::InvalidSize))?;
+        let r = usize::try_from(ref_id)
+            .map_err(|_| IndexError::Encoding(EncodingError::InvalidSize))?;
         if self.version == INDEX_FORMAT_V1 {
             Ok(r)
         } else {
@@ -1708,8 +1716,7 @@ impl IndexReader {
             return Err(IndexError::Encoding(EncodingError::InvalidSize));
         }
         let payload_len =
-            u32::from_be_bytes(self.mmap[table_start..payload_start].try_into().unwrap())
-                as usize;
+            u32::from_be_bytes(self.mmap[table_start..payload_start].try_into().unwrap()) as usize;
         let payload_end = payload_start
             .checked_add(payload_len)
             .ok_or(IndexError::Encoding(EncodingError::InvalidSize))?;
@@ -2051,8 +2058,7 @@ impl IndexReader {
             return Err(IndexError::Encoding(EncodingError::InvalidSize));
         }
         let payload_len =
-            u32::from_be_bytes(self.mmap[table_start..payload_start].try_into().unwrap())
-                as usize;
+            u32::from_be_bytes(self.mmap[table_start..payload_start].try_into().unwrap()) as usize;
         let payload_end = payload_start
             .checked_add(payload_len)
             .ok_or(IndexError::Encoding(EncodingError::InvalidSize))?;
@@ -2111,7 +2117,9 @@ impl IndexReader {
                 }
                 match self.decode_postings_iter_at(off) {
                     Ok(p) => its.push(Box::new(p)),
-                    Err(e) => return Box::new(ErrPostingsIter::new(PostingsError::Index(e.to_string()))),
+                    Err(e) => {
+                        return Box::new(ErrPostingsIter::new(PostingsError::Index(e.to_string())))
+                    }
                 }
             }
             return merge_iters(its);
@@ -2125,12 +2133,13 @@ impl IndexReader {
         };
         let last_val = self.mmap_str(last.val_off, last.val_len);
         let mut its: Vec<Box<dyn PostingsIter>> = Vec::new();
-        let res = self.traverse_posting_offsets_ctx(ctx, first.table_rel_off, |val, postings_off| {
-            if pred(val) {
-                its.push(Box::new(self.decode_postings_iter_at(postings_off)?));
-            }
-            Ok(val != last_val)
-        });
+        let res =
+            self.traverse_posting_offsets_ctx(ctx, first.table_rel_off, |val, postings_off| {
+                if pred(val) {
+                    its.push(Box::new(self.decode_postings_iter_at(postings_off)?));
+                }
+                Ok(val != last_val)
+            });
         match res {
             Ok(()) => merge_iters(its),
             Err(IndexError::ContextCanceled(msg)) => {
@@ -2142,7 +2151,9 @@ impl IndexReader {
 
     /// Streaming `PostingsForAllLabelValues`, matching Go `index.Reader.PostingsForAllLabelValues`.
     pub fn postings_for_all_values_iter(&self, name: &str) -> Box<dyn PostingsIter> {
-        self.postings_for_label_matching_iter_ctx(&crate::postings::NoopContext, name, &mut |_| true)
+        self.postings_for_label_matching_iter_ctx(&crate::postings::NoopContext, name, &mut |_| {
+            true
+        })
     }
 
     /// Filters `p` to series whose `Labels::stable_hash() % shard_count == shard_index`,
@@ -2552,9 +2563,9 @@ fn fast_uvarint64(dec: &mut Decbuf<'_>) -> Result<u64, EncodingError> {
             let b2 = b[2];
             if b2 < 0x80 {
                 dec.buf = &b[3..];
-                return Ok(
-                    u64::from(b0 & 0x7f) | (u64::from(b1 & 0x7f) << 7) | (u64::from(b2) << 14),
-                );
+                return Ok(u64::from(b0 & 0x7f)
+                    | (u64::from(b1 & 0x7f) << 7)
+                    | (u64::from(b2) << 14));
             }
         }
     }
@@ -2776,8 +2787,8 @@ fn parse_postings_offset_table_payload(
         let name_end = orig_len - dec.len();
         let name_off = u32::try_from(name_end - name.len())
             .map_err(|_| IndexError::Encoding(EncodingError::InvalidSize))?;
-        let name_len =
-            u32::try_from(name.len()).map_err(|_| IndexError::Encoding(EncodingError::InvalidSize))?;
+        let name_len = u32::try_from(name.len())
+            .map_err(|_| IndexError::Encoding(EncodingError::InvalidSize))?;
 
         let value = dec.uvarint_str()?;
         let val_end = orig_len - dec.len();
@@ -3172,30 +3183,36 @@ mod tests {
         let sim_payload_start = (u32::MAX as usize) + 64;
 
         let e_name = entries[0][0];
-        let (ns, ne) = resolve_posting_str_range(sim_payload_start, e_name.name_off, e_name.name_len);
+        let (ns, ne) =
+            resolve_posting_str_range(sim_payload_start, e_name.name_off, e_name.name_len);
         let (vs, ve) = resolve_posting_str_range(sim_payload_start, e_name.val_off, e_name.val_len);
         assert!(ns > u32::MAX as usize);
         assert!(vs > u32::MAX as usize);
         assert_eq!(
-            std::str::from_utf8(&payload_bytes[ns - sim_payload_start..ne - sim_payload_start]).unwrap(),
+            std::str::from_utf8(&payload_bytes[ns - sim_payload_start..ne - sim_payload_start])
+                .unwrap(),
             "__name__"
         );
         assert_eq!(
-            std::str::from_utf8(&payload_bytes[vs - sim_payload_start..ve - sim_payload_start]).unwrap(),
+            std::str::from_utf8(&payload_bytes[vs - sim_payload_start..ve - sim_payload_start])
+                .unwrap(),
             "http_requests_total"
         );
 
         let e_job = entries[1][0];
-        let (ns2, ne2) = resolve_posting_str_range(sim_payload_start, e_job.name_off, e_job.name_len);
+        let (ns2, ne2) =
+            resolve_posting_str_range(sim_payload_start, e_job.name_off, e_job.name_len);
         let (vs2, ve2) = resolve_posting_str_range(sim_payload_start, e_job.val_off, e_job.val_len);
         assert!(ns2 > u32::MAX as usize);
         assert!(vs2 > u32::MAX as usize);
         assert_eq!(
-            std::str::from_utf8(&payload_bytes[ns2 - sim_payload_start..ne2 - sim_payload_start]).unwrap(),
+            std::str::from_utf8(&payload_bytes[ns2 - sim_payload_start..ne2 - sim_payload_start])
+                .unwrap(),
             "job"
         );
         assert_eq!(
-            std::str::from_utf8(&payload_bytes[vs2 - sim_payload_start..ve2 - sim_payload_start]).unwrap(),
+            std::str::from_utf8(&payload_bytes[vs2 - sim_payload_start..ve2 - sim_payload_start])
+                .unwrap(),
             "api"
         );
     }
@@ -3206,7 +3223,9 @@ mod tests {
         unsorted_postings: bool,
     }
 
-    fn build_format_v1_index_bytes(input: &FormatV1TestInput) -> (Vec<u8>, Vec<u64>, HashMap<String, u32>) {
+    fn build_format_v1_index_bytes(
+        input: &FormatV1TestInput,
+    ) -> (Vec<u8>, Vec<u64>, HashMap<String, u32>) {
         let mut syms = input.symbols.clone();
         syms.sort();
         syms.dedup();
@@ -3494,7 +3513,10 @@ mod tests {
             vec!["__name__", "env", "job"]
         );
 
-        assert_eq!(r.postings("job", &["worker"]).unwrap(), vec![all[1], all[2]]);
+        assert_eq!(
+            r.postings("job", &["worker"]).unwrap(),
+            vec![all[1], all[2]]
+        );
         assert_eq!(r.postings("job", &["worker", "web_api"]).unwrap(), all);
         assert_eq!(r.postings_for_all_values("env").unwrap(), all);
         assert_eq!(
@@ -3504,7 +3526,10 @@ mod tests {
         );
 
         let m = LabelMatcher::new(MatchType::Equal, "env", "prod").unwrap();
-        assert_eq!(postings_for_matchers(&r, &[m]).unwrap(), vec![all[0], all[2]]);
+        assert_eq!(
+            postings_for_matchers(&r, &[m]).unwrap(),
+            vec![all[0], all[2]]
+        );
     }
 
     #[test]
@@ -3611,7 +3636,10 @@ mod tests {
         let (lbl1, _) = r.series(sids[0]).unwrap();
         let (lbl3, _) = r.series(sids[1]).unwrap();
         assert_eq!(lbl1, s1);
-        assert_eq!(lbl3, s3, "prev_label_cache must not poison S3 with failed S2 symbol");
+        assert_eq!(
+            lbl3, s3,
+            "prev_label_cache must not poison S3 with failed S2 symbol"
+        );
     }
 
     #[test]
@@ -3644,7 +3672,11 @@ mod tests {
             let lbls = if i == 0 {
                 Labels::from_pairs([("__name__", "m"), ("big", &long_val), ("env", "prod")])
             } else {
-                Labels::from_pairs([("__name__", "m"), ("a", &format!("pod-{i:03}")), ("env", "prod")])
+                Labels::from_pairs([
+                    ("__name__", "m"),
+                    ("a", &format!("pod-{i:03}")),
+                    ("env", "prod"),
+                ])
             };
             series.push(lbls);
         }
@@ -3750,7 +3782,11 @@ mod tests {
         let sids = r.postings("__name__", &["metric_x"]).unwrap();
         assert_eq!(sids.len(), expected.len());
         // Preallocate sufficient capacity and verify every decode reuses the exact backing buffers.
-        let max_lbl_len = expected.iter().map(|(l, _)| l.as_bytes().len()).max().unwrap();
+        let max_lbl_len = expected
+            .iter()
+            .map(|(l, _)| l.as_bytes().len())
+            .max()
+            .unwrap();
         let max_chks_len = expected.iter().map(|(_, c)| c.len()).max().unwrap();
         let mut raw_buf = Vec::with_capacity(max_lbl_len + 64);
         let mut chks_buf = Vec::with_capacity(max_chks_len + 4);
@@ -3767,7 +3803,11 @@ mod tests {
             let l2 = r.series_into(*sid, &mut chks_buf).unwrap();
             assert_eq!(&l2, exp_lbls);
             assert_eq!(&chks_buf, exp_chks);
-            assert_eq!(chks_buf.as_ptr(), chks_ptr, "series_into reallocated chks_buf");
+            assert_eq!(
+                chks_buf.as_ptr(),
+                chks_ptr,
+                "series_into reallocated chks_buf"
+            );
             assert_eq!(chks_buf.capacity(), chks_cap);
 
             let validated = r
@@ -3778,7 +3818,11 @@ mod tests {
             assert_eq!(&chks_buf, exp_chks);
             assert_eq!(raw_buf.as_ptr(), raw_ptr, "raw decode reallocated raw_buf");
             assert_eq!(raw_buf.capacity(), raw_cap);
-            assert_eq!(chks_buf.as_ptr(), chks_ptr, "raw decode reallocated chks_buf");
+            assert_eq!(
+                chks_buf.as_ptr(),
+                chks_ptr,
+                "raw decode reallocated chks_buf"
+            );
             assert_eq!(chks_buf.capacity(), chks_cap);
             assert_eq!(r.series_stable_hash(*sid).unwrap(), exp_lbls.stable_hash());
         }

@@ -268,9 +268,7 @@ impl PromLabels {
                 return Err("string too long to encode as label");
             }
             cap = cap
-                .checked_add(
-                    stringlabel_size_len(nlen) + nlen + stringlabel_size_len(vlen) + vlen,
-                )
+                .checked_add(stringlabel_size_len(nlen) + nlen + stringlabel_size_len(vlen) + vlen)
                 .ok_or("string too long to encode as label")?;
         }
         let mut data = Vec::with_capacity(cap);
@@ -291,7 +289,11 @@ pub const MAX_STRINGLABEL_LEN: usize = (1 << 24) - 1;
 
 #[inline]
 fn stringlabel_size_len(len: usize) -> usize {
-    if len < 255 { 1 } else { 4 }
+    if len < 255 {
+        1
+    } else {
+        4
+    }
 }
 
 #[inline]
@@ -352,8 +354,10 @@ fn hash_stringlabels_iter<'a>(iter: impl Iterator<Item = (&'a [u8], &'a [u8])>) 
             update_stringlabel_hasher(h, value);
             continue;
         }
-        let needed =
-            stringlabel_size_len(name.len()) + name.len() + stringlabel_size_len(value.len()) + value.len();
+        let needed = stringlabel_size_len(name.len())
+            + name.len()
+            + stringlabel_size_len(value.len())
+            + value.len();
         if pos + needed <= stack.len() {
             write_stringlabel_into_buf(&mut stack, &mut pos, name);
             write_stringlabel_into_buf(&mut stack, &mut pos, value);
@@ -449,7 +453,6 @@ pub fn hash_label_pairs(ls: &[cortexpb::LabelPair]) -> u64 {
         None => xxh64(&stack[..pos], 0),
     }
 }
-
 
 #[inline]
 pub fn are_str_pairs_sorted_by_name(pairs: &[(&str, &str)]) -> bool {
@@ -660,9 +663,9 @@ impl ContiguousLabels {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.offsets.iter().map(|&(ns, ne, vs, ve)| {
-            (&self.backing[ns..ne], &self.backing[vs..ve])
-        })
+        self.offsets
+            .iter()
+            .map(|&(ns, ne, vs, ve)| (&self.backing[ns..ne], &self.backing[vs..ve]))
     }
 
     pub fn to_vec(&self) -> Vec<PromLabel> {
@@ -1271,7 +1274,9 @@ pub fn from_float_histogram_to_histogram_proto(
         sum: fh.sum,
         schema: fh.schema,
         zero_threshold: fh.zero_threshold,
-        zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountFloat(fh.zero_count)),
+        zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountFloat(
+            fh.zero_count,
+        )),
         negative_spans: from_spans_to_spans_proto(&fh.negative_spans),
         negative_deltas: Vec::new(),
         negative_counts: fh.negative_buckets.clone(),
@@ -1330,12 +1335,7 @@ fn get_bound_exponential(idx: i32, schema: i32) -> f64 {
     let frac = match schema {
         0 => 0.5_f64,
         1 => [0.5_f64, sqrt_half][frac_idx],
-        2 => [
-            0.5_f64,
-            0.5946035575013605,
-            sqrt_half,
-            0.8408964152537144,
-        ][frac_idx],
+        2 => [0.5_f64, 0.5946035575013605, sqrt_half, 0.8408964152537144][frac_idx],
         _ => {
             // Exact formula matching Prometheus precomputed bounds table: 2^((frac_idx / 2^schema) - 1)
             2.0_f64.powf((frac_idx as f64) / ((1u32 << schema) as f64) - 1.0)
@@ -1389,11 +1389,12 @@ fn collect_buckets(
                     -get_bound(idx - 1, schema, custom_values),
                 )
             };
-            let (lower_inc, upper_inc) = if schema == cortexpb::NATIVE_HISTOGRAMS_WITH_CUSTOM_BUCKETS_SCHEMA {
-                (idx == 0, true)
-            } else {
-                (lower < 0.0, upper > 0.0)
-            };
+            let (lower_inc, upper_inc) =
+                if schema == cortexpb::NATIVE_HISTOGRAMS_WITH_CUSTOM_BUCKETS_SCHEMA {
+                    (idx == 0, true)
+                } else {
+                    (lower < 0.0, upper > 0.0)
+                };
             let boundaries = match (lower_inc, upper_inc) {
                 (true, true) => 3,
                 (true, false) => 1,
@@ -1434,9 +1435,7 @@ pub fn from_float_histogram_to_prom_histogram(h: &PromFloatHistogram) -> PromSam
             buckets.push(b);
         }
     }
-    if h.zero_count != 0.0
-        && h.schema != cortexpb::NATIVE_HISTOGRAMS_WITH_CUSTOM_BUCKETS_SCHEMA
-    {
+    if h.zero_count != 0.0 && h.schema != cortexpb::NATIVE_HISTOGRAMS_WITH_CUSTOM_BUCKETS_SCHEMA {
         buckets.push(PromHistogramBucket {
             boundaries: 3,
             lower: -h.zero_threshold,
@@ -1523,7 +1522,8 @@ pub fn marshal_float_sample_json(sample: cortexpb::FloatSample) -> Result<String
     } else {
         t.to_string()
     };
-    let v_str = serde_json::to_string(&format_prom_float(sample.value)).map_err(|e| e.to_string())?;
+    let v_str =
+        serde_json::to_string(&format_prom_float(sample.value)).map_err(|e| e.to_string())?;
     Ok(format!("[{t_str},{v_str}]"))
 }
 
@@ -1641,15 +1641,18 @@ pub fn unmarshal_sample_histogram_pair_json(
             .as_i64()
             .ok_or_else(|| "expected boundaries int".to_string())? as i32;
         let lower = parse_prom_float(
-            ba[1].as_str()
+            ba[1]
+                .as_str()
                 .ok_or_else(|| "expected lower string".to_string())?,
         )?;
         let upper = parse_prom_float(
-            ba[2].as_str()
+            ba[2]
+                .as_str()
                 .ok_or_else(|| "expected upper string".to_string())?,
         )?;
         let bcount = parse_prom_float(
-            ba[3].as_str()
+            ba[3]
+                .as_str()
                 .ok_or_else(|| "expected count string".to_string())?,
         )?;
         buckets.push(cortexpb::HistogramBucket {
@@ -1795,7 +1798,10 @@ mod shared_labels_tests {
         let shared = SharedPromLabels::new(small_prom.clone());
         assert_eq!(shared, small_prom);
         assert_eq!(small_prom, shared);
-        assert_eq!(shared.try_stringlabels_bytes().unwrap().as_ref(), expected_small_bytes.as_slice());
+        assert_eq!(
+            shared.try_stringlabels_bytes().unwrap().as_ref(),
+            expected_small_bytes.as_slice()
+        );
         let expected_small_hash = xxh64(&expected_small_bytes, 0);
         assert_eq!(small_prom.hash(), expected_small_hash);
         assert_eq!(hash_label_pairs(&small), expected_small_hash);
@@ -1818,7 +1824,10 @@ mod shared_labels_tests {
         expected_boundary.extend_from_slice(b"k2");
         expected_boundary.extend_from_slice(&[255, 255, 0, 0]);
         expected_boundary.extend_from_slice(v255.as_bytes());
-        assert_eq!(boundary.try_encode_stringlabels_bytes().unwrap().as_ref(), expected_boundary.as_slice());
+        assert_eq!(
+            boundary.try_encode_stringlabels_bytes().unwrap().as_ref(),
+            expected_boundary.as_slice()
+        );
         assert_eq!(boundary.hash(), xxh64(&expected_boundary, 0));
 
         // Unsorted pairs & adapters canonicalize to identical sorted labels & hashes.
@@ -1830,7 +1839,10 @@ mod shared_labels_tests {
         let reversed_adapters: Vec<LabelAdapter> =
             reversed_pairs.iter().map(LabelAdapter::from).collect();
         assert_eq!(from_label_pairs_to_labels(&reversed_pairs), small_prom);
-        assert_eq!(from_label_adapters_to_labels_with_copy(&reversed_adapters), small_prom);
+        assert_eq!(
+            from_label_adapters_to_labels_with_copy(&reversed_adapters),
+            small_prom
+        );
         assert_eq!(hash_label_pairs(&reversed_pairs), expected_small_hash);
         assert_eq!(hash_label_adapters(&reversed_adapters), expected_small_hash);
 

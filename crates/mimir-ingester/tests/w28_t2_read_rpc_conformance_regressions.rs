@@ -15,7 +15,9 @@ use std::task::{Context, Poll};
 
 use axum::http;
 use bytes::Bytes;
-use mimir_common::activitytracker::{load_unfinished_entries, ActivityTracker, ActivityTrackerConfig};
+use mimir_common::activitytracker::{
+    load_unfinished_entries, ActivityTracker, ActivityTrackerConfig,
+};
 use mimir_ingester::activity::{label_matcher_to_string, request_activity, ActivityRequest};
 use mimir_ingester::mirror_querier::{
     ChunkBlockMeta, ChunkQuerier, ChunkSeries, ChunkSeriesSet, MirroredChunkQuerier, QuerierError,
@@ -116,7 +118,9 @@ async fn grpc_unary_call<Req: Message, Resp: Message + Default>(
         .header("content-type", "application/grpc")
         .header("te", "trailers")
         .header("x-scope-orgid", tenant)
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(grpc_frame(req)))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+            grpc_frame(req),
+        ))))
         .unwrap();
     let resp = svc.oneshot(http_req).await.unwrap();
     let (_, status, data) = collect_grpc_http_resp(resp).await;
@@ -143,7 +147,9 @@ async fn grpc_stream_call<Req: Message, Resp: Message + Default>(
         .header("content-type", "application/grpc")
         .header("te", "trailers")
         .header("x-scope-orgid", tenant)
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(grpc_frame(req)))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+            grpc_frame(req),
+        ))))
         .unwrap();
     let resp = svc.oneshot(http_req).await.unwrap();
     let (_, status, data) = collect_grpc_http_resp(resp).await;
@@ -199,7 +205,10 @@ fn hist_total_count(reg: &Registry, name: &str) -> u64 {
 async fn a01_inverted_time_range_head_overlap_all_five_rpcs() {
     let dir = TempDir::new().unwrap();
     let (cfg, mut blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_enabled = true;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_enabled = true;
     blocks_cfg
         .tsdb
         .index_lookup_planning
@@ -351,7 +360,11 @@ async fn a01_inverted_time_range_head_overlap_all_five_rpcs() {
         &ingesterpb::QueryRequest {
             start_timestamp_ms: 3_000,
             end_timestamp_ms: 2_000,
-            matchers: vec![proto_matcher(ingesterpb::MatchType::Equal, "__name__", "a01_metric")],
+            matchers: vec![proto_matcher(
+                ingesterpb::MatchType::Equal,
+                "__name__",
+                "a01_metric",
+            )],
             streaming_chunks_batch_size: 16,
         },
     )
@@ -381,7 +394,10 @@ async fn a01_inverted_time_range_head_overlap_all_five_rpcs() {
 async fn a02_metrics_for_label_matchers_invokes_lookup_planner_standard_and_raw() {
     let dir = TempDir::new().unwrap();
     let (cfg, mut blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_enabled = true;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_enabled = true;
     blocks_cfg
         .tsdb
         .index_lookup_planning
@@ -555,7 +571,10 @@ async fn a02_metrics_for_label_matchers_invokes_lookup_planner_standard_and_raw(
 async fn a03_mirrored_chunk_querier_records_secondary_unplanned_stats_twice() {
     let dir = TempDir::new().unwrap();
     let (cfg, mut blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_enabled = true;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_enabled = true;
     blocks_cfg
         .tsdb
         .index_lookup_planning
@@ -632,7 +651,11 @@ async fn a03_mirrored_chunk_querier_records_secondary_unplanned_stats_twice() {
             ingesterpb::QueryRequest {
                 start_timestamp_ms: 0,
                 end_timestamp_ms: 60_000,
-                matchers: vec![proto_matcher(ingesterpb::MatchType::Equal, "__name__", "a03_m")],
+                matchers: vec![proto_matcher(
+                    ingesterpb::MatchType::Equal,
+                    "__name__",
+                    "a03_m",
+                )],
                 streaming_chunks_batch_size: 16,
             },
         )
@@ -643,11 +666,19 @@ async fn a03_mirrored_chunk_querier_records_secondary_unplanned_stats_twice() {
 
     // 2 sources (Head + 1 Block) -> queried_blocks incremented ONCE per source (not twice!).
     assert_eq!(
-        metric_value(&reg, "cortex_ingester_queried_blocks_total", &[("generation", "0")]),
+        metric_value(
+            &reg,
+            "cortex_ingester_queried_blocks_total",
+            &[("generation", "0")]
+        ),
         Some(1.0)
     );
     assert_eq!(
-        metric_value(&reg, "cortex_ingester_queried_blocks_total", &[("generation", "1")]),
+        metric_value(
+            &reg,
+            "cortex_ingester_queried_blocks_total",
+            &[("generation", "1")]
+        ),
         Some(1.0)
     );
     // Secondary un-planned Select runs through statsTrackingChunkQuerier -> 2 observations per mirrored source = 4!
@@ -709,7 +740,10 @@ async fn a03_mirrored_chunk_querier_records_secondary_unplanned_stats_twice() {
 async fn a04_shared_cache_eligibility_uses_post_plan_index_matchers() {
     let dir = TempDir::new().unwrap();
     let (cfg, mut blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_enabled = true;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_enabled = true;
     blocks_cfg
         .tsdb
         .index_lookup_planning
@@ -719,7 +753,9 @@ async fn a04_shared_cache_eligibility_uses_post_plan_index_matchers() {
         .index_lookup_planning
         .min_series_per_block_for_query_planning = 1;
     blocks_cfg.tsdb.shared_postings_for_matchers_cache = true;
-    blocks_cfg.tsdb.head_postings_for_matchers_cache_invalidation = true;
+    blocks_cfg
+        .tsdb
+        .head_postings_for_matchers_cache_invalidation = true;
     blocks_cfg.tsdb.head_postings_for_matchers_cache_force = true;
 
     let reg = Registry::new();
@@ -911,11 +947,8 @@ fn a05_shared_retaining_series_set_incremental_push_and_idempotent_at() {
     let items: Vec<Labels> = (0..500)
         .map(|i| Labels::from_pairs([("__name__", "m_a05"), ("id", &format!("{i:04}"))]))
         .collect();
-    let outcomes = CounterVec::new(
-        Opts::new("test_outcomes", "test"),
-        &["outcome", "user"],
-    )
-    .unwrap();
+    let outcomes =
+        CounterVec::new(Opts::new("test_outcomes", "test"), &["outcome", "user"]).unwrap();
     let mut mq = MirroredChunkQuerier::new_with_meta(
         "user-a05",
         outcomes.clone(),
@@ -942,7 +975,10 @@ fn a05_shared_retaining_series_set_incremental_push_and_idempotent_at() {
     drop(ss);
 
     mq.close().unwrap();
-    assert_eq!(outcomes.with_label_values(&["success", "user-a05"]).get() as u64, 1);
+    assert_eq!(
+        outcomes.with_label_values(&["success", "user-a05"]).get() as u64,
+        1
+    );
     assert_eq!(
         outcomes
             .with_label_values(&["extra_series", "user-a05"])
@@ -1033,9 +1069,9 @@ async fn a06_activity_tracker_all_user_stats_and_numeric_unknown_enums() {
             builder = builder.header("x-scope-orgid", t);
         }
         let http_req = builder
-            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(grpc_frame(
-                &ingesterpb::UserStatsRequest::default(),
-            )))))
+            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                grpc_frame(&ingesterpb::UserStatsRequest::default()),
+            ))))
             .unwrap();
         let svc = IngesterService::new(Arc::clone(&ing)).into_server();
         let resp = svc.oneshot(http_req).await.unwrap();

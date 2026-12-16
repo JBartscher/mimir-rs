@@ -56,11 +56,13 @@ pub fn render_comparison_result(
                 for group in &change.groups_updated {
                     out.push_str(&printer.sprintf("[yellow]  ~ Group: %v\n", &[&group.new.name]));
                     if verbose {
-                        let yaml = crate::rules::rwrulefmt::marshal_rule_group(&group.new).unwrap_or_default();
+                        let yaml = crate::rules::rwrulefmt::marshal_rule_group(&group.new)
+                            .unwrap_or_default();
                         for line in yaml.split('\n') {
                             out.push_str(&printer.sprintf("[green]+ %v\n", &[line]));
                         }
-                        let yaml = crate::rules::rwrulefmt::marshal_rule_group(&group.original).unwrap_or_default();
+                        let yaml = crate::rules::rwrulefmt::marshal_rule_group(&group.original)
+                            .unwrap_or_default();
                         for line in yaml.split('\n') {
                             out.push_str(&printer.sprintf("[red]- %v\n", &[line]));
                         }

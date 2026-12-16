@@ -120,7 +120,9 @@ impl Index {
             return Err(S2Error::Io(io::ErrorKind::UnexpectedEof));
         }
         if self.info.len() > 200 {
-            let mut n = self.info.partition_point(|e| e.uncompressed_offset <= offset);
+            let mut n = self
+                .info
+                .partition_point(|e| e.uncompressed_offset <= offset);
             if n == 0 {
                 n = 1;
             }
@@ -336,8 +338,12 @@ impl Index {
         if &trailer_buf[4..] != S2_INDEX_TRAILER {
             return Err(S2Error::Unsupported);
         }
-        let sz = u32::from_le_bytes([trailer_buf[0], trailer_buf[1], trailer_buf[2], trailer_buf[3]])
-            as usize;
+        let sz = u32::from_le_bytes([
+            trailer_buf[0],
+            trailer_buf[1],
+            trailer_buf[2],
+            trailer_buf[3],
+        ]) as usize;
         if sz == 0 || sz > MAX_CHUNK_SIZE {
             return Err(S2Error::Corrupt);
         }
@@ -455,7 +461,8 @@ pub fn restore_index_headers(input: &[u8]) -> Vec<u8> {
     if input.is_empty() {
         return Vec::new();
     }
-    let mut b = Vec::with_capacity(4 + S2_INDEX_HEADER.len() + input.len() + S2_INDEX_TRAILER.len() + 4);
+    let mut b =
+        Vec::with_capacity(4 + S2_INDEX_HEADER.len() + input.len() + S2_INDEX_TRAILER.len() + 4);
     b.extend_from_slice(&[CHUNK_TYPE_INDEX, 0, 0, 0]);
     b.extend_from_slice(S2_INDEX_HEADER);
     b.extend_from_slice(input);

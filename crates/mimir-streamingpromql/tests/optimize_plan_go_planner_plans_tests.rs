@@ -113,7 +113,9 @@ fn rust_planner_plans_cse_and_multi_aggregation_test_expressions_like_go() {
             }
             if let Some(go_error) = entry["error"].as_str() {
                 if let Ok(plan) = result {
-                    failures.push(format!("{context}: Go failed with {go_error:?}, Rust planned:\n{plan}"));
+                    failures.push(format!(
+                        "{context}: Go failed with {go_error:?}, Rust planned:\n{plan}"
+                    ));
                 }
                 continue;
             }
@@ -126,7 +128,9 @@ fn rust_planner_plans_cse_and_multi_aggregation_test_expressions_like_go() {
             };
             let go_plan = entry["plan"].as_str().unwrap();
             if plan.to_string() != go_plan {
-                failures.push(format!("{context}: plan differs\n--- Go\n{go_plan}\n--- Rust\n{plan}"));
+                failures.push(format!(
+                    "{context}: plan differs\n--- Go\n{go_plan}\n--- Rust\n{plan}"
+                ));
                 continue;
             }
             let (encoded, _) = plan
@@ -146,6 +150,11 @@ fn rust_planner_plans_cse_and_multi_aggregation_test_expressions_like_go() {
         failures.is_empty(),
         "{} of {checked} plans differ from Go:\n\n{}",
         failures.len(),
-        failures.iter().take(40).cloned().collect::<Vec<_>>().join("\n\n")
+        failures
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n")
     );
 }

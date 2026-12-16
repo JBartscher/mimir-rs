@@ -39,7 +39,9 @@ use mimir_conformance::oracle::{
 };
 use mimir_conformance::twin::{http_get, start_mimir, wait_ready, Impl};
 use mimir_proto::memberlistpb::{BeaconDesc, PropagationDelayTrackerDesc};
-use mimir_proto::prost::encoding::{decode_key, decode_varint, skip_field, DecodeContext, WireType};
+use mimir_proto::prost::encoding::{
+    decode_key, decode_varint, skip_field, DecodeContext, WireType,
+};
 use mimir_ring::kv::memberlist::propagation_delay_tracker_codec;
 use mimir_tsdb::chunkenc::float_histogram_st::AppendFloatHistogramStOutcome;
 use mimir_tsdb::chunkenc::histogram_st::AppendHistogramStOutcome;
@@ -411,8 +413,14 @@ fn assert_st_hist_eq(ctx: &str, got: &StHistogramJson, want: &StHistogramJson) {
     } else {
         assert_eq!(got.zero_count, want.zero_count, "{ctx}: zero_count");
         assert_eq!(got.count, want.count, "{ctx}: count");
-        assert_eq!(got.positive_deltas, want.positive_deltas, "{ctx}: pos deltas");
-        assert_eq!(got.negative_deltas, want.negative_deltas, "{ctx}: neg deltas");
+        assert_eq!(
+            got.positive_deltas, want.positive_deltas,
+            "{ctx}: pos deltas"
+        );
+        assert_eq!(
+            got.negative_deltas, want.negative_deltas,
+            "{ctx}: neg deltas"
+        );
     }
 }
 
@@ -578,15 +586,31 @@ fn assert_int_hist_st_parity(name: &str, hists: &[StHistogramJson], bit_for_bit:
     )
     .expect("go decode-chunk histogramst");
     assert_eq!(go_dec.histograms.len(), hists.len(), "{name}: go dec len");
-    assert_eq!(rust_self_dec.len(), hists.len(), "{name}: rust self dec len");
-    for (idx, (got_go, got_rs)) in go_dec.histograms.iter().zip(rust_self_dec.iter()).enumerate() {
+    assert_eq!(
+        rust_self_dec.len(),
+        hists.len(),
+        "{name}: rust self dec len"
+    );
+    for (idx, (got_go, got_rs)) in go_dec
+        .histograms
+        .iter()
+        .zip(rust_self_dec.iter())
+        .enumerate()
+    {
         assert_st_hist_eq(&format!("{name}:rust->go[{idx}]"), got_go, got_rs);
         if bit_for_bit {
             assert_st_hist_eq(&format!("{name}:exact[{idx}]"), got_go, &hists[idx]);
         } else {
             assert_eq!(got_go.st, hists[idx].st, "{name}[{idx}]: st");
-            assert_eq!(got_go.timestamp_ms, hists[idx].timestamp_ms, "{name}[{idx}]: t");
-            assert_eq!(got_go.sum.to_bits(), hists[idx].sum.to_bits(), "{name}[{idx}]: sum");
+            assert_eq!(
+                got_go.timestamp_ms, hists[idx].timestamp_ms,
+                "{name}[{idx}]: t"
+            );
+            assert_eq!(
+                got_go.sum.to_bits(),
+                hists[idx].sum.to_bits(),
+                "{name}[{idx}]: sum"
+            );
             assert_eq!(got_go.count, hists[idx].count, "{name}[{idx}]: count");
         }
     }
@@ -678,16 +702,36 @@ fn assert_float_hist_st_parity(name: &str, hists: &[StHistogramJson], bit_for_bi
     )
     .expect("go decode-chunk floathistogramst");
     assert_eq!(go_dec.histograms.len(), hists.len(), "{name}: go dec len");
-    assert_eq!(rust_self_dec.len(), hists.len(), "{name}: rust self dec len");
-    for (idx, (got_go, got_rs)) in go_dec.histograms.iter().zip(rust_self_dec.iter()).enumerate() {
+    assert_eq!(
+        rust_self_dec.len(),
+        hists.len(),
+        "{name}: rust self dec len"
+    );
+    for (idx, (got_go, got_rs)) in go_dec
+        .histograms
+        .iter()
+        .zip(rust_self_dec.iter())
+        .enumerate()
+    {
         assert_st_hist_eq(&format!("{name}:rust->go[{idx}]"), got_go, got_rs);
         if bit_for_bit {
             assert_st_hist_eq(&format!("{name}:exact[{idx}]"), got_go, &hists[idx]);
         } else {
             assert_eq!(got_go.st, hists[idx].st, "{name}[{idx}]: st");
-            assert_eq!(got_go.timestamp_ms, hists[idx].timestamp_ms, "{name}[{idx}]: t");
-            assert_eq!(got_go.sum.to_bits(), hists[idx].sum.to_bits(), "{name}[{idx}]: sum");
-            assert_eq!(got_go.count_float.to_bits(), hists[idx].count_float.to_bits(), "{name}[{idx}]: count_float");
+            assert_eq!(
+                got_go.timestamp_ms, hists[idx].timestamp_ms,
+                "{name}[{idx}]: t"
+            );
+            assert_eq!(
+                got_go.sum.to_bits(),
+                hists[idx].sum.to_bits(),
+                "{name}[{idx}]: sum"
+            );
+            assert_eq!(
+                got_go.count_float.to_bits(),
+                hists[idx].count_float.to_bits(),
+                "{name}[{idx}]: count_float"
+            );
         }
     }
 }
@@ -703,9 +747,15 @@ fn make_int_hist(st: i64, t: i64, reset_hint: u32, c0: i64, c1: i64) -> StHistog
         sum: 12.5 + c0 as f64,
         reset_hint,
         is_float: false,
-        positive_spans: vec![SpanJson { offset: 0, length: 2 }],
+        positive_spans: vec![SpanJson {
+            offset: 0,
+            length: 2,
+        }],
         positive_deltas: vec![c0, c1],
-        negative_spans: vec![SpanJson { offset: 1, length: 1 }],
+        negative_spans: vec![SpanJson {
+            offset: 1,
+            length: 1,
+        }],
         negative_deltas: vec![1],
         custom_values: Vec::new(),
         ..Default::default()
@@ -723,16 +773,29 @@ fn make_float_hist(st: i64, t: i64, reset_hint: u32, b0: f64, b1: f64) -> StHist
         sum: 15.25 + b0,
         reset_hint,
         is_float: true,
-        positive_spans: vec![SpanJson { offset: 0, length: 2 }],
+        positive_spans: vec![SpanJson {
+            offset: 0,
+            length: 2,
+        }],
         positive_counts: vec![b0, b1],
-        negative_spans: vec![SpanJson { offset: 1, length: 1 }],
+        negative_spans: vec![SpanJson {
+            offset: 1,
+            length: 1,
+        }],
         negative_counts: vec![0.5],
         custom_values: Vec::new(),
         ..Default::default()
     }
 }
 
-fn make_nhcb_int_hist(st: i64, t: i64, reset_hint: u32, d0: i64, d1: i64, d2: i64) -> StHistogramJson {
+fn make_nhcb_int_hist(
+    st: i64,
+    t: i64,
+    reset_hint: u32,
+    d0: i64,
+    d1: i64,
+    d2: i64,
+) -> StHistogramJson {
     let b0 = d0;
     let b1 = b0 + d1;
     let b2 = b1 + d2;
@@ -745,7 +808,10 @@ fn make_nhcb_int_hist(st: i64, t: i64, reset_hint: u32, d0: i64, d1: i64, d2: i6
         sum: 14.25,
         reset_hint,
         is_float: false,
-        positive_spans: vec![SpanJson { offset: 0, length: 3 }],
+        positive_spans: vec![SpanJson {
+            offset: 0,
+            length: 3,
+        }],
         positive_deltas: vec![d0, d1, d2],
         custom_values: vec![0.1, 0.5, 1.0, 5.0],
         ..Default::default()
@@ -769,7 +835,10 @@ fn make_nhcb_float_hist(
         sum: 21.5,
         reset_hint,
         is_float: true,
-        positive_spans: vec![SpanJson { offset: 0, length: 3 }],
+        positive_spans: vec![SpanJson {
+            offset: 0,
+            length: 3,
+        }],
         positive_counts: vec![c0, c1, c2],
         custom_values: vec![0.1, 0.5, 1.0, 5.0],
         ..Default::default()
@@ -784,12 +853,36 @@ fn w28_histogram_st_and_float_histogram_st_chunk_bit_for_bit_parity() {
     assert_xor2_bit_for_bit(
         "xor2_constant_st_and_special_floats",
         &[
-            ChunkSampleJson { st: 1_699_999_000_000, t: 1_700_000_000_000, v: 1.0 },
-            ChunkSampleJson { st: 1_699_999_000_000, t: 1_700_000_015_000, v: 2.5 },
-            ChunkSampleJson { st: 1_699_999_000_000, t: 1_700_000_030_000, v: -0.0 },
-            ChunkSampleJson { st: 1_699_999_000_000, t: 1_700_000_045_000, v: 1e12 },
-            ChunkSampleJson { st: 1_699_999_000_000, t: 1_700_000_060_000, v: -1e-12 },
-            ChunkSampleJson { st: 1_699_999_000_000, t: 1_700_000_075_000, v: 3.75 },
+            ChunkSampleJson {
+                st: 1_699_999_000_000,
+                t: 1_700_000_000_000,
+                v: 1.0,
+            },
+            ChunkSampleJson {
+                st: 1_699_999_000_000,
+                t: 1_700_000_015_000,
+                v: 2.5,
+            },
+            ChunkSampleJson {
+                st: 1_699_999_000_000,
+                t: 1_700_000_030_000,
+                v: -0.0,
+            },
+            ChunkSampleJson {
+                st: 1_699_999_000_000,
+                t: 1_700_000_045_000,
+                v: 1e12,
+            },
+            ChunkSampleJson {
+                st: 1_699_999_000_000,
+                t: 1_700_000_060_000,
+                v: -1e-12,
+            },
+            ChunkSampleJson {
+                st: 1_699_999_000_000,
+                t: 1_700_000_075_000,
+                v: 3.75,
+            },
         ],
     );
     // Verify StaleNaN and Inf roundtrip in Xor2Chunk with ST preserved.
@@ -843,19 +936,51 @@ fn w28_histogram_st_and_float_histogram_st_chunk_bit_for_bit_parity() {
     assert_xor2_bit_for_bit(
         "xor2_zero_to_nonzero_short",
         &[
-            ChunkSampleJson { st: 0, t: 10_000, v: 1.0 },
-            ChunkSampleJson { st: 0, t: 20_000, v: 2.0 },
-            ChunkSampleJson { st: 25_000, t: 30_000, v: 0.5 },
-            ChunkSampleJson { st: 25_000, t: 40_000, v: 1.5 },
+            ChunkSampleJson {
+                st: 0,
+                t: 10_000,
+                v: 1.0,
+            },
+            ChunkSampleJson {
+                st: 0,
+                t: 20_000,
+                v: 2.0,
+            },
+            ChunkSampleJson {
+                st: 25_000,
+                t: 30_000,
+                v: 0.5,
+            },
+            ChunkSampleJson {
+                st: 25_000,
+                t: 40_000,
+                v: 1.5,
+            },
         ],
     );
     assert_xor2_bit_for_bit(
         "xor2_negative_timestamps",
         &[
-            ChunkSampleJson { st: -50_000, t: -20_000, v: 1.0 },
-            ChunkSampleJson { st: -50_000, t: -10_000, v: 2.0 },
-            ChunkSampleJson { st: -5_000, t: 0, v: 0.25 },
-            ChunkSampleJson { st: -5_000, t: 10_000, v: 1.25 },
+            ChunkSampleJson {
+                st: -50_000,
+                t: -20_000,
+                v: 1.0,
+            },
+            ChunkSampleJson {
+                st: -50_000,
+                t: -10_000,
+                v: 2.0,
+            },
+            ChunkSampleJson {
+                st: -5_000,
+                t: 0,
+                v: 0.25,
+            },
+            ChunkSampleJson {
+                st: -5_000,
+                t: 10_000,
+                v: 1.25,
+            },
         ],
     );
 
@@ -906,7 +1031,11 @@ fn w28_histogram_st_and_float_histogram_st_chunk_bit_for_bit_parity() {
             make_int_hist(st, 1_700_000_000_000 + i * 10_000, 2, 2 + i, 1)
         })
         .collect();
-    assert_int_hist_st_parity("int_hist_st_zero_to_nonzero_gt_127", &int_hist_zero_gt_127, true);
+    assert_int_hist_st_parity(
+        "int_hist_st_zero_to_nonzero_gt_127",
+        &int_hist_zero_gt_127,
+        true,
+    );
     assert_int_hist_st_parity(
         "int_hist_st_negative_timestamps",
         &[
@@ -929,8 +1058,14 @@ fn w28_histogram_st_and_float_histogram_st_chunk_bit_for_bit_parity() {
     );
     let mut recode_h1 = make_int_hist(500, 10_000, 2, 3, -1);
     recode_h1.positive_spans = vec![
-        SpanJson { offset: 0, length: 2 },
-        SpanJson { offset: 1, length: 1 },
+        SpanJson {
+            offset: 0,
+            length: 2,
+        },
+        SpanJson {
+            offset: 1,
+            length: 1,
+        },
     ];
     recode_h1.positive_deltas = vec![5, -2, -1];
     assert_int_hist_st_parity(
@@ -1018,8 +1153,14 @@ fn w28_histogram_st_and_float_histogram_st_chunk_bit_for_bit_parity() {
     );
     let mut recode_fh1 = make_float_hist(500, 10_000, 2, 2.0, 3.0);
     recode_fh1.positive_spans = vec![
-        SpanJson { offset: 0, length: 2 },
-        SpanJson { offset: 1, length: 1 },
+        SpanJson {
+            offset: 0,
+            length: 2,
+        },
+        SpanJson {
+            offset: 1,
+            length: 1,
+        },
     ];
     recode_fh1.positive_counts = vec![2.0, 3.0, 1.5];
     assert_float_hist_st_parity(
@@ -1085,8 +1226,7 @@ fn rust_query_w28_series(
     opts.head.enable_histogram_st_encoding = enable_histogram_st_encoding;
     opts.head.ooo_time_window_ms = 3_600_000;
 
-    let db = Tsdb::open_with_reload_interval(dir, opts, Duration::ZERO)
-        .expect("Rust Tsdb::open");
+    let db = Tsdb::open_with_reload_interval(dir, opts, Duration::ZERO).expect("Rust Tsdb::open");
     let m = [LabelMatcher::new(MatchType::Equal, "job", "w28").expect("matcher")];
     let q = db.querier(i64::MIN, i64::MAX);
     let queried = q.select(true, &m).expect("Rust select");
@@ -1163,9 +1303,21 @@ fn build_st_workload_batches() -> (Vec<StBatchFixtureJson>, Vec<StBatchFixtureJs
         StSeriesFixtureJson {
             labels: lbls(&[("__name__", "st_float"), ("job", "w28")]),
             samples: vec![
-                ChunkSampleJson { st: 900_000, t: 1_000_000, v: 10.5 },
-                ChunkSampleJson { st: 900_000, t: 1_100_000, v: 20.5 },
-                ChunkSampleJson { st: 1_150_000, t: 1_200_000, v: 1.5 },
+                ChunkSampleJson {
+                    st: 900_000,
+                    t: 1_000_000,
+                    v: 10.5,
+                },
+                ChunkSampleJson {
+                    st: 900_000,
+                    t: 1_100_000,
+                    v: 20.5,
+                },
+                ChunkSampleJson {
+                    st: 1_150_000,
+                    t: 1_200_000,
+                    v: 1.5,
+                },
             ],
             histograms: Vec::new(),
         },
@@ -1213,11 +1365,22 @@ fn build_st_workload_batches() -> (Vec<StBatchFixtureJson>, Vec<StBatchFixtureJs
                 labels: lbls(&[
                     ("__name__", "filler_wal_roll"),
                     ("job", "filler"),
-                    ("instance", &format!("inst-{idx:05}-padding-label-to-roll-wal-segments")),
+                    (
+                        "instance",
+                        &format!("inst-{idx:05}-padding-label-to-roll-wal-segments"),
+                    ),
                 ]),
                 samples: vec![
-                    ChunkSampleJson { st: 500_000 + idx as i64, t: 1_000_000 + (batch_idx as i64) * 1000, v: idx as f64 },
-                    ChunkSampleJson { st: 500_000 + idx as i64, t: 1_100_000 + (batch_idx as i64) * 1000, v: (idx + 1) as f64 },
+                    ChunkSampleJson {
+                        st: 500_000 + idx as i64,
+                        t: 1_000_000 + (batch_idx as i64) * 1000,
+                        v: idx as f64,
+                    },
+                    ChunkSampleJson {
+                        st: 500_000 + idx as i64,
+                        t: 1_100_000 + (batch_idx as i64) * 1000,
+                        v: (idx + 1) as f64,
+                    },
                 ],
                 histograms: Vec::new(),
             });
@@ -1228,7 +1391,11 @@ fn build_st_workload_batches() -> (Vec<StBatchFixtureJson>, Vec<StBatchFixtureJs
     let b1 = vec![
         StSeriesFixtureJson {
             labels: lbls(&[("__name__", "st_float"), ("job", "w28")]),
-            samples: vec![ChunkSampleJson { st: 7_900_000, t: 8_000_000, v: 42.0 }],
+            samples: vec![ChunkSampleJson {
+                st: 7_900_000,
+                t: 8_000_000,
+                v: 42.0,
+            }],
             histograms: Vec::new(),
         },
         StSeriesFixtureJson {
@@ -1257,9 +1424,21 @@ fn build_st_workload_batches() -> (Vec<StBatchFixtureJson>, Vec<StBatchFixtureJs
         StSeriesFixtureJson {
             labels: lbls(&[("__name__", "st_float"), ("job", "w28")]),
             samples: vec![
-                ChunkSampleJson { st: 7_900_000, t: 9_000_000, v: 43.0 },
-                ChunkSampleJson { st: 7_900_000, t: 9_100_000, v: 44.0 },
-                ChunkSampleJson { st: 9_150_000, t: 9_200_000, v: 1.0 },
+                ChunkSampleJson {
+                    st: 7_900_000,
+                    t: 9_000_000,
+                    v: 43.0,
+                },
+                ChunkSampleJson {
+                    st: 7_900_000,
+                    t: 9_100_000,
+                    v: 44.0,
+                },
+                ChunkSampleJson {
+                    st: 9_150_000,
+                    t: 9_200_000,
+                    v: 1.0,
+                },
             ],
             histograms: Vec::new(),
         },
@@ -1303,8 +1482,16 @@ fn build_st_workload_batches() -> (Vec<StBatchFixtureJson>, Vec<StBatchFixtureJs
         StSeriesFixtureJson {
             labels: lbls(&[("__name__", "st_float"), ("job", "w28")]),
             samples: vec![
-                ChunkSampleJson { st: 8_400_000, t: 8_500_000, v: 99.5 },
-                ChunkSampleJson { st: 8_400_000, t: 8_600_000, v: 100.5 },
+                ChunkSampleJson {
+                    st: 8_400_000,
+                    t: 8_500_000,
+                    v: 99.5,
+                },
+                ChunkSampleJson {
+                    st: 8_400_000,
+                    t: 8_600_000,
+                    v: 100.5,
+                },
             ],
             histograms: Vec::new(),
         },
@@ -1342,7 +1529,9 @@ fn build_st_workload_batches() -> (Vec<StBatchFixtureJson>, Vec<StBatchFixtureJs
     (
         pre,
         vec![
-            StBatchFixtureJson { series: post_in_order },
+            StBatchFixtureJson {
+                series: post_in_order,
+            },
             StBatchFixtureJson { series: post_ooo },
         ],
     )
@@ -1361,7 +1550,10 @@ fn list_dir_sorted(dir: &Path) -> Vec<String> {
 }
 
 fn assert_all_st_artifacts_present(ctx: &str, dir: &Path, blocks: &[String]) {
-    assert!(!blocks.is_empty(), "{ctx}: expected compacted ULID block(s)");
+    assert!(
+        !blocks.is_empty(),
+        "{ctx}: expected compacted ULID block(s)"
+    );
     let wal = list_dir_sorted(&dir.join("wal"));
     assert!(
         wal.iter().any(|n| n.starts_with("checkpoint.")),
@@ -1509,14 +1701,8 @@ fn w28_bidirectional_st_wal_wbl_checkpoint_and_block_interop() {
                         );
                     } else {
                         r = Some(
-                            app.append_histogram(
-                                r,
-                                &pairs,
-                                h.st,
-                                h.timestamp_ms,
-                                to_rust_hist(h),
-                            )
-                            .expect("rust append_histogram"),
+                            app.append_histogram(r, &pairs, h.st, h.timestamp_ms, to_rust_hist(h))
+                                .expect("rust append_histogram"),
                         );
                     }
                 }
@@ -1745,7 +1931,8 @@ fn decode_histogram(mut buf: &[u8]) -> PromHist {
             }
             (7, WireType::Varint) => h.zero_count = Some(decode_varint(&mut buf).expect("zc")),
             (8, WireType::SixtyFourBit) => {
-                h.zero_count_float = Some(f64::from_le_bytes(buf[..8].try_into().expect("8 bytes")));
+                h.zero_count_float =
+                    Some(f64::from_le_bytes(buf[..8].try_into().expect("8 bytes")));
                 buf.advance(8);
             }
             (9, WireType::LengthDelimited) => {
@@ -1936,22 +2123,18 @@ fn w28_propagation_delay_tracker_format_metrics_and_live_gossip_parity() {
         let (rs_http, rs_grpc, rs_ml) = (free_test_port(), free_test_port(), free_test_port());
         let (dis_http, dis_grpc, dis_ml) = (free_test_port(), free_test_port(), free_test_port());
 
-        let make_yaml = |name: &str,
-                         http_p: u16,
-                         grpc_p: u16,
-                         ml_p: u16,
-                         joins: &[u16],
-                         dir: &Path| {
-            let join_yaml: String = joins
-                .iter()
-                .map(|p| format!("    - 127.0.0.1:{p}\n"))
-                .collect();
-            let bucket = dir.join("bucket");
-            let tsdb = dir.join("tsdb");
-            fs::create_dir_all(&bucket).unwrap();
-            fs::create_dir_all(&tsdb).unwrap();
-            format!(
-                r#"target: ingester
+        let make_yaml =
+            |name: &str, http_p: u16, grpc_p: u16, ml_p: u16, joins: &[u16], dir: &Path| {
+                let join_yaml: String = joins
+                    .iter()
+                    .map(|p| format!("    - 127.0.0.1:{p}\n"))
+                    .collect();
+                let bucket = dir.join("bucket");
+                let tsdb = dir.join("tsdb");
+                fs::create_dir_all(&bucket).unwrap();
+                fs::create_dir_all(&tsdb).unwrap();
+                format!(
+                    r#"target: ingester
 server:
   http_listen_address: 127.0.0.1
   http_listen_port: {http_p}
@@ -1988,10 +2171,10 @@ blocks_storage:
 activity_tracker:
   filepath: ""
 "#,
-                bucket = bucket.display(),
-                tsdb = tsdb.display(),
-            )
-        };
+                    bucket = bucket.display(),
+                    tsdb = tsdb.display(),
+                )
+            };
 
         let enabled_flags = vec![
             "-memberlist.propagation-delay-tracker.enabled=true".to_string(),
@@ -1999,9 +2182,8 @@ activity_tracker:
             "-memberlist.propagation-delay-tracker.beacon-lifetime=10s".to_string(),
             "-memberlist.propagation-delay-tracker.log-beacons-latency-longer-than=1ms".to_string(),
         ];
-        let disabled_flags = vec![
-            "-memberlist.propagation-delay-tracker.enabled=false".to_string(),
-        ];
+        let disabled_flags =
+            vec!["-memberlist.propagation-delay-tracker.enabled=false".to_string()];
 
         // Start rust-tracker first (which also builds the release binary before Go starts) so
         // Go's initial fast-join connects immediately instead of entering exponential backoff.
@@ -2029,7 +2211,14 @@ activity_tracker:
             Impl::Rust,
             "pt-dis",
             &dis_dir,
-            &make_yaml("rust-disabled", dis_http, dis_grpc, dis_ml, &[go_ml, rs_ml], &dis_dir),
+            &make_yaml(
+                "rust-disabled",
+                dis_http,
+                dis_grpc,
+                dis_ml,
+                &[go_ml, rs_ml],
+                &dis_dir,
+            ),
             &disabled_flags,
         );
 
@@ -2044,11 +2233,31 @@ activity_tracker:
                 scrape_proto_metrics(&http, rs_http),
                 scrape_proto_metrics(&http, dis_http),
             );
-            let go_pub = proto_counter_sum(&go_m, "memberlist_propagation_tracker_beacons_published_total").unwrap_or(0.0);
-            let go_rcv = proto_counter_sum(&go_m, "memberlist_propagation_tracker_beacons_received_total").unwrap_or(0.0);
-            let rs_pub = proto_counter_sum(&rs_m, "memberlist_propagation_tracker_beacons_published_total").unwrap_or(0.0);
-            let rs_rcv = proto_counter_sum(&rs_m, "memberlist_propagation_tracker_beacons_received_total").unwrap_or(0.0);
-            let dis_inv = proto_counter_sum(&dis_m, "memberlist_client_received_broadcasts_invalid_total").unwrap_or(0.0);
+            let go_pub = proto_counter_sum(
+                &go_m,
+                "memberlist_propagation_tracker_beacons_published_total",
+            )
+            .unwrap_or(0.0);
+            let go_rcv = proto_counter_sum(
+                &go_m,
+                "memberlist_propagation_tracker_beacons_received_total",
+            )
+            .unwrap_or(0.0);
+            let rs_pub = proto_counter_sum(
+                &rs_m,
+                "memberlist_propagation_tracker_beacons_published_total",
+            )
+            .unwrap_or(0.0);
+            let rs_rcv = proto_counter_sum(
+                &rs_m,
+                "memberlist_propagation_tracker_beacons_received_total",
+            )
+            .unwrap_or(0.0);
+            let dis_inv = proto_counter_sum(
+                &dis_m,
+                "memberlist_client_received_broadcasts_invalid_total",
+            )
+            .unwrap_or(0.0);
 
             if go_pub > 0.0 && go_rcv > 0.0 && rs_pub > 0.0 && rs_rcv > 0.0 && dis_inv > 0.0 {
                 let (_, _, go_json_body) = http_get(
@@ -2105,13 +2314,18 @@ activity_tracker:
             let delay_mf = mfs
                 .iter()
                 .find(|f| f.name == "memberlist_propagation_tracker_delay_seconds")
-                .unwrap_or_else(|| panic!("{side}: missing memberlist_propagation_tracker_delay_seconds"));
+                .unwrap_or_else(|| {
+                    panic!("{side}: missing memberlist_propagation_tracker_delay_seconds")
+                });
             let delay_h = delay_mf
                 .metrics
                 .first()
                 .and_then(|m| m.histogram.as_ref())
                 .unwrap_or_else(|| panic!("{side}: delay_seconds missing histogram payload"));
-            assert!(delay_h.sample_count > 0, "{side}: delay_seconds sample_count > 0");
+            assert!(
+                delay_h.sample_count > 0,
+                "{side}: delay_seconds sample_count > 0"
+            );
             assert!(
                 delay_h.classic_buckets > 0,
                 "{side}: delay_seconds missing classic buckets"
@@ -2140,7 +2354,9 @@ activity_tracker:
             .expect("GET viewKey struct");
             assert_eq!(code_struct, 200, "{side}: viewKey struct status");
             assert!(
-                body_struct.starts_with("&memberlist.PropagationDelayTrackerDesc{Beacons: map[uint64]BeaconDesc{0x"),
+                body_struct.starts_with(
+                    "&memberlist.PropagationDelayTrackerDesc{Beacons: map[uint64]BeaconDesc{0x"
+                ),
                 "{side}: unexpected struct viewKey format: {body_struct}"
             );
             assert!(

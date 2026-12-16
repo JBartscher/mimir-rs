@@ -148,7 +148,8 @@ pub fn optimize_labels_request_matchers(
 ) -> Result<(Vec<String>, bool), String> {
     let mut parsed = Vec::with_capacity(raw_matcher_sets.len());
     for raw in raw_matcher_sets {
-        let (matchers, result) = mimir_promql::promqlext::new_promql_parser().parse_metric_selector(raw);
+        let (matchers, result) =
+            mimir_promql::promqlext::new_promql_parser().parse_metric_selector(raw);
         result.map_err(|err| err.to_string())?;
         parsed.push(matchers.unwrap_or_default());
     }

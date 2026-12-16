@@ -723,9 +723,11 @@ mod trace_propagation_tests {
             baggage: Some("region=west".to_string()),
         };
         let observed = mimir_common::tracing::with_trace_context(expected.clone(), async {
-            rs.do_with_delay(&RingContext::background(), Duration::ZERO, |_ctx, _inst| async {
-                Ok(mimir_common::tracing::current_propagation_context())
-            })
+            rs.do_with_delay(
+                &RingContext::background(),
+                Duration::ZERO,
+                |_ctx, _inst| async { Ok(mimir_common::tracing::current_propagation_context()) },
+            )
             .await
             .unwrap()
         })
@@ -792,7 +794,10 @@ mod trace_propagation_tests {
                     &sets,
                     &DoUntilQuorumConfig::default(),
                     |_ctx, inst, _cancel| async move {
-                        Ok((inst.id, mimir_common::tracing::current_propagation_context()))
+                        Ok((
+                            inst.id,
+                            mimir_common::tracing::current_propagation_context(),
+                        ))
                     },
                     |_| {},
                 )

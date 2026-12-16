@@ -36,7 +36,11 @@ impl CaptureLogger {
                 Ok(())
             }
         }
-        let sink = LogSink::new(LogFormat::Logfmt, level, Box::new(BufWriter(Arc::clone(&buf))));
+        let sink = LogSink::new(
+            LogFormat::Logfmt,
+            level,
+            Box::new(BufWriter(Arc::clone(&buf))),
+        );
         Self { buf, sink }
     }
 
@@ -191,7 +195,10 @@ fn test_http_connection_ttl_middleware_wrap() {
         let resp = m.handle_request(addr, StatusCode::OK.into_response());
         assert!(resp.headers().get(header::CONNECTION).is_none());
     }
-    assert_eq!(counter_value(&reg, "open_connections_with_ttl_total", None), 0.0);
+    assert_eq!(
+        counter_value(&reg, "open_connections_with_ttl_total", None),
+        0.0
+    );
 
     // 2. Connection TTL not reached.
     let reg = Registry::new();
@@ -207,7 +214,10 @@ fn test_http_connection_ttl_middleware_wrap() {
         assert!(resp.headers().get(header::CONNECTION).is_none());
         assert!(m.is_tracked(addr));
     }
-    assert_eq!(counter_value(&reg, "open_connections_with_ttl_total", None), 2.0);
+    assert_eq!(
+        counter_value(&reg, "open_connections_with_ttl_total", None),
+        2.0
+    );
 
     // 3. Connection TTL reached -> Connection: close.
     let reg = Registry::new();
@@ -232,7 +242,10 @@ fn test_http_connection_ttl_middleware_wrap() {
         );
         assert_eq!(m.is_tracked(addr), !expected_close);
     }
-    assert_eq!(counter_value(&reg, "open_connections_with_ttl_total", None), 2.0);
+    assert_eq!(
+        counter_value(&reg, "open_connections_with_ttl_total", None),
+        2.0
+    );
     assert_eq!(
         counter_value(&reg, "closed_connections_with_ttl_total", Some("limit")),
         2.0
@@ -263,9 +276,16 @@ fn test_http_connection_ttl_middleware_remove_idle_expired_connections() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!m.is_tracked(CONN1));
-    assert_eq!(counter_value(&reg, "open_connections_with_ttl_total", None), 1.0);
     assert_eq!(
-        counter_value(&reg, "closed_connections_with_ttl_total", Some("idle timeout")),
+        counter_value(&reg, "open_connections_with_ttl_total", None),
+        1.0
+    );
+    assert_eq!(
+        counter_value(
+            &reg,
+            "closed_connections_with_ttl_total",
+            Some("idle timeout")
+        ),
         1.0
     );
 }
@@ -302,13 +322,20 @@ fn test_http_connection_ttl_middleware_remove_idle_expired_connections_keeps_act
     h.join().unwrap();
     stop.store(true, Ordering::Relaxed);
 
-    assert_eq!(counter_value(&reg, "open_connections_with_ttl_total", None), 1.0);
+    assert_eq!(
+        counter_value(&reg, "open_connections_with_ttl_total", None),
+        1.0
+    );
     assert_eq!(
         counter_value(&reg, "closed_connections_with_ttl_total", Some("limit")),
         1.0
     );
     assert_eq!(
-        counter_value(&reg, "closed_connections_with_ttl_total", Some("idle timeout")),
+        counter_value(
+            &reg,
+            "closed_connections_with_ttl_total",
+            Some("idle timeout")
+        ),
         0.0
     );
 }
@@ -377,9 +404,16 @@ fn test_http_connection_ttl_middleware_idle_cleanup_then_request() {
             .and_then(|v| v.to_str().ok()),
         Some("close")
     );
-    assert_eq!(counter_value(&reg, "open_connections_with_ttl_total", None), 1.0);
     assert_eq!(
-        counter_value(&reg, "closed_connections_with_ttl_total", Some("idle timeout")),
+        counter_value(&reg, "open_connections_with_ttl_total", None),
+        1.0
+    );
+    assert_eq!(
+        counter_value(
+            &reg,
+            "closed_connections_with_ttl_total",
+            Some("idle timeout")
+        ),
         0.0
     );
     assert_eq!(
@@ -420,9 +454,12 @@ fn test_throughput_metric_histogram() {
     for (sleep, timing_hdr, expected_observed) in cases {
         let reg = Registry::new();
         let hist = HistogramVec::new(
-            HistogramOpts::new("request_throughput_unit", "Server throughput running requests.")
-                .buckets(vec![1.0, 5.0, 10.0])
-                .const_label("cutoff_ms", "100"),
+            HistogramOpts::new(
+                "request_throughput_unit",
+                "Server throughput running requests.",
+            )
+            .buckets(vec![1.0, 5.0, 10.0])
+            .const_label("cutoff_ms", "100"),
             &["method", "route"],
         )
         .unwrap();
@@ -438,7 +475,15 @@ fn test_throughput_metric_histogram() {
         } else {
             Duration::from_millis(1)
         };
-        observe_throughput_from_response(&resp, elapsed, latency_cutoff, "unit", &hist, "GET", "other");
+        observe_throughput_from_response(
+            &resp,
+            elapsed,
+            latency_cutoff,
+            "unit",
+            &hist,
+            "GET",
+            "other",
+        );
         let count = histogram_count(&reg, "request_throughput_unit");
         assert_eq!(count, u64::from(expected_observed));
     }
@@ -448,10 +493,30 @@ fn test_throughput_metric_histogram() {
 #[test]
 fn test_extract_value_from_multi_value_header() {
     let cases = [
-        ("name0;key0=0.0;key1=1.1, name1;key0=1.1", "name0", "key0", Ok(0.0)),
-        ("name0;key0=0.0;key1=1.1, name1;key1=1.1", "name0", "key1", Ok(1.1)),
-        ("name0;key0=0.0;key1=1.1, name1;key0=1.1", "name2", "key0", Err(())),
-        ("name0;key0=0.0;key1=1.1, name1;key1=1.1", "name2", "key1", Err(())),
+        (
+            "name0;key0=0.0;key1=1.1, name1;key0=1.1",
+            "name0",
+            "key0",
+            Ok(0.0),
+        ),
+        (
+            "name0;key0=0.0;key1=1.1, name1;key1=1.1",
+            "name0",
+            "key1",
+            Ok(1.1),
+        ),
+        (
+            "name0;key0=0.0;key1=1.1, name1;key0=1.1",
+            "name2",
+            "key0",
+            Err(()),
+        ),
+        (
+            "name0;key0=0.0;key1=1.1, name1;key1=1.1",
+            "name2",
+            "key1",
+            Err(()),
+        ),
         ("name0;key0=0.0;key1=1.1", "name0", "key2", Err(())),
         ("name0;key0=str;key1=1.1", "name0", "key0", Err(())),
         ("", "name0", "key0", Err(())),
@@ -474,12 +539,21 @@ fn test_extract_value_from_multi_value_header() {
 #[test]
 fn test_bad_write_logging() {
     for (write_err, expected) in [
-        (Some("context canceled"), vec!["debug", "request cancelled: context canceled"]),
+        (
+            Some("context canceled"),
+            vec!["debug", "request cancelled: context canceled"],
+        ),
         (Some("yolo"), vec!["warn", "error: yolo"]),
         (None, vec!["debug", "GET http://example.com/foo (200)"]),
     ] {
         let logger = Arc::new(CaptureLogger::new(LogLevel::Debug));
-        let mw = LogMiddleware::new(Arc::clone(&logger) as Arc<dyn Logger>, false, false, None, &[]);
+        let mw = LogMiddleware::new(
+            Arc::clone(&logger) as Arc<dyn Logger>,
+            false,
+            false,
+            None,
+            &[],
+        );
         mw.log_outcome(
             "GET",
             "http://example.com/foo",
@@ -503,7 +577,13 @@ fn test_bad_write_logging() {
 fn test_disabled_successful_requests_logging() {
     for disable_log in [false, true] {
         let logger = Arc::new(CaptureLogger::new(LogLevel::Debug));
-        let mut mw = LogMiddleware::new(Arc::clone(&logger) as Arc<dyn Logger>, false, false, None, &[]);
+        let mut mw = LogMiddleware::new(
+            Arc::clone(&logger) as Arc<dyn Logger>,
+            false,
+            false,
+            None,
+            &[],
+        );
         mw.disable_request_success_log = disable_log;
         mw.log_outcome(
             "GET",
@@ -529,11 +609,20 @@ fn test_disabled_successful_requests_logging() {
 #[test]
 fn test_logging_requests_at_info_level() {
     for (write_err, expected) in [
-        (Some("context canceled"), vec!["info", "request cancelled: context canceled"]),
+        (
+            Some("context canceled"),
+            vec!["info", "request cancelled: context canceled"],
+        ),
         (None, vec!["info", "GET http://example.com/foo (200)"]),
     ] {
         let logger = Arc::new(CaptureLogger::new(LogLevel::Info));
-        let mw = LogMiddleware::new(Arc::clone(&logger) as Arc<dyn Logger>, false, true, None, &[]);
+        let mw = LogMiddleware::new(
+            Arc::clone(&logger) as Arc<dyn Logger>,
+            false,
+            true,
+            None,
+            &[],
+        );
         mw.log_outcome(
             "GET",
             "http://example.com/foo",
@@ -563,7 +652,13 @@ fn test_logging_request_with_excluded_headers() {
         "X-Access-Token",
     ];
     let cases = [
-        (default_headers.to_vec(), vec![], default_headers.to_vec(), 200, true),
+        (
+            default_headers.to_vec(),
+            vec![],
+            default_headers.to_vec(),
+            200,
+            true,
+        ),
         (
             [default_headers.as_slice(), &["X-Secret-Header"]].concat(),
             vec!["X-Secret-Header"],
@@ -572,9 +667,17 @@ fn test_logging_request_with_excluded_headers() {
             true,
         ),
         (
-            [default_headers.as_slice(), &["X-Secret-Header", "X-Secret-Header-2"]].concat(),
+            [
+                default_headers.as_slice(),
+                &["X-Secret-Header", "X-Secret-Header-2"],
+            ]
+            .concat(),
             vec!["X-Secret-Header", "X-Secret-Header-2"],
-            [default_headers.as_slice(), &["X-Secret-Header", "X-Secret-Header-2"]].concat(),
+            [
+                default_headers.as_slice(),
+                &["X-Secret-Header", "X-Secret-Header-2"],
+            ]
+            .concat(),
             200,
             true,
         ),
@@ -626,7 +729,13 @@ fn test_response_body_escaping_in_logs() {
     let body = br#"{"status":"error","errorType":"timeout","error":"rpc error: code = DeadlineExceeded desc = context deadline exceeded"}
 "#;
     let logger = Arc::new(CaptureLogger::new(LogLevel::Debug));
-    let mw = LogMiddleware::new(Arc::clone(&logger) as Arc<dyn Logger>, false, false, None, &[]);
+    let mw = LogMiddleware::new(
+        Arc::clone(&logger) as Arc<dyn Logger>,
+        false,
+        false,
+        None,
+        &[],
+    );
     mw.log_outcome(
         "POST",
         "/loki/api/v1/push",
@@ -752,22 +861,91 @@ fn test_get_source_ips() {
         (&[][..], "192.168.1.100:3454", "192.168.1.100"),
         (&[][..], "192.168.1.100", "192.168.1.100"),
         (&[][..], "192.168.100", "192.168.100"),
-        (&[("X-Forwarded-For", "172.16.1.1")][..], "192.168.1.100:3454", "172.16.1.1, 192.168.1.100"),
-        (&[("X-Forwarded-For", "192.168.1.100")][..], "192.168.1.100:3454", "192.168.1.100"),
-        (&[("X-Forwarded-For", "2001:db8::1")][..], "[2001:db9::1]:3454", "2001:db8::1, 2001:db9::1"),
+        (
+            &[("X-Forwarded-For", "172.16.1.1")][..],
+            "192.168.1.100:3454",
+            "172.16.1.1, 192.168.1.100",
+        ),
+        (
+            &[("X-Forwarded-For", "192.168.1.100")][..],
+            "192.168.1.100:3454",
+            "192.168.1.100",
+        ),
+        (
+            &[("X-Forwarded-For", "2001:db8::1")][..],
+            "[2001:db9::1]:3454",
+            "2001:db8::1, 2001:db9::1",
+        ),
         (&[("X-Forwarded-For", "172.16.1.1")][..], "", "172.16.1.1"),
-        (&[("X-Forwarded-For", "172.16.1.1, 10.10.13.20")][..], "192.168.1.100:3454", "172.16.1.1, 192.168.1.100"),
-        (&[("X-Forwarded-For", "172.16.1.1,10.10.13.20,10.11.16.46")][..], "192.168.1.100:3454", "172.16.1.1, 192.168.1.100"),
-        (&[("X-Forwarded-For", "[2001:db8:cafe::17]:4711, 10.10.13.20")][..], "192.168.1.100:3454", "2001:db8:cafe::17, 192.168.1.100"),
+        (
+            &[("X-Forwarded-For", "172.16.1.1, 10.10.13.20")][..],
+            "192.168.1.100:3454",
+            "172.16.1.1, 192.168.1.100",
+        ),
+        (
+            &[("X-Forwarded-For", "172.16.1.1,10.10.13.20,10.11.16.46")][..],
+            "192.168.1.100:3454",
+            "172.16.1.1, 192.168.1.100",
+        ),
+        (
+            &[("X-Forwarded-For", "[2001:db8:cafe::17]:4711, 10.10.13.20")][..],
+            "192.168.1.100:3454",
+            "2001:db8:cafe::17, 192.168.1.100",
+        ),
         (&[][..], "", ""),
-        (&[("X-Real-IP", "[2001:db8:cafe::17]:4711")][..], "192.168.1.100:3454", "2001:db8:cafe::17, 192.168.1.100"),
-        (&[("X-Real-IP", "192.169.1.200")][..], "192.168.1.100:3454", "192.169.1.200, 192.168.1.100"),
-        (&[("X-Forwarded-For", "[2001:db8:cafe::17]:4711, 10.10.13.20"), ("X-Real-IP", "192.169.1.200")][..], "192.168.1.100:3454", "192.169.1.200, 192.168.1.100"),
-        (&[("Forwarded", "for=192.169.1.200")][..], "192.168.1.100:3454", "192.169.1.200, 192.168.1.100"),
-        (&[("Forwarded", "for=192.0.2.60;proto=http;by=203.0.113.43")][..], "192.168.1.100:3454", "192.0.2.60, 192.168.1.100"),
-        (&[("Forwarded", "for=[2001:db8:cafe::17]:4711,for=192.169.1.200")][..], "192.168.1.100:3454", "2001:db8:cafe::17, 192.168.1.100"),
-        (&[("X-Forwarded-For", "[2001:db8:cafe::17]:4711, 10.10.13.20"), ("X-Real-IP", "192.169.1.200"), ("Forwarded", "for=[2001:db8:cafe::17]:4711,for=192.169.1.200")][..], "192.168.1.100:3454", "2001:db8:cafe::17, 192.168.1.100"),
-        (&[("Forwarded", "for=workstation.local")][..], "192.168.1.100:3454", "workstation.local, 192.168.1.100"),
+        (
+            &[("X-Real-IP", "[2001:db8:cafe::17]:4711")][..],
+            "192.168.1.100:3454",
+            "2001:db8:cafe::17, 192.168.1.100",
+        ),
+        (
+            &[("X-Real-IP", "192.169.1.200")][..],
+            "192.168.1.100:3454",
+            "192.169.1.200, 192.168.1.100",
+        ),
+        (
+            &[
+                ("X-Forwarded-For", "[2001:db8:cafe::17]:4711, 10.10.13.20"),
+                ("X-Real-IP", "192.169.1.200"),
+            ][..],
+            "192.168.1.100:3454",
+            "192.169.1.200, 192.168.1.100",
+        ),
+        (
+            &[("Forwarded", "for=192.169.1.200")][..],
+            "192.168.1.100:3454",
+            "192.169.1.200, 192.168.1.100",
+        ),
+        (
+            &[("Forwarded", "for=192.0.2.60;proto=http;by=203.0.113.43")][..],
+            "192.168.1.100:3454",
+            "192.0.2.60, 192.168.1.100",
+        ),
+        (
+            &[(
+                "Forwarded",
+                "for=[2001:db8:cafe::17]:4711,for=192.169.1.200",
+            )][..],
+            "192.168.1.100:3454",
+            "2001:db8:cafe::17, 192.168.1.100",
+        ),
+        (
+            &[
+                ("X-Forwarded-For", "[2001:db8:cafe::17]:4711, 10.10.13.20"),
+                ("X-Real-IP", "192.169.1.200"),
+                (
+                    "Forwarded",
+                    "for=[2001:db8:cafe::17]:4711,for=192.169.1.200",
+                ),
+            ][..],
+            "192.168.1.100:3454",
+            "2001:db8:cafe::17, 192.168.1.100",
+        ),
+        (
+            &[("Forwarded", "for=workstation.local")][..],
+            "192.168.1.100:3454",
+            "workstation.local, 192.168.1.100",
+        ),
     ] {
         assert_eq!(s.get(&hdrs(pairs), remote), want);
     }
@@ -781,23 +959,96 @@ fn test_get_source_ips_full_extract() {
         (&[][..], "192.168.1.100:3454", "192.168.1.100"),
         (&[][..], "192.168.1.100", "192.168.1.100"),
         (&[][..], "192.168.100", "192.168.100"),
-        (&[("X-Forwarded-For", "172.16.1.1")][..], "192.168.1.100:3454", "172.16.1.1, 192.168.1.100"),
-        (&[("X-Forwarded-For", "192.168.1.100")][..], "192.168.1.100:3454", "192.168.1.100"),
-        (&[("X-Forwarded-For", "2001:db8::1")][..], "[2001:db9::1]:3454", "2001:db8::1, 2001:db9::1"),
+        (
+            &[("X-Forwarded-For", "172.16.1.1")][..],
+            "192.168.1.100:3454",
+            "172.16.1.1, 192.168.1.100",
+        ),
+        (
+            &[("X-Forwarded-For", "192.168.1.100")][..],
+            "192.168.1.100:3454",
+            "192.168.1.100",
+        ),
+        (
+            &[("X-Forwarded-For", "2001:db8::1")][..],
+            "[2001:db9::1]:3454",
+            "2001:db8::1, 2001:db9::1",
+        ),
         (&[("X-Forwarded-For", "172.16.1.1")][..], "", "172.16.1.1"),
-        (&[("X-Forwarded-For", "172.16.1.1, 10.10.13.20")][..], "192.168.1.100:3454", "172.16.1.1, 10.10.13.20, 192.168.1.100"),
-        (&[("X-Forwarded-For", "172.16.1.1,10.10.13.20,10.11.16.46")][..], "192.168.1.100:3454", "172.16.1.1, 10.10.13.20, 10.11.16.46, 192.168.1.100"),
-        (&[("X-Forwarded-For", "[2001:db8:cafe::17]:4711, 10.10.13.20")][..], "192.168.1.100:3454", "2001:db8:cafe::17, 10.10.13.20, 192.168.1.100"),
+        (
+            &[("X-Forwarded-For", "172.16.1.1, 10.10.13.20")][..],
+            "192.168.1.100:3454",
+            "172.16.1.1, 10.10.13.20, 192.168.1.100",
+        ),
+        (
+            &[("X-Forwarded-For", "172.16.1.1,10.10.13.20,10.11.16.46")][..],
+            "192.168.1.100:3454",
+            "172.16.1.1, 10.10.13.20, 10.11.16.46, 192.168.1.100",
+        ),
+        (
+            &[("X-Forwarded-For", "[2001:db8:cafe::17]:4711, 10.10.13.20")][..],
+            "192.168.1.100:3454",
+            "2001:db8:cafe::17, 10.10.13.20, 192.168.1.100",
+        ),
         (&[][..], "", ""),
-        (&[("X-Real-IP", "[2001:db8:cafe::17]:4711")][..], "192.168.1.100:3454", "2001:db8:cafe::17, 192.168.1.100"),
-        (&[("X-Real-IP", "192.169.1.200")][..], "192.168.1.100:3454", "192.169.1.200, 192.168.1.100"),
-        (&[("X-Forwarded-For", "[2001:db8:cafe::17]:4711, 10.10.13.20"), ("X-Real-IP", "192.169.1.200")][..], "192.168.1.100:3454", "192.169.1.200, 192.168.1.100"),
-        (&[("Forwarded", "for=192.169.1.200")][..], "192.168.1.100:3454", "192.169.1.200, 192.168.1.100"),
-        (&[("Forwarded", "for=192.0.2.60;proto=http;by=203.0.113.43")][..], "192.168.1.100:3454", "192.0.2.60, 192.168.1.100"),
-        (&[("Forwarded", "for=[2001:db8:cafe::17]:4711,for=192.169.1.200")][..], "192.168.1.100:3454", "2001:db8:cafe::17, 192.169.1.200, 192.168.1.100"),
-        (&[("X-Forwarded-For", "[2001:db8:cafe::17]:4711, 10.10.13.20"), ("X-Real-IP", "192.169.1.200"), ("Forwarded", "for=[2001:db8:cafe::17]:4711,for=192.169.1.200")][..], "192.168.1.100:3454", "2001:db8:cafe::17, 192.169.1.200, 192.168.1.100"),
-        (&[("Forwarded", "for=workstation.local")][..], "192.168.1.100:3454", "workstation.local, 192.168.1.100"),
-        (&[("Forwarded", "For=192.168.1.1")][..], "192.168.1.100:3454", "192.168.1.1, 192.168.1.100"),
+        (
+            &[("X-Real-IP", "[2001:db8:cafe::17]:4711")][..],
+            "192.168.1.100:3454",
+            "2001:db8:cafe::17, 192.168.1.100",
+        ),
+        (
+            &[("X-Real-IP", "192.169.1.200")][..],
+            "192.168.1.100:3454",
+            "192.169.1.200, 192.168.1.100",
+        ),
+        (
+            &[
+                ("X-Forwarded-For", "[2001:db8:cafe::17]:4711, 10.10.13.20"),
+                ("X-Real-IP", "192.169.1.200"),
+            ][..],
+            "192.168.1.100:3454",
+            "192.169.1.200, 192.168.1.100",
+        ),
+        (
+            &[("Forwarded", "for=192.169.1.200")][..],
+            "192.168.1.100:3454",
+            "192.169.1.200, 192.168.1.100",
+        ),
+        (
+            &[("Forwarded", "for=192.0.2.60;proto=http;by=203.0.113.43")][..],
+            "192.168.1.100:3454",
+            "192.0.2.60, 192.168.1.100",
+        ),
+        (
+            &[(
+                "Forwarded",
+                "for=[2001:db8:cafe::17]:4711,for=192.169.1.200",
+            )][..],
+            "192.168.1.100:3454",
+            "2001:db8:cafe::17, 192.169.1.200, 192.168.1.100",
+        ),
+        (
+            &[
+                ("X-Forwarded-For", "[2001:db8:cafe::17]:4711, 10.10.13.20"),
+                ("X-Real-IP", "192.169.1.200"),
+                (
+                    "Forwarded",
+                    "for=[2001:db8:cafe::17]:4711,for=192.169.1.200",
+                ),
+            ][..],
+            "192.168.1.100:3454",
+            "2001:db8:cafe::17, 192.169.1.200, 192.168.1.100",
+        ),
+        (
+            &[("Forwarded", "for=workstation.local")][..],
+            "192.168.1.100:3454",
+            "workstation.local, 192.168.1.100",
+        ),
+        (
+            &[("Forwarded", "For=192.168.1.1")][..],
+            "192.168.1.100:3454",
+            "192.168.1.1, 192.168.1.100",
+        ),
     ] {
         assert_eq!(s.get(&hdrs(pairs), remote), want);
     }
@@ -809,7 +1060,10 @@ fn test_get_source_ips_with_custom_regex() {
     let s = SourceIps::new("SomeHeader", r"((?:[0-9]{1,3}.){3}[0-9]{1,3})", false).unwrap();
     assert_eq!(s.get(&hdrs(&[]), "192.168.1.100:3454"), "192.168.1.100");
     assert_eq!(
-        s.get(&hdrs(&[("SomeHeader", "not matching")]), "192.168.1.100:3454"),
+        s.get(
+            &hdrs(&[("SomeHeader", "not matching")]),
+            "192.168.1.100:3454"
+        ),
         "192.168.1.100"
     );
     assert_eq!(
@@ -817,7 +1071,10 @@ fn test_get_source_ips_with_custom_regex() {
         "172.16.1.1, 192.168.1.100"
     );
     assert_eq!(
-        s.get(&hdrs(&[("SomeHeader", "172.16.1.1,172.16.2.1")]), "192.168.1.100:3454"),
+        s.get(
+            &hdrs(&[("SomeHeader", "172.16.1.1,172.16.2.1")]),
+            "192.168.1.100:3454"
+        ),
         "172.16.1.1, 192.168.1.100"
     );
 }
@@ -828,7 +1085,10 @@ fn test_get_source_ips_with_custom_regex_full_extract() {
     let s = SourceIps::new("SomeHeader", r"((?:[0-9]{1,3}.){3}[0-9]{1,3})", true).unwrap();
     assert_eq!(s.get(&hdrs(&[]), "192.168.1.100:3454"), "192.168.1.100");
     assert_eq!(
-        s.get(&hdrs(&[("SomeHeader", "not matching")]), "192.168.1.100:3454"),
+        s.get(
+            &hdrs(&[("SomeHeader", "not matching")]),
+            "192.168.1.100:3454"
+        ),
         "192.168.1.100"
     );
     assert_eq!(
@@ -836,7 +1096,10 @@ fn test_get_source_ips_with_custom_regex_full_extract() {
         "172.16.1.1, 192.168.1.100"
     );
     assert_eq!(
-        s.get(&hdrs(&[("SomeHeader", "172.16.1.1,172.16.2.1")]), "192.168.1.100:3454"),
+        s.get(
+            &hdrs(&[("SomeHeader", "172.16.1.1,172.16.2.1")]),
+            "192.168.1.100:3454"
+        ),
         "172.16.1.1, 172.16.2.1, 192.168.1.100"
     );
 }

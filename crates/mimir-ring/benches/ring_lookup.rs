@@ -94,7 +94,9 @@ fn bench_series_fingerprinting(c: &mut Criterion) {
             for ls in &adapters {
                 acc ^= shard_by_all_labels(
                     "tenant-0",
-                    black_box(ls).iter().map(|l| (l.name.as_str(), l.value.as_str())),
+                    black_box(ls)
+                        .iter()
+                        .map(|l| (l.name.as_str(), l.value.as_str())),
                 );
             }
             black_box(acc);
@@ -105,10 +107,7 @@ fn bench_series_fingerprinting(c: &mut Criterion) {
 }
 
 fn make_zone_aware_ring(now: SystemTime) -> Arc<Ring> {
-    let now_sec = now
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
+    let now_sec = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     let gen = RandomTokenGenerator::with_seed(42);
     let zones = ["zone-a", "zone-b", "zone-c"];
     let mut ingesters = HashMap::new();
@@ -196,7 +195,9 @@ fn bench_ring_lookups(c: &mut Criterion) {
         b.iter(|| {
             let mut total = 0usize;
             for &k in &keys {
-                let rs = ring.get_at(black_box(k), WRITE, 3, now).expect("ring.get_at");
+                let rs = ring
+                    .get_at(black_box(k), WRITE, 3, now)
+                    .expect("ring.get_at");
                 total += rs.instances.len();
             }
             black_box(total);

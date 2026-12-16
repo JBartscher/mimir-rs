@@ -209,7 +209,10 @@ impl BitStream {
     /// masking off any garbage bits in the unused low bits of the final byte.
     #[inline]
     pub(crate) fn truncate_and_set_count(&mut self, new_len: usize, free_bits: u8) {
-        debug_assert!(free_bits < 8, "BitStream::truncate_and_set_count called with free_bits={free_bits}");
+        debug_assert!(
+            free_bits < 8,
+            "BitStream::truncate_and_set_count called with free_bits={free_bits}"
+        );
         let clamped_len = new_len.min(self.len as usize);
         self.len = clamped_len as u32;
         let free = free_bits.min(7);
@@ -661,7 +664,10 @@ mod tests {
     #[test]
     fn next_bitstream_capacity_clamps_to_u32_max() {
         assert_eq!(next_bitstream_capacity(2_863_311_510), u32::MAX as usize);
-        assert_eq!(next_bitstream_capacity(u32::MAX as usize), u32::MAX as usize);
+        assert_eq!(
+            next_bitstream_capacity(u32::MAX as usize),
+            u32::MAX as usize
+        );
         assert!(next_bitstream_capacity(2_000_000_000) <= u32::MAX as usize);
     }
 

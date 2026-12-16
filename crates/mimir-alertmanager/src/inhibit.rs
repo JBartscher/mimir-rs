@@ -61,7 +61,8 @@ impl Marker {
     pub fn state(&self, fp: Fingerprint) -> crate::provider::AlertState {
         let silenced = self.silenced.read();
         let inhibited = self.inhibited.read();
-        let muted = |m: &BTreeMap<Fingerprint, BTreeSet<String>>| m.get(&fp).is_some_and(|s| !s.is_empty());
+        let muted =
+            |m: &BTreeMap<Fingerprint, BTreeSet<String>>| m.get(&fp).is_some_and(|s| !s.is_empty());
         if muted(&silenced) || muted(&inhibited) {
             crate::provider::AlertState::Suppressed
         } else if silenced.contains_key(&fp) || inhibited.contains_key(&fp) {

@@ -59,7 +59,10 @@ fn w8_net_addr_detect_matches_go_on_host() {
         (None, false),
         (None, true),
         (Some(vec!["lo".to_string()]), false),
-        (Some(vec!["mimir-no-such-if0".to_string(), "lo".to_string()]), true),
+        (
+            Some(vec!["mimir-no-such-if0".to_string(), "lo".to_string()]),
+            true,
+        ),
     ] {
         with_retries(|| {
             let go: NetAddrDetect = invoke_oracle(
@@ -75,7 +78,10 @@ fn w8_net_addr_detect_matches_go_on_host() {
             let private: Vec<PrivIf> = sockaddr::get_private_interfaces()
                 .map_err(|e| e.to_string())?
                 .into_iter()
-                .map(|a| PrivIf { name: a.iface.name, ip: a.addr.ip.to_string() })
+                .map(|a| PrivIf {
+                    name: a.iface.name,
+                    ip: a.addr.ip.to_string(),
+                })
                 .collect();
             let private_ip = sockaddr::get_private_ip().map_err(|e| e.to_string())?;
 
@@ -95,7 +101,10 @@ fn w8_net_addr_detect_matches_go_on_host() {
                 ));
             }
             if (all6.as_str(), all6_err.as_str())
-                != (go.first_addr_all_inet6.as_str(), go.first_addr_all_inet6_err.as_str())
+                != (
+                    go.first_addr_all_inet6.as_str(),
+                    go.first_addr_all_inet6_err.as_str(),
+                )
             {
                 errs.push(format!(
                     "GetFirstAddressOf(nil, inet6): Go ({:?}, {:?}), Rust ({all6:?}, {all6_err:?})",
@@ -140,7 +149,9 @@ fn w8_go_sort_permutation_matches_go() {
         seed
     };
     let mut inputs: Vec<Vec<i64>> = Vec::new();
-    for n in [0usize, 1, 2, 7, 12, 13, 20, 33, 49, 50, 51, 64, 100, 257, 1000, 4096] {
+    for n in [
+        0usize, 1, 2, 7, 12, 13, 20, 33, 49, 50, 51, 64, 100, 257, 1000, 4096,
+    ] {
         for modulus in [2u64, 3, 7, 1_000_000] {
             inputs.push((0..n).map(|_| (next() % modulus) as i64).collect());
         }

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use bytes::{BufMut, Bytes, BytesMut};
 use helpers::{create_test_kafka_config, FakeKafkaCluster};
 use kafka_protocol::error::ResponseError;
+use kafka_protocol::indexmap::IndexMap;
 use kafka_protocol::messages::api_versions_response::ApiVersion;
 use kafka_protocol::messages::fetch_response::{FetchableTopicResponse, PartitionData};
 use kafka_protocol::messages::find_coordinator_response::FindCoordinatorResponse;
@@ -27,9 +28,7 @@ use kafka_protocol::messages::offset_commit_response::OffsetCommitResponse;
 use kafka_protocol::messages::offset_fetch_response::{
     OffsetFetchResponse, OffsetFetchResponsePartition, OffsetFetchResponseTopic,
 };
-use kafka_protocol::messages::produce_response::{
-    PartitionProduceResponse, TopicProduceResponse,
-};
+use kafka_protocol::messages::produce_response::{PartitionProduceResponse, TopicProduceResponse};
 use kafka_protocol::messages::{
     ApiKey, ApiVersionsRequest, ApiVersionsResponse, BrokerId, FetchRequest, FetchResponse,
     FindCoordinatorRequest, ListOffsetsRequest, ListOffsetsResponse, MetadataRequest,
@@ -42,17 +41,16 @@ use kafka_protocol::records::{
     Compression, Record, RecordBatchEncoder, RecordEncodeOptions, TimestampType,
     NO_PARTITION_LEADER_EPOCH, NO_PRODUCER_EPOCH, NO_PRODUCER_ID, NO_SEQUENCE,
 };
-use kafka_protocol::indexmap::IndexMap;
 use mimir_config::types::SASLMechanism;
 use mimir_config::{GoDuration, KafkaConfig, OrderedConsumptionConfig, StringSliceCSV};
 use mimir_storage::ingest::client_consumer::ClientPartitionConsumer;
 use mimir_storage::ingest::compression::compress_record_batch;
 use mimir_storage::ingest::{
-    AdmClient, KafkaClient, KafkaClientError, KafkaClientExtendedMetrics,
+    AdmClient, FetchedRecord, KafkaClient, KafkaClientError, KafkaClientExtendedMetrics,
     KafkaCompression, KafkaProducerClient, KafkaWriterClient, KafkaWriterClientOptions,
     MultiClusterPartitionReader, OffsetFile, PartitionCommitter, PreCommitNotifier, ProducerError,
-    RecordBatchConsumer, SampledOnlyPropagator, SampledOnlyTracer, SpanRecorder,
-    TraceSpanContext, TracedKafkaRecord, WriterRecord, FetchedRecord,
+    RecordBatchConsumer, SampledOnlyPropagator, SampledOnlyTracer, SpanRecorder, TraceSpanContext,
+    TracedKafkaRecord, WriterRecord,
 };
 use parking_lot::Mutex as SyncMutex;
 use prometheus::Registry;
@@ -452,17 +450,29 @@ async fn w18_km_02_kip368_in_place_reauth_drains_inflight_and_handles_short_life
                                 let _ = ApiVersionsRequest::decode(&mut buf, api_ver).unwrap();
                                 let mut resp = ApiVersionsResponse::default();
                                 resp.api_keys = default_api_versions();
-                                write_response(&mut stream, key, api_ver, hdr.correlation_id, &resp)
-                                    .await
-                                    .unwrap();
+                                write_response(
+                                    &mut stream,
+                                    key,
+                                    api_ver,
+                                    hdr.correlation_id,
+                                    &resp,
+                                )
+                                .await
+                                .unwrap();
                             }
                             ApiKey::SaslHandshake => {
                                 let _ = SaslHandshakeRequest::decode(&mut buf, api_ver).unwrap();
                                 let mut resp = SaslHandshakeResponse::default();
                                 resp.mechanisms = vec![StrBytes::from_static_str("PLAIN")];
-                                write_response(&mut stream, key, api_ver, hdr.correlation_id, &resp)
-                                    .await
-                                    .unwrap();
+                                write_response(
+                                    &mut stream,
+                                    key,
+                                    api_ver,
+                                    hdr.correlation_id,
+                                    &resp,
+                                )
+                                .await
+                                .unwrap();
                             }
                             ApiKey::SaslAuthenticate => {
                                 let _ = SaslAuthenticateRequest::decode(&mut buf, api_ver).unwrap();
@@ -470,15 +480,22 @@ async fn w18_km_02_kip368_in_place_reauth_drains_inflight_and_handles_short_life
                                 conn_auth_count += 1;
                                 let mut resp = SaslAuthenticateResponse::default();
                                 if fail_reauth_after_first && conn_auth_count > 1 {
-                                    resp.error_code = ResponseError::SaslAuthenticationFailed.code();
+                                    resp.error_code =
+                                        ResponseError::SaslAuthenticationFailed.code();
                                     resp.error_message =
                                         Some(StrBytes::from_static_str("forced reauth fail"));
                                 } else {
                                     resp.session_lifetime_ms = session_lifetime_ms;
                                 }
-                                write_response(&mut stream, key, api_ver, hdr.correlation_id, &resp)
-                                    .await
-                                    .unwrap();
+                                write_response(
+                                    &mut stream,
+                                    key,
+                                    api_ver,
+                                    hdr.correlation_id,
+                                    &resp,
+                                )
+                                .await
+                                .unwrap();
                             }
                             ApiKey::Metadata => {
                                 let _ = MetadataRequest::decode(&mut buf, api_ver).unwrap();
@@ -499,9 +516,15 @@ async fn w18_km_02_kip368_in_place_reauth_drains_inflight_and_handles_short_life
                                 resp.brokers = vec![broker];
                                 resp.controller_id = BrokerId(0);
                                 resp.topics = vec![topic];
-                                write_response(&mut stream, key, api_ver, hdr.correlation_id, &resp)
-                                    .await
-                                    .unwrap();
+                                write_response(
+                                    &mut stream,
+                                    key,
+                                    api_ver,
+                                    hdr.correlation_id,
+                                    &resp,
+                                )
+                                .await
+                                .unwrap();
                             }
                             ApiKey::ListOffsets => {
                                 let _ = ListOffsetsRequest::decode(&mut buf, api_ver).unwrap();
@@ -513,9 +536,15 @@ async fn w18_km_02_kip368_in_place_reauth_drains_inflight_and_handles_short_life
                                 t.partitions = vec![p];
                                 let mut resp = ListOffsetsResponse::default();
                                 resp.topics = vec![t];
-                                write_response(&mut stream, key, api_ver, hdr.correlation_id, &resp)
-                                    .await
-                                    .unwrap();
+                                write_response(
+                                    &mut stream,
+                                    key,
+                                    api_ver,
+                                    hdr.correlation_id,
+                                    &resp,
+                                )
+                                .await
+                                .unwrap();
                             }
                             ApiKey::Fetch => {
                                 let _ = FetchRequest::decode(&mut buf, api_ver).unwrap();
@@ -772,7 +801,8 @@ async fn w18_km_03_writer_client_fails_fast_and_splits_batches_at_max_bytes() {
     let mut cfg = create_test_kafka_config(&addr.to_string(), "t");
     cfg.write_timeout = GoDuration::from_secs(5);
     cfg.producer_compression = "none".to_string();
-    let writer = KafkaWriterClient::new(&cfg, 4, None, KafkaWriterClientOptions::default()).unwrap();
+    let writer =
+        KafkaWriterClient::new(&cfg, 4, None, KafkaWriterClientOptions::default()).unwrap();
 
     // Part A: Non-retriable broker errors fail fast (not retried until write_timeout -> RecordTimeout).
     for (code, expected_reason) in [
@@ -836,7 +866,10 @@ async fn w18_km_03_writer_client_fails_fast_and_splits_batches_at_max_bytes() {
     offsets.sort();
     assert_eq!(offsets, vec![0, 1, 2, 3]);
     let sizes = batch_sizes.lock().clone();
-    assert!(sizes.len() >= 2, "expected >=2 split batches, got {sizes:?}");
+    assert!(
+        sizes.len() >= 2,
+        "expected >=2 split batches, got {sizes:?}"
+    );
     assert!(
         sizes.iter().all(|&s| s <= 16_000_000),
         "batch exceeded 16MB: {sizes:?}"
@@ -854,7 +887,8 @@ async fn w18_km_03_writer_client_fails_fast_and_splits_batches_at_max_bytes() {
 async fn w18_km_04_multi_cluster_partial_start_failure_drains_inflight_consume() {
     let cluster0 = FakeKafkaCluster::start(1, "t0").await;
     // Produce 2 records to cluster0 so startup lag catch-up consumes them.
-    let c0_client = KafkaClient::from_config(&create_test_kafka_config(&cluster0.addr, "t0")).unwrap();
+    let c0_client =
+        KafkaClient::from_config(&create_test_kafka_config(&cluster0.addr, "t0")).unwrap();
     c0_client
         .produce(
             "t0",
@@ -1075,7 +1109,10 @@ async fn w18_km_05_ipv6_host_port_and_any_conn_discovered_brokers() {
     )
     .unwrap();
     client.refresh_metadata(&["v6-topic"]).await.unwrap();
-    client.commit_offset("grp", "v6-topic", 0, 88).await.unwrap();
+    client
+        .commit_offset("grp", "v6-topic", 0, 88)
+        .await
+        .unwrap();
     assert_eq!(*committed.lock(), vec![88]);
     client.close().await;
     srv.abort();
@@ -1435,7 +1472,12 @@ fn w18_km_08_trace_span_context_preserves_random_bit_0x02() {
     };
     tracer.on_produce_record_buffered(&mut rec);
     assert_eq!(
-        rec.headers.iter().find(|(k, _)| k == "traceparent").unwrap().1.as_ref(),
+        rec.headers
+            .iter()
+            .find(|(k, _)| k == "traceparent")
+            .unwrap()
+            .1
+            .as_ref(),
         tp_sampled_random.as_bytes()
     );
     tracer.on_produce_record_unbuffered(&mut rec);

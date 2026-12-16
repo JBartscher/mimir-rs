@@ -14,7 +14,7 @@ use mimir_distributor::distributor::{
     FnPushPool, IngesterPushClient, PartitionWriteRequestOwned, PartitionWriter, PushDeadline,
 };
 use mimir_distributor::distributor_test_support::{
-    prepare, prepare_ingest_storage_query, MockCall, Prepared, PrepConfig,
+    prepare, prepare_ingest_storage_query, MockCall, PrepConfig, Prepared,
 };
 use mimir_distributor::errors::{
     wrap_deadline_exceeded_push_error, wrap_ingester_push_error, wrap_partitions_push_error_arc,
@@ -94,7 +94,9 @@ fn label<'a>(ts: &'a TimeSeries, name: &str) -> Option<&'a str> {
 }
 
 fn find_by_tag<'a>(all: &'a [TimeSeries], tag: &str) -> Vec<&'a TimeSeries> {
-    all.iter().filter(|ts| label(ts, "tag") == Some(tag)).collect()
+    all.iter()
+        .filter(|ts| label(ts, "tag") == Some(tag))
+        .collect()
 }
 
 fn cause(err: &ErrorWithStatus) -> Option<ErrorCause> {
@@ -171,10 +173,7 @@ fn ha_prepared(
 #[tokio::test]
 async fn p0_1_accept_ha_samples_disabled_skips_dedupe() {
     let p = ha_prepared(false, false, 1, 1);
-    let req = req_of(vec![
-        ha_series("a", "r1", "x"),
-        ha_series("a", "r2", "y"),
-    ]);
+    let req = req_of(vec![ha_series("a", "r1", "x"), ha_series("a", "r2", "y")]);
     p.distributor
         .push_request(USER, req)
         .await
@@ -211,7 +210,10 @@ async fn p0_2_per_sample_accepted_series_pushed_with_dedupe_error() {
     p.distributor
         .push_request(
             USER,
-            req_of(vec![ha_series("a", "ra", "first"), ha_series("b", "rb", "first")]),
+            req_of(vec![
+                ha_series("a", "ra", "first"),
+                ha_series("b", "rb", "first"),
+            ]),
         )
         .await
         .expect("election");
@@ -267,13 +269,18 @@ async fn p0_2_backend_push_error_wins_over_dedupe_error() {
     p.distributor
         .push_request(
             USER,
-            req_of(vec![ha_series("a", "ra", "first"), ha_series("b", "rb", "first")]),
+            req_of(vec![
+                ha_series("a", "ra", "first"),
+                ha_series("b", "rb", "first"),
+            ]),
         )
         .await
         .expect("election must succeed");
     assert_eq!(find_by_tag(&pushed_series(&p), "first").len(), 2);
 
-    p.ingesters[0].happy.store(false, std::sync::atomic::Ordering::SeqCst);
+    p.ingesters[0]
+        .happy
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     let err = p
         .distributor
         .push_request(
@@ -287,7 +294,11 @@ async fn p0_2_backend_push_error_wins_over_dedupe_error() {
         .expect_err("backend error expected");
     let reached_backend = pushed_series(&p);
     let second = find_by_tag(&reached_backend, "second");
-    assert_eq!(second.len(), 1, "the accepted primary must reach the failing backend");
+    assert_eq!(
+        second.len(),
+        1,
+        "the accepted primary must reach the failing backend"
+    );
     assert_eq!(label(second[0], "cluster"), Some("a"));
     assert_ne!(err.http_status, Some(202));
     assert_ne!(cause(&err), Some(ErrorCause::ReplicasDidNotMatch));
@@ -304,7 +315,10 @@ async fn p0_2_nothing_accepted_returns_dedupe_error_without_push() {
     p.distributor
         .push_request(
             USER,
-            req_of(vec![ha_series("a", "ra", "first"), ha_series("b", "rb", "first")]),
+            req_of(vec![
+                ha_series("a", "ra", "first"),
+                ha_series("b", "rb", "first"),
+            ]),
         )
         .await
         .expect("election");
@@ -411,9 +425,10 @@ impl IngesterPushClient for GateClient {
 fn gated(p: &mut Prepared) -> Arc<GateClient> {
     let gate = GateClient::new();
     let client: Arc<dyn IngesterPushClient> = gate.clone();
-    p.distributor.ingester_pool = Arc::new(FnPushPool(
-        move |_: &mimir_proto::ringpb::InstanceDesc| Ok(Arc::clone(&client)),
-    ));
+    p.distributor.ingester_pool =
+        Arc::new(FnPushPool(move |_: &mimir_proto::ringpb::InstanceDesc| {
+            Ok(Arc::clone(&client))
+        }));
     gate
 }
 
@@ -448,7 +463,10 @@ async fn p1_4_reactive_limiter_metrics_registered_and_enforced() {
         "cortex_distributor_reactive_limiter_inflight_requests",
         "cortex_distributor_reactive_limiter_queued_requests",
     ] {
-        assert!(metric_sum(&reg, name, &[]).is_some(), "{name} not registered");
+        assert!(
+            metric_sum(&reg, name, &[]).is_some(),
+            "{name} not registered"
+        );
     }
     assert!(limiter.can_acquire_permit());
 
@@ -478,7 +496,10 @@ async fn p1_4_reactive_limiter_metrics_registered_and_enforced() {
     assert_eq!(inflight(&p).0, 1, "the rejected push must not leak a count");
 
     gate.release.notify_one();
-    within(first).await.expect("join").expect("first push succeeds");
+    within(first)
+        .await
+        .expect("join")
+        .expect("first push succeeds");
     assert_eq!(inflight(&p), (0, 0));
     assert!(
         limiter.try_acquire_permit().is_some(),
@@ -489,11 +510,14 @@ async fn p1_4_reactive_limiter_metrics_registered_and_enforced() {
         .await
         .expect("readmitted once the permit is free");
 
-    p.ingesters[0].happy.store(false, std::sync::atomic::Ordering::SeqCst);
+    p.ingesters[0]
+        .happy
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     let real: Arc<dyn IngesterPushClient> = p.ingesters[0].clone();
-    p.distributor.ingester_pool = Arc::new(FnPushPool(
-        move |_: &mimir_proto::ringpb::InstanceDesc| Ok(Arc::clone(&real)),
-    ));
+    p.distributor.ingester_pool =
+        Arc::new(FnPushPool(move |_: &mimir_proto::ringpb::InstanceDesc| {
+            Ok(Arc::clone(&real))
+        }));
     within(p.distributor.push_request(USER, req.clone()))
         .await
         .expect_err("backend failure");
@@ -542,7 +566,11 @@ async fn p1_4_cancelling_a_queued_push_releases_its_inflight_accounting() {
         }
     })
     .await;
-    assert_eq!(inflight(&p).0, 2, "the queued push is accounted before it waits");
+    assert_eq!(
+        inflight(&p).0,
+        2,
+        "the queued push is accounted before it waits"
+    );
 
     queued.abort();
     let joined = within(queued).await;
@@ -554,7 +582,10 @@ async fn p1_4_cancelling_a_queued_push_releases_its_inflight_accounting() {
     );
 
     gate.release.notify_one();
-    within(first).await.expect("join").expect("first push succeeds");
+    within(first)
+        .await
+        .expect("join")
+        .expect("first push succeeds");
     assert_eq!(inflight(&p), (0, 0));
 }
 
@@ -628,7 +659,10 @@ fn attributed(limits: LimitsConfig) -> (Prepared, Registry) {
 async fn p1_6_received_samples_attributed() {
     let (p, ca_reg) = attributed(attribution_limits());
     p.distributor
-        .push_request(USER, req_of(vec![series(&[("__name__", "m"), ("team", "a")], now_ms())]))
+        .push_request(
+            USER,
+            req_of(vec![series(&[("__name__", "m"), ("team", "a")], now_ms())]),
+        )
         .await
         .expect("push");
     assert_eq!(
@@ -647,7 +681,10 @@ async fn p1_6_validation_discards_attributed_except_duplicate_timestamp() {
     let too_new = now_ms() + 24 * 3600 * 1000;
     let _ = p
         .distributor
-        .push_request(USER, req_of(vec![series(&[("__name__", "m"), ("team", "b")], too_new)]))
+        .push_request(
+            USER,
+            req_of(vec![series(&[("__name__", "m"), ("team", "b")], too_new)]),
+        )
         .await;
     let discarded = metric_sum(
         &ca_reg,
@@ -740,10 +777,7 @@ async fn p1_2_partition_write_timeout_follows_migration_config() {
     assert_timeout_near(&p, Duration::from_secs(7));
 
     p.distributor.cfg.ingest_storage_send_to_ingesters = false;
-    p.distributor
-        .push_request(USER, req)
-        .await
-        .expect("push");
+    p.distributor.push_request(USER, req).await.expect("push");
     assert_timeout_near(&p, remote_timeout);
 }
 
@@ -837,9 +871,10 @@ async fn p1_2_ingester_push_carries_push_deadline() {
     let recorded = Arc::new(Mutex::new(Vec::new()));
     let client: Arc<dyn IngesterPushClient> =
         Arc::new(DeadlineRecordingClient(Arc::clone(&recorded)));
-    p.distributor.ingester_pool = Arc::new(FnPushPool(
-        move |_: &mimir_proto::ringpb::InstanceDesc| Ok(Arc::clone(&client)),
-    ));
+    p.distributor.ingester_pool =
+        Arc::new(FnPushPool(move |_: &mimir_proto::ringpb::InstanceDesc| {
+            Ok(Arc::clone(&client))
+        }));
     let remote_timeout = p.distributor.cfg.remote_timeout;
     let before = tokio::time::Instant::now();
     p.distributor
@@ -903,7 +938,10 @@ async fn p0_1_ha_dedupe_counters_are_the_registered_ones_and_cleaned_per_tenant(
         );
 
         p.distributor
-            .push_request(USER, req_of(vec![series(&[("__name__", "plain")], now_ms())]))
+            .push_request(
+                USER,
+                req_of(vec![series(&[("__name__", "plain")], now_ms())]),
+            )
             .await
             .expect("non-HA sample accepted");
         assert_eq!(
@@ -933,8 +971,14 @@ async fn p0_1_ha_dedupe_counters_are_the_registered_ones_and_cleaned_per_tenant(
         p.distributor.cleanup_inactive_user(USER);
         for (name, extra) in [
             ("cortex_distributor_deduped_samples_total", ("reason", "")),
-            ("cortex_distributor_non_ha_samples_received_total", ("reason", "")),
-            ("cortex_discarded_samples_total", ("reason", "too_many_ha_clusters")),
+            (
+                "cortex_distributor_non_ha_samples_received_total",
+                ("reason", ""),
+            ),
+            (
+                "cortex_discarded_samples_total",
+                ("reason", "too_many_ha_clusters"),
+            ),
         ] {
             let filter: Vec<(&str, &str)> = if extra.1.is_empty() {
                 vec![("user", USER)]

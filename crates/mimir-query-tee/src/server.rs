@@ -699,7 +699,8 @@ pub async fn run_http(
     let graceful = hyper_util::server::graceful::GracefulShutdown::new();
     let gauge = metrics.tcp_connections.with_label_values(&["http"]);
     let opts = Arc::new(opts);
-    let conn_slots = (opts.conn_limit > 0).then(|| Arc::new(tokio::sync::Semaphore::new(opts.conn_limit)));
+    let conn_slots =
+        (opts.conn_limit > 0).then(|| Arc::new(tokio::sync::Semaphore::new(opts.conn_limit)));
     loop {
         let permit = match &conn_slots {
             Some(slots) => tokio::select! {

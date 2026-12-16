@@ -18,8 +18,14 @@ fn generate_test_float_histogram(i: i64) -> FloatHistogram {
         sum: 18.4 * (i + 1) as f64,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![
             (i + 1) as f64,
@@ -28,8 +34,14 @@ fn generate_test_float_histogram(i: i64) -> FloatHistogram {
             (i + 1) as f64,
         ],
         negative_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         negative_buckets: vec![
             (i + 1) as f64,
@@ -59,8 +71,14 @@ fn generate_test_custom_buckets_float_histogram(i: i64) -> FloatHistogram {
         sum: 18.4 * (i + 1) as f64,
         schema: CUSTOM_BUCKETS_SCHEMA,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![
             (i + 1) as f64,
@@ -101,7 +119,10 @@ fn require_float_histogram_st_samples(samples: &[(i64, i64, FloatHistogram)]) {
     {
         let mut app = c.appender().unwrap();
         for (st, t, fh) in samples {
-            match app.append_float_histogram(None, *st, *t, fh, false).unwrap() {
+            match app
+                .append_float_histogram(None, *st, *t, fh, false)
+                .unwrap()
+            {
                 AppendFloatHistogramStOutcome::Appended { .. } => {}
                 AppendFloatHistogramStOutcome::NewChunk(_) => panic!("unexpected new chunk"),
             }
@@ -241,7 +262,10 @@ fn test_float_histogram_st_chunk_counter_reset() {
         sum: 18.4,
         zero_threshold: 1e-125,
         schema: 1,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         positive_buckets: vec![6.0, 3.0],
         ..Default::default()
     };
@@ -271,7 +295,10 @@ fn test_float_histogram_st_chunk_counter_reset() {
         AppendFloatHistogramStOutcome::NewChunk(nc) => nc,
         AppendFloatHistogramStOutcome::Appended { .. } => panic!("expected new chunk"),
     };
-    assert_eq!(st_chunk.counter_reset_header(), CounterResetHeader::CounterReset);
+    assert_eq!(
+        st_chunk.counter_reset_header(),
+        CounterResetHeader::CounterReset
+    );
     assert_eq!(st_chunk.num_samples(), 1);
 
     {
@@ -305,14 +332,32 @@ fn test_float_histogram_st_chunk_recode() {
         zero_threshold: 1e-125,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6, -3, 0, -1, 2, 1, -4],
-        negative_spans: vec![HistogramSpan { offset: 1, length: 1 }],
+        negative_spans: vec![HistogramSpan {
+            offset: 1,
+            length: 1,
+        }],
         negative_buckets: vec![1],
         ..Default::default()
     };
@@ -325,12 +370,27 @@ fn test_float_histogram_st_chunk_recode() {
 
     let mut h2 = h1.clone();
     h2.positive_spans = vec![
-        HistogramSpan { offset: 0, length: 3 },
-        HistogramSpan { offset: 1, length: 1 },
-        HistogramSpan { offset: 1, length: 4 },
-        HistogramSpan { offset: 3, length: 3 },
+        HistogramSpan {
+            offset: 0,
+            length: 3,
+        },
+        HistogramSpan {
+            offset: 1,
+            length: 1,
+        },
+        HistogramSpan {
+            offset: 1,
+            length: 4,
+        },
+        HistogramSpan {
+            offset: 3,
+            length: 3,
+        },
     ];
-    h2.negative_spans = vec![HistogramSpan { offset: 0, length: 2 }];
+    h2.negative_spans = vec![HistogramSpan {
+        offset: 0,
+        length: 2,
+    }];
     h2.count = 35;
     h2.zero_count += 1;
     h2.sum = 30.0;
@@ -382,7 +442,10 @@ fn test_float_histogram_st_more_than_127_samples() {
         sum: 18.4,
         zero_threshold: 1e-125,
         schema: 1,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         positive_buckets: vec![6.0, 3.0],
         ..Default::default()
     };
@@ -435,7 +498,10 @@ fn test_float_histogram_st_more_than_127_samples() {
         assert_eq!(it2.at_st(), 0);
     }
     for i in 0..3 {
-        assert_eq!(it2.next_sample().unwrap(), Some(200_000 + (i as i64) * 1000));
+        assert_eq!(
+            it2.next_sample().unwrap(),
+            Some(200_000 + (i as i64) * 1000)
+        );
         assert_eq!(it2.at_st(), 100);
     }
     assert!(it2.next_sample().unwrap().is_none());
@@ -540,7 +606,10 @@ fn test_float_histogram_st_append_only_errors_preserve_chunk() {
         let h = generate_test_float_histogram(0);
         {
             let mut app = c.appender().unwrap();
-            match app.append_float_histogram(None, 100, 1000, &h, true).unwrap() {
+            match app
+                .append_float_histogram(None, 100, 1000, &h, true)
+                .unwrap()
+            {
                 AppendFloatHistogramStOutcome::Appended { recoded } => assert!(!recoded),
                 _ => panic!("unexpected new chunk"),
             }
@@ -566,7 +635,10 @@ fn test_float_histogram_st_append_only_errors_preserve_chunk() {
         let h = generate_test_float_histogram(0);
         {
             let mut app = c.appender().unwrap();
-            match app.append_float_histogram(None, 100, 1000, &h, true).unwrap() {
+            match app
+                .append_float_histogram(None, 100, 1000, &h, true)
+                .unwrap()
+            {
                 AppendFloatHistogramStOutcome::Appended { recoded } => assert!(!recoded),
                 _ => panic!("unexpected new chunk"),
             }
@@ -599,11 +671,26 @@ fn test_float_histogram_st_chunk_gauge_recode_preserves_st() {
         zero_threshold: 1e-125,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6.0, 3.0, 3.0, 2.0, 4.0, 5.0, 1.0],
         ..Default::default()
@@ -620,10 +707,22 @@ fn test_float_histogram_st_chunk_gauge_recode_preserves_st() {
     fh2.zero_count += 1.0;
     fh2.sum = 30.0;
     fh2.positive_spans = vec![
-        HistogramSpan { offset: 0, length: 3 },
-        HistogramSpan { offset: 1, length: 1 },
-        HistogramSpan { offset: 1, length: 4 },
-        HistogramSpan { offset: 3, length: 3 },
+        HistogramSpan {
+            offset: 0,
+            length: 3,
+        },
+        HistogramSpan {
+            offset: 1,
+            length: 1,
+        },
+        HistogramSpan {
+            offset: 1,
+            length: 4,
+        },
+        HistogramSpan {
+            offset: 3,
+            length: 3,
+        },
     ];
     fh2.positive_buckets = vec![7.0, 5.0, 1.0, 3.0, 1.0, 0.0, 2.0, 5.0, 5.0, 0.0, 1.0];
 
@@ -709,7 +808,13 @@ fn test_float_histogram_st_chunk_overflow_panics() {
     fh.count = f64::from(HISTOGRAM_ST_SAMPLE_COUNT_MASK);
     fh.zero_count = f64::from(HISTOGRAM_ST_SAMPLE_COUNT_MASK);
     let err = app
-        .append_float_histogram(None, 0, i64::from(HISTOGRAM_ST_SAMPLE_COUNT_MASK), &fh, true)
+        .append_float_histogram(
+            None,
+            0,
+            i64::from(HISTOGRAM_ST_SAMPLE_COUNT_MASK),
+            &fh,
+            true,
+        )
         .unwrap_err();
     assert!(matches!(err, ChunkError::CapacityExceeded));
 }
@@ -779,13 +884,25 @@ fn test_float_histogram_chunk_same_buckets() {
         zero_threshold: 1e-100,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![1, 1, -1, 0],
         negative_spans: vec![
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 2, length: 3 },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 3,
+            },
         ],
         negative_buckets: vec![2, 1, -1, -1],
         ..Default::default()
@@ -793,7 +910,9 @@ fn test_float_histogram_chunk_same_buckets() {
     {
         let mut app = c.appender().unwrap();
         let fh1 = h.to_float();
-        let out = app.append_float_histogram(None, 0, ts, &fh1, false).unwrap();
+        let out = app
+            .append_float_histogram(None, 0, ts, &fh1, false)
+            .unwrap();
         assert!(matches!(out, AppendFloatHistogramOutcome::Appended { .. }));
         exp.push((ts, fh1));
 
@@ -804,7 +923,9 @@ fn test_float_histogram_chunk_same_buckets() {
         h.positive_buckets = vec![5, -2, 1, -2];
         h.negative_buckets = vec![4, -1, 1, -1];
         let fh2 = h.to_float();
-        let out = app.append_float_histogram(None, 0, ts, &fh2, false).unwrap();
+        let out = app
+            .append_float_histogram(None, 0, ts, &fh2, false)
+            .unwrap();
         assert!(matches!(out, AppendFloatHistogramOutcome::Appended { .. }));
         let mut exp_h = fh2;
         exp_h.counter_reset_hint = CounterResetHint::NotCounterReset;
@@ -821,7 +942,9 @@ fn test_float_histogram_chunk_same_buckets() {
         h.positive_buckets = vec![6, 1, -3, 6];
         h.negative_buckets = vec![5, 1, -2, 3];
         let fh3 = h.to_float();
-        let out = app.append_float_histogram(None, 0, ts, &fh3, false).unwrap();
+        let out = app
+            .append_float_histogram(None, 0, ts, &fh3, false)
+            .unwrap();
         assert!(matches!(out, AppendFloatHistogramOutcome::Appended { .. }));
         let mut exp_h = fh3;
         exp_h.counter_reset_hint = CounterResetHint::NotCounterReset;
@@ -878,14 +1001,32 @@ fn test_float_histogram_chunk_bucket_changes() {
         zero_threshold: 1e-125,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6, -3, 0, -1, 2, 1, -4],
-        negative_spans: vec![HistogramSpan { offset: 1, length: 1 }],
+        negative_spans: vec![HistogramSpan {
+            offset: 1,
+            length: 1,
+        }],
         negative_buckets: vec![1],
         ..Default::default()
     };
@@ -898,12 +1039,27 @@ fn test_float_histogram_chunk_bucket_changes() {
     let ts2 = ts1 + 16;
     let mut h2 = h1.clone();
     h2.positive_spans = vec![
-        HistogramSpan { offset: 0, length: 3 },
-        HistogramSpan { offset: 1, length: 1 },
-        HistogramSpan { offset: 1, length: 4 },
-        HistogramSpan { offset: 3, length: 3 },
+        HistogramSpan {
+            offset: 0,
+            length: 3,
+        },
+        HistogramSpan {
+            offset: 1,
+            length: 1,
+        },
+        HistogramSpan {
+            offset: 1,
+            length: 4,
+        },
+        HistogramSpan {
+            offset: 3,
+            length: 3,
+        },
     ];
-    h2.negative_spans = vec![HistogramSpan { offset: 0, length: 2 }];
+    h2.negative_spans = vec![HistogramSpan {
+        offset: 0,
+        length: 2,
+    }];
     h2.count = 35;
     h2.zero_count += 1;
     h2.sum = 30.0;
@@ -955,11 +1111,26 @@ fn test_float_histogram_chunk_appendable() {
         zero_threshold: 1e-125,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6.0, 3.0, 3.0, 2.0, 4.0, 5.0, 1.0],
         ..Default::default()
@@ -970,11 +1141,26 @@ fn test_float_histogram_chunk_appendable() {
         sum: 18.4,
         schema: CUSTOM_BUCKETS_SCHEMA,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6.0, 3.0, 3.0, 2.0, 4.0, 5.0, 1.0],
         custom_values: (1..=20).map(|i| i as f64).collect(),
@@ -991,7 +1177,10 @@ fn test_float_histogram_chunk_appendable() {
             .unwrap();
         assert!(matches!(out, AppendFloatHistogramOutcome::Appended { .. }));
         assert_eq!(c.num_samples(), 1);
-        assert_eq!(c.counter_reset_header(), CounterResetHeader::UnknownCounterReset);
+        assert_eq!(
+            c.counter_reset_header(),
+            CounterResetHeader::UnknownCounterReset
+        );
         (c, ts, h.clone())
     };
 
@@ -1091,17 +1280,31 @@ fn test_float_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.count += 9.0;
         h2.zero_count += 1.0;
         h2.sum = 30.0;
         h2.positive_buckets = vec![7.0, 5.0, 1.0, 3.0, 1.0, 0.0, 2.0, 5.0, 5.0, 0.0, 1.0];
         let (p_i, n_i, p_bi, n_bi, ok, cr) = c.appender().unwrap().appendable(&h2);
-        assert!(!p_i.is_empty() && n_i.is_empty() && p_bi.is_empty() && n_bi.is_empty() && ok && !cr);
+        assert!(
+            !p_i.is_empty() && n_i.is_empty() && p_bi.is_empty() && n_bi.is_empty() && ok && !cr
+        );
         assert_recoded_chunk(&mut c, ts + 1, &h2, CounterResetHeader::UnknownCounterReset);
     }
 
@@ -1110,15 +1313,29 @@ fn test_float_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 5, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 5,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ];
         h2.sum = 21.0;
         h2.positive_buckets = vec![6.0, 3.0, 2.0, 4.0, 5.0, 1.0];
         let (p_i, n_i, p_bi, n_bi, ok, cr) = c.appender().unwrap().appendable(&h2);
-        assert!(p_i.is_empty() && n_i.is_empty() && p_bi.is_empty() && n_bi.is_empty() && !ok && cr);
+        assert!(
+            p_i.is_empty() && n_i.is_empty() && p_bi.is_empty() && n_bi.is_empty() && !ok && cr
+        );
         assert_new_chunk(
             &mut c,
             ts + 1,
@@ -1135,14 +1352,28 @@ fn test_float_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&empty_h);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 1 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 5, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 5,
+                length: 1,
+            },
         ];
         h2.positive_buckets = vec![7.0, 4.0, 3.0, 5.0, 2.0];
         let (p_i, n_i, p_bi, n_bi, ok, cr) = c.appender().unwrap().appendable(&h2);
-        assert!(p_i.is_empty() && n_i.is_empty() && !p_bi.is_empty() && n_bi.is_empty() && ok && !cr);
+        assert!(
+            p_i.is_empty() && n_i.is_empty() && !p_bi.is_empty() && n_bi.is_empty() && ok && !cr
+        );
         assert_no_new_chunk(&mut c, ts + 1, &h2, CounterResetHeader::UnknownCounterReset);
     }
 
@@ -1153,14 +1384,28 @@ fn test_float_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&empty_h);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 1 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 5, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 5,
+                length: 2,
+            },
         ];
         h2.positive_buckets = vec![7.0, 4.0, 3.0, 5.0, 2.0, 3.0];
         let (p_i, n_i, p_bi, n_bi, ok, cr) = c.appender().unwrap().appendable(&h2);
-        assert!(!p_i.is_empty() && n_i.is_empty() && !p_bi.is_empty() && n_bi.is_empty() && ok && !cr);
+        assert!(
+            !p_i.is_empty() && n_i.is_empty() && !p_bi.is_empty() && n_bi.is_empty() && ok && !cr
+        );
         assert_recoded_chunk(&mut c, ts + 1, &h2, CounterResetHeader::UnknownCounterReset);
     }
 
@@ -1183,10 +1428,22 @@ fn test_float_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.sum = 29.0;
         h2.positive_buckets = vec![7.0, 5.0, 1.0, 3.0, 1.0, 0.0, 2.0, 5.0, 5.0, 0.0, 0.0];
@@ -1203,12 +1460,30 @@ fn test_float_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: -3, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: -3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ];
         h2.sum = 26.0;
         h2.positive_buckets = vec![1.0, 2.0, 5.0, 3.0, 3.0, 2.0, 4.0, 5.0, 1.0];
@@ -1249,7 +1524,10 @@ fn test_float_histogram_chunk_appendable() {
             AppendFloatHistogramOutcome::Appended { recoded: false }
         ));
         assert_fhist_sample_count(&next_chunk, 1);
-        assert_eq!(next_chunk.counter_reset_header(), CounterResetHeader::NotCounterReset);
+        assert_eq!(
+            next_chunk.counter_reset_header(),
+            CounterResetHeader::NotCounterReset
+        );
         assert_first_float_histogram_sample_hint(
             &next_chunk,
             CounterResetHint::UnknownCounterReset,
@@ -1271,7 +1549,10 @@ fn test_float_histogram_chunk_appendable() {
             AppendFloatHistogramOutcome::Appended { recoded: false }
         ));
         assert_fhist_sample_count(&next_chunk, 1);
-        assert_eq!(next_chunk.counter_reset_header(), CounterResetHeader::CounterReset);
+        assert_eq!(
+            next_chunk.counter_reset_header(),
+            CounterResetHeader::CounterReset
+        );
         assert_first_float_histogram_sample_hint(
             &next_chunk,
             CounterResetHint::UnknownCounterReset,
@@ -1282,10 +1563,22 @@ fn test_float_histogram_chunk_appendable() {
         let h_app_state = c.appender().unwrap().into_state();
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.count += 9.0;
         h2.zero_count += 1.0;
@@ -1302,7 +1595,10 @@ fn test_float_histogram_chunk_appendable() {
             AppendFloatHistogramOutcome::Appended { recoded: false }
         ));
         assert_fhist_sample_count(&next_chunk, 1);
-        assert_eq!(next_chunk.counter_reset_header(), CounterResetHeader::NotCounterReset);
+        assert_eq!(
+            next_chunk.counter_reset_header(),
+            CounterResetHeader::NotCounterReset
+        );
         assert_first_float_histogram_sample_hint(
             &next_chunk,
             CounterResetHint::UnknownCounterReset,
@@ -1327,7 +1623,9 @@ fn test_float_histogram_chunk_appendable() {
         let (mut c, ts, _) = setup(&h1);
         let h2 = eh.clone();
         let (p_i, n_i, p_bi, n_bi, ok, cr) = c.appender().unwrap().appendable(&h2);
-        assert!(p_i.is_empty() && n_i.is_empty() && !p_bi.is_empty() && n_bi.is_empty() && ok && !cr);
+        assert!(
+            p_i.is_empty() && n_i.is_empty() && !p_bi.is_empty() && n_bi.is_empty() && ok && !cr
+        );
         assert_no_new_chunk(&mut c, ts + 1, &h2, CounterResetHeader::UnknownCounterReset);
     }
 
@@ -1376,10 +1674,22 @@ fn test_float_histogram_chunk_appendable() {
         let (mut c, ts, h1) = setup(&cbh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.count += 6.0;
         h2.sum = 30.0;
@@ -1393,9 +1703,18 @@ fn test_float_histogram_chunk_appendable() {
 #[test]
 fn test_float_histogram_chunk_appendable_with_empty_span() {
     let base_neg = vec![
-        HistogramSpan { offset: 1, length: 4 },
-        HistogramSpan { offset: 2, length: 0 },
-        HistogramSpan { offset: 2, length: 3 },
+        HistogramSpan {
+            offset: 1,
+            length: 4,
+        },
+        HistogramSpan {
+            offset: 2,
+            length: 0,
+        },
+        HistogramSpan {
+            offset: 2,
+            length: 3,
+        },
     ];
     let tests = [
         (
@@ -1406,9 +1725,18 @@ fn test_float_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 4.0,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 0, length: 0 },
-                    HistogramSpan { offset: 0, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0],
                 negative_spans: base_neg.clone(),
@@ -1422,9 +1750,18 @@ fn test_float_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 5.0,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 0, length: 0 },
-                    HistogramSpan { offset: 0, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1.0, 3.0, 1.0, 2.0, 1.0, 1.0, 1.0],
                 negative_spans: base_neg.clone(),
@@ -1440,9 +1777,18 @@ fn test_float_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 4.0,
                 positive_spans: vec![
-                    HistogramSpan { offset: 1, length: 0 },
-                    HistogramSpan { offset: 2, length: 4 },
-                    HistogramSpan { offset: 0, length: 3 },
+                    HistogramSpan {
+                        offset: 1,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 2,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0],
                 negative_spans: base_neg.clone(),
@@ -1456,8 +1802,14 @@ fn test_float_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 5.0,
                 positive_spans: vec![
-                    HistogramSpan { offset: 3, length: 4 },
-                    HistogramSpan { offset: 0, length: 3 },
+                    HistogramSpan {
+                        offset: 3,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1.0, 3.0, 1.0, 2.0, 1.0, 1.0, 1.0],
                 negative_spans: base_neg.clone(),
@@ -1473,8 +1825,14 @@ fn test_float_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 4.0,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 3, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 3,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0],
                 negative_spans: base_neg.clone(),
@@ -1488,9 +1846,18 @@ fn test_float_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 5.0,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 1, length: 0 },
-                    HistogramSpan { offset: 2, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 1,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 2,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1.0, 3.0, 1.0, 2.0, 1.0, 1.0, 1.0],
                 negative_spans: base_neg.clone(),
@@ -1506,10 +1873,22 @@ fn test_float_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 4.0,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 1, length: 0 },
-                    HistogramSpan { offset: 3, length: 0 },
-                    HistogramSpan { offset: 4, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 1,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 3,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 4,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0],
                 negative_spans: base_neg.clone(),
@@ -1523,10 +1902,22 @@ fn test_float_histogram_chunk_appendable_with_empty_span() {
                 zero_threshold: 0.001,
                 zero_count: 5.0,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 3, length: 0 },
-                    HistogramSpan { offset: 1, length: 0 },
-                    HistogramSpan { offset: 4, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 3,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 1,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 4,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1.0, 3.0, 1.0, 2.0, 1.0, 1.0, 1.0],
                 negative_spans: base_neg,
@@ -1540,9 +1931,18 @@ fn test_float_histogram_chunk_appendable_with_empty_span() {
                 count: 7.0,
                 sum: 1234.5,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 0, length: 0 },
-                    HistogramSpan { offset: 0, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0],
                 custom_values: (1..=10).map(|i| i as f64).collect(),
@@ -1553,9 +1953,18 @@ fn test_float_histogram_chunk_appendable_with_empty_span() {
                 count: 10.0,
                 sum: 2345.6,
                 positive_spans: vec![
-                    HistogramSpan { offset: 0, length: 4 },
-                    HistogramSpan { offset: 0, length: 0 },
-                    HistogramSpan { offset: 0, length: 3 },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 4,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 0,
+                    },
+                    HistogramSpan {
+                        offset: 0,
+                        length: 3,
+                    },
                 ],
                 positive_buckets: vec![1.0, 3.0, 1.0, 2.0, 1.0, 1.0, 1.0],
                 custom_values: (1..=10).map(|i| i as f64).collect(),
@@ -1589,11 +1998,26 @@ fn test_float_histogram_chunk_appendable_gauge() {
         zero_threshold: 1e-125,
         schema: 1,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6.0, 3.0, 3.0, 2.0, 4.0, 5.0, 1.0],
         ..Default::default()
@@ -1605,11 +2029,26 @@ fn test_float_histogram_chunk_appendable_gauge() {
         sum: 18.4,
         schema: CUSTOM_BUCKETS_SCHEMA,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![6.0, 3.0, 3.0, 2.0, 4.0, 5.0, 1.0],
         custom_values: (1..=20).map(|i| i as f64).collect(),
@@ -1697,49 +2136,106 @@ fn test_float_histogram_chunk_appendable_gauge() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.count += 9.0;
         h2.zero_count += 1.0;
         h2.sum = 30.0;
         h2.positive_buckets = vec![7.0, 5.0, 1.0, 3.0, 1.0, 0.0, 2.0, 5.0, 5.0, 0.0, 1.0];
         let g = c.appender().unwrap().appendable_gauge(&h2);
-        assert!(!g.p_fwd.is_empty() && g.n_fwd.is_empty() && g.p_bwd.is_empty() && g.n_bwd.is_empty() && g.ok_to_append);
+        assert!(
+            !g.p_fwd.is_empty()
+                && g.n_fwd.is_empty()
+                && g.p_bwd.is_empty()
+                && g.n_bwd.is_empty()
+                && g.ok_to_append
+        );
         assert_recoded_gauge(&mut c, ts + 1, &h2);
     }
     {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 4, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 4,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ];
         h2.count -= 4.0;
         h2.sum -= 1.0;
         h2.positive_buckets = vec![6.0, 3.0, 3.0, 2.0, 5.0, 1.0];
         let g = c.appender().unwrap().appendable_gauge(&h2);
-        assert!(g.p_fwd.is_empty() && g.n_fwd.is_empty() && !g.p_bwd.is_empty() && g.n_bwd.is_empty() && g.ok_to_append);
+        assert!(
+            g.p_fwd.is_empty()
+                && g.n_fwd.is_empty()
+                && !g.p_bwd.is_empty()
+                && g.n_bwd.is_empty()
+                && g.ok_to_append
+        );
         assert_no_new_gauge(&mut c, ts + 1, &h2);
     }
     {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 5, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 5,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ];
         h2.sum = 21.0;
         h2.positive_buckets = vec![6.0, 3.0, 2.0, 4.0, 5.0, 1.0];
         let g = c.appender().unwrap().appendable_gauge(&h2);
-        assert!(!g.p_fwd.is_empty() && !g.p_bwd.is_empty() && g.n_fwd.is_empty() && g.n_bwd.is_empty() && g.ok_to_append);
+        assert!(
+            !g.p_fwd.is_empty()
+                && !g.p_bwd.is_empty()
+                && g.n_fwd.is_empty()
+                && g.n_bwd.is_empty()
+                && g.ok_to_append
+        );
         assert_recoded_gauge(&mut c, ts + 1, &h2);
     }
     {
@@ -1754,10 +2250,22 @@ fn test_float_histogram_chunk_appendable_gauge() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.sum = 29.0;
         h2.positive_buckets = vec![7.0, 5.0, 1.0, 3.0, 1.0, 0.0, 2.0, 5.0, 5.0, 0.0, 0.0];
@@ -1768,12 +2276,30 @@ fn test_float_histogram_chunk_appendable_gauge() {
         let (mut c, ts, h1) = setup(&eh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: -3, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
-            HistogramSpan { offset: 2, length: 1 },
-            HistogramSpan { offset: 3, length: 2 },
-            HistogramSpan { offset: 3, length: 1 },
-            HistogramSpan { offset: 1, length: 1 },
+            HistogramSpan {
+                offset: -3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 2,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
         ];
         h2.sum = 26.0;
         h2.positive_buckets = vec![1.0, 2.0, 5.0, 3.0, 3.0, 2.0, 4.0, 5.0, 1.0];
@@ -1812,10 +2338,22 @@ fn test_float_histogram_chunk_appendable_gauge() {
         let (mut c, ts, h1) = setup(&cbh);
         let mut h2 = h1.clone();
         h2.positive_spans = vec![
-            HistogramSpan { offset: 0, length: 3 },
-            HistogramSpan { offset: 1, length: 1 },
-            HistogramSpan { offset: 1, length: 4 },
-            HistogramSpan { offset: 3, length: 3 },
+            HistogramSpan {
+                offset: 0,
+                length: 3,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 4,
+            },
+            HistogramSpan {
+                offset: 3,
+                length: 3,
+            },
         ];
         h2.count += 6.0;
         h2.sum = 30.0;
@@ -1835,7 +2373,9 @@ fn test_float_histogram_append_only_errors() {
         app.append_float_histogram(None, 0, 1, &h, true).unwrap();
         let mut h2 = h.clone();
         h2.schema += 1;
-        let err = app.append_float_histogram(None, 0, 2, &h2, true).unwrap_err();
+        let err = app
+            .append_float_histogram(None, 0, 2, &h2, true)
+            .unwrap_err();
         assert!(matches!(err, ChunkError::FloatHistogramSchemaChange));
     }
     {
@@ -1845,7 +2385,9 @@ fn test_float_histogram_append_only_errors() {
         app.append_float_histogram(None, 0, 1, &h, true).unwrap();
         let mut h2 = h.clone();
         h2.counter_reset_hint = CounterResetHint::CounterReset;
-        let err = app.append_float_histogram(None, 0, 2, &h2, true).unwrap_err();
+        let err = app
+            .append_float_histogram(None, 0, 2, &h2, true)
+            .unwrap_err();
         assert!(matches!(err, ChunkError::FloatHistogramCounterReset));
     }
     {
@@ -1855,7 +2397,9 @@ fn test_float_histogram_append_only_errors() {
         app.append_float_histogram(None, 0, 1, &h, true).unwrap();
         let mut h2 = h.clone();
         h2.custom_values = vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
-        let err = app.append_float_histogram(None, 0, 2, &h2, true).unwrap_err();
+        let err = app
+            .append_float_histogram(None, 0, 2, &h2, true)
+            .unwrap_err();
         assert!(matches!(err, ChunkError::FloatHistogramCounterReset));
     }
 }
@@ -1870,11 +2414,20 @@ fn test_float_histogram_unique_spans_after_next() {
         zero_count: 2.0,
         sum: 15.0,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![1.0, 2.0, 3.0, 4.0],
-        negative_spans: vec![HistogramSpan { offset: 1, length: 1 }],
+        negative_spans: vec![HistogramSpan {
+            offset: 1,
+            length: 1,
+        }],
         negative_buckets: vec![2.0],
         ..Default::default()
     };
@@ -1909,8 +2462,14 @@ fn test_float_histogram_unique_custom_values_after_next() {
         count: 10.0,
         sum: 15.0,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: 0,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![1.0, 2.0, 3.0, 4.0],
         custom_values: vec![10.0, 11.0, 12.0, 13.0],
@@ -1944,8 +2503,14 @@ fn test_float_histogram_unique_custom_values_after_next() {
 fn test_float_histogram_empty_buckets_with_gaps() {
     let h1 = FloatHistogram {
         positive_spans: vec![
-            HistogramSpan { offset: -19, length: 2 },
-            HistogramSpan { offset: 1, length: 2 },
+            HistogramSpan {
+                offset: -19,
+                length: 2,
+            },
+            HistogramSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![0.0, 0.0, 0.0, 0.0],
         ..Default::default()
@@ -1958,9 +2523,18 @@ fn test_float_histogram_empty_buckets_with_gaps() {
         app.append_float_histogram(None, 0, 1, &h1, false).unwrap();
         let h2 = FloatHistogram {
             positive_spans: vec![
-                HistogramSpan { offset: -19, length: 1 },
-                HistogramSpan { offset: 4, length: 1 },
-                HistogramSpan { offset: 3, length: 1 },
+                HistogramSpan {
+                    offset: -19,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 4,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 3,
+                    length: 1,
+                },
             ],
             positive_buckets: vec![0.0, 0.0, 0.0],
             ..Default::default()
@@ -1991,8 +2565,14 @@ fn test_float_histogram_iterator_fail_if_schema_invalid() {
             sum: 15.0,
             zero_threshold: 1e-100,
             positive_spans: vec![
-                HistogramSpan { offset: 0, length: 2 },
-                HistogramSpan { offset: 1, length: 2 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
             ],
             positive_buckets: vec![1.0, 2.0, 3.0, 4.0],
             ..Default::default()
@@ -2018,8 +2598,14 @@ fn test_float_histogram_iterator_reduce_schema() {
             sum: 15.0,
             zero_threshold: 1e-100,
             positive_spans: vec![
-                HistogramSpan { offset: 0, length: 2 },
-                HistogramSpan { offset: 1, length: 2 },
+                HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
             ],
             positive_buckets: vec![1.0, 2.0, 3.0, 4.0],
             ..Default::default()
