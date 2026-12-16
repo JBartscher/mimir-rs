@@ -2065,6 +2065,7 @@ dependencies = [
  "md-5",
  "memmap2",
  "mimir-proto",
+ "nix",
  "parking_lot",
  "prometheus",
  "prost 0.13.5",

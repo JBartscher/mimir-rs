@@ -10,7 +10,15 @@ use chrono::{DateTime, TimeZone, Utc};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Go `alert.StartsAt.Add(groupWait).Before(now)` without adding a duration
+/// to a possibly near-maximum timestamp: signed elapsed age is compared
+/// directly, so out-of-range `starts_at` values cannot panic.
+fn started_before_group_wait(starts_at: DateTime<Utc>, now: DateTime<Utc>, wait: Duration) -> bool {
+    let wait = chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::MAX);
+    now.signed_duration_since(starts_at) > wait
+}
 
 #[derive(Debug, Clone)]
 pub struct RouteOpts {
@@ -183,9 +191,17 @@ struct GroupState {
     alerts: BTreeMap<crate::provider::Fingerprint, Alert>,
     alert_versions: BTreeMap<Fingerprint, u64>,
     next_version: u64,
+    /// Wall-clock time of the last notification, used only for repeat
+    /// intervals (Go `ag.lastNotify`).
     last_notify: Option<DateTime<Utc>>,
-    next_flush: Option<DateTime<Utc>>,
-    created: DateTime<Utc>,
+    /// Monotonic retry deadline (Go `ag.next`), set when delivery fails.
+    next_flush: Option<Instant>,
+    /// Monotonic timer base for the initial group wait, rebased when the group
+    /// is marked notified.
+    timer_base_monotonic: Instant,
+    /// Go `resetTimer(0)` on a newly created aggregation group whose first
+    /// alert is already older than group_wait.
+    flush_immediately: bool,
     acknowledged_resolved: BTreeMap<Fingerprint, (DateTime<Utc>, DateTime<Utc>)>,
 }
 
@@ -231,6 +247,9 @@ pub struct Dispatcher {
     pub group_limit_reached_total: prometheus::IntCounter,
     processing_duration: Option<Arc<crate::tenant_metrics::Summary>>,
     pub insight_log: Arc<parking_lot::Mutex<VecDeque<String>>>,
+    /// Go `time.NewTimer` / `Timer.Reset`: armed waits are monotonic only.
+    /// Wall time is consulted solely for the initial alert-age check.
+    monotonic_clock: Arc<dyn Fn() -> Instant + Send + Sync>,
     stopped: Arc<AtomicBool>,
     notify: Arc<tokio::sync::Notify>,
     group_mutes: parking_lot::RwLock<BTreeMap<String, Vec<String>>>,
@@ -257,6 +276,7 @@ impl Dispatcher {
             group_limit_reached_total,
             processing_duration: None,
             insight_log: Arc::new(parking_lot::Mutex::new(VecDeque::new())),
+            monotonic_clock: Arc::new(Instant::now),
             stopped: Arc::new(AtomicBool::new(false)),
             notify: Arc::new(tokio::sync::Notify::new()),
             group_mutes: parking_lot::RwLock::new(BTreeMap::new()),
@@ -290,6 +310,17 @@ impl Dispatcher {
     pub fn with_limit(mut self, limits: Arc<dyn Fn() -> i32 + Send + Sync>) -> Self {
         self.limits = Some(limits);
         self
+    }
+    #[cfg(test)]
+    pub(crate) fn with_monotonic_clock(
+        mut self,
+        clock: Arc<dyn Fn() -> Instant + Send + Sync>,
+    ) -> Self {
+        self.monotonic_clock = clock;
+        self
+    }
+    fn monotonic_now(&self) -> Instant {
+        (self.monotonic_clock)()
     }
     /// Go `NewDispatcher(..., am.dispatcherMetrics)`: every dispatcher of a
     /// tenant reports into the tenant's dispatcher metrics.
@@ -367,18 +398,40 @@ impl Dispatcher {
         alerts: impl IntoIterator<Item = Alert>,
         processing_duration: Option<&crate::tenant_metrics::Summary>,
     ) -> usize {
+        self.process_alerts_with_clock(alerts, processing_duration, Utc::now)
+    }
+
+    /// `now` is invoked once per alert/route, matching Go `groupAlert`.
+    /// Tests inject a scripted clock to observe the per-route sampling.
+    fn process_alerts_with_clock(
+        &self,
+        alerts: impl IntoIterator<Item = Alert>,
+        processing_duration: Option<&crate::tenant_metrics::Summary>,
+        now: impl FnMut() -> DateTime<Utc>,
+    ) -> usize {
+        self.process_alerts_with_clocks(alerts, processing_duration, now, || self.monotonic_now())
+    }
+
+    /// Wall and monotonic clocks are independently controllable: wall time is
+    /// used only for the immediate-flush age check, while each newly created
+    /// group captures the monotonic timer base for its group wait.
+    fn process_alerts_with_clocks(
+        &self,
+        alerts: impl IntoIterator<Item = Alert>,
+        processing_duration: Option<&crate::tenant_metrics::Summary>,
+        mut now: impl FnMut() -> DateTime<Utc>,
+        mut monotonic: impl FnMut() -> Instant,
+    ) -> usize {
         let mut count = 0;
-        let now = Utc::now();
         let mut groups = self.groups.write();
         for alert in alerts {
             for route in self.route.matches(&alert.labels) {
+                // Go samples time.Now() once per alert/route (dispatch.go:453).
+                let now = now();
                 let _observe = ProcessingTimer::start(processing_duration);
                 let labels = route.group_labels(&alert);
                 let key = format!("{}:{}:{}", route.idx, route.key, label_set_string(&labels));
                 if !groups.contains_key(&key) {
-                    if alert.resolved_at(now) {
-                        continue;
-                    }
                     if let Some(limit) = &self.limits {
                         let max = limit();
                         if max > 0 && groups.len() as i32 >= max {
@@ -386,6 +439,11 @@ impl Dispatcher {
                             continue;
                         }
                     }
+                    // Go dispatch.go:552: a group whose first alert already
+                    // started more than group_wait ago flushes immediately.
+                    let flush_immediately =
+                        started_before_group_wait(alert.starts_at, now, route.opts.group_wait);
+                    let timer_base_monotonic = monotonic();
                     groups.insert(
                         key.clone(),
                         GroupState {
@@ -396,7 +454,8 @@ impl Dispatcher {
                             next_version: 0,
                             last_notify: None,
                             next_flush: None,
-                            created: Utc::now(),
+                            flush_immediately,
+                            timer_base_monotonic,
                             acknowledged_resolved: BTreeMap::new(),
                         },
                     );
@@ -499,24 +558,34 @@ impl Dispatcher {
     /// pipeline (matching Go `TimeActiveStage` / `TimeMuteStage`) so group
     /// mute markers, alert states, and suppression metrics are updated.
     pub fn due_groups(&self, now: DateTime<Utc>) -> Vec<AlertGroup> {
+        self.due_groups_at(now, self.monotonic_now())
+    }
+
+    /// Due evaluation with independently supplied wall and monotonic clocks.
+    /// Wall time is used only for the initial alert-age decision stored in
+    /// `flush_immediately`; armed group_wait / group_interval / retry timers
+    /// are monotonic, matching Go's `time.Timer`.
+    fn due_groups_at(&self, now: DateTime<Utc>, now_mono: Instant) -> Vec<AlertGroup> {
+        // Wall time is only an input for API symmetry and the initial age
+        // check in process_alerts_with_clocks; armed timers never use it.
+        let _ = now;
         let groups = self.groups.read();
         let mut due_keys = Vec::new();
         for (key, g) in groups.iter() {
             let route = self.route_by_index(g.route).unwrap_or(&self.route);
-            let due = match g.next_flush {
-                Some(next) => now >= next,
-                None => match g.last_notify {
-                    None => {
-                        now.signed_duration_since(g.created)
-                            .to_std()
-                            .unwrap_or_default()
-                            >= route.opts.group_wait
-                    }
-                    Some(t) => {
-                        now.signed_duration_since(t).to_std().unwrap_or_default()
-                            >= route.opts.group_interval
-                    }
-                },
+            let due = if g.flush_immediately {
+                true
+            } else if let Some(next) = g.next_flush {
+                now_mono >= next
+            } else {
+                let wait = if g.last_notify.is_some() {
+                    route.opts.group_interval
+                } else {
+                    route.opts.group_wait
+                };
+                g.timer_base_monotonic
+                    .checked_add(wait)
+                    .is_some_and(|deadline| now_mono >= deadline)
             };
             if due {
                 due_keys.push(key.clone());
@@ -540,24 +609,43 @@ impl Dispatcher {
         })
     }
     pub fn mark_notified(&self, group_key: &str, at: DateTime<Utc>) {
+        self.mark_notified_at(group_key, at, self.monotonic_now());
+    }
+
+    /// Variant with an explicitly supplied monotonic timestamp, matching Go
+    /// `ag.resetTimer(group_interval)` immediately before the flush.
+    pub(crate) fn mark_notified_at(&self, group_key: &str, at: DateTime<Utc>, now_mono: Instant) {
         let Some(storage_key) = self.resolve_storage_key(group_key) else {
             return;
         };
         if let Some(g) = self.groups.write().get_mut(&storage_key) {
             g.last_notify = Some(at);
             g.next_flush = None;
+            g.timer_base_monotonic = now_mono;
+            g.flush_immediately = false;
         }
     }
 
     /// Record a failed delivery. Alertmanager resets each group's timer
     /// before flushing, so a failed notification waits one group interval.
     pub fn mark_failed(&self, group_key: &str, at: DateTime<Utc>, interval: Duration) {
+        self.mark_failed_at(group_key, at, interval, self.monotonic_now());
+    }
+
+    pub(crate) fn mark_failed_at(
+        &self,
+        group_key: &str,
+        at: DateTime<Utc>,
+        interval: Duration,
+        now_mono: Instant,
+    ) {
         let Some(storage_key) = self.resolve_storage_key(group_key) else {
             return;
         };
         if let Some(g) = self.groups.write().get_mut(&storage_key) {
             g.last_notify = Some(at);
-            g.next_flush = Some(at + chrono::Duration::from_std(interval).unwrap_or_default());
+            g.next_flush = Some(now_mono + interval);
+            g.flush_immediately = false;
         }
     }
 
@@ -1843,6 +1931,27 @@ mod tests {
             ..Default::default()
         }
     }
+    type InstantClock = Arc<dyn Fn() -> Instant + Send + Sync>;
+    type WallClock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+    #[allow(clippy::type_complexity)]
+    fn controlled_clocks() -> (
+        Arc<parking_lot::Mutex<Instant>>,
+        Arc<parking_lot::Mutex<DateTime<Utc>>>,
+        InstantClock,
+        WallClock,
+    ) {
+        let monotonic = Arc::new(parking_lot::Mutex::new(Instant::now()));
+        let wall = Arc::new(parking_lot::Mutex::new(Utc::now()));
+        let mono_fn = {
+            let monotonic = Arc::clone(&monotonic);
+            Arc::new(move || *monotonic.lock()) as Arc<dyn Fn() -> Instant + Send + Sync>
+        };
+        let wall_fn = {
+            let wall = Arc::clone(&wall);
+            Arc::new(move || *wall.lock()) as Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>
+        };
+        (monotonic, wall, mono_fn, wall_fn)
+    }
     #[test]
     fn route_matching_continue() {
         let mut root = ConfigRoute::default();
@@ -3068,7 +3177,13 @@ mod tests {
             clock: Arc::clone(&clock_val),
             list_advance: chrono::Duration::seconds(25),
         });
-        let dispatcher = Arc::new(Dispatcher::new(Route::new(&root), Default::default()));
+        let monotonic_val = Arc::new(parking_lot::Mutex::new(Instant::now()));
+        let dispatcher = Arc::new(
+            Dispatcher::new(Route::new(&root), Default::default()).with_monotonic_clock({
+                let monotonic_val = Arc::clone(&monotonic_val);
+                Arc::new(move || *monotonic_val.lock())
+            }),
+        );
         let notifier = Arc::new(ClockAdvancingNotifier {
             clock: Arc::clone(&clock_val),
             advance: chrono::Duration::seconds(45),
@@ -3117,11 +3232,12 @@ mod tests {
         let t_flush1 = t0 + chrono::Duration::seconds(25);
         let group_key = dispatcher.groups()[0].group_key.clone();
 
-        // Next flush must be measured from flush start (t_flush1 = t0 + 25s):
-        // NOT due at t0 + 60s (pre-resync + 60s), NOT due at t_flush1 + 59s,
-        // and DUE at t_flush1 + 60s (NOT completion + 60s = t0 + 130s!).
+        // Next flush must be measured from flush start on the monotonic
+        // clock; the wall values passed to due_groups must not matter.
         assert!(dispatcher.due_groups(t0 + chrono::Duration::seconds(60)).is_empty());
+        *monotonic_val.lock() += Duration::from_secs(59);
         assert!(dispatcher.due_groups(t_flush1 + chrono::Duration::seconds(59)).is_empty());
+        *monotonic_val.lock() += Duration::from_secs(1);
         assert_eq!(dispatcher.due_groups(t_flush1 + chrono::Duration::seconds(60)).len(), 1);
 
         // nflog timestamp must record actual completion time (t_flush1 + 45s = t0 + 70s).
@@ -3149,7 +3265,9 @@ mod tests {
         alerts.put(vec![a2]).await.unwrap();
         worker.tick().await;
         worker.drain_in_flight(false).await;
+        *monotonic_val.lock() += Duration::from_secs(59);
         assert!(dispatcher.due_groups(t1 + chrono::Duration::seconds(59)).is_empty());
+        *monotonic_val.lock() += Duration::from_secs(1);
         assert_eq!(dispatcher.due_groups(t1 + chrono::Duration::seconds(60)).len(), 1);
 
         // Skipped resolved-send path (send_resolved = false, all resolved) driven through tick()
@@ -3638,23 +3756,286 @@ mod tests {
         let m = route.matches(&Labels::new());
         assert_eq!(m.len(), 2);
     }
+    /// Go dispatch.go:552: groups for alerts that already started more than
+    /// group_wait ago are flushed immediately; recent alerts wait group_wait.
+    #[test]
+    fn new_group_flushes_immediately_when_alert_predates_group_wait() {
+        let mut root = ConfigRoute::default();
+        root.receiver = "r".into();
+        root.group_by = vec!["alertname".into()];
+        root.group_wait = Some(Duration::from_secs(30));
+        let now = Utc::now();
+
+        let old = Dispatcher::new(Route::new(&root), Default::default());
+        old.process(vec![Alert {
+            starts_at: now - chrono::Duration::seconds(60),
+            ends_at: now + chrono::Duration::hours(1),
+            ..alert("old")
+        }]);
+        assert_eq!(old.due_groups(Utc::now()).len(), 1);
+
+        let mono = Arc::new(parking_lot::Mutex::new(Instant::now()));
+        let recent = Dispatcher::new(Route::new(&root), Default::default()).with_monotonic_clock({
+            let mono = Arc::clone(&mono);
+            Arc::new(move || *mono.lock())
+        });
+        recent.process_alerts_with_clock(
+            vec![Alert {
+                starts_at: now,
+                ends_at: now + chrono::Duration::hours(1),
+                ..alert("recent")
+            }],
+            None,
+            || now,
+        );
+        assert!(recent.due_groups_at(now, *mono.lock()).is_empty());
+        *mono.lock() += Duration::from_secs(29);
+        assert!(recent
+            .due_groups_at(now + chrono::Duration::seconds(29), *mono.lock())
+            .is_empty());
+        *mono.lock() += Duration::from_secs(2);
+        assert_eq!(
+            recent
+                .due_groups_at(now + chrono::Duration::seconds(31), *mono.lock())
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn near_maximum_starts_at_does_not_panic_and_flushes_immediately() {
+        let mut root = ConfigRoute::default();
+        root.receiver = "r".into();
+        root.group_by = vec!["alertname".into()];
+        root.group_wait = Some(Duration::from_secs(30));
+        let now = Utc::now();
+        let mono = Arc::new(parking_lot::Mutex::new(Instant::now()));
+        let clock = {
+            let mono = Arc::clone(&mono);
+            Arc::new(move || *mono.lock()) as Arc<dyn Fn() -> Instant + Send + Sync>
+        };
+
+        let d = Dispatcher::new(Route::new(&root), Default::default())
+            .with_monotonic_clock(Arc::clone(&clock));
+        d.process_alerts_with_clock(
+            vec![Alert {
+                starts_at: DateTime::<Utc>::MAX_UTC,
+                ends_at: DateTime::<Utc>::MAX_UTC,
+                ..alert("far-future")
+            }],
+            None,
+            || now,
+        );
+        let groups = d.groups.read();
+        let future_group = groups.values().next().unwrap();
+        assert_eq!(future_group.alerts.len(), 1);
+        assert!(future_group
+            .alerts
+            .values()
+            .any(|a| a.labels["alertname"] == "far-future"));
+        assert!(!future_group.flush_immediately);
+        drop(groups);
+        // Go's signed age comparison: future starts_at is not old, so wait.
+        // A clamped wall deadline must not make this due with monotonic fixed.
+        assert!(d.due_groups_at(now, *mono.lock()).is_empty());
+        assert!(d
+            .due_groups_at(DateTime::<Utc>::MAX_UTC, *mono.lock())
+            .is_empty());
+
+        let mut old = Alert {
+            starts_at: DateTime::<Utc>::MAX_UTC - chrono::Duration::seconds(60),
+            ends_at: DateTime::<Utc>::MAX_UTC,
+            ..alert("near-max-old")
+        };
+        old.labels.insert("alertname".into(), "near-max-old".into());
+        let d2 = Dispatcher::new(Route::new(&root), Default::default()).with_monotonic_clock(clock);
+        d2.process_alerts_with_clock(vec![old], None, || DateTime::<Utc>::MAX_UTC);
+        let groups = d2.groups.read();
+        let old_group = groups.values().next().unwrap();
+        assert_eq!(old_group.alerts.len(), 1);
+        assert!(old_group
+            .alerts
+            .values()
+            .any(|a| a.labels["alertname"] == "near-max-old"));
+        assert!(old_group.flush_immediately);
+        drop(groups);
+        assert_eq!(
+            d2.due_groups_at(DateTime::<Utc>::MAX_UTC, *mono.lock())
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn now_is_sampled_per_alert_route() {
+        let mut root = ConfigRoute::default();
+        root.receiver = "root".into();
+        root.group_by = vec!["alertname".into()];
+        root.group_wait = Some(Duration::from_secs(30));
+        let mut a = ConfigRoute::default();
+        a.receiver = "a".into();
+        a.r#continue = true;
+        a.group_by = vec!["alertname".into()];
+        let mut b = ConfigRoute::default();
+        b.receiver = "b".into();
+        b.group_by = vec!["alertname".into()];
+        root.routes = vec![a, b];
+
+        let starts = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+        let at_first = starts + chrono::Duration::seconds(30);
+        let at_second = starts + chrono::Duration::seconds(31);
+        let mut samples = vec![at_first, at_second].into_iter();
+        let d = Dispatcher::new(Route::new(&root), Default::default());
+        d.process_alerts_with_clock(
+            vec![Alert {
+                starts_at: starts,
+                ends_at: at_second + chrono::Duration::hours(1),
+                ..alert("x")
+            }],
+            None,
+            || samples.next().unwrap(),
+        );
+        let groups = d.groups.read();
+        let by_route = |idx: usize| {
+            groups
+                .values()
+                .find(|g| g.route == idx)
+                .map(|g| g.flush_immediately)
+        };
+        // Route indices are assigned post-order: children before the root.
+        assert_eq!(by_route(0), Some(false), "first route uses its own now");
+        assert_eq!(by_route(1), Some(true), "second route uses its own now");
+    }
+
+    #[test]
+    fn armed_timers_use_monotonic_time_across_wall_clock_jumps() {
+        let (monotonic, wall, mono_clock, wall_clock) = controlled_clocks();
+        let mut root = ConfigRoute::default();
+        root.receiver = "r".into();
+        root.group_by = vec!["alertname".into()];
+        root.group_wait = Some(Duration::from_secs(30));
+        root.group_interval = Some(Duration::from_secs(60));
+        let d =
+            Dispatcher::new(Route::new(&root), Default::default()).with_monotonic_clock(mono_clock);
+        let wall0 = *wall.lock();
+        d.process_alerts_with_clock(
+            vec![Alert {
+                starts_at: wall0,
+                ends_at: wall0 + chrono::Duration::hours(1),
+                ..alert("a")
+            }],
+            None,
+            || wall_clock(),
+        );
+        let base = *monotonic.lock();
+        let groups = d.groups.read();
+        assert!(!groups.values().next().unwrap().flush_immediately);
+        drop(groups);
+
+        // Initial group_wait: not due before the deadline even if wall jumps
+        // forward, and due at the monotonic deadline even after a backward jump.
+        assert!(d
+            .due_groups_at(wall0, base + Duration::from_secs(29))
+            .is_empty());
+        *wall.lock() = wall0 + chrono::Duration::hours(1);
+        assert!(d
+            .due_groups_at(*wall.lock(), base + Duration::from_secs(29))
+            .is_empty());
+        *wall.lock() = wall0 - chrono::Duration::hours(1);
+        assert!(d
+            .due_groups_at(*wall.lock(), base + Duration::from_secs(29))
+            .is_empty());
+        assert_eq!(
+            d.due_groups_at(*wall.lock(), base + Duration::from_secs(30))
+                .len(),
+            1
+        );
+        *wall.lock() = wall0 + chrono::Duration::hours(1);
+        assert_eq!(
+            d.due_groups_at(*wall.lock(), base + Duration::from_secs(30))
+                .len(),
+            1
+        );
+
+        // group_interval after mark_notified has the same monotonic semantics.
+        let key = d.groups()[0].group_key.clone();
+        *wall.lock() = wall0 + chrono::Duration::hours(2);
+        d.mark_notified_at(&key, *wall.lock(), base + Duration::from_secs(30));
+        assert!(d
+            .due_groups_at(*wall.lock(), base + Duration::from_secs(89))
+            .is_empty());
+        *wall.lock() = wall0 + chrono::Duration::hours(3);
+        assert!(d
+            .due_groups_at(*wall.lock(), base + Duration::from_secs(89))
+            .is_empty());
+        *wall.lock() = wall0 - chrono::Duration::hours(2);
+        assert!(d
+            .due_groups_at(*wall.lock(), base + Duration::from_secs(89))
+            .is_empty());
+        assert_eq!(
+            d.due_groups_at(*wall.lock(), base + Duration::from_secs(90))
+                .len(),
+            1
+        );
+        *wall.lock() = wall0 + chrono::Duration::hours(3);
+        assert_eq!(
+            d.due_groups_at(*wall.lock(), base + Duration::from_secs(90))
+                .len(),
+            1
+        );
+
+        // Retry deadline is monotonic too: wall jumps cannot fire it early.
+        d.mark_failed_at(&key, wall0, Duration::from_secs(45), base);
+        *wall.lock() = wall0 + chrono::Duration::days(1);
+        assert!(d
+            .due_groups_at(*wall.lock(), base + Duration::from_secs(44))
+            .is_empty());
+        *wall.lock() = wall0 - chrono::Duration::days(1);
+        assert!(d
+            .due_groups_at(*wall.lock(), base + Duration::from_secs(44))
+            .is_empty());
+        assert_eq!(
+            d.due_groups_at(*wall.lock(), base + Duration::from_secs(45))
+                .len(),
+            1
+        );
+        *wall.lock() = wall0 + chrono::Duration::days(1);
+        assert_eq!(
+            d.due_groups_at(*wall.lock(), base + Duration::from_secs(45))
+                .len(),
+            1
+        );
+    }
+
     #[test]
     fn due_groups_respect_wait_and_mute() {
+        let (monotonic, wall, mono_clock, wall_clock) = controlled_clocks();
         let mut root = ConfigRoute::default();
         root.receiver = "r".into();
         root.group_by = vec!["alertname".into()];
         root.group_wait = Some(Duration::from_secs(1));
-        let d = Dispatcher::new(Route::new(&root), Default::default());
-        d.process(vec![alert("a")]);
-        assert!(d.due_groups(Utc::now()).is_empty());
+        let d =
+            Dispatcher::new(Route::new(&root), Default::default()).with_monotonic_clock(mono_clock);
+        let base = *monotonic.lock();
+        let wall0 = *wall.lock();
+        d.process_alerts_with_clock(
+            vec![Alert {
+                starts_at: wall0,
+                ends_at: wall0 + chrono::Duration::hours(1),
+                ..alert("a")
+            }],
+            None,
+            || wall_clock(),
+        );
+        assert!(d.due_groups_at(wall0, base).is_empty());
         assert_eq!(
-            d.due_groups(Utc::now() + chrono::Duration::seconds(2))
+            d.due_groups_at(wall0, base + Duration::from_secs(1))
                 .len(),
             1
         );
         assert!(d.repeat_due(
             &d.groups()[0].group_key,
-            Utc::now() + chrono::Duration::hours(5)
+            wall0 + chrono::Duration::hours(5)
         ));
     }
 
