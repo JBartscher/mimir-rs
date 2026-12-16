@@ -39,11 +39,10 @@ fn classic_push_pool() -> &'static ScopedWorkerPool {
 }
 
 use crate::active_groups::group_label;
-use crate::costattribution::SampleTracker;
 use crate::circuit_breaker::BreakerPermit;
+use crate::costattribution::SampleTracker;
 use crate::errors::{
-    format_labels_string, map_native_histogram_err, ErrorSampler, ErrorSamplers,
-    IngesterError,
+    format_labels_string, map_native_histogram_err, ErrorSampler, ErrorSamplers, IngesterError,
 };
 use crate::ingester::Ingester;
 use crate::metrics::{
@@ -243,7 +242,12 @@ fn attribute_discarded<'l>(
     if cur == *prev {
         return;
     }
-    let get = |n: &str| labels.clone().find(|(k, _)| *k == n).map(|(_, v)| v.to_string());
+    let get = |n: &str| {
+        labels
+            .clone()
+            .find(|(k, _)| *k == n)
+            .map(|(_, v)| v.to_string())
+    };
     for (i, reason) in DISCARD_REASONS.iter().enumerate() {
         let delta = cur[i] - prev[i];
         if delta > 0 {
@@ -413,8 +417,7 @@ pub struct ConvertedExemplarError {
 }
 
 #[doc(hidden)]
-pub type ConvertedExemplarResult =
-    Result<(i64, f64, Labels, String), ConvertedExemplarError>;
+pub type ConvertedExemplarResult = Result<(i64, f64, Labels, String), ConvertedExemplarError>;
 
 #[doc(hidden)]
 pub struct PrehashedSeriesItem<'a> {
@@ -609,10 +612,8 @@ fn convert_exemplar_pairs<'a>(
     let ex_str = format_labels_string(pairs.iter().copied());
     // Match Go `headAppenderV2.appendExemplars` (`e.Labels = e.Labels.WithoutEmpty()` before
     // `ValidateExemplar`): strip empty-valued labels prior to duplicate-name and 128-rune checks.
-    let mut sorted: Vec<(&'a str, &'a str)> = pairs
-        .into_iter()
-        .filter(|&(_, v)| !v.is_empty())
-        .collect();
+    let mut sorted: Vec<(&'a str, &'a str)> =
+        pairs.into_iter().filter(|&(_, v)| !v.is_empty()).collect();
     sorted.sort_by(|a, b| a.0.cmp(b.0));
     // Match Go `CircularExemplarStorage.validateExemplar` (exemplar.go:237-254):
     // check duplicate label names across the entire label set BEFORE checking the 128-rune limit.
@@ -668,8 +669,7 @@ pub(crate) fn convert_borrowed_exemplar(
         pairs.push((k, v));
     }
     if let Some(msg) = utf8_err {
-        let exemplar_labels =
-            format_raw_bytes_labels(ex.labels().map(|lp| (lp.name, lp.value)));
+        let exemplar_labels = format_raw_bytes_labels(ex.labels().map(|lp| (lp.name, lp.value)));
         return Err(ConvertedExemplarError {
             timestamp_ms: ex.timestamp_ms(),
             message: msg.to_string(),
@@ -906,9 +906,7 @@ impl<'a, 'v> TimeSeriesInput<'a> for BorrowedTimeSeriesView<'v, 'a> {
     }
 
     fn histogram_timestamp(&self, idx: usize) -> i64 {
-        self.histograms()
-            .nth(idx)
-            .map_or(0, |h| h.timestamp())
+        self.histograms().nth(idx).map_or(0, |h| h.timestamp())
     }
 
     fn convert_histogram(&self, idx: usize) -> ConvertedHistogram {
@@ -1012,7 +1010,10 @@ impl Ingester {
     }
 
     /// Non-blocking gRPC `TapHandle` admission (`Ingester.StartPushRequest` + `grpc_call_check.go`).
-    pub fn try_start_push_tap(self: &Arc<Self>, req_size: i64) -> Result<PushTapPermit, IngesterError> {
+    pub fn try_start_push_tap(
+        self: &Arc<Self>,
+        req_size: i64,
+    ) -> Result<PushTapPermit, IngesterError> {
         self.check_available_for_push()?;
         let started_at = Instant::now();
         let breaker_permit = self.circuit_breaker.try_acquire_push_permit()?;
@@ -1386,7 +1387,8 @@ impl Ingester {
                 |series| {
                     if series.bad_utf8 || !series.labels_sorted_unique {
                         all_sorted_unique = false;
-                    } else if !iter_stringlabels(series.encoded_labels).any(|(k, _)| k == "__name__")
+                    } else if !iter_stringlabels(series.encoded_labels)
+                        .any(|(k, _)| k == "__name__")
                     {
                         all_sorted_have_metric_name = false;
                     }
@@ -1626,16 +1628,14 @@ impl Ingester {
             return Ok(());
         }
 
-        let db = self
-            .get_or_create_tsdb(user_id)
-            .map_err(|e| {
-                let wrapped = e.with_user(user_id, 0);
-                if wrapped.error_cause() == cortexpb::ErrorCause::InstanceLimit {
-                    wrapped.with_do_not_log()
-                } else {
-                    wrapped
-                }
-            })?;
+        let db = self.get_or_create_tsdb(user_id).map_err(|e| {
+            let wrapped = e.with_user(user_id, 0);
+            if wrapped.error_cause() == cortexpb::ErrorCause::InstanceLimit {
+                wrapped.with_do_not_log()
+            } else {
+                wrapped
+            }
+        })?;
         let min_ts = min_timestamp_owned(&req.timeseries);
         let lock_guard = db
             .acquire_append_lock(min_ts)
@@ -1677,16 +1677,14 @@ impl Ingester {
             return Ok(());
         }
 
-        let db = self
-            .get_or_create_tsdb(user_id)
-            .map_err(|e| {
-                let wrapped = e.with_user(user_id, 0);
-                if wrapped.error_cause() == cortexpb::ErrorCause::InstanceLimit {
-                    wrapped.with_do_not_log()
-                } else {
-                    wrapped
-                }
-            })?;
+        let db = self.get_or_create_tsdb(user_id).map_err(|e| {
+            let wrapped = e.with_user(user_id, 0);
+            if wrapped.error_cause() == cortexpb::ErrorCause::InstanceLimit {
+                wrapped.with_do_not_log()
+            } else {
+                wrapped
+            }
+        })?;
         let mut min_ts = i64::MAX;
         for ts in req.timeseries() {
             for s in ts.samples() {
@@ -1725,11 +1723,7 @@ impl Ingester {
         })
     }
 
-    fn push_metadata_owned(
-        &self,
-        user_id: &str,
-        metadata: &[cortexpb::MetricMetadata],
-    ) -> usize {
+    fn push_metadata_owned(&self, user_id: &str, metadata: &[cortexpb::MetricMetadata]) -> usize {
         let store = self.get_or_create_user_metadata(user_id);
         if metadata.is_empty() {
             return 0;
@@ -1742,13 +1736,7 @@ impl Ingester {
         let mut failed = 0usize;
         let mut first_err: Option<IngesterError> = None;
         for m in metadata {
-            match store.add_parts_at(
-                m.r#type,
-                &m.metric_family_name,
-                &m.help,
-                &m.unit,
-                now_nanos,
-            ) {
+            match store.add_parts_at(m.r#type, &m.metric_family_name, &m.help, &m.unit, now_nanos) {
                 Ok(()) => ingested += 1,
                 Err(e) => {
                     failed += 1;
@@ -1898,9 +1886,11 @@ impl Ingester {
                         + it.histograms.len() * 64
                         + it.exemplars.len() * 48
                 })
-                .chain(metadata.iter().map(|m| {
-                    m.metric_family_name.len() + m.help.len() + m.unit.len() + 8
-                }))
+                .chain(
+                    metadata
+                        .iter()
+                        .map(|m| m.metric_family_name.len() + m.help.len() + m.unit.len() + 8),
+                )
                 .sum::<usize>() as i64
         } else {
             0
@@ -2018,7 +2008,10 @@ impl Ingester {
                 let oob_skip = ooo_window_ms <= 0
                     && min_append_time_available
                     && item.exemplars.is_empty()
-                    && item.samples.iter().all(|s| s.timestamp_ms < min_append_time)
+                    && item
+                        .samples
+                        .iter()
+                        .all(|s| s.timestamp_ms < min_append_time)
                     && item.histograms.iter().all(|h| h.0 < min_append_time);
                 if !oob_skip {
                     for (h_ts, is_float, ih_opt, fh_opt, _) in item.histograms.iter() {
@@ -2049,13 +2042,8 @@ impl Ingester {
             || has_instance_series_limit
             || has_pre_hard_error
         {
-            return self.ingest_prehashed_shard_batch_with_lock(
-                user_id,
-                &db,
-                lock_guard,
-                source,
-                items,
-            );
+            return self
+                .ingest_prehashed_shard_batch_with_lock(user_id, &db, lock_guard, source, items);
         }
 
         let max_exemplars = self.limiter.max_exemplars_per_user(user_id);
@@ -2132,8 +2120,10 @@ impl Ingester {
                             && min_append_time_available
                             && item.exemplars.is_empty()
                         {
-                            let all_samples_oob =
-                                item.samples.iter().all(|s| s.timestamp_ms < min_append_time);
+                            let all_samples_oob = item
+                                .samples
+                                .iter()
+                                .all(|s| s.timestamp_ms < min_append_time);
                             if all_samples_oob
                                 && (!native_histograms_enabled
                                     || item.histograms.iter().all(|h| h.0 < min_append_time))
@@ -2428,7 +2418,8 @@ impl Ingester {
                                     hard_err = Some((
                                         orig_idx,
                                         IngesterError::Internal {
-                                            message: "missing converted float histogram".to_string(),
+                                            message: "missing converted float histogram"
+                                                .to_string(),
                                         }
                                         .with_user(user_id, 0),
                                     ));
@@ -2860,8 +2851,7 @@ impl Ingester {
             stats.per_metric_series_limit += ps.stats.per_metric_series_limit;
             stats.invalid_native_histogram += ps.stats.invalid_native_histogram;
             stats.labels_not_sorted += ps.stats.labels_not_sorted;
-            stats.series_with_floats_and_histograms +=
-                ps.stats.series_with_floats_and_histograms;
+            stats.series_with_floats_and_histograms += ps.stats.series_with_floats_and_histograms;
             if let Some((orig_idx, err, kind)) = ps.first_partial.take() {
                 if best_partial
                     .as_ref()
@@ -2918,8 +2908,10 @@ impl Ingester {
             .fetch_add(stats.succeeded_samples as i64, Ordering::Relaxed);
         self.appended_exemplars
             .fetch_add(stats.succeeded_exemplars as i64, Ordering::Relaxed);
-        self.usage_appended_samples.inc(stats.succeeded_samples as i64);
-        self.usage_appended_exemplars.inc(stats.succeeded_exemplars as i64);
+        self.usage_appended_samples
+            .inc(stats.succeeded_samples as i64);
+        self.usage_appended_exemplars
+            .inc(stats.succeeded_exemplars as i64);
 
         let request_group = group_label(
             &limits.separate_metrics_group_label,
@@ -3017,15 +3009,16 @@ impl Ingester {
             head.resolve_prehashed_encoded_batch(
                 items,
                 |item| {
-                    if item.bad_utf8
-                        || !item.labels_sorted_unique
-                        || item.encoded_labels.is_empty()
+                    if item.bad_utf8 || !item.labels_sorted_unique || item.encoded_labels.is_empty()
                     {
                         return None;
                     }
-                    if ooo_window_ms <= 0 && min_append_time_available && item.exemplars.is_empty() {
-                        let all_samples_oob =
-                            item.samples.iter().all(|s| s.timestamp_ms < min_append_time);
+                    if ooo_window_ms <= 0 && min_append_time_available && item.exemplars.is_empty()
+                    {
+                        let all_samples_oob = item
+                            .samples
+                            .iter()
+                            .all(|s| s.timestamp_ms < min_append_time);
                         if all_samples_oob
                             && (!native_histograms_enabled
                                 || item.histograms.iter().all(|h| h.0 < min_append_time))
@@ -3057,61 +3050,72 @@ impl Ingester {
             let samples = item.samples;
             let hist_count = item.histograms.len();
             let step_res: Result<(), IngesterError> = (|| -> Result<(), IngesterError> {
-            if !samples.is_empty() && hist_count > 0 {
-                stats.series_with_floats_and_histograms += 1;
-            }
-
-            let mut series_str_cache: Option<String> = None;
-            let mut make_series_str = |_enc: &[u8]| -> String {
-                if let Some(ref s) = series_str_cache {
-                    return s.clone();
+                if !samples.is_empty() && hist_count > 0 {
+                    stats.series_with_floats_and_histograms += 1;
                 }
-                let s = format_labels_string(iter_stringlabels(raw_labels));
-                series_str_cache = Some(s.clone());
-                s
-            };
-            let mut record_partial = |err: IngesterError, kind: Option<SampleKind>| {
-                if first_partial.is_none() {
-                    first_partial = Some((err, kind));
-                }
-            };
 
-            if item.bad_utf8 {
-                let total_bad = samples.len() + hist_count;
-                stats.failed_samples += total_bad;
-                stats.failed_exemplars += item.exemplars.len();
-                if total_bad > 0 || !item.exemplars.is_empty() {
-                    let s_str = format_raw_bytes_labels(iter_stringlabels_bytes(raw_labels));
-                    record_partial(
-                        IngesterError::Validation {
-                            err_id: mimir_common::errors::SERIES_INVALID_LABEL,
-                            message: mimir_common::errors::SERIES_INVALID_LABEL
-                                .message("received a series with invalid UTF-8 in label"),
-                            series: s_str,
-                        },
-                        None,
-                    );
-                }
-                return Ok(());
-            }
+                let mut series_str_cache: Option<String> = None;
+                let mut make_series_str = |_enc: &[u8]| -> String {
+                    if let Some(ref s) = series_str_cache {
+                        return s.clone();
+                    }
+                    let s = format_labels_string(iter_stringlabels(raw_labels));
+                    series_str_cache = Some(s.clone());
+                    s
+                };
+                let mut record_partial = |err: IngesterError, kind: Option<SampleKind>| {
+                    if first_partial.is_none() {
+                        first_partial = Some((err, kind));
+                    }
+                };
 
-            if ooo_window_ms <= 0 && min_append_time_available && item.exemplars.is_empty() {
-                let all_samples_oob = samples.iter().all(|s| s.timestamp_ms < min_append_time);
-                if native_histograms_enabled {
-                    if (!samples.is_empty() || hist_count > 0)
-                        && all_samples_oob
-                        && item.histograms.iter().all(|h| h.0 < min_append_time)
-                    {
-                        let total_oob = samples.len() + hist_count;
-                        stats.failed_samples += total_oob;
-                        stats.sample_timestamp_too_old += total_oob;
-                        let mut first_ts = samples.first().map_or(0, |s| s.timestamp_ms);
-                        if hist_count > 0 {
-                            let h0_ts = item.histograms[0].0;
-                            if first_ts == 0 || h0_ts < first_ts {
-                                first_ts = h0_ts;
+                if item.bad_utf8 {
+                    let total_bad = samples.len() + hist_count;
+                    stats.failed_samples += total_bad;
+                    stats.failed_exemplars += item.exemplars.len();
+                    if total_bad > 0 || !item.exemplars.is_empty() {
+                        let s_str = format_raw_bytes_labels(iter_stringlabels_bytes(raw_labels));
+                        record_partial(
+                            IngesterError::Validation {
+                                err_id: mimir_common::errors::SERIES_INVALID_LABEL,
+                                message: mimir_common::errors::SERIES_INVALID_LABEL
+                                    .message("received a series with invalid UTF-8 in label"),
+                                series: s_str,
+                            },
+                            None,
+                        );
+                    }
+                    return Ok(());
+                }
+
+                if ooo_window_ms <= 0 && min_append_time_available && item.exemplars.is_empty() {
+                    let all_samples_oob = samples.iter().all(|s| s.timestamp_ms < min_append_time);
+                    if native_histograms_enabled {
+                        if (!samples.is_empty() || hist_count > 0)
+                            && all_samples_oob
+                            && item.histograms.iter().all(|h| h.0 < min_append_time)
+                        {
+                            let total_oob = samples.len() + hist_count;
+                            stats.failed_samples += total_oob;
+                            stats.sample_timestamp_too_old += total_oob;
+                            let mut first_ts = samples.first().map_or(0, |s| s.timestamp_ms);
+                            if hist_count > 0 {
+                                let h0_ts = item.histograms[0].0;
+                                if first_ts == 0 || h0_ts < first_ts {
+                                    first_ts = h0_ts;
+                                }
                             }
+                            let s_str = make_series_str(encoded_labels);
+                            record_partial(
+                                IngesterError::sample_timestamp_too_old(first_ts, s_str),
+                                Some(SampleKind::SampleTimestampTooOld),
+                            );
+                            return Ok(());
                         }
+                    } else if !samples.is_empty() && all_samples_oob {
+                        stats.failed_samples += samples.len();
+                        stats.sample_timestamp_too_old += samples.len();
+                        let first_ts = samples[0].timestamp_ms;
                         let s_str = make_series_str(encoded_labels);
                         record_partial(
                             IngesterError::sample_timestamp_too_old(first_ts, s_str),
@@ -3119,245 +3123,85 @@ impl Ingester {
                         );
                         return Ok(());
                     }
-                } else if !samples.is_empty() && all_samples_oob {
-                    stats.failed_samples += samples.len();
-                    stats.sample_timestamp_too_old += samples.len();
-                    let first_ts = samples[0].timestamp_ms;
-                    let s_str = make_series_str(encoded_labels);
-                    record_partial(
-                        IngesterError::sample_timestamp_too_old(first_ts, s_str),
-                        Some(SampleKind::SampleTimestampTooOld),
-                    );
+                }
+
+                if !item.labels_sorted_unique {
+                    let total_bad = samples.len() + hist_count;
+                    stats.failed_samples += total_bad;
+                    stats.labels_not_sorted += total_bad;
+                    stats.failed_exemplars += item.exemplars.len();
+                    if total_bad > 0 {
+                        let s_str = make_series_str(encoded_labels);
+                        record_partial(
+                            IngesterError::labels_not_sorted(s_str),
+                            Some(SampleKind::LabelsNotSorted),
+                        );
+                    }
                     return Ok(());
                 }
-            }
 
-            if !item.labels_sorted_unique {
-                let total_bad = samples.len() + hist_count;
-                stats.failed_samples += total_bad;
-                stats.labels_not_sorted += total_bad;
-                stats.failed_exemplars += item.exemplars.len();
-                if total_bad > 0 {
-                    let s_str = make_series_str(encoded_labels);
-                    record_partial(
-                        IngesterError::labels_not_sorted(s_str),
-                        Some(SampleKind::LabelsNotSorted),
-                    );
-                }
-                return Ok(());
-            }
+                let mut series_entry: Option<Arc<SeriesEntry>> =
+                    if let Some(ref mut g) = resolved_guard {
+                        g.vec[idx].take()
+                    } else if !encoded_labels.is_empty() {
+                        head.get_entry_by_prehashed_encoded_labels(item.prom_hash, encoded_labels)
+                    } else {
+                        None
+                    };
+                let mut series_ref = series_entry.as_ref().map(|e| e.ref_id);
 
-            let mut series_entry: Option<Arc<SeriesEntry>> = if let Some(ref mut g) = resolved_guard
-            {
-                g.vec[idx].take()
-            } else if !encoded_labels.is_empty() {
-                head.get_entry_by_prehashed_encoded_labels(item.prom_hash, encoded_labels)
-            } else {
-                None
-            };
-            let mut series_ref = series_entry.as_ref().map(|e| e.ref_id);
-
-            // Like Go, the ingester does not validate label names: a missing metric name or an
-            // empty label set fails inside the TSDB appender (`PreCreation` / `getOrCreate`) as a
-            // hard error that rolls back the whole request.
-            if series_ref.is_none()
-                && verify_ownership
-                && !self.check_ring_ownership_iter(user_id, iter_stringlabels(encoded_labels))
-            {
-                return Err(IngesterError::Internal {
-                    message: format!(
-                        "series {} is not owned by this ingester",
-                        make_series_str(encoded_labels)
-                    ),
-                }
-                .with_user(user_id, 0));
-            }
-
-            let prev_succeeded = stats.succeeded_samples;
-            let mut created_ts = item.created_timestamp;
-            let mut ingest_created_ts = created_ts > 0;
-            let first_hist_ts = item.histograms.first().map(|h| h.0);
-
-            for (s_idx, s) in samples.iter().enumerate() {
-                if s.timestamp_ms > max_timestamp_ms {
-                    stats.failed_samples += 1;
-                    stats.sample_too_far_in_future += 1;
-                    let s_str = make_series_str(encoded_labels);
-                    record_partial(
-                        IngesterError::sample_too_far_in_future(s.timestamp_ms, s_str),
-                        Some(SampleKind::SampleTimestampTooFarInFuture),
-                    );
-                    continue;
-                }
-                if s.timestamp_ms < min_timestamp_ms {
-                    stats.failed_samples += 1;
-                    continue;
-                }
-
-                if ingest_created_ts
-                    && created_ts < s.timestamp_ms
-                    && (!native_histograms_enabled
-                        || hist_count == 0
-                        || first_hist_ts.is_none_or(|ht| ht >= s.timestamp_ms))
+                // Like Go, the ingester does not validate label names: a missing metric name or an
+                // empty label set fails inside the TSDB appender (`PreCreation` / `getOrCreate`) as a
+                // hard error that rolls back the whole request.
+                if series_ref.is_none()
+                    && verify_ownership
+                    && !self.check_ring_ownership_iter(user_id, iter_stringlabels(encoded_labels))
                 {
-                    match app.append_float_with_entry_prehashed_encoded(
-                        &mut series_entry,
-                        item.prom_hash,
-                        encoded_labels,
-                        0,
-                        created_ts,
-                        0.0,
-                        true,
-                    ) {
-                        Ok(r) => {
-                            series_ref = Some(r);
-                            stats.succeeded_samples += 1;
-                        }
-                        Err(
-                            HeadError::DuplicateSampleForTimestamp
-                            | HeadError::DuplicateSampleWithDetails(_)
-                            | HeadError::OutOfOrderSample,
-                        ) => {}
-                        Err(err) => {
-                            let _ = handle_head_append_error(
-                                err,
-                                created_ts,
-                                raw_labels,
-                                ooo_window_ms,
-                                ooo_window_dur,
-                                &limits,
-                                &mut stats,
-                                &mut make_series_str,
-                                &mut record_partial,
-                            );
-                        }
+                    return Err(IngesterError::Internal {
+                        message: format!(
+                            "series {} is not owned by this ingester",
+                            make_series_str(encoded_labels)
+                        ),
                     }
-                    ingest_created_ts = false;
-                    created_ts = 0;
+                    .with_user(user_id, 0));
                 }
 
-                let is_last_sample = s_idx + 1 == samples.len() && hist_count == 0;
-                let append_res = if is_last_sample {
-                    app.append_float_with_entry_prehashed_encoded_take(
-                        &mut series_entry,
-                        item.prom_hash,
-                        encoded_labels,
-                        0,
-                        s.timestamp_ms,
-                        s.value,
-                        false,
-                    )
-                } else {
-                    app.append_float_with_entry_prehashed_encoded(
-                        &mut series_entry,
-                        item.prom_hash,
-                        encoded_labels,
-                        0,
-                        s.timestamp_ms,
-                        s.value,
-                        false,
-                    )
-                };
-                match append_res {
-                    Ok(r) => {
-                        series_ref = Some(r);
-                        stats.succeeded_samples += 1;
-                    }
-                    Err(err) => {
-                        if let Err(e) = handle_head_append_error(
-                            err,
-                            s.timestamp_ms,
-                            raw_labels,
-                            ooo_window_ms,
-                            ooo_window_dur,
-                            &limits,
-                            &mut stats,
-                            &mut make_series_str,
-                            &mut record_partial,
-                        ) {
-                            return Err(e.with_user(user_id, 0));
-                        }
-                    }
-                }
-            }
+                let prev_succeeded = stats.succeeded_samples;
+                let mut created_ts = item.created_timestamp;
+                let mut ingest_created_ts = created_ts > 0;
+                let first_hist_ts = item.histograms.first().map(|h| h.0);
 
-            let mut num_native_hist_buckets: i64 = -1;
-            let ex_count = item.exemplars.len();
-
-            if native_histograms_enabled && hist_count > 0 {
-                let h_total = item.histograms.len();
-                for (h_idx, (h_ts, is_float, ih_opt, fh_opt, _bucket_count)) in
-                    item.histograms.iter_mut().enumerate()
-                {
-                    let h_ts = *h_ts;
-                    let is_float = *is_float;
-
-                    if h_ts > max_timestamp_ms {
+                for (s_idx, s) in samples.iter().enumerate() {
+                    if s.timestamp_ms > max_timestamp_ms {
                         stats.failed_samples += 1;
                         stats.sample_too_far_in_future += 1;
                         let s_str = make_series_str(encoded_labels);
                         record_partial(
-                            IngesterError::sample_too_far_in_future(h_ts, s_str),
+                            IngesterError::sample_too_far_in_future(s.timestamp_ms, s_str),
                             Some(SampleKind::SampleTimestampTooFarInFuture),
                         );
                         continue;
                     }
-                    if h_ts < min_timestamp_ms {
+                    if s.timestamp_ms < min_timestamp_ms {
                         stats.failed_samples += 1;
                         continue;
                     }
 
-                    if ingest_created_ts && created_ts < h_ts {
-                        let ct_res = if is_float {
-                            let Some(fh_ref) = fh_opt.as_ref() else {
-                                debug_assert!(false, "missing converted float histogram");
-                                return Err(IngesterError::Internal {
-                                    message: "missing converted float histogram".to_string(),
-                                }
-                                .with_user(user_id, 0));
-                            };
-                            let zero_fh = FloatHistogram {
-                                counter_reset_hint: CounterResetHint::CounterReset,
-                                schema: fh_ref.schema,
-                                zero_threshold: fh_ref.zero_threshold,
-                                custom_values: fh_ref.custom_values.clone(),
-                                ..FloatHistogram::default()
-                            };
-                            app.append_float_histogram_with_entry_prehashed_encoded(
-                                &mut series_entry,
-                                item.prom_hash,
-                                encoded_labels,
-                                0,
-                                created_ts,
-                                zero_fh,
-                                true,
-                            )
-                        } else {
-                            let Some(ih_ref) = ih_opt.as_ref() else {
-                                debug_assert!(false, "missing converted int histogram");
-                                return Err(IngesterError::Internal {
-                                    message: "missing converted int histogram".to_string(),
-                                }
-                                .with_user(user_id, 0));
-                            };
-                            let zero_ih = Histogram {
-                                counter_reset_hint: CounterResetHint::CounterReset,
-                                schema: ih_ref.schema,
-                                zero_threshold: ih_ref.zero_threshold,
-                                custom_values: ih_ref.custom_values.clone(),
-                                ..Histogram::default()
-                            };
-                            app.append_histogram_with_entry_prehashed_encoded(
-                                &mut series_entry,
-                                item.prom_hash,
-                                encoded_labels,
-                                0,
-                                created_ts,
-                                zero_ih,
-                                true,
-                            )
-                        };
-                        match ct_res {
+                    if ingest_created_ts
+                        && created_ts < s.timestamp_ms
+                        && (!native_histograms_enabled
+                            || hist_count == 0
+                            || first_hist_ts.is_none_or(|ht| ht >= s.timestamp_ms))
+                    {
+                        match app.append_float_with_entry_prehashed_encoded(
+                            &mut series_entry,
+                            item.prom_hash,
+                            encoded_labels,
+                            0,
+                            created_ts,
+                            0.0,
+                            true,
+                        ) {
                             Ok(r) => {
                                 series_ref = Some(r);
                                 stats.succeeded_samples += 1;
@@ -3385,69 +3229,29 @@ impl Ingester {
                         created_ts = 0;
                     }
 
-                    let take_entry = h_idx + 1 == h_total
-                        && !(ex_count > 0 && max_exemplars > 0);
-                    let res = if is_float {
-                        let Some(fh) = fh_opt.take() else {
-                            debug_assert!(false, "missing converted float histogram");
-                            return Err(IngesterError::Internal {
-                                message: "missing converted float histogram".to_string(),
-                            }
-                            .with_user(user_id, 0));
-                        };
-                        if take_entry {
-                            app.append_float_histogram_with_entry_prehashed_encoded_take(
-                                &mut series_entry,
-                                item.prom_hash,
-                                encoded_labels,
-                                0,
-                                h_ts,
-                                fh,
-                                false,
-                            )
-                        } else {
-                            app.append_float_histogram_with_entry_prehashed_encoded(
-                                &mut series_entry,
-                                item.prom_hash,
-                                encoded_labels,
-                                0,
-                                h_ts,
-                                fh,
-                                false,
-                            )
-                        }
+                    let is_last_sample = s_idx + 1 == samples.len() && hist_count == 0;
+                    let append_res = if is_last_sample {
+                        app.append_float_with_entry_prehashed_encoded_take(
+                            &mut series_entry,
+                            item.prom_hash,
+                            encoded_labels,
+                            0,
+                            s.timestamp_ms,
+                            s.value,
+                            false,
+                        )
                     } else {
-                        let Some(ih) = ih_opt.take() else {
-                            debug_assert!(false, "missing converted int histogram");
-                            return Err(IngesterError::Internal {
-                                message: "missing converted int histogram".to_string(),
-                            }
-                            .with_user(user_id, 0));
-                        };
-                        if take_entry {
-                            app.append_histogram_with_entry_prehashed_encoded_take(
-                                &mut series_entry,
-                                item.prom_hash,
-                                encoded_labels,
-                                0,
-                                h_ts,
-                                ih,
-                                false,
-                            )
-                        } else {
-                            app.append_histogram_with_entry_prehashed_encoded(
-                                &mut series_entry,
-                                item.prom_hash,
-                                encoded_labels,
-                                0,
-                                h_ts,
-                                ih,
-                                false,
-                            )
-                        }
+                        app.append_float_with_entry_prehashed_encoded(
+                            &mut series_entry,
+                            item.prom_hash,
+                            encoded_labels,
+                            0,
+                            s.timestamp_ms,
+                            s.value,
+                            false,
+                        )
                     };
-
-                    match res {
+                    match append_res {
                         Ok(r) => {
                             series_ref = Some(r);
                             stats.succeeded_samples += 1;
@@ -3455,7 +3259,7 @@ impl Ingester {
                         Err(err) => {
                             if let Err(e) = handle_head_append_error(
                                 err,
-                                h_ts,
+                                s.timestamp_ms,
                                 raw_labels,
                                 ooo_window_ms,
                                 ooo_window_dur,
@@ -3469,147 +3273,366 @@ impl Ingester {
                         }
                     }
                 }
-                if let Some(last_h) = item.histograms.last() {
-                    if samples.last().is_none_or(|ls| ls.timestamp_ms < last_h.0) {
-                        num_native_hist_buckets = last_h.4 as i64;
-                    }
-                }
-            }
 
-            if active_series_enabled && stats.succeeded_samples > prev_succeeded {
-                if let Some(ref_id) = series_ref {
-                    let entry_ref = series_entry
-                        .as_deref()
-                        .or_else(|| app.last_float_entry().filter(|e| e.ref_id == ref_id))
-                        .or_else(|| app.last_histogram_entry().filter(|e| e.ref_id == ref_id))
-                        .or_else(|| app.last_float_histogram_entry().filter(|e| e.ref_id == ref_id));
-                    db.active_series.update_series_with_entry_encoded(
-                        entry_ref,
-                        encoded_labels,
-                        item.prom_hash,
-                        ref_id,
-                        start_append,
-                        num_native_hist_buckets,
-                        is_otlp,
-                    );
-                }
-            }
+                let mut num_native_hist_buckets: i64 = -1;
+                let ex_count = item.exemplars.len();
 
-            if ex_count > 0 && max_exemplars > 0 {
-                if series_ref.is_none() {
-                    match item.exemplars.first() {
-                        Some(Ok((ex_ts, _, _, ex_str))) => {
-                            let s_str = make_series_str(raw_labels);
+                if native_histograms_enabled && hist_count > 0 {
+                    let h_total = item.histograms.len();
+                    for (h_idx, (h_ts, is_float, ih_opt, fh_opt, _bucket_count)) in
+                        item.histograms.iter_mut().enumerate()
+                    {
+                        let h_ts = *h_ts;
+                        let is_float = *is_float;
+
+                        if h_ts > max_timestamp_ms {
+                            stats.failed_samples += 1;
+                            stats.sample_too_far_in_future += 1;
+                            let s_str = make_series_str(encoded_labels);
                             record_partial(
-                                IngesterError::exemplar_missing_series(
-                                    *ex_ts,
-                                    s_str,
-                                    ex_str.clone(),
-                                ),
-                                None,
+                                IngesterError::sample_too_far_in_future(h_ts, s_str),
+                                Some(SampleKind::SampleTimestampTooFarInFuture),
                             );
+                            continue;
                         }
-                        Some(Err(ex_err)) => {
-                            let s_str = make_series_str(raw_labels);
-                            record_partial(
-                                IngesterError::exemplar_missing_series(
-                                    ex_err.timestamp_ms,
-                                    s_str,
-                                    ex_err.exemplar_labels.clone(),
-                                ),
-                                None,
-                            );
+                        if h_ts < min_timestamp_ms {
+                            stats.failed_samples += 1;
+                            continue;
                         }
-                        None => {}
-                    }
-                    stats.failed_exemplars += ex_count;
-                } else {
-                    let mut out_of_order_exemplars = 0usize;
-                    for ex_res in item.exemplars {
-                        let (ex_ts, ex_val, ex_labels, ex_str) = match ex_res {
-                            Ok(v) => v,
-                            Err(ex_err) => {
-                                let err = if ex_err.timestamp_ms > max_timestamp_ms {
-                                    stats.failed_exemplars += 1;
-                                    let s_str = make_series_str(raw_labels);
-                                    IngesterError::exemplar_too_far_in_future(
-                                        ex_err.timestamp_ms,
-                                        s_str,
-                                        ex_err.exemplar_labels.clone(),
-                                    )
-                                } else if ex_err.timestamp_ms < min_timestamp_ms {
-                                    stats.failed_exemplars += 1;
-                                    let s_str = make_series_str(raw_labels);
-                                    IngesterError::exemplar_too_far_in_past(
-                                        ex_err.timestamp_ms,
-                                        s_str,
-                                        ex_err.exemplar_labels.clone(),
-                                    )
-                                } else {
-                                    let head = db.db.head();
-                                    if !head.options().enable_exemplar_storage
-                                        || head.exemplars().capacity() == 0
-                                    {
-                                        stats.succeeded_exemplars += 1;
-                                        continue;
+
+                        if ingest_created_ts && created_ts < h_ts {
+                            let ct_res = if is_float {
+                                let Some(fh_ref) = fh_opt.as_ref() else {
+                                    debug_assert!(false, "missing converted float histogram");
+                                    return Err(IngesterError::Internal {
+                                        message: "missing converted float histogram".to_string(),
                                     }
-                                    stats.failed_exemplars += 1;
-                                    let s_str = make_series_str(raw_labels);
-                                    IngesterError::TsdbIngestExemplar {
-                                        original_err: ex_err.message.clone(),
-                                        timestamp_ms: ex_err.timestamp_ms,
-                                        series_labels: s_str,
-                                        exemplar_labels: ex_err.exemplar_labels.clone(),
-                                    }
+                                    .with_user(user_id, 0));
                                 };
-                                record_partial(err, None);
-                                continue;
+                                let zero_fh = FloatHistogram {
+                                    counter_reset_hint: CounterResetHint::CounterReset,
+                                    schema: fh_ref.schema,
+                                    zero_threshold: fh_ref.zero_threshold,
+                                    custom_values: fh_ref.custom_values.clone(),
+                                    ..FloatHistogram::default()
+                                };
+                                app.append_float_histogram_with_entry_prehashed_encoded(
+                                    &mut series_entry,
+                                    item.prom_hash,
+                                    encoded_labels,
+                                    0,
+                                    created_ts,
+                                    zero_fh,
+                                    true,
+                                )
+                            } else {
+                                let Some(ih_ref) = ih_opt.as_ref() else {
+                                    debug_assert!(false, "missing converted int histogram");
+                                    return Err(IngesterError::Internal {
+                                        message: "missing converted int histogram".to_string(),
+                                    }
+                                    .with_user(user_id, 0));
+                                };
+                                let zero_ih = Histogram {
+                                    counter_reset_hint: CounterResetHint::CounterReset,
+                                    schema: ih_ref.schema,
+                                    zero_threshold: ih_ref.zero_threshold,
+                                    custom_values: ih_ref.custom_values.clone(),
+                                    ..Histogram::default()
+                                };
+                                app.append_histogram_with_entry_prehashed_encoded(
+                                    &mut series_entry,
+                                    item.prom_hash,
+                                    encoded_labels,
+                                    0,
+                                    created_ts,
+                                    zero_ih,
+                                    true,
+                                )
+                            };
+                            match ct_res {
+                                Ok(r) => {
+                                    series_ref = Some(r);
+                                    stats.succeeded_samples += 1;
+                                }
+                                Err(
+                                    HeadError::DuplicateSampleForTimestamp
+                                    | HeadError::DuplicateSampleWithDetails(_)
+                                    | HeadError::OutOfOrderSample,
+                                ) => {}
+                                Err(err) => {
+                                    let _ = handle_head_append_error(
+                                        err,
+                                        created_ts,
+                                        raw_labels,
+                                        ooo_window_ms,
+                                        ooo_window_dur,
+                                        &limits,
+                                        &mut stats,
+                                        &mut make_series_str,
+                                        &mut record_partial,
+                                    );
+                                }
+                            }
+                            ingest_created_ts = false;
+                            created_ts = 0;
+                        }
+
+                        let take_entry =
+                            h_idx + 1 == h_total && !(ex_count > 0 && max_exemplars > 0);
+                        let res = if is_float {
+                            let Some(fh) = fh_opt.take() else {
+                                debug_assert!(false, "missing converted float histogram");
+                                return Err(IngesterError::Internal {
+                                    message: "missing converted float histogram".to_string(),
+                                }
+                                .with_user(user_id, 0));
+                            };
+                            if take_entry {
+                                app.append_float_histogram_with_entry_prehashed_encoded_take(
+                                    &mut series_entry,
+                                    item.prom_hash,
+                                    encoded_labels,
+                                    0,
+                                    h_ts,
+                                    fh,
+                                    false,
+                                )
+                            } else {
+                                app.append_float_histogram_with_entry_prehashed_encoded(
+                                    &mut series_entry,
+                                    item.prom_hash,
+                                    encoded_labels,
+                                    0,
+                                    h_ts,
+                                    fh,
+                                    false,
+                                )
+                            }
+                        } else {
+                            let Some(ih) = ih_opt.take() else {
+                                debug_assert!(false, "missing converted int histogram");
+                                return Err(IngesterError::Internal {
+                                    message: "missing converted int histogram".to_string(),
+                                }
+                                .with_user(user_id, 0));
+                            };
+                            if take_entry {
+                                app.append_histogram_with_entry_prehashed_encoded_take(
+                                    &mut series_entry,
+                                    item.prom_hash,
+                                    encoded_labels,
+                                    0,
+                                    h_ts,
+                                    ih,
+                                    false,
+                                )
+                            } else {
+                                app.append_histogram_with_entry_prehashed_encoded(
+                                    &mut series_entry,
+                                    item.prom_hash,
+                                    encoded_labels,
+                                    0,
+                                    h_ts,
+                                    ih,
+                                    false,
+                                )
                             }
                         };
-                        let ex_ts = *ex_ts;
-                        if ex_ts > max_timestamp_ms {
-                            stats.failed_exemplars += 1;
-                            let s_str = make_series_str(raw_labels);
-                            record_partial(
-                                IngesterError::exemplar_too_far_in_future(
-                                    ex_ts,
-                                    s_str,
-                                    ex_str.clone(),
-                                ),
-                                None,
-                            );
-                            continue;
+
+                        match res {
+                            Ok(r) => {
+                                series_ref = Some(r);
+                                stats.succeeded_samples += 1;
+                            }
+                            Err(err) => {
+                                if let Err(e) = handle_head_append_error(
+                                    err,
+                                    h_ts,
+                                    raw_labels,
+                                    ooo_window_ms,
+                                    ooo_window_dur,
+                                    &limits,
+                                    &mut stats,
+                                    &mut make_series_str,
+                                    &mut record_partial,
+                                ) {
+                                    return Err(e.with_user(user_id, 0));
+                                }
+                            }
                         }
-                        if ex_ts < min_timestamp_ms {
-                            stats.failed_exemplars += 1;
-                            let s_str = make_series_str(raw_labels);
-                            record_partial(
-                                IngesterError::exemplar_too_far_in_past(
-                                    ex_ts,
-                                    s_str,
-                                    ex_str.clone(),
-                                ),
-                                None,
-                            );
-                            continue;
+                    }
+                    if let Some(last_h) = item.histograms.last() {
+                        if samples.last().is_none_or(|ls| ls.timestamp_ms < last_h.0) {
+                            num_native_hist_buckets = last_h.4 as i64;
                         }
-                        let exemplar = Exemplar::new(ex_labels.clone(), *ex_val, ex_ts);
-                        match app.append_exemplar_with_entry_encoded(
-                            series_entry.as_ref(),
-                            series_ref,
-                            item.prom_hash,
+                    }
+                }
+
+                if active_series_enabled && stats.succeeded_samples > prev_succeeded {
+                    if let Some(ref_id) = series_ref {
+                        let entry_ref = series_entry
+                            .as_deref()
+                            .or_else(|| app.last_float_entry().filter(|e| e.ref_id == ref_id))
+                            .or_else(|| app.last_histogram_entry().filter(|e| e.ref_id == ref_id))
+                            .or_else(|| {
+                                app.last_float_histogram_entry()
+                                    .filter(|e| e.ref_id == ref_id)
+                            });
+                        db.active_series.update_series_with_entry_encoded(
+                            entry_ref,
                             encoded_labels,
-                            exemplar,
-                        ) {
-                            Ok(_) => stats.succeeded_exemplars += 1,
-                            Err(HeadError::Exemplar(ExemplarError::OutOfOrderExemplar)) => {
+                            item.prom_hash,
+                            ref_id,
+                            start_append,
+                            num_native_hist_buckets,
+                            is_otlp,
+                        );
+                    }
+                }
+
+                if ex_count > 0 && max_exemplars > 0 {
+                    if series_ref.is_none() {
+                        match item.exemplars.first() {
+                            Some(Ok((ex_ts, _, _, ex_str))) => {
+                                let s_str = make_series_str(raw_labels);
+                                record_partial(
+                                    IngesterError::exemplar_missing_series(
+                                        *ex_ts,
+                                        s_str,
+                                        ex_str.clone(),
+                                    ),
+                                    None,
+                                );
+                            }
+                            Some(Err(ex_err)) => {
+                                let s_str = make_series_str(raw_labels);
+                                record_partial(
+                                    IngesterError::exemplar_missing_series(
+                                        ex_err.timestamp_ms,
+                                        s_str,
+                                        ex_err.exemplar_labels.clone(),
+                                    ),
+                                    None,
+                                );
+                            }
+                            None => {}
+                        }
+                        stats.failed_exemplars += ex_count;
+                    } else {
+                        let mut out_of_order_exemplars = 0usize;
+                        for ex_res in item.exemplars {
+                            let (ex_ts, ex_val, ex_labels, ex_str) = match ex_res {
+                                Ok(v) => v,
+                                Err(ex_err) => {
+                                    let err = if ex_err.timestamp_ms > max_timestamp_ms {
+                                        stats.failed_exemplars += 1;
+                                        let s_str = make_series_str(raw_labels);
+                                        IngesterError::exemplar_too_far_in_future(
+                                            ex_err.timestamp_ms,
+                                            s_str,
+                                            ex_err.exemplar_labels.clone(),
+                                        )
+                                    } else if ex_err.timestamp_ms < min_timestamp_ms {
+                                        stats.failed_exemplars += 1;
+                                        let s_str = make_series_str(raw_labels);
+                                        IngesterError::exemplar_too_far_in_past(
+                                            ex_err.timestamp_ms,
+                                            s_str,
+                                            ex_err.exemplar_labels.clone(),
+                                        )
+                                    } else {
+                                        let head = db.db.head();
+                                        if !head.options().enable_exemplar_storage
+                                            || head.exemplars().capacity() == 0
+                                        {
+                                            stats.succeeded_exemplars += 1;
+                                            continue;
+                                        }
+                                        stats.failed_exemplars += 1;
+                                        let s_str = make_series_str(raw_labels);
+                                        IngesterError::TsdbIngestExemplar {
+                                            original_err: ex_err.message.clone(),
+                                            timestamp_ms: ex_err.timestamp_ms,
+                                            series_labels: s_str,
+                                            exemplar_labels: ex_err.exemplar_labels.clone(),
+                                        }
+                                    };
+                                    record_partial(err, None);
+                                    continue;
+                                }
+                            };
+                            let ex_ts = *ex_ts;
+                            if ex_ts > max_timestamp_ms {
                                 stats.failed_exemplars += 1;
-                                out_of_order_exemplars += 1;
-                                if out_of_order_exemplars == ex_count && !ignore_ooo_exemplars {
+                                let s_str = make_series_str(raw_labels);
+                                record_partial(
+                                    IngesterError::exemplar_too_far_in_future(
+                                        ex_ts,
+                                        s_str,
+                                        ex_str.clone(),
+                                    ),
+                                    None,
+                                );
+                                continue;
+                            }
+                            if ex_ts < min_timestamp_ms {
+                                stats.failed_exemplars += 1;
+                                let s_str = make_series_str(raw_labels);
+                                record_partial(
+                                    IngesterError::exemplar_too_far_in_past(
+                                        ex_ts,
+                                        s_str,
+                                        ex_str.clone(),
+                                    ),
+                                    None,
+                                );
+                                continue;
+                            }
+                            let exemplar = Exemplar::new(ex_labels.clone(), *ex_val, ex_ts);
+                            match app.append_exemplar_with_entry_encoded(
+                                series_entry.as_ref(),
+                                series_ref,
+                                item.prom_hash,
+                                encoded_labels,
+                                exemplar,
+                            ) {
+                                Ok(_) => stats.succeeded_exemplars += 1,
+                                Err(HeadError::Exemplar(ExemplarError::OutOfOrderExemplar)) => {
+                                    stats.failed_exemplars += 1;
+                                    out_of_order_exemplars += 1;
+                                    if out_of_order_exemplars == ex_count && !ignore_ooo_exemplars {
+                                        let s_str = make_series_str(raw_labels);
+                                        record_partial(
+                                            IngesterError::TsdbIngestExemplar {
+                                                original_err: "out of order exemplar".to_string(),
+                                                timestamp_ms: ex_ts,
+                                                series_labels: s_str,
+                                                exemplar_labels: ex_str.clone(),
+                                            },
+                                            None,
+                                        );
+                                    }
+                                }
+                                Err(HeadError::Exemplar(ex_err)) => {
+                                    stats.failed_exemplars += 1;
                                     let s_str = make_series_str(raw_labels);
                                     record_partial(
                                         IngesterError::TsdbIngestExemplar {
-                                            original_err: "out of order exemplar".to_string(),
+                                            original_err: ex_err.to_string(),
+                                            timestamp_ms: ex_ts,
+                                            series_labels: s_str,
+                                            exemplar_labels: ex_str.clone(),
+                                        },
+                                        None,
+                                    );
+                                }
+                                Err(e) => {
+                                    stats.failed_exemplars += 1;
+                                    let s_str = make_series_str(raw_labels);
+                                    record_partial(
+                                        IngesterError::TsdbIngestExemplar {
+                                            original_err: e.to_string(),
                                             timestamp_ms: ex_ts,
                                             series_labels: s_str,
                                             exemplar_labels: ex_str.clone(),
@@ -3618,37 +3641,10 @@ impl Ingester {
                                     );
                                 }
                             }
-                            Err(HeadError::Exemplar(ex_err)) => {
-                                stats.failed_exemplars += 1;
-                                let s_str = make_series_str(raw_labels);
-                                record_partial(
-                                    IngesterError::TsdbIngestExemplar {
-                                        original_err: ex_err.to_string(),
-                                        timestamp_ms: ex_ts,
-                                        series_labels: s_str,
-                                        exemplar_labels: ex_str.clone(),
-                                    },
-                                    None,
-                                );
-                            }
-                            Err(e) => {
-                                stats.failed_exemplars += 1;
-                                let s_str = make_series_str(raw_labels);
-                                record_partial(
-                                    IngesterError::TsdbIngestExemplar {
-                                        original_err: e.to_string(),
-                                        timestamp_ms: ex_ts,
-                                        series_labels: s_str,
-                                        exemplar_labels: ex_str.clone(),
-                                    },
-                                    None,
-                                );
-                            }
                         }
                     }
                 }
-            }
-            Ok(())
+                Ok(())
             })();
             if let Some(cast) = cast.as_deref() {
                 attribute_discarded(
@@ -3701,8 +3697,10 @@ impl Ingester {
             .fetch_add(stats.succeeded_samples as i64, Ordering::Relaxed);
         self.appended_exemplars
             .fetch_add(stats.succeeded_exemplars as i64, Ordering::Relaxed);
-        self.usage_appended_samples.inc(stats.succeeded_samples as i64);
-        self.usage_appended_exemplars.inc(stats.succeeded_exemplars as i64);
+        self.usage_appended_samples
+            .inc(stats.succeeded_samples as i64);
+        self.usage_appended_exemplars
+            .inc(stats.succeeded_exemplars as i64);
 
         let request_group = group_label(
             &limits.separate_metrics_group_label,
@@ -3794,59 +3792,74 @@ impl Ingester {
             series_str_cache = None;
             let mut raw_pairs_if_empty: Option<Vec<(&'a str, &'a str)>> = None;
             let step_res: Result<(), IngesterError> = (|| -> Result<(), IngesterError> {
-            let samples = ts.samples();
-            let hist_count = ts.histogram_count();
-            if !samples.is_empty() && hist_count > 0 {
-                stats.series_with_floats_and_histograms += 1;
-            }
+                let samples = ts.samples();
+                let hist_count = ts.histogram_count();
+                if !samples.is_empty() && hist_count > 0 {
+                    stats.series_with_floats_and_histograms += 1;
+                }
 
-            if let Err(e) = ts.fill_pairs(pairs) {
-                let total_bad = samples.len() + hist_count;
-                stats.failed_samples += total_bad;
-                stats.failed_exemplars += ts.exemplar_count();
-                if total_bad > 0 || ts.exemplar_count() > 0 {
-                    let detail = match e {
-                        IngesterError::BadRequest { message } if !message.contains("UTF-8") => message,
-                        _ => "received a series with invalid UTF-8 in label".to_string(),
-                    };
-                    record_partial(
-                        IngesterError::Validation {
-                            err_id: mimir_common::errors::SERIES_INVALID_LABEL,
-                            message: mimir_common::errors::SERIES_INVALID_LABEL.message(&detail),
-                            series: ts.format_raw_labels(),
-                        },
-                        None,
+                if let Err(e) = ts.fill_pairs(pairs) {
+                    let total_bad = samples.len() + hist_count;
+                    stats.failed_samples += total_bad;
+                    stats.failed_exemplars += ts.exemplar_count();
+                    if total_bad > 0 || ts.exemplar_count() > 0 {
+                        let detail = match e {
+                            IngesterError::BadRequest { message } if !message.contains("UTF-8") => {
+                                message
+                            }
+                            _ => "received a series with invalid UTF-8 in label".to_string(),
+                        };
+                        record_partial(
+                            IngesterError::Validation {
+                                err_id: mimir_common::errors::SERIES_INVALID_LABEL,
+                                message: mimir_common::errors::SERIES_INVALID_LABEL
+                                    .message(&detail),
+                                series: ts.format_raw_labels(),
+                            },
+                            None,
+                        );
+                    }
+                    pairs.clear();
+                    return Ok(());
+                }
+                if first_series {
+                    first_series = false;
+                    request_group = group_label(
+                        &limits.separate_metrics_group_label,
+                        Some(pairs.iter().copied()),
                     );
                 }
-                pairs.clear();
-                return Ok(());
-            }
-            if first_series {
-                first_series = false;
-                request_group = group_label(
-                    &limits.separate_metrics_group_label,
-                    Some(pairs.iter().copied()),
-                );
-            }
 
-            // Fast path when all samples (and histograms when enabled) are older than head's min_append_time and OOO is disabled.
-            if ooo_window_ms <= 0 && min_append_time_available && ts.exemplar_count() == 0 {
-                let all_samples_oob = samples.iter().all(|s| s.timestamp_ms < min_append_time);
-                if native_histograms_enabled {
-                    if (!samples.is_empty() || hist_count > 0)
-                        && all_samples_oob
-                        && (0..hist_count).all(|idx| ts.histogram_timestamp(idx) < min_append_time)
-                    {
-                        let total_oob = samples.len() + hist_count;
-                        stats.failed_samples += total_oob;
-                        stats.sample_timestamp_too_old += total_oob;
-                        let mut first_ts = samples.first().map_or(0, |s| s.timestamp_ms);
-                        if hist_count > 0 {
-                            let h0_ts = ts.histogram_timestamp(0);
-                            if first_ts == 0 || h0_ts < first_ts {
-                                first_ts = h0_ts;
+                // Fast path when all samples (and histograms when enabled) are older than head's min_append_time and OOO is disabled.
+                if ooo_window_ms <= 0 && min_append_time_available && ts.exemplar_count() == 0 {
+                    let all_samples_oob = samples.iter().all(|s| s.timestamp_ms < min_append_time);
+                    if native_histograms_enabled {
+                        if (!samples.is_empty() || hist_count > 0)
+                            && all_samples_oob
+                            && (0..hist_count)
+                                .all(|idx| ts.histogram_timestamp(idx) < min_append_time)
+                        {
+                            let total_oob = samples.len() + hist_count;
+                            stats.failed_samples += total_oob;
+                            stats.sample_timestamp_too_old += total_oob;
+                            let mut first_ts = samples.first().map_or(0, |s| s.timestamp_ms);
+                            if hist_count > 0 {
+                                let h0_ts = ts.histogram_timestamp(0);
+                                if first_ts == 0 || h0_ts < first_ts {
+                                    first_ts = h0_ts;
+                                }
                             }
+                            let s_str = format_labels_string(pairs.iter().copied());
+                            record_partial(
+                                IngesterError::sample_timestamp_too_old(first_ts, s_str),
+                                Some(SampleKind::SampleTimestampTooOld),
+                            );
+                            return Ok(());
                         }
+                    } else if !samples.is_empty() && all_samples_oob {
+                        stats.failed_samples += samples.len();
+                        stats.sample_timestamp_too_old += samples.len();
+                        let first_ts = samples[0].timestamp_ms;
                         let s_str = format_labels_string(pairs.iter().copied());
                         record_partial(
                             IngesterError::sample_timestamp_too_old(first_ts, s_str),
@@ -3854,228 +3867,112 @@ impl Ingester {
                         );
                         return Ok(());
                     }
-                } else if !samples.is_empty() && all_samples_oob {
-                    stats.failed_samples += samples.len();
-                    stats.sample_timestamp_too_old += samples.len();
-                    let first_ts = samples[0].timestamp_ms;
-                    let s_str = format_labels_string(pairs.iter().copied());
-                    record_partial(
-                        IngesterError::sample_timestamp_too_old(first_ts, s_str),
-                        Some(SampleKind::SampleTimestampTooOld),
-                    );
+                }
+
+                // Look up existing ref (zero-alloc if pairs are already sorted & unique).
+                // Strip blank label values after checking sorted/unique, matching Prometheus Labels.WithoutEmpty().
+                let mut labels_sorted_unique = true;
+                let mut has_empty_val = false;
+                let mut prev_name: Option<&str> = None;
+                for &(k, v) in pairs.iter() {
+                    if let Some(pn) = prev_name {
+                        if pn >= k {
+                            labels_sorted_unique = false;
+                        }
+                    }
+                    prev_name = Some(k);
+                    if v.is_empty() {
+                        has_empty_val = true;
+                    }
+                }
+                // `newLabelsNotSortedError(ts.Labels)` formats the raw wire labels.
+                let unsorted_series_str =
+                    (!labels_sorted_unique).then(|| format_labels_string(pairs.iter().copied()));
+                if has_empty_val {
+                    raw_pairs_if_empty = Some(pairs.clone());
+                    pairs.retain(|(_, v)| !v.is_empty());
+                }
+
+                let mut make_series_str = |ps: &[(&str, &str)]| -> String {
+                    if let Some(ref s) = series_str_cache {
+                        return s.clone();
+                    }
+                    let src = raw_pairs_if_empty.as_deref().unwrap_or(ps);
+                    let s = format_labels_string(src.iter().copied());
+                    series_str_cache = Some(s.clone());
+                    s
+                };
+
+                let mut series_entry: Option<Arc<SeriesEntry>> =
+                    if labels_sorted_unique && !pairs.is_empty() {
+                        head.get_entry_by_sorted_pairs(pairs)
+                    } else {
+                        None
+                    };
+                let mut series_ref = series_entry.as_ref().map(|e| e.ref_id);
+
+                if let (None, Some(s_str)) = (series_ref, unsorted_series_str) {
+                    let total_bad = samples.len() + hist_count;
+                    stats.failed_samples += total_bad;
+                    stats.labels_not_sorted += total_bad;
+                    stats.failed_exemplars += ts.exemplar_count();
+                    if total_bad > 0 {
+                        record_partial(
+                            IngesterError::labels_not_sorted(s_str),
+                            Some(SampleKind::LabelsNotSorted),
+                        );
+                    }
                     return Ok(());
                 }
-            }
 
-            // Look up existing ref (zero-alloc if pairs are already sorted & unique).
-            // Strip blank label values after checking sorted/unique, matching Prometheus Labels.WithoutEmpty().
-            let mut labels_sorted_unique = true;
-            let mut has_empty_val = false;
-            let mut prev_name: Option<&str> = None;
-            for &(k, v) in pairs.iter() {
-                if let Some(pn) = prev_name {
-                    if pn >= k {
-                        labels_sorted_unique = false;
-                    }
-                }
-                prev_name = Some(k);
-                if v.is_empty() {
-                    has_empty_val = true;
-                }
-            }
-            // `newLabelsNotSortedError(ts.Labels)` formats the raw wire labels.
-            let unsorted_series_str =
-                (!labels_sorted_unique).then(|| format_labels_string(pairs.iter().copied()));
-            if has_empty_val {
-                raw_pairs_if_empty = Some(pairs.clone());
-                pairs.retain(|(_, v)| !v.is_empty());
-            }
-
-            let mut make_series_str = |ps: &[(&str, &str)]| -> String {
-                if let Some(ref s) = series_str_cache {
-                    return s.clone();
-                }
-                let src = raw_pairs_if_empty.as_deref().unwrap_or(ps);
-                let s = format_labels_string(src.iter().copied());
-                series_str_cache = Some(s.clone());
-                s
-            };
-
-            let mut series_entry: Option<Arc<SeriesEntry>> =
-                if labels_sorted_unique && !pairs.is_empty() {
-                    head.get_entry_by_sorted_pairs(pairs)
-                } else {
-                    None
-                };
-            let mut series_ref = series_entry.as_ref().map(|e| e.ref_id);
-
-            if let (None, Some(s_str)) = (series_ref, unsorted_series_str) {
-                let total_bad = samples.len() + hist_count;
-                stats.failed_samples += total_bad;
-                stats.labels_not_sorted += total_bad;
-                stats.failed_exemplars += ts.exemplar_count();
-                if total_bad > 0 {
-                    record_partial(
-                        IngesterError::labels_not_sorted(s_str),
-                        Some(SampleKind::LabelsNotSorted),
-                    );
-                }
-                return Ok(());
-            }
-
-            if series_ref.is_none() && verify_ownership && !self.check_ring_ownership(user_id, pairs) {
-                return Err(IngesterError::Internal {
-                    message: format!(
-                        "series {} is not owned by this ingester",
-                        make_series_str(pairs)
-                    ),
-                }
-                .with_user(user_id, 0));
-            }
-
-            let prev_succeeded = stats.succeeded_samples;
-            let mut created_ts = ts.created_timestamp();
-            let mut ingest_created_ts = created_ts > 0;
-            let first_hist_ts = (hist_count > 0).then(|| ts.histogram_timestamp(0));
-
-            for s in samples {
-                if s.timestamp_ms > max_timestamp_ms {
-                    stats.failed_samples += 1;
-                    stats.sample_too_far_in_future += 1;
-                    let s_str = make_series_str(pairs);
-                    record_partial(
-                        IngesterError::sample_too_far_in_future(s.timestamp_ms, s_str),
-                        Some(SampleKind::SampleTimestampTooFarInFuture),
-                    );
-                    continue;
-                }
-                if s.timestamp_ms < min_timestamp_ms {
-                    stats.failed_samples += 1;
-                    continue;
-                }
-
-                if ingest_created_ts
-                    && created_ts < s.timestamp_ms
-                    && (!native_histograms_enabled
-                        || hist_count == 0
-                        || first_hist_ts.is_none_or(|ht| ht >= s.timestamp_ms))
+                if series_ref.is_none()
+                    && verify_ownership
+                    && !self.check_ring_ownership(user_id, pairs)
                 {
-                    match app.append_float_with_entry(
-                        &mut series_entry,
-                        pairs,
-                        0,
-                        created_ts,
-                        0.0,
-                        true,
-                    ) {
-                        Ok(r) => {
-                            series_ref = Some(r);
-                            stats.succeeded_samples += 1;
-                        }
-                        Err(
-                            HeadError::DuplicateSampleForTimestamp
-                            | HeadError::DuplicateSampleWithDetails(_)
-                            | HeadError::OutOfOrderSample,
-                        ) => {}
-                        Err(err) => {
-                            let _ = handle_head_append_error(
-                                err,
-                                created_ts,
-                                raw_pairs_if_empty.as_deref().unwrap_or(pairs.as_slice()),
-                                ooo_window_ms,
-                                ooo_window_dur,
-                                &limits,
-                                &mut stats,
-                                &mut make_series_str,
-                                &mut record_partial,
-                            );
-                        }
+                    return Err(IngesterError::Internal {
+                        message: format!(
+                            "series {} is not owned by this ingester",
+                            make_series_str(pairs)
+                        ),
                     }
-                    ingest_created_ts = false;
-                    created_ts = 0;
+                    .with_user(user_id, 0));
                 }
 
-                match app.append_float_with_entry(
-                    &mut series_entry,
-                    pairs,
-                    0,
-                    s.timestamp_ms,
-                    s.value,
-                    false,
-                ) {
-                    Ok(r) => {
-                        series_ref = Some(r);
-                        stats.succeeded_samples += 1;
-                    }
-                    Err(err) => {
-                        match handle_head_append_error(
-                            err,
-                            s.timestamp_ms,
-                            raw_pairs_if_empty.as_deref().unwrap_or(pairs.as_slice()),
-                            ooo_window_ms,
-                            ooo_window_dur,
-                            &limits,
-                            &mut stats,
-                            &mut make_series_str,
-                            &mut record_partial,
-                        ) {
-                            Ok(()) => {}
-                            Err(e) => {
-                                return Err(e.with_user(user_id, 0));
-                            }
-                        }
-                    }
-                }
-            }
+                let prev_succeeded = stats.succeeded_samples;
+                let mut created_ts = ts.created_timestamp();
+                let mut ingest_created_ts = created_ts > 0;
+                let first_hist_ts = (hist_count > 0).then(|| ts.histogram_timestamp(0));
 
-            let mut num_native_hist_buckets: i64 = -1;
-            if native_histograms_enabled && hist_count > 0 {
-                for h_idx in 0..hist_count {
-                    let (h_ts, is_float, ih_opt, fh_opt, _bucket_count) =
-                        ts.convert_histogram(h_idx);
-
-                    if h_ts > max_timestamp_ms {
+                for s in samples {
+                    if s.timestamp_ms > max_timestamp_ms {
                         stats.failed_samples += 1;
                         stats.sample_too_far_in_future += 1;
                         let s_str = make_series_str(pairs);
                         record_partial(
-                            IngesterError::sample_too_far_in_future(h_ts, s_str),
+                            IngesterError::sample_too_far_in_future(s.timestamp_ms, s_str),
                             Some(SampleKind::SampleTimestampTooFarInFuture),
                         );
                         continue;
                     }
-                    if h_ts < min_timestamp_ms {
+                    if s.timestamp_ms < min_timestamp_ms {
                         stats.failed_samples += 1;
                         continue;
                     }
 
-                    if ingest_created_ts && created_ts < h_ts {
-                        let ct_res = if is_float {
-                            let fh_ref = fh_opt.as_ref().expect("float histogram");
-                            let zero_fh = FloatHistogram {
-                                counter_reset_hint: CounterResetHint::CounterReset,
-                                schema: fh_ref.schema,
-                                zero_threshold: fh_ref.zero_threshold,
-                                custom_values: fh_ref.custom_values.clone(),
-                                ..FloatHistogram::default()
-                            };
-                            app.append_float_histogram_reject_ooo(
-                                series_ref, pairs, created_ts, zero_fh,
-                            )
-                        } else {
-                            let ih_ref = ih_opt.as_ref().expect("int histogram");
-                            let zero_ih = Histogram {
-                                counter_reset_hint: CounterResetHint::CounterReset,
-                                schema: ih_ref.schema,
-                                zero_threshold: ih_ref.zero_threshold,
-                                custom_values: ih_ref.custom_values.clone(),
-                                ..Histogram::default()
-                            };
-                            app.append_histogram_reject_ooo(
-                                series_ref, pairs, created_ts, zero_ih,
-                            )
-                        };
-                        match ct_res {
+                    if ingest_created_ts
+                        && created_ts < s.timestamp_ms
+                        && (!native_histograms_enabled
+                            || hist_count == 0
+                            || first_hist_ts.is_none_or(|ht| ht >= s.timestamp_ms))
+                    {
+                        match app.append_float_with_entry(
+                            &mut series_entry,
+                            pairs,
+                            0,
+                            created_ts,
+                            0.0,
+                            true,
+                        ) {
                             Ok(r) => {
                                 series_ref = Some(r);
                                 stats.succeeded_samples += 1;
@@ -4103,25 +4000,14 @@ impl Ingester {
                         created_ts = 0;
                     }
 
-                    let res = if is_float {
-                        app.append_float_histogram(
-                            series_ref,
-                            pairs,
-                            0,
-                            h_ts,
-                            fh_opt.expect("float histogram"),
-                        )
-                    } else {
-                        app.append_histogram(
-                            series_ref,
-                            pairs,
-                            0,
-                            h_ts,
-                            ih_opt.expect("int histogram"),
-                        )
-                    };
-
-                    match res {
+                    match app.append_float_with_entry(
+                        &mut series_entry,
+                        pairs,
+                        0,
+                        s.timestamp_ms,
+                        s.value,
+                        false,
+                    ) {
                         Ok(r) => {
                             series_ref = Some(r);
                             stats.succeeded_samples += 1;
@@ -4129,7 +4015,7 @@ impl Ingester {
                         Err(err) => {
                             match handle_head_append_error(
                                 err,
-                                h_ts,
+                                s.timestamp_ms,
                                 raw_pairs_if_empty.as_deref().unwrap_or(pairs.as_slice()),
                                 ooo_window_ms,
                                 ooo_window_dur,
@@ -4146,126 +4032,272 @@ impl Ingester {
                         }
                     }
                 }
-                let last_h_ts = ts.histogram_timestamp(hist_count - 1);
-                if samples.last().is_none_or(|ls| ls.timestamp_ms < last_h_ts) {
-                    let (_, _, _, _, last_buckets) = ts.convert_histogram(hist_count - 1);
-                    num_native_hist_buckets = last_buckets as i64;
-                }
-            }
 
-            if self.cfg.active_series.active_series_metrics_enabled
-                && stats.succeeded_samples > prev_succeeded
-            {
-                if let Some(ref_id) = series_ref {
-                    let h = series_entry.as_ref().map_or(0, |e| e.hash);
-                    db.active_series.update_series_with_entry(
-                        series_entry.as_deref(),
-                        pairs,
-                        h,
-                        ref_id,
-                        start_append,
-                        num_native_hist_buckets,
-                        is_otlp,
-                    );
-                }
-            }
+                let mut num_native_hist_buckets: i64 = -1;
+                if native_histograms_enabled && hist_count > 0 {
+                    for h_idx in 0..hist_count {
+                        let (h_ts, is_float, ih_opt, fh_opt, _bucket_count) =
+                            ts.convert_histogram(h_idx);
 
-            let ex_count = ts.exemplar_count();
-            if ex_count > 0 && max_exemplars > 0 {
-                if series_ref.is_none() {
-                    match ts.exemplar_at(0) {
-                        Ok((ex_ts, _, _, ex_str)) => {
+                        if h_ts > max_timestamp_ms {
+                            stats.failed_samples += 1;
+                            stats.sample_too_far_in_future += 1;
                             let s_str = make_series_str(pairs);
                             record_partial(
-                                IngesterError::exemplar_missing_series(ex_ts, s_str, ex_str),
-                                None,
+                                IngesterError::sample_too_far_in_future(h_ts, s_str),
+                                Some(SampleKind::SampleTimestampTooFarInFuture),
                             );
+                            continue;
                         }
-                        Err(ex_err) => {
-                            let s_str = make_series_str(pairs);
-                            record_partial(
-                                IngesterError::exemplar_missing_series(
-                                    ex_err.timestamp_ms,
-                                    s_str,
-                                    ex_err.exemplar_labels,
-                                ),
-                                None,
-                            );
+                        if h_ts < min_timestamp_ms {
+                            stats.failed_samples += 1;
+                            continue;
+                        }
+
+                        if ingest_created_ts && created_ts < h_ts {
+                            let ct_res = if is_float {
+                                let fh_ref = fh_opt.as_ref().expect("float histogram");
+                                let zero_fh = FloatHistogram {
+                                    counter_reset_hint: CounterResetHint::CounterReset,
+                                    schema: fh_ref.schema,
+                                    zero_threshold: fh_ref.zero_threshold,
+                                    custom_values: fh_ref.custom_values.clone(),
+                                    ..FloatHistogram::default()
+                                };
+                                app.append_float_histogram_reject_ooo(
+                                    series_ref, pairs, created_ts, zero_fh,
+                                )
+                            } else {
+                                let ih_ref = ih_opt.as_ref().expect("int histogram");
+                                let zero_ih = Histogram {
+                                    counter_reset_hint: CounterResetHint::CounterReset,
+                                    schema: ih_ref.schema,
+                                    zero_threshold: ih_ref.zero_threshold,
+                                    custom_values: ih_ref.custom_values.clone(),
+                                    ..Histogram::default()
+                                };
+                                app.append_histogram_reject_ooo(
+                                    series_ref, pairs, created_ts, zero_ih,
+                                )
+                            };
+                            match ct_res {
+                                Ok(r) => {
+                                    series_ref = Some(r);
+                                    stats.succeeded_samples += 1;
+                                }
+                                Err(
+                                    HeadError::DuplicateSampleForTimestamp
+                                    | HeadError::DuplicateSampleWithDetails(_)
+                                    | HeadError::OutOfOrderSample,
+                                ) => {}
+                                Err(err) => {
+                                    let _ = handle_head_append_error(
+                                        err,
+                                        created_ts,
+                                        raw_pairs_if_empty.as_deref().unwrap_or(pairs.as_slice()),
+                                        ooo_window_ms,
+                                        ooo_window_dur,
+                                        &limits,
+                                        &mut stats,
+                                        &mut make_series_str,
+                                        &mut record_partial,
+                                    );
+                                }
+                            }
+                            ingest_created_ts = false;
+                            created_ts = 0;
+                        }
+
+                        let res = if is_float {
+                            app.append_float_histogram(
+                                series_ref,
+                                pairs,
+                                0,
+                                h_ts,
+                                fh_opt.expect("float histogram"),
+                            )
+                        } else {
+                            app.append_histogram(
+                                series_ref,
+                                pairs,
+                                0,
+                                h_ts,
+                                ih_opt.expect("int histogram"),
+                            )
+                        };
+
+                        match res {
+                            Ok(r) => {
+                                series_ref = Some(r);
+                                stats.succeeded_samples += 1;
+                            }
+                            Err(err) => {
+                                match handle_head_append_error(
+                                    err,
+                                    h_ts,
+                                    raw_pairs_if_empty.as_deref().unwrap_or(pairs.as_slice()),
+                                    ooo_window_ms,
+                                    ooo_window_dur,
+                                    &limits,
+                                    &mut stats,
+                                    &mut make_series_str,
+                                    &mut record_partial,
+                                ) {
+                                    Ok(()) => {}
+                                    Err(e) => {
+                                        return Err(e.with_user(user_id, 0));
+                                    }
+                                }
+                            }
                         }
                     }
-                    stats.failed_exemplars += ex_count;
-                } else {
-                    let mut out_of_order_exemplars = 0usize;
-                    for e_idx in 0..ex_count {
-                        let (ex_ts, ex_val, ex_labels, ex_str) = match ts.exemplar_at(e_idx) {
-                            Ok(v) => v,
+                    let last_h_ts = ts.histogram_timestamp(hist_count - 1);
+                    if samples.last().is_none_or(|ls| ls.timestamp_ms < last_h_ts) {
+                        let (_, _, _, _, last_buckets) = ts.convert_histogram(hist_count - 1);
+                        num_native_hist_buckets = last_buckets as i64;
+                    }
+                }
+
+                if self.cfg.active_series.active_series_metrics_enabled
+                    && stats.succeeded_samples > prev_succeeded
+                {
+                    if let Some(ref_id) = series_ref {
+                        let h = series_entry.as_ref().map_or(0, |e| e.hash);
+                        db.active_series.update_series_with_entry(
+                            series_entry.as_deref(),
+                            pairs,
+                            h,
+                            ref_id,
+                            start_append,
+                            num_native_hist_buckets,
+                            is_otlp,
+                        );
+                    }
+                }
+
+                let ex_count = ts.exemplar_count();
+                if ex_count > 0 && max_exemplars > 0 {
+                    if series_ref.is_none() {
+                        match ts.exemplar_at(0) {
+                            Ok((ex_ts, _, _, ex_str)) => {
+                                let s_str = make_series_str(pairs);
+                                record_partial(
+                                    IngesterError::exemplar_missing_series(ex_ts, s_str, ex_str),
+                                    None,
+                                );
+                            }
                             Err(ex_err) => {
-                                let err = if ex_err.timestamp_ms > max_timestamp_ms {
-                                    stats.failed_exemplars += 1;
-                                    let s_str = make_series_str(pairs);
-                                    IngesterError::exemplar_too_far_in_future(
+                                let s_str = make_series_str(pairs);
+                                record_partial(
+                                    IngesterError::exemplar_missing_series(
                                         ex_err.timestamp_ms,
                                         s_str,
                                         ex_err.exemplar_labels,
-                                    )
-                                } else if ex_err.timestamp_ms < min_timestamp_ms {
-                                    stats.failed_exemplars += 1;
-                                    let s_str = make_series_str(pairs);
-                                    IngesterError::exemplar_too_far_in_past(
-                                        ex_err.timestamp_ms,
-                                        s_str,
-                                        ex_err.exemplar_labels,
-                                    )
-                                } else {
-                                    let head = db.db.head();
-                                    if !head.options().enable_exemplar_storage
-                                        || head.exemplars().capacity() == 0
-                                    {
-                                        stats.succeeded_exemplars += 1;
-                                        continue;
-                                    }
-                                    stats.failed_exemplars += 1;
-                                    let s_str = make_series_str(pairs);
-                                    IngesterError::TsdbIngestExemplar {
-                                        original_err: ex_err.message,
-                                        timestamp_ms: ex_err.timestamp_ms,
-                                        series_labels: s_str,
-                                        exemplar_labels: ex_err.exemplar_labels,
-                                    }
-                                };
-                                record_partial(err, None);
+                                    ),
+                                    None,
+                                );
+                            }
+                        }
+                        stats.failed_exemplars += ex_count;
+                    } else {
+                        let mut out_of_order_exemplars = 0usize;
+                        for e_idx in 0..ex_count {
+                            let (ex_ts, ex_val, ex_labels, ex_str) = match ts.exemplar_at(e_idx) {
+                                Ok(v) => v,
+                                Err(ex_err) => {
+                                    let err = if ex_err.timestamp_ms > max_timestamp_ms {
+                                        stats.failed_exemplars += 1;
+                                        let s_str = make_series_str(pairs);
+                                        IngesterError::exemplar_too_far_in_future(
+                                            ex_err.timestamp_ms,
+                                            s_str,
+                                            ex_err.exemplar_labels,
+                                        )
+                                    } else if ex_err.timestamp_ms < min_timestamp_ms {
+                                        stats.failed_exemplars += 1;
+                                        let s_str = make_series_str(pairs);
+                                        IngesterError::exemplar_too_far_in_past(
+                                            ex_err.timestamp_ms,
+                                            s_str,
+                                            ex_err.exemplar_labels,
+                                        )
+                                    } else {
+                                        let head = db.db.head();
+                                        if !head.options().enable_exemplar_storage
+                                            || head.exemplars().capacity() == 0
+                                        {
+                                            stats.succeeded_exemplars += 1;
+                                            continue;
+                                        }
+                                        stats.failed_exemplars += 1;
+                                        let s_str = make_series_str(pairs);
+                                        IngesterError::TsdbIngestExemplar {
+                                            original_err: ex_err.message,
+                                            timestamp_ms: ex_err.timestamp_ms,
+                                            series_labels: s_str,
+                                            exemplar_labels: ex_err.exemplar_labels,
+                                        }
+                                    };
+                                    record_partial(err, None);
+                                    continue;
+                                }
+                            };
+                            if ex_ts > max_timestamp_ms {
+                                stats.failed_exemplars += 1;
+                                let s_str = make_series_str(pairs);
+                                record_partial(
+                                    IngesterError::exemplar_too_far_in_future(ex_ts, s_str, ex_str),
+                                    None,
+                                );
                                 continue;
                             }
-                        };
-                        if ex_ts > max_timestamp_ms {
-                            stats.failed_exemplars += 1;
-                            let s_str = make_series_str(pairs);
-                            record_partial(
-                                IngesterError::exemplar_too_far_in_future(ex_ts, s_str, ex_str),
-                                None,
-                            );
-                            continue;
-                        }
-                        if ex_ts < min_timestamp_ms {
-                            stats.failed_exemplars += 1;
-                            let s_str = make_series_str(pairs);
-                            record_partial(
-                                IngesterError::exemplar_too_far_in_past(ex_ts, s_str, ex_str),
-                                None,
-                            );
-                            continue;
-                        }
-                        let exemplar = Exemplar::new(ex_labels.clone(), ex_val, ex_ts);
-                        match app.append_exemplar(series_ref, pairs, exemplar) {
-                            Ok(_) => stats.succeeded_exemplars += 1,
-                            Err(HeadError::Exemplar(ExemplarError::OutOfOrderExemplar)) => {
+                            if ex_ts < min_timestamp_ms {
                                 stats.failed_exemplars += 1;
-                                out_of_order_exemplars += 1;
-                                if out_of_order_exemplars == ex_count && !ignore_ooo_exemplars {
+                                let s_str = make_series_str(pairs);
+                                record_partial(
+                                    IngesterError::exemplar_too_far_in_past(ex_ts, s_str, ex_str),
+                                    None,
+                                );
+                                continue;
+                            }
+                            let exemplar = Exemplar::new(ex_labels.clone(), ex_val, ex_ts);
+                            match app.append_exemplar(series_ref, pairs, exemplar) {
+                                Ok(_) => stats.succeeded_exemplars += 1,
+                                Err(HeadError::Exemplar(ExemplarError::OutOfOrderExemplar)) => {
+                                    stats.failed_exemplars += 1;
+                                    out_of_order_exemplars += 1;
+                                    if out_of_order_exemplars == ex_count && !ignore_ooo_exemplars {
+                                        let s_str = make_series_str(pairs);
+                                        record_partial(
+                                            IngesterError::TsdbIngestExemplar {
+                                                original_err: "out of order exemplar".to_string(),
+                                                timestamp_ms: ex_ts,
+                                                series_labels: s_str,
+                                                exemplar_labels: ex_str,
+                                            },
+                                            None,
+                                        );
+                                    }
+                                }
+                                Err(HeadError::Exemplar(ex_err)) => {
+                                    stats.failed_exemplars += 1;
                                     let s_str = make_series_str(pairs);
                                     record_partial(
                                         IngesterError::TsdbIngestExemplar {
-                                            original_err: "out of order exemplar".to_string(),
+                                            original_err: ex_err.to_string(),
+                                            timestamp_ms: ex_ts,
+                                            series_labels: s_str,
+                                            exemplar_labels: ex_str,
+                                        },
+                                        None,
+                                    );
+                                }
+                                Err(e) => {
+                                    stats.failed_exemplars += 1;
+                                    let s_str = make_series_str(pairs);
+                                    record_partial(
+                                        IngesterError::TsdbIngestExemplar {
+                                            original_err: e.to_string(),
                                             timestamp_ms: ex_ts,
                                             series_labels: s_str,
                                             exemplar_labels: ex_str,
@@ -4274,41 +4306,20 @@ impl Ingester {
                                     );
                                 }
                             }
-                            Err(HeadError::Exemplar(ex_err)) => {
-                                stats.failed_exemplars += 1;
-                                let s_str = make_series_str(pairs);
-                                record_partial(
-                                    IngesterError::TsdbIngestExemplar {
-                                        original_err: ex_err.to_string(),
-                                        timestamp_ms: ex_ts,
-                                        series_labels: s_str,
-                                        exemplar_labels: ex_str,
-                                    },
-                                    None,
-                                );
-                            }
-                            Err(e) => {
-                                stats.failed_exemplars += 1;
-                                let s_str = make_series_str(pairs);
-                                record_partial(
-                                    IngesterError::TsdbIngestExemplar {
-                                        original_err: e.to_string(),
-                                        timestamp_ms: ex_ts,
-                                        series_labels: s_str,
-                                        exemplar_labels: ex_str,
-                                    },
-                                    None,
-                                );
-                            }
                         }
                     }
                 }
-            }
-            Ok(())
+                Ok(())
             })();
             if let Some(cast) = cast.as_deref() {
                 let ca_pairs = raw_pairs_if_empty.as_deref().unwrap_or(pairs.as_slice());
-                attribute_discarded(cast, &mut ca_prev, &stats, ca_pairs.iter().copied(), start_append);
+                attribute_discarded(
+                    cast,
+                    &mut ca_prev,
+                    &stats,
+                    ca_pairs.iter().copied(),
+                    start_append,
+                );
             }
             if let Err(e) = step_res {
                 rollback_appender(user_id, app);
@@ -4349,8 +4360,10 @@ impl Ingester {
             .fetch_add(stats.succeeded_samples as i64, Ordering::Relaxed);
         self.appended_exemplars
             .fetch_add(stats.succeeded_exemplars as i64, Ordering::Relaxed);
-        self.usage_appended_samples.inc(stats.succeeded_samples as i64);
-        self.usage_appended_exemplars.inc(stats.succeeded_exemplars as i64);
+        self.usage_appended_samples
+            .inc(stats.succeeded_samples as i64);
+        self.usage_appended_exemplars
+            .inc(stats.succeeded_exemplars as i64);
 
         let group = self.update_active_group(user_id, request_group, start_append);
         self.record_discarded_metrics(user_id, &group, &stats, source, db);
@@ -4368,7 +4381,7 @@ impl Ingester {
         Ok(())
     }
 
-/// Go: `i.activeGroups.UpdateActiveGroupTimestamp(userID, validation.GroupLabel(...), startAppend)`.
+    /// Go: `i.activeGroups.UpdateActiveGroupTimestamp(userID, validation.GroupLabel(...), startAppend)`.
     fn update_active_group(&self, user_id: &str, group: String, now: SystemTime) -> String {
         match self.active_groups() {
             Some(svc) => svc.update_active_group_timestamp(user_id, group, now),
@@ -4439,8 +4452,7 @@ impl Ingester {
         if stats.succeeded_samples > 0 {
             self.ingestion_rate.add(stats.succeeded_samples as i64);
             if source == cortexpb::write_request::SourceEnum::Rule {
-                db.ingested_rule_samples
-                    .add(stats.succeeded_samples as i64);
+                db.ingested_rule_samples.add(stats.succeeded_samples as i64);
             } else {
                 db.ingested_api_samples.add(stats.succeeded_samples as i64);
             }
@@ -4572,7 +4584,11 @@ fn handle_head_append_error<L: ?Sized + LabelPairsArg>(
             stats.new_value_for_timestamp += 1;
             let s_str = make_series_str(labels_arg);
             record_partial(
-                IngesterError::sample_duplicate_timestamp("duplicate sample for timestamp", ts, s_str),
+                IngesterError::sample_duplicate_timestamp(
+                    "duplicate sample for timestamp",
+                    ts,
+                    s_str,
+                ),
                 Some(SampleKind::SampleDuplicateTimestamp),
             );
             Ok(())
@@ -4631,9 +4647,11 @@ fn handle_head_append_error<L: ?Sized + LabelPairsArg>(
         }
         // `extract.MetricNameFromLabels` in `PreCreation` / `getOrCreate`'s empty label set check:
         // hard errors in Go (not handled by the soft error processor).
-        e @ (HeadError::MissingMetricName | HeadError::EmptyLabelset) => Err(IngesterError::Internal {
-            message: e.to_string(),
-        }),
+        e @ (HeadError::MissingMetricName | HeadError::EmptyLabelset) => {
+            Err(IngesterError::Internal {
+                message: e.to_string(),
+            })
+        }
         HeadError::MaxInMemorySeriesReached => Err(IngesterError::max_in_memory_series_reached()),
         other => Err(IngesterError::Internal {
             message: other.to_string(),
@@ -4966,7 +4984,10 @@ mod wave3_tests {
                 let labels = if i == BATCH1_ERR_IDX {
                     vec![lp("job", "missing_metric_name")]
                 } else {
-                    vec![lp("__name__", "rb_replay_metric"), lp("id", &format!("{i:04}"))]
+                    vec![
+                        lp("__name__", "rb_replay_metric"),
+                        lp("id", &format!("{i:04}")),
+                    ]
                 };
                 batch1.push(cortexpb::TimeSeries {
                     labels,
@@ -5010,11 +5031,8 @@ mod wave3_tests {
 
         // Reopen TSDB directly from WAL on disk and assert s_new + Batch 2 sample survived!
         let user_dir = tmp.path().join("tenant-rb-wal");
-        let reopened = mimir_tsdb::db::Tsdb::open(
-            &user_dir,
-            mimir_tsdb::db::TsdbOptions::default(),
-        )
-        .unwrap();
+        let reopened =
+            mimir_tsdb::db::Tsdb::open(&user_dir, mimir_tsdb::db::TsdbOptions::default()).unwrap();
         let m = mimir_tsdb::matcher::LabelMatcher::new(
             mimir_tsdb::matcher::MatchType::Equal,
             "id",
@@ -5029,7 +5047,9 @@ mod wave3_tests {
         let vals: Vec<(i64, f64)> = series[0]
             .chunks
             .iter()
-            .flat_map(|c| mimir_tsdb::compact::decode_chunk_samples(c.chunk.as_ref().unwrap()).unwrap())
+            .flat_map(|c| {
+                mimir_tsdb::compact::decode_chunk_samples(c.chunk.as_ref().unwrap()).unwrap()
+            })
             .map(|s| {
                 let mimir_tsdb::compact::SampleValue::Float(v) = s.value else {
                     panic!("expected float");
@@ -5090,14 +5110,21 @@ mod wave3_tests {
             ..Default::default()
         };
         let err = ing
-            .push_grpc_raw_sync("t-ex-utf8", &mimir_proto::prost::Message::encode_to_vec(&req))
+            .push_grpc_raw_sync(
+                "t-ex-utf8",
+                &mimir_proto::prost::Message::encode_to_vec(&req),
+            )
             .unwrap_err();
         assert!(
             err.to_string().contains("invalid UTF-8"),
             "unexpected error: {err}"
         );
         let db = ing.get_tsdb("t-ex-utf8").unwrap();
-        assert_eq!(db.db.head().num_series(), 1, "valid sample must still commit");
+        assert_eq!(
+            db.db.head().num_series(),
+            1,
+            "valid sample must still commit"
+        );
         assert_eq!(
             db.ingested_samples_counter(&ing.metrics.ingested_samples)
                 .get(),
@@ -5126,7 +5153,10 @@ mod wave3_tests {
         )
         .unwrap();
 
-        assert_eq!(ing.push_metadata_items_with_trace("t-empty-meta", &[], None), 0);
+        assert_eq!(
+            ing.push_metadata_items_with_trace("t-empty-meta", &[], None),
+            0
+        );
         assert!(ing.get_user_metadata("t-empty-meta").is_some());
         ing.purge_user_metrics_metadata();
         let val = reg
@@ -5147,7 +5177,8 @@ mod wave3_tests {
     }
 
     #[tokio::test]
-    async fn w22_res_04_sharded_push_returns_lowest_wire_index_hard_error_and_zero_phantom_series() {
+    async fn w22_res_04_sharded_push_returns_lowest_wire_index_hard_error_and_zero_phantom_series()
+    {
         let tmp = tempfile::tempdir().unwrap();
         let reg = prometheus::Registry::new();
         let mut ing_cfg = mimir_config::IngesterConfig::default();
@@ -5296,8 +5327,14 @@ mod wave3_tests {
             .handle_query_stream(&tonic::metadata::MetadataMap::new(), user, qreq)
             .await
             .unwrap();
-        let found: usize = responses.iter().map(|r| r.streaming_series_chunks.len() + r.streaming_series.len()).sum();
-        assert_eq!(found, 0, "QueryStream observed phantom series past index 100");
+        let found: usize = responses
+            .iter()
+            .map(|r| r.streaming_series_chunks.len() + r.streaming_series.len())
+            .sum();
+        assert_eq!(
+            found, 0,
+            "QueryStream observed phantom series past index 100"
+        );
     }
 
     #[test]
@@ -5362,10 +5399,7 @@ mod wave3_tests {
                 });
             } else if i == 3000 {
                 batch.push(cortexpb::TimeSeries {
-                    labels: vec![
-                        lp("__name__", "w22_sharded_err_metric"),
-                        lp("id", "3000"),
-                    ],
+                    labels: vec![lp("__name__", "w22_sharded_err_metric"), lp("id", "3000")],
                     histograms: vec![cortexpb::Histogram {
                         timestamp: now,
                         schema: 99,
@@ -5517,7 +5551,10 @@ mod wave3_tests {
             &mimir_proto::prost::Message::encode_to_vec(&cortexpb::WriteRequest {
                 timeseries: vec![cortexpb::TimeSeries {
                     labels: vec![lp("__name__", "ex_len_with_empty")],
-                    samples: vec![cortexpb::Sample { timestamp_ms: now, value: 1.0 }],
+                    samples: vec![cortexpb::Sample {
+                        timestamp_ms: now,
+                        value: 1.0,
+                    }],
                     exemplars: vec![cortexpb::Exemplar {
                         labels: vec![lp("trace_id", &val_120), lp("unused_empty_label", "")],
                         value: 1.0,
@@ -5536,7 +5573,10 @@ mod wave3_tests {
             &mimir_proto::prost::Message::encode_to_vec(&cortexpb::WriteRequest {
                 timeseries: vec![cortexpb::TimeSeries {
                     labels: vec![lp("__name__", "ex_dup_empty")],
-                    samples: vec![cortexpb::Sample { timestamp_ms: now, value: 2.0 }],
+                    samples: vec![cortexpb::Sample {
+                        timestamp_ms: now,
+                        value: 2.0,
+                    }],
                     exemplars: vec![cortexpb::Exemplar {
                         labels: vec![lp("trace_id", ""), lp("trace_id", "abc")],
                         value: 2.0,
@@ -5556,7 +5596,10 @@ mod wave3_tests {
                 &mimir_proto::prost::Message::encode_to_vec(&cortexpb::WriteRequest {
                     timeseries: vec![cortexpb::TimeSeries {
                         labels: vec![lp("__name__", "ex_dup_nonempty")],
-                        samples: vec![cortexpb::Sample { timestamp_ms: now, value: 3.0 }],
+                        samples: vec![cortexpb::Sample {
+                            timestamp_ms: now,
+                            value: 3.0,
+                        }],
                         exemplars: vec![cortexpb::Exemplar {
                             labels: vec![lp("trace_id", "1"), lp("trace_id", "2")],
                             value: 3.0,
@@ -5577,7 +5620,10 @@ mod wave3_tests {
                 &mimir_proto::prost::Message::encode_to_vec(&cortexpb::WriteRequest {
                     timeseries: vec![cortexpb::TimeSeries {
                         labels: vec![lp("__name__", "ex_bad_utf8_empty")],
-                        samples: vec![cortexpb::Sample { timestamp_ms: now, value: 4.0 }],
+                        samples: vec![cortexpb::Sample {
+                            timestamp_ms: now,
+                            value: 4.0,
+                        }],
                         exemplars: vec![cortexpb::Exemplar {
                             labels: vec![cortexpb::LabelPair {
                                 name: bytes::Bytes::from_static(b"bad\xff"),
@@ -5596,7 +5642,10 @@ mod wave3_tests {
 
         let db = ing.get_tsdb(user).unwrap();
         let mut ex_count = 0usize;
-        db.db.head().exemplars().iterate_exemplars(|_, _| ex_count += 1);
+        db.db
+            .head()
+            .exemplars()
+            .iterate_exemplars(|_, _| ex_count += 1);
         assert_eq!(ex_count, 2);
     }
 
@@ -5656,7 +5705,10 @@ mod wave3_tests {
         let db = ing.get_tsdb("t-f4").unwrap();
         assert_eq!(db.db.head().num_series(), 1);
         let mut stored_ex = 0usize;
-        db.db.head().exemplars().iterate_exemplars(|_, _| stored_ex += 1);
+        db.db
+            .head()
+            .exemplars()
+            .iterate_exemplars(|_, _| stored_ex += 1);
         assert_eq!(stored_ex, 0);
 
         // Advance head min/max time so min_append_time_available is true and min_timestamp_ms > now - 3h:
@@ -5671,14 +5723,13 @@ mod wave3_tests {
             }],
             ..Default::default()
         };
-        ing.push_grpc_raw_sync("t-f4", &encode(&advance_req)).unwrap();
+        ing.push_grpc_raw_sync("t-f4", &encode(&advance_req))
+            .unwrap();
 
         // (a) Early-compaction acquire_append_lock must see the exemplar timestamp even when
         // the sample timestamp is newer than forced_compaction_max_time!
-        let (ok, _) = db.change_state_to_forced_compaction(
-            crate::user_tsdb::TsdbState::Active,
-            now - 10_000,
-        );
+        let (ok, _) =
+            db.change_state_to_forced_compaction(crate::user_tsdb::TsdbState::Active, now - 10_000);
         assert!(ok);
         let early_req = cortexpb::WriteRequest {
             timeseries: vec![cortexpb::TimeSeries {
@@ -5738,7 +5789,9 @@ mod wave3_tests {
             .push_grpc_raw_sync("t-f4", &encode(&unsorted_oob_req))
             .unwrap_err();
         assert!(
-            unsorted_err.to_string().contains("err-mimir-labels-not-sorted"),
+            unsorted_err
+                .to_string()
+                .contains("err-mimir-labels-not-sorted"),
             "expected SeriesLabelsNotSorted instead of SampleTimestampTooOld, got: {unsorted_err}"
         );
         assert_eq!(ing.metrics.ingested_exemplars_fail.get(), fail_before + 1.0);
@@ -5768,10 +5821,9 @@ mod wave3_tests {
         // (b3) OOB sample + exemplar with verify_ring_ownership=true on an unowned series
         // skips OOB fast-path and triggers 500 hard error rollback, so an earlier valid series
         // in the same WriteRequest is rolled back.
-        let kv: Arc<dyn mimir_ring::kv::KvClient> =
-            Arc::new(mimir_ring::kv::inmemory::InMemoryKv::new(
-                mimir_ring::ring::model::ring_desc_codec(),
-            ));
+        let kv: Arc<dyn mimir_ring::kv::KvClient> = Arc::new(
+            mimir_ring::kv::inmemory::InMemoryKv::new(mimir_ring::ring::model::ring_desc_codec()),
+        );
         let remote_tokens: Vec<u32> = (0..128u32)
             .map(|i| i.wrapping_mul(u32::MAX / 128))
             .collect();
@@ -5843,9 +5895,13 @@ mod wave3_tests {
         )
         .unwrap();
         owned_ing.set_state_for_test(mimir_common::services::State::Running);
-        owned_ing.verify_ring_ownership.store(true, Ordering::Relaxed);
+        owned_ing
+            .verify_ring_ownership
+            .store(true, Ordering::Relaxed);
         // Seed local-ingester TSDB while verify_ownership is temporarily off so head is initialized.
-        owned_ing.verify_ring_ownership.store(false, Ordering::Relaxed);
+        owned_ing
+            .verify_ring_ownership
+            .store(false, Ordering::Relaxed);
         owned_ing
             .push_grpc_raw_sync(
                 "t-f4-own",
@@ -5862,7 +5918,9 @@ mod wave3_tests {
                 }),
             )
             .unwrap();
-        owned_ing.verify_ring_ownership.store(true, Ordering::Relaxed);
+        owned_ing
+            .verify_ring_ownership
+            .store(true, Ordering::Relaxed);
         let owned_db = owned_ing.get_tsdb("t-f4-own").unwrap();
         let series_before = owned_db.db.head().num_series();
         let hard_rollback_req = cortexpb::WriteRequest {
@@ -5933,7 +5991,10 @@ mod wave3_tests {
             utf8_err.to_string().contains("err-mimir-label-invalid"),
             "expected SERIES_INVALID_LABEL, got: {utf8_err}"
         );
-        assert_eq!(ing.metrics.ingested_exemplars_fail.get(), fail_before_utf8 + 1.0);
+        assert_eq!(
+            ing.metrics.ingested_exemplars_fail.get(),
+            fail_before_utf8 + 1.0
+        );
     }
 
     #[test]
@@ -5960,7 +6021,8 @@ mod wave3_tests {
         ing.set_state_for_test(mimir_common::services::State::Running);
 
         let db = ing.get_or_create_tsdb("t-ex-mints").unwrap();
-        let (ok, _) = db.change_state_to_forced_compaction(crate::user_tsdb::TsdbState::Active, 100);
+        let (ok, _) =
+            db.change_state_to_forced_compaction(crate::user_tsdb::TsdbState::Active, 100);
         assert!(ok);
 
         let lp = |n: &'static str, v: &'static str| cortexpb::LabelPair {
@@ -5995,7 +6057,8 @@ mod wave3_tests {
             .unwrap_err();
         assert_eq!(err.http_status_code(), 503);
         assert!(
-            err.to_string().contains("TSDB Head early compaction in progress"),
+            err.to_string()
+                .contains("TSDB Head early compaction in progress"),
             "expected early compaction TsdbUnavailable from acquire_append_lock(50), got: {err}"
         );
     }
@@ -6033,9 +6096,15 @@ mod wave3_tests {
                 None,
             )
             .unwrap_err();
-        assert!(err.is_do_not_log(), "expected is_do_not_log() == true, got {err:?}");
+        assert!(
+            err.is_do_not_log(),
+            "expected is_do_not_log() == true, got {err:?}"
+        );
         assert!(matches!(&err, IngesterError::DoNotLog { .. }));
-        assert_eq!(err.map_push_error_to_status().code(), tonic::Code::Unavailable);
+        assert_eq!(
+            err.map_push_error_to_status().code(),
+            tonic::Code::Unavailable
+        );
         assert!(ing.get_user_metadata("t-empty-unavail").is_none());
 
         // When Running, an empty record still initializes user_metadata.

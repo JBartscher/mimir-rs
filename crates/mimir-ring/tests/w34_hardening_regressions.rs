@@ -17,25 +17,26 @@ use mimir_proto::ringpb::{
     PartitionTokenScheme,
 };
 use mimir_ring::kv::memberlist::client::{KvOptions, MemberlistDelegate, MemberlistKv};
-use mimir_ring::kv::memberlist::security::{
-    encrypt_overhead, parse_cidrs, try_encrypt_overhead,
-};
+use mimir_ring::kv::memberlist::security::{encrypt_overhead, parse_cidrs, try_encrypt_overhead};
 use mimir_ring::kv::memberlist::stream::{
     decrypt_remote_state_for_test, read_msgpack_map_bytes_for_test,
     read_push_pull_from_stream_for_test, read_user_msg_from_stream_for_test,
     skip_sync_val_for_test,
 };
 use mimir_ring::kv::memberlist::wire::{
-    compress_payload, make_compound_message, Alive, CompressionType, MessageType, MAX_DECOMPRESS_BYTES,
-    META_MAX_SIZE,
+    compress_payload, make_compound_message, Alive, CompressionType, MessageType,
+    MAX_DECOMPRESS_BYTES, META_MAX_SIZE,
 };
 use mimir_ring::kv::memberlist::TcpTransport;
-use mimir_ring::kv::{BoxFuture, CasFn, CasOutcome, Codec, KvClient, KvError, ProtoSnappyCodec, StringCodec, WatchKeyFn, WatchPrefixFn};
+use mimir_ring::kv::{
+    BoxFuture, CasFn, CasOutcome, Codec, KvClient, KvError, ProtoSnappyCodec, StringCodec,
+    WatchKeyFn, WatchPrefixFn,
+};
 use mimir_ring::lifecycler::{Lifecycler, LifecyclerConfig};
 use mimir_ring::partition_ring::PartitionRing;
 use mimir_ring::ring::model::{ring_desc_codec, CompareResult, DescExt};
-use mimir_ring::ring::ticker::new_disableable_ticker;
 use mimir_ring::ring::replication_strategy::DefaultReplicationStrategy;
+use mimir_ring::ring::ticker::new_disableable_ticker;
 use mimir_ring::ring::{Ring, RingSettings};
 use mimir_ring::token_gen::{SpreadMinimizingTokenGenerator, TokenGenerator};
 use tokio::net::TcpStream;
@@ -80,7 +81,8 @@ async fn w34_memberlist_cumulative_decompress_budget_nested_compound_and_part_ca
     assert!(comp_part.len() <= u16::MAX as usize);
     let comp_parts: Vec<&[u8]> = vec![comp_part.as_slice(); 22];
     let compound_22 = make_compound_message(&comp_parts);
-    kv.handle_command_for_test(&compound_22, "127.0.0.1:7946").await;
+    kv.handle_command_for_test(&compound_22, "127.0.0.1:7946")
+        .await;
     let (high, low) = kv.handoff_counts_for_test();
     assert_eq!(high, 0);
     assert_eq!(
@@ -93,12 +95,18 @@ async fn w34_memberlist_cumulative_decompress_budget_nested_compound_and_part_ca
     let inner_user = encode_user_cmd(b"inner");
     let inner_compound = make_compound_message(&[&inner_user]);
     let outer_compound = make_compound_message(&[&inner_compound]);
-    kv.handle_command_for_test(&outer_compound, "127.0.0.1:7946").await;
-    assert_eq!(kv.handoff_counts_for_test(), (0, 0), "nested Compound must be rejected");
+    kv.handle_command_for_test(&outer_compound, "127.0.0.1:7946")
+        .await;
+    assert_eq!(
+        kv.handoff_counts_for_test(),
+        (0, 0),
+        "nested Compound must be rejected"
+    );
 
     let comp_inner_compound = compress_payload(CompressionType::Snappy, &inner_compound).unwrap();
     let outer_comp_compound = make_compound_message(&[&comp_inner_compound]);
-    kv.handle_command_for_test(&outer_comp_compound, "127.0.0.1:7946").await;
+    kv.handle_command_for_test(&outer_comp_compound, "127.0.0.1:7946")
+        .await;
     assert_eq!(
         kv.handoff_counts_for_test(),
         (0, 0),
@@ -109,7 +117,8 @@ async fn w34_memberlist_cumulative_decompress_budget_nested_compound_and_part_ca
     let part = encode_user_cmd(b"p");
     let parts_255: Vec<&[u8]> = vec![part.as_slice(); 255];
     let max_compound = make_compound_message(&parts_255);
-    kv.handle_command_for_test(&max_compound, "127.0.0.1:7946").await;
+    kv.handle_command_for_test(&max_compound, "127.0.0.1:7946")
+        .await;
     assert_eq!(
         kv.handoff_counts_for_test().1,
         255,
@@ -127,7 +136,8 @@ async fn w34_memberlist_handoff_64mib_byte_ceiling() {
 
     let msg_1mib = encode_user_cmd(&vec![b'Z'; 1024 * 1024]);
     for _ in 0..70 {
-        kv.handle_command_for_test(&msg_1mib, "127.0.0.1:7946").await;
+        kv.handle_command_for_test(&msg_1mib, "127.0.0.1:7946")
+            .await;
     }
     assert!(
         kv.handoff_total_bytes_for_test() <= 64 * 1024 * 1024,
@@ -142,7 +152,8 @@ async fn w34_memberlist_handoff_64mib_byte_ceiling() {
     assert_eq!(kv.handoff_total_bytes_for_test(), 0);
 
     // After draining, new messages are accepted again.
-    kv.handle_command_for_test(&msg_1mib, "127.0.0.1:7946").await;
+    kv.handle_command_for_test(&msg_1mib, "127.0.0.1:7946")
+        .await;
     assert_eq!(kv.handoff_counts_for_test().1, 1);
 }
 
@@ -180,15 +191,31 @@ async fn w34_memberlist_node_meta_truncated() {
 async fn memberlist_delivers_updates_past_4096_live_ha_keys_in_order() {
     use mimir_ring::kv::ha_replica::{replica_desc_codec, ReplicaDesc};
 
-    let cfg = MemberlistConfig { processed_messages_queue_size: 2, ..Default::default() };
+    let cfg = MemberlistConfig {
+        processed_messages_queue_size: 2,
+        ..Default::default()
+    };
     let kv = make_kv_with_opts(cfg, KvOptions::default());
     let codec = replica_desc_codec();
-    let encode = |received_at| Bytes::from(codec.encode(&ReplicaDesc {
-        replica: "a".into(), received_at, ..Default::default()
-    }).unwrap());
+    let encode = |received_at| {
+        Bytes::from(
+            codec
+                .encode(&ReplicaDesc {
+                    replica: "a".into(),
+                    received_at,
+                    ..Default::default()
+                })
+                .unwrap(),
+        )
+    };
     let value = encode(1);
     for i in 0..=4096 {
-        assert!(kv.enqueue_key_update_for_test(&format!("tenant/{i}"), value.clone(), Arc::clone(&codec), false));
+        assert!(kv.enqueue_key_update_for_test(
+            &format!("tenant/{i}"),
+            value.clone(),
+            Arc::clone(&codec),
+            false
+        ));
     }
     let key = "tenant/4096";
     assert!(kv.enqueue_key_update_for_test(key, encode(2), Arc::clone(&codec), false));
@@ -201,7 +228,9 @@ async fn memberlist_delivers_updates_past_4096_live_ha_keys_in_order() {
             }
             tokio::task::yield_now().await;
         }
-    }).await.expect("4097th key was not processed in FIFO order");
+    })
+    .await
+    .expect("4097th key was not processed in FIFO order");
 }
 
 #[tokio::test]
@@ -217,14 +246,18 @@ async fn w34_stream_incremental_bounded_reads_and_skip_sync_val() {
     pp_hdr.extend_from_slice(&(20u32 * 1024 * 1024).to_be_bytes());
     pp_hdr.extend_from_slice(b"\xa4Join\xc2");
     let mut pp_cur = Cursor::new(pp_hdr);
-    assert!(read_push_pull_from_stream_for_test(&mut pp_cur).await.is_err());
+    assert!(read_push_pull_from_stream_for_test(&mut pp_cur)
+        .await
+        .is_err());
 
     // 3. read_user_msg_from_stream claiming UserMsgLen=20 MiB with EOF fails cleanly.
     let mut um_hdr = vec![0x81];
     um_hdr.extend_from_slice(b"\xaaUserMsgLen\xce");
     um_hdr.extend_from_slice(&(20u32 * 1024 * 1024).to_be_bytes());
     let mut um_cur = Cursor::new(um_hdr);
-    assert!(read_user_msg_from_stream_for_test(&mut um_cur).await.is_err());
+    assert!(read_user_msg_from_stream_for_test(&mut um_cur)
+        .await
+        .is_err());
 
     // 4. read_msgpack_map_bytes (read_append) claiming 10 MiB bin32 with EOF fails cleanly.
     let mut bin32_eof = vec![0xc6];
@@ -235,7 +268,8 @@ async fn w34_stream_incremental_bounded_reads_and_skip_sync_val() {
     // 5. skip_sync_val skips nested MessagePack arrays, maps, and ext items, and rejects depth >= 32.
     let mut nested_item = vec![
         0x83, // map(3): array, map, ext
-        0xa1, b'a', 0x92, 0x01, 0xc7, 0x02, 0x05, 0xaa, 0xbb, // fixarray[1, ext8(type=5, 2 bytes)]
+        0xa1, b'a', 0x92, 0x01, 0xc7, 0x02, 0x05, 0xaa,
+        0xbb, // fixarray[1, ext8(type=5, 2 bytes)]
         0xa1, b'b', 0xde, 0x00, 0x01, 0xa1, b'k', 0xd5, 0x01, 0x11, 0x22, // map16{k: fixext2}
         0xa1, b'c', 0xc9, 0x00, 0x00, 0x00, 0x02, 0x09, 0xde, 0xad, // ext32(type=9, 2 bytes)
     ];
@@ -358,7 +392,8 @@ async fn w34_cidrs_allowed_fails_closed_and_encrypt_overhead_no_panic() {
 
     // Unparseable msg.from with allowed inner IP -> must be blocked!
     let valid_inner = encode_alive("bad-from", vec![10, 1, 2, 3]);
-    kv.handle_command_for_test(&valid_inner, "unparseable-host:notaport").await;
+    kv.handle_command_for_test(&valid_inner, "unparseable-host:notaport")
+        .await;
     kv.drain_handoff_for_test();
     assert!(
         !kv.members().iter().any(|n| n.name == "bad-from"),
@@ -367,7 +402,8 @@ async fn w34_cidrs_allowed_fails_closed_and_encrypt_overhead_no_panic() {
 
     // Valid msg.from with invalid a.addr (bytes_to_ip == None) -> must be blocked!
     let bad_inner = encode_alive("bad-inner", vec![1, 2, 3]);
-    kv.handle_command_for_test(&bad_inner, "10.1.2.3:7946").await;
+    kv.handle_command_for_test(&bad_inner, "10.1.2.3:7946")
+        .await;
     kv.drain_handoff_for_test();
     assert!(
         !kv.members().iter().any(|n| n.name == "bad-inner"),
@@ -510,7 +546,10 @@ async fn w34_lifecycler_rolls_back_local_state_on_cas_failure_and_token_gen_no_p
         fn list<'a>(&'a self, _prefix: &'a str) -> BoxFuture<'a, Result<Vec<String>, KvError>> {
             Box::pin(async { Ok(Vec::new()) })
         }
-        fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Box<dyn Any + Send + Sync>>, KvError>> {
+        fn get<'a>(
+            &'a self,
+            key: &'a str,
+        ) -> BoxFuture<'a, Result<Option<Box<dyn Any + Send + Sync>>, KvError>> {
             let v = self.data.lock().get(key).cloned();
             Box::pin(async move { Ok(v.map(|d| Box::new(d) as Box<dyn Any + Send + Sync>)) })
         }
@@ -521,7 +560,12 @@ async fn w34_lifecycler_rolls_back_local_state_on_cas_failure_and_token_gen_no_p
             if self.fail_cas.load(Ordering::SeqCst) {
                 return Box::pin(async { Err(KvError::Other("injected cas failure".to_string())) });
             }
-            let cur = self.data.lock().get(key).cloned().map(|d| Box::new(d) as Box<dyn Any + Send + Sync>);
+            let cur = self
+                .data
+                .lock()
+                .get(key)
+                .cloned()
+                .map(|d| Box::new(d) as Box<dyn Any + Send + Sync>);
             let res = f(cur.as_deref());
             Box::pin(async move {
                 match res {
@@ -536,10 +580,20 @@ async fn w34_lifecycler_rolls_back_local_state_on_cas_failure_and_token_gen_no_p
                 }
             })
         }
-        fn watch_key<'a>(&'a self, _k: &'a str, _c: ServiceContext, _f: WatchKeyFn) -> BoxFuture<'a, ()> {
+        fn watch_key<'a>(
+            &'a self,
+            _k: &'a str,
+            _c: ServiceContext,
+            _f: WatchKeyFn,
+        ) -> BoxFuture<'a, ()> {
             Box::pin(async {})
         }
-        fn watch_prefix<'a>(&'a self, _p: &'a str, _c: ServiceContext, _f: WatchPrefixFn) -> BoxFuture<'a, ()> {
+        fn watch_prefix<'a>(
+            &'a self,
+            _p: &'a str,
+            _c: ServiceContext,
+            _f: WatchPrefixFn,
+        ) -> BoxFuture<'a, ()> {
             Box::pin(async {})
         }
     }
@@ -559,15 +613,7 @@ async fn w34_lifecycler_rolls_back_local_state_on_cas_failure_and_token_gen_no_p
         ..Default::default()
     };
     let lc_cfg = LifecyclerConfig::from_ring_config(&ring_cfg, 9095).unwrap();
-    let lc = Lifecycler::with_store(
-        lc_cfg,
-        kv.clone(),
-        None,
-        "ingester",
-        "ring",
-        false,
-        None,
-    );
+    let lc = Lifecycler::with_store(lc_cfg, kv.clone(), None, "ingester", "ring", false, None);
 
     let svc = Arc::clone(&lc).into_service();
     let ctx = ServiceContext::background();
@@ -592,7 +638,8 @@ async fn w34_lifecycler_rolls_back_local_state_on_cas_failure_and_token_gen_no_p
     let _ = svc.await_terminated().await;
 
     // token_gen::generate_tokens does not panic even on degenerate instance_id.
-    let bad_tg = SpreadMinimizingTokenGenerator::for_instance_and_zone_id("bad-", usize::MAX / 2, 0, false);
+    let bad_tg =
+        SpreadMinimizingTokenGenerator::for_instance_and_zone_id("bad-", usize::MAX / 2, 0, false);
     assert!(bad_tg.generate_all_tokens().is_err());
     assert!(bad_tg.generate_tokens(4, &[]).is_empty());
 

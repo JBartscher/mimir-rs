@@ -18,16 +18,14 @@ use crate::optimize::plan::rangevectorsplitting::cache::CacheBackend;
 use crate::optimize::plan::remoteexec::go_type_name;
 use crate::planning::core::go_duration_string;
 use crate::planning::{
-    Node, NodeFactory, NodeType, QueriedTimeRange, QueryPlanVersion, QUERY_PLAN_V14,
-    QUERY_PLAN_V16,
+    Node, NodeFactory, NodeType, QueriedTimeRange, QueryPlanVersion, QUERY_PLAN_V14, QUERY_PLAN_V16,
 };
 use crate::types::{Error, QueryTimeRange};
 
 pub fn node_factories() -> Vec<NodeFactory> {
-    vec![
-        || Box::new(TimeRangeSplit::default()),
-        || Box::new(Cache::default()),
-    ]
+    vec![|| Box::new(TimeRangeSplit::default()), || {
+        Box::new(Cache::default())
+    }]
 }
 
 fn duration_from_go(d: &GoDuration) -> Duration {
@@ -206,7 +204,13 @@ split_and_cache_node!(
     "interval",
     QUERY_PLAN_V14
 );
-split_and_cache_node!(Cache, CacheDetails, NodeType::Cache, "split interval", QUERY_PLAN_V16);
+split_and_cache_node!(
+    Cache,
+    CacheDetails,
+    NodeType::Cache,
+    "split interval",
+    QUERY_PLAN_V16
+);
 
 /// Go `nextIntervalBoundary`.
 pub fn next_interval_boundary(t: i64, step: i64, interval: Duration) -> i64 {
@@ -248,9 +252,11 @@ impl CacheMaterializer {
         time_range: QueryTimeRange,
         ctx: &MaterializeContext,
     ) -> Result<CacheOperator, Error> {
-        let (true, Some(backend), Some(metrics)) =
-            (self.options.enabled, self.options.backend.as_ref(), self.options.metrics.as_ref())
-        else {
+        let (true, Some(backend), Some(metrics)) = (
+            self.options.enabled,
+            self.options.backend.as_ref(),
+            self.options.metrics.as_ref(),
+        ) else {
             return Err(Error::Message(format!(
                 "attempted to materialize a node of type {}, but caching is disabled",
                 go_type_name(node)
@@ -332,7 +338,10 @@ impl TimeRangeSplitMaterializer {
                 tracker,
             ));
         }
-        Ok(SplitRange::new(materialize_instant(inner, time_range, ctx)?, tracker))
+        Ok(SplitRange::new(
+            materialize_instant(inner, time_range, ctx)?,
+            tracker,
+        ))
     }
 }
 
@@ -348,12 +357,15 @@ impl NodeMaterializer for TimeRangeSplitMaterializer {
                 "attempted to materialize a TimeRangeSplit node, but splitting is disabled".into(),
             ));
         }
-        let split = node.as_any().downcast_ref::<TimeRangeSplit>().ok_or_else(|| {
-            Error::Message(format!(
-                "unexpected type passed to TimeRangeSplitMaterializer: got {}",
-                go_type_name(node)
-            ))
-        })?;
+        let split = node
+            .as_any()
+            .downcast_ref::<TimeRangeSplit>()
+            .ok_or_else(|| {
+                Error::Message(format!(
+                    "unexpected type passed to TimeRangeSplitMaterializer: got {}",
+                    go_type_name(node)
+                ))
+            })?;
         let inner = split.inner()?;
         let step = time_range.interval_milliseconds;
         let mut ranges = Vec::new();
@@ -383,15 +395,19 @@ impl NodeMaterializer for TimeRangeSplitMaterializer {
         }
 
         if ranges.len() == 1 {
-            return Ok(MaterializedOperator::Instant(ranges.remove(0).into_operator()));
+            return Ok(MaterializedOperator::Instant(
+                ranges.remove(0).into_operator(),
+            ));
         }
-        Ok(MaterializedOperator::Instant(Box::new(TimeRangeSplitOperator::new(
-            ranges,
-            Arc::clone(&ctx.memory_tracker),
-            time_range,
-            query_stats,
-            Arc::clone(&self.time_now),
-        ))))
+        Ok(MaterializedOperator::Instant(Box::new(
+            TimeRangeSplitOperator::new(
+                ranges,
+                Arc::clone(&ctx.memory_tracker),
+                time_range,
+                query_stats,
+                Arc::clone(&self.time_now),
+            ),
+        )))
     }
 }
 

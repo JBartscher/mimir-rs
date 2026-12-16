@@ -57,7 +57,10 @@ pub const KADM_DEFAULT_TIMEOUT_MILLIS: i32 = 15_000;
 /// Mimir's `kgo.RetryTimeoutFn` (`commonKafkaClientOptions`, pkg/storage/ingest/util.go):
 /// `ListOffsets` retries for `-ingest-storage.kafka.last-produced-offset-retry-timeout`, every
 /// other request for 30s. A zero duration means "no time limit" (`retryTimeout == 0` in kgo).
-pub fn mimir_retry_timeout(api_key: ApiKey, last_produced_offset_retry_timeout: Duration) -> Duration {
+pub fn mimir_retry_timeout(
+    api_key: ApiKey,
+    last_produced_offset_retry_timeout: Duration,
+) -> Duration {
     if api_key == ApiKey::ListOffsets {
         return last_produced_offset_retry_timeout;
     }
@@ -128,10 +131,14 @@ impl fmt::Display for DialError {
             .trim_start_matches('[')
             .trim_end_matches(']');
         match self.kind {
-            DialErrorKind::Refused => write!(f, "dial tcp {}: connect: connection refused", self.addr),
+            DialErrorKind::Refused => {
+                write!(f, "dial tcp {}: connect: connection refused", self.addr)
+            }
             DialErrorKind::DnsNotFound => write!(f, "dial tcp: lookup {host}: no such host"),
             DialErrorKind::DnsTemporary => write!(f, "dial tcp: lookup {host}: {}", self.source),
-            DialErrorKind::BadAddress => write!(f, "dial tcp: address {}: {}", self.addr, self.source),
+            DialErrorKind::BadAddress => {
+                write!(f, "dial tcp: address {}: {}", self.addr, self.source)
+            }
             _ => write!(f, "dial tcp {}: connect: {}", self.addr, self.source),
         }
     }
@@ -198,9 +205,11 @@ fn dial_error_kind(e: &io::Error) -> Option<DialErrorKind> {
     }
     Some(match e.kind() {
         K::ConnectionRefused => DialErrorKind::Refused,
-        K::HostUnreachable | K::NetworkUnreachable | K::NetworkDown | K::AddrNotAvailable | K::AddrInUse => {
-            DialErrorKind::Unreachable
-        }
+        K::HostUnreachable
+        | K::NetworkUnreachable
+        | K::NetworkDown
+        | K::AddrNotAvailable
+        | K::AddrInUse => DialErrorKind::Unreachable,
         K::TimedOut => DialErrorKind::TimedOut,
         K::PermissionDenied => DialErrorKind::PermissionDenied,
         K::InvalidInput => DialErrorKind::BadAddress,
@@ -251,8 +260,35 @@ pub fn is_decompress_anyhow_err(err: Option<&anyhow::Error>) -> bool {
 pub fn is_retriable_error_code(code: i16) -> bool {
     matches!(
         code,
-        2 | 3 | 5 | 6 | 7 | 8 | 9 | 13 | 14 | 15 | 16 | 19 | 20 | 41 | 56 | 70 | 71 | 72 | 74 | 75
-            | 78 | 80 | 83 | 84 | 88 | 89 | 100 | 103 | 106 | 133
+        2 | 3
+            | 5
+            | 6
+            | 7
+            | 8
+            | 9
+            | 13
+            | 14
+            | 15
+            | 16
+            | 19
+            | 20
+            | 41
+            | 56
+            | 70
+            | 71
+            | 72
+            | 74
+            | 75
+            | 78
+            | 80
+            | 83
+            | 84
+            | 88
+            | 89
+            | 100
+            | 103
+            | 106
+            | 133
     )
 }
 
@@ -276,7 +312,10 @@ pub fn is_retryable_broker_err(err: &KafkaClientError) -> bool {
         KafkaClientError::ConnectTimeout { .. } => true,
         // Non-timeout dial errors are deliberately not retryable (callers opt in, e.g. failDial);
         // only timeouts and temporary DNS failures are.
-        KafkaClientError::Dial(d) => matches!(d.kind, DialErrorKind::TimedOut | DialErrorKind::DnsTemporary),
+        KafkaClientError::Dial(d) => matches!(
+            d.kind,
+            DialErrorKind::TimedOut | DialErrorKind::DnsTemporary
+        ),
         // Read / write deadline exceeded on an established connection.
         KafkaClientError::RequestTimeout(_) => true,
         // io.EOF / net.ErrClosed: the broker killed the connection.
@@ -303,7 +342,10 @@ pub fn is_retryable_broker_err(err: &KafkaClientError) -> bool {
 
 /// `isAnyDialErr`.
 pub fn is_any_dial_err(err: &KafkaClientError) -> bool {
-    matches!(err, KafkaClientError::Dial(_) | KafkaClientError::ConnectTimeout { .. })
+    matches!(
+        err,
+        KafkaClientError::Dial(_) | KafkaClientError::ConnectTimeout { .. }
+    )
 }
 
 /// `isDialNonTimeoutErr`.
@@ -425,7 +467,10 @@ pub async fn retryable_request<T, BrFut, IssueFut>(
     limit_retries: u32,
     mut br: impl FnMut() -> BrFut,
     mut issue: impl FnMut(BrokerChoice) -> IssueFut,
-    mut parse_retry_err: impl FnMut(&BrokerChoice, &Result<T, KafkaClientError>) -> Option<KafkaClientError>,
+    mut parse_retry_err: impl FnMut(
+        &BrokerChoice,
+        &Result<T, KafkaClientError>,
+    ) -> Option<KafkaClientError>,
 ) -> Result<T, KafkaClientError>
 where
     BrFut: Future<Output = Result<BrokerChoice, KafkaClientError>>,
@@ -522,20 +567,38 @@ mod tests {
 
     #[test]
     fn retry_backoff_matches_kgo_default() {
-        assert_eq!(retry_backoff_with_jitter(0, 1.0), Duration::from_millis(250));
-        assert_eq!(retry_backoff_with_jitter(1, 1.0), Duration::from_millis(250));
-        assert_eq!(retry_backoff_with_jitter(2, 1.0), Duration::from_millis(500));
+        assert_eq!(
+            retry_backoff_with_jitter(0, 1.0),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            retry_backoff_with_jitter(1, 1.0),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            retry_backoff_with_jitter(2, 1.0),
+            Duration::from_millis(500)
+        );
         assert_eq!(retry_backoff_with_jitter(3, 1.0), Duration::from_secs(1));
         assert_eq!(retry_backoff_with_jitter(4, 1.0), Duration::from_secs(2));
         assert_eq!(retry_backoff_with_jitter(5, 1.0), Duration::from_secs(4));
-        assert_eq!(retry_backoff_with_jitter(5, 1.2), Duration::from_millis(4800));
+        assert_eq!(
+            retry_backoff_with_jitter(5, 1.2),
+            Duration::from_millis(4800)
+        );
         assert_eq!(retry_backoff_with_jitter(6, 1.0), Duration::from_secs(5));
         assert_eq!(retry_backoff_with_jitter(6, 0.8), Duration::from_secs(5));
         assert_eq!(retry_backoff_with_jitter(11, 0.8), Duration::from_secs(5));
-        assert_eq!(retry_backoff_with_jitter(2, 0.8), Duration::from_millis(400));
+        assert_eq!(
+            retry_backoff_with_jitter(2, 0.8),
+            Duration::from_millis(400)
+        );
         for fails in 1..=12 {
             let b = retry_backoff(fails);
-            assert!(b >= Duration::from_millis(200) && b <= Duration::from_secs(5), "{fails}: {b:?}");
+            assert!(
+                b >= Duration::from_millis(200) && b <= Duration::from_secs(5),
+                "{fails}: {b:?}"
+            );
         }
     }
 
@@ -543,14 +606,24 @@ mod tests {
     fn mimir_retry_timeout_fn() {
         let lp = Duration::from_secs(10);
         assert_eq!(mimir_retry_timeout(ApiKey::ListOffsets, lp), lp);
-        assert_eq!(mimir_retry_timeout(ApiKey::Metadata, lp), Duration::from_secs(30));
-        assert_eq!(mimir_retry_timeout(ApiKey::CreateTopics, lp), Duration::from_secs(30));
-        assert_eq!(mimir_retry_timeout(ApiKey::OffsetFetch, lp), Duration::from_secs(30));
+        assert_eq!(
+            mimir_retry_timeout(ApiKey::Metadata, lp),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            mimir_retry_timeout(ApiKey::CreateTopics, lp),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            mimir_retry_timeout(ApiKey::OffsetFetch, lp),
+            Duration::from_secs(30)
+        );
     }
 
     #[test]
     fn classify_connect_errors() {
-        let c = |e: io::Error| classify_connect_error("kafka.invalid:9092", KafkaClientError::Io(e));
+        let c =
+            |e: io::Error| classify_connect_error("kafka.invalid:9092", KafkaClientError::Io(e));
         let refused = c(io::Error::from(io::ErrorKind::ConnectionRefused));
         assert!(matches!(&refused, KafkaClientError::Dial(d) if d.kind == DialErrorKind::Refused));
         assert_eq!(
@@ -561,14 +634,20 @@ mod tests {
             "failed to lookup address information: Name or service not known",
         ));
         assert!(matches!(&nx, KafkaClientError::Dial(d) if d.kind == DialErrorKind::DnsNotFound));
-        assert_eq!(nx.to_string(), "unable to dial: dial tcp: lookup kafka.invalid: no such host");
+        assert_eq!(
+            nx.to_string(),
+            "unable to dial: dial tcp: lookup kafka.invalid: no such host"
+        );
         let tmp = c(io::Error::other(
             "failed to lookup address information: Temporary failure in name resolution",
         ));
         assert!(matches!(&tmp, KafkaClientError::Dial(d) if d.kind == DialErrorKind::DnsTemporary));
         assert!(matches!(
             c(io::Error::from(io::ErrorKind::HostUnreachable)),
-            KafkaClientError::Dial(DialError { kind: DialErrorKind::Unreachable, .. })
+            KafkaClientError::Dial(DialError {
+                kind: DialErrorKind::Unreachable,
+                ..
+            })
         ));
         assert!(matches!(
             c(io::Error::new(io::ErrorKind::UnexpectedEof, "broker closed the connection")),
@@ -583,7 +662,10 @@ mod tests {
             KafkaClientError::FirstReadEof(m) if m == FirstReadEofKind::Tls.to_string()
         ));
         assert!(matches!(
-            classify_connect_error("a:1", KafkaClientError::RequestTimeout(Duration::from_secs(10))),
+            classify_connect_error(
+                "a:1",
+                KafkaClientError::RequestTimeout(Duration::from_secs(10))
+            ),
             KafkaClientError::RequestTimeout(_)
         ));
     }
@@ -592,7 +674,9 @@ mod tests {
     // Kafka is unavailable at startup.
     #[test]
     fn retry_classification() {
-        let dial_timeout = KafkaClientError::ConnectTimeout { addr: "192.0.2.1:9092".into() };
+        let dial_timeout = KafkaClientError::ConnectTimeout {
+            addr: "192.0.2.1:9092".into(),
+        };
         let read_timeout = KafkaClientError::RequestTimeout(Duration::from_secs(10));
 
         // Connection refused: fail fast on a single seed (not retryable, skippable, transient).
@@ -608,7 +692,9 @@ mod tests {
         assert!(!is_retryable_broker_err(&nx));
         assert!(is_permanent_dial_err(&nx));
         assert!(is_skippable_broker_err(&nx));
-        assert!(is_permanent_dial_err(&dial(DialErrorKind::PermissionDenied)));
+        assert!(is_permanent_dial_err(&dial(
+            DialErrorKind::PermissionDenied
+        )));
         assert!(is_retryable_broker_err(&dial(DialErrorKind::DnsTemporary)));
         assert!(!is_permanent_dial_err(&dial(DialErrorKind::DnsTemporary)));
 
@@ -627,18 +713,28 @@ mod tests {
 
         // EOF mid-session is retried; EOF on the first read (TLS / SASL mismatch) is not.
         assert!(is_retryable_broker_err(&KafkaClientError::ConnectionClosed));
-        assert!(!is_skippable_broker_err(&KafkaClientError::ConnectionClosed));
-        for k in [FirstReadEofKind::Dial, FirstReadEofKind::Tls, FirstReadEofKind::Sasl] {
-            assert!(!is_retryable_broker_err(&KafkaClientError::FirstReadEof(k.to_string())));
+        assert!(!is_skippable_broker_err(
+            &KafkaClientError::ConnectionClosed
+        ));
+        for k in [
+            FirstReadEofKind::Dial,
+            FirstReadEofKind::Tls,
+            FirstReadEofKind::Sasl,
+        ] {
+            assert!(!is_retryable_broker_err(&KafkaClientError::FirstReadEof(
+                k.to_string()
+            )));
         }
-        assert!(is_retryable_broker_err(&KafkaClientError::Io(io::Error::from(
-            io::ErrorKind::ConnectionReset
-        ))));
-        assert!(!is_retryable_broker_err(&KafkaClientError::Io(io::Error::from(
-            io::ErrorKind::InvalidData
-        ))));
+        assert!(is_retryable_broker_err(&KafkaClientError::Io(
+            io::Error::from(io::ErrorKind::ConnectionReset)
+        )));
+        assert!(!is_retryable_broker_err(&KafkaClientError::Io(
+            io::Error::from(io::ErrorKind::InvalidData)
+        )));
         assert!(is_retryable_broker_err(&KafkaClientError::ChosenBrokerDead));
-        assert!(is_retryable_broker_err(&KafkaClientError::UnknownController(-1)));
+        assert!(is_retryable_broker_err(
+            &KafkaClientError::UnknownController(-1)
+        ));
         assert!(is_skippable_broker_err(&KafkaClientError::UnknownBroker));
 
         // Kafka error codes: kerr.Retriable.
@@ -646,10 +742,16 @@ mod tests {
         assert!(should_retry(1, &b(ResponseError::NotController)));
         assert!(should_retry(1, &b(ResponseError::LeaderNotAvailable)));
         assert!(should_retry(1, &b(ResponseError::NotLeaderOrFollower)));
-        assert!(should_retry(1, &b(ResponseError::CoordinatorLoadInProgress)));
+        assert!(should_retry(
+            1,
+            &b(ResponseError::CoordinatorLoadInProgress)
+        ));
         assert!(should_retry(1, &b(ResponseError::UnknownTopicOrPartition)));
         assert!(!should_retry(1, &b(ResponseError::TopicAlreadyExists)));
-        assert!(!should_retry(1, &b(ResponseError::SaslAuthenticationFailed)));
+        assert!(!should_retry(
+            1,
+            &b(ResponseError::SaslAuthenticationFailed)
+        ));
         assert!(!should_retry(1, &b(ResponseError::GroupIdNotFound)));
         assert!(!should_retry(1, &b(ResponseError::UnknownServerError)));
 
@@ -673,10 +775,15 @@ mod tests {
         ));
         assert!(handle_dial_err(&dial(DialErrorKind::DnsNotFound), clear).is_none());
         assert!(matches!(
-            handle_dial_err(&KafkaClientError::ConnectTimeout { addr: "a:1".into() }, clear),
+            handle_dial_err(
+                &KafkaClientError::ConnectTimeout { addr: "a:1".into() },
+                clear
+            ),
             Some(KafkaClientError::ChosenBrokerDead)
         ));
-        assert!(handle_dial_err(&KafkaClientError::RequestTimeout(Duration::ZERO), clear).is_none());
+        assert!(
+            handle_dial_err(&KafkaClientError::RequestTimeout(Duration::ZERO), clear).is_none()
+        );
         assert_eq!(cleared.load(Ordering::SeqCst), 3);
     }
 
@@ -690,7 +797,10 @@ mod tests {
         let discovered = vec![(1, "b1:1".to_string()), (2, "b2:1".to_string())];
         // The seed is returned first (order was empty), then both discovered brokers, then a seed.
         assert_eq!(r.next(&seeds, &discovered).unwrap().key, BrokerKey::Seed(1));
-        let mut ids = vec![r.next(&seeds, &discovered).unwrap().key, r.next(&seeds, &discovered).unwrap().key];
+        let mut ids = vec![
+            r.next(&seeds, &discovered).unwrap().key,
+            r.next(&seeds, &discovered).unwrap().key,
+        ];
         ids.sort_by_key(|k| format!("{k:?}"));
         assert_eq!(ids, vec![BrokerKey::Node(1), BrokerKey::Node(2)]);
         assert_eq!(r.next(&seeds, &discovered).unwrap().key, BrokerKey::Seed(0));
@@ -742,12 +852,12 @@ mod tests {
             |b: BrokerChoice| {
                 let issued = &issued;
                 async move {
-                issued.fetch_add(1, Ordering::SeqCst);
-                if b.key == BrokerKey::Seed(0) {
-                    Err(dial(DialErrorKind::Refused))
-                } else {
-                    Ok(7)
-                }
+                    issued.fetch_add(1, Ordering::SeqCst);
+                    if b.key == BrokerKey::Seed(0) {
+                        Err(dial(DialErrorKind::Refused))
+                    } else {
+                        Ok(7)
+                    }
                 }
             },
             |_, _| None,
@@ -827,7 +937,10 @@ mod tests {
             0,
             || async { Ok(seed()) },
             |_| async { Ok(issued.fetch_add(1, Ordering::SeqCst)) },
-            |_, r| (*r.as_ref().unwrap() < 2).then_some(KafkaClientError::Broker(ResponseError::NotController)),
+            |_, r| {
+                (*r.as_ref().unwrap() < 2)
+                    .then_some(KafkaClientError::Broker(ResponseError::NotController))
+            },
         )
         .await;
         assert_eq!(res.unwrap(), 2);
@@ -877,10 +990,26 @@ mod tests {
     fn sharded_retry_decision() {
         let start = Instant::now();
         let rt = Duration::from_secs(10);
-        assert!(sharded_retry_backoff(start, rt, 1, &KafkaClientError::RequestTimeout(rt)).is_some());
+        assert!(
+            sharded_retry_backoff(start, rt, 1, &KafkaClientError::RequestTimeout(rt)).is_some()
+        );
         assert!(sharded_retry_backoff(start, rt, 1, &dial(DialErrorKind::Refused)).is_none());
-        assert!(sharded_retry_backoff(start, Duration::from_millis(100), 1, &KafkaClientError::ConnectionClosed).is_none());
-        assert!(sharded_retry_backoff(start, Duration::ZERO, 5, &KafkaClientError::ConnectionClosed).is_some());
-        assert!(sharded_retry_backoff(start, rt, 21, &KafkaClientError::ConnectionClosed).is_none());
+        assert!(sharded_retry_backoff(
+            start,
+            Duration::from_millis(100),
+            1,
+            &KafkaClientError::ConnectionClosed
+        )
+        .is_none());
+        assert!(sharded_retry_backoff(
+            start,
+            Duration::ZERO,
+            5,
+            &KafkaClientError::ConnectionClosed
+        )
+        .is_some());
+        assert!(
+            sharded_retry_backoff(start, rt, 21, &KafkaClientError::ConnectionClosed).is_none()
+        );
     }
 }

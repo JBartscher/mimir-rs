@@ -59,13 +59,19 @@ fn generate_tokens(n: usize) -> Vec<u32> {
 
 fn add_or_activate_member(name: &str, d: Option<&RingDesc>) -> RingDesc {
     let mut r = d.cloned().unwrap_or_default();
-    let now_s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-    let entry = r.ingesters.entry(name.to_string()).or_insert_with(|| InstanceDesc {
-        timestamp: now_s,
-        tokens: generate_tokens(128),
-        state: InstanceState::Joining as i32,
-        ..Default::default()
-    });
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let entry = r
+        .ingesters
+        .entry(name.to_string())
+        .or_insert_with(|| InstanceDesc {
+            timestamp: now_s,
+            tokens: generate_tokens(128),
+            state: InstanceState::Joining as i32,
+            ..Default::default()
+        });
     if entry.state == InstanceState::Joining as i32 && !entry.tokens.is_empty() {
         entry.state = InstanceState::Active as i32;
     }
@@ -75,7 +81,9 @@ fn add_or_activate_member(name: &str, d: Option<&RingDesc>) -> RingDesc {
 
 async fn cas_ring<F>(client: &MemberlistKvClient, key: &str, mut f: F) -> Result<(), KvError>
 where
-    F: FnMut(Option<&RingDesc>) -> Result<Option<(RingDesc, bool)>, mimir_ring::kv::CasCallbackError>
+    F: FnMut(
+            Option<&RingDesc>,
+        ) -> Result<Option<(RingDesc, bool)>, mimir_ring::kv::CasCallbackError>
         + Send
         + 'static,
 {
@@ -167,13 +175,22 @@ fn test_kv_build_memberlist_config_compression_algorithm() {
     let cases = [
         ("empty propagates literally", "", "", CompressionType::Lzw),
         ("lzw propagates", "lzw", "lzw", CompressionType::Lzw),
-        ("snappy propagates", "snappy", "snappy", CompressionType::Snappy),
+        (
+            "snappy propagates",
+            "snappy",
+            "snappy",
+            CompressionType::Snappy,
+        ),
     ];
     for (name, configured, expected_cfg, expected_wire) in cases {
         let mut cfg = localhost_cfg("comp-test");
         cfg.compression_algorithm = configured.to_string();
         let kv = MemberlistKv::new(cfg, Vec::new(), "", None, KvOptions::default()).unwrap();
-        assert_eq!(expected_cfg, kv.configured_compression_algorithm(), "{name}");
+        assert_eq!(
+            expected_cfg,
+            kv.configured_compression_algorithm(),
+            "{name}"
+        );
         assert_eq!(expected_wire, kv.wire_compression_type(), "{name}");
     }
 }
@@ -192,7 +209,10 @@ async fn test_basic_get_and_cas() {
     let name = "Ing 1";
     cas_ring(&client, KEY, move |d| {
         let mut r = d.cloned().unwrap_or_default();
-        let now_s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         r.ingesters.insert(
             name.to_string(),
             InstanceDesc {
@@ -214,7 +234,10 @@ async fn test_basic_get_and_cas() {
 
     cas_ring(&client, KEY, move |d| {
         let mut r = d.cloned().unwrap();
-        let now_s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         let e = r.ingesters.get_mut(name).unwrap();
         e.state = InstanceState::Active as i32;
         e.timestamp = now_s;
@@ -243,14 +266,22 @@ async fn test_basic_get_and_cas() {
 #[tokio::test]
 async fn test_cas_no_change_short_timeout() {
     let codec = ring_desc_codec();
-    let kv = MemberlistKv::start(localhost_cfg("nochange-to"), vec![Arc::clone(&codec)], "", None)
-        .await
-        .unwrap();
+    let kv = MemberlistKv::start(
+        localhost_cfg("nochange-to"),
+        vec![Arc::clone(&codec)],
+        "",
+        None,
+    )
+    .await
+    .unwrap();
     let client = MemberlistKvClient::new(Arc::clone(&kv), Arc::clone(&codec)).unwrap();
 
     cas_ring(&client, KEY, |d| {
         let mut r = d.cloned().unwrap_or_default();
-        let now_s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         r.ingesters.insert(
             "hello".to_string(),
             InstanceDesc {
@@ -292,7 +323,13 @@ async fn test_cas_failed_because_of_version_changes() {
 
     cas_ring(&client, KEY, |_| {
         let mut r = RingDesc::default();
-        r.ingesters.insert("nonempty".into(), InstanceDesc { timestamp: 1, ..Default::default() });
+        r.ingesters.insert(
+            "nonempty".into(),
+            InstanceDesc {
+                timestamp: 1,
+                ..Default::default()
+            },
+        );
         Ok(Some((r, true)))
     })
     .await
@@ -312,7 +349,10 @@ async fn test_cas_failed_because_of_version_changes() {
                 let mut d_inner = r.clone();
                 d_inner.ingesters.insert(
                     format!("{n}"),
-                    InstanceDesc { timestamp: n as i64, ..Default::default() },
+                    InstanceDesc {
+                        timestamp: n as i64,
+                        ..Default::default()
+                    },
                 );
                 let mut m: Box<dyn Mergeable> = Box::new(d_inner);
                 let _ = inner_kv.merge_value_for_key_for_test(
@@ -323,7 +363,13 @@ async fn test_cas_failed_because_of_version_changes() {
                     false,
                     Some(SystemTime::now()),
                 );
-                r.ingesters.insert("world".into(), InstanceDesc { timestamp: 99, ..Default::default() });
+                r.ingesters.insert(
+                    "world".into(),
+                    InstanceDesc {
+                        timestamp: 99,
+                        ..Default::default()
+                    },
+                );
                 Ok(CasOutcome::Update(Box::new(r)))
             }),
         )
@@ -353,7 +399,13 @@ async fn test_cas_retry_backoff() {
 
     cas_ring(&client, KEY, |_| {
         let mut r = RingDesc::default();
-        r.ingesters.insert("nonempty".into(), InstanceDesc { timestamp: 1, ..Default::default() });
+        r.ingesters.insert(
+            "nonempty".into(),
+            InstanceDesc {
+                timestamp: 1,
+                ..Default::default()
+            },
+        );
         Ok(Some((r, true)))
     })
     .await
@@ -374,7 +426,10 @@ async fn test_cas_retry_backoff() {
                 let mut d_inner = r.clone();
                 d_inner.ingesters.insert(
                     format!("{n}"),
-                    InstanceDesc { timestamp: n as i64, ..Default::default() },
+                    InstanceDesc {
+                        timestamp: n as i64,
+                        ..Default::default()
+                    },
                 );
                 let mut m: Box<dyn Mergeable> = Box::new(d_inner);
                 let _ = inner_kv.merge_value_for_key_for_test(
@@ -385,7 +440,13 @@ async fn test_cas_retry_backoff() {
                     false,
                     Some(SystemTime::now()),
                 );
-                r.ingesters.insert("world".into(), InstanceDesc { timestamp: 99, ..Default::default() });
+                r.ingesters.insert(
+                    "world".into(),
+                    InstanceDesc {
+                        timestamp: 99,
+                        ..Default::default()
+                    },
+                );
                 Ok(CasOutcome::Update(Box::new(r)))
             }),
         )
@@ -437,7 +498,10 @@ async fn test_multiple_cas() {
             let n1 = name.clone();
             cas_ring(&c, KEY, move |d| {
                 let mut r = d.cloned().unwrap_or_default();
-                let now_s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+                let now_s = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs() as i64;
                 r.ingesters.insert(
                     n1.clone(),
                     InstanceDesc {
@@ -455,7 +519,10 @@ async fn test_multiple_cas() {
             let n2 = name.clone();
             cas_ring(&c, KEY, move |d| {
                 let mut r = d.cloned().unwrap();
-                let now_s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+                let now_s = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs() as i64;
                 if let Some(e) = r.ingesters.get_mut(&n2) {
                     e.state = InstanceState::Active as i32;
                     e.timestamp = now_s;
@@ -531,9 +598,11 @@ async fn test_delete_multiple_clients() {
         .await
         .unwrap();
     let c1 = MemberlistKvClient::new(Arc::clone(&kv1), Arc::clone(&codec)).unwrap();
-    cas_ring(&c1, KEY, |d| Ok(Some((add_or_activate_member("entry", d), true))))
-        .await
-        .unwrap();
+    cas_ring(&c1, KEY, |d| {
+        Ok(Some((add_or_activate_member("entry", d), true)))
+    })
+    .await
+    .unwrap();
 
     cfg.join_members.0 = vec![format!("127.0.0.1:{}", kv1.listening_port())];
     let kv2 = MemberlistKv::start(cfg, vec![Arc::clone(&codec)], "", None)
@@ -574,7 +643,8 @@ where
         let kv = MemberlistKv::start(cfg, vec![Arc::clone(&codec)], "", None)
             .await
             .map_err(|e| e.to_string())?;
-        let client = Arc::new(MemberlistKvClient::new(Arc::clone(&kv), Arc::clone(&codec)).unwrap());
+        let client =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&kv), Arc::clone(&codec)).unwrap());
         if prev_port > 0 {
             let _ = kv.join_members(&[format!("127.0.0.1:{prev_port}")]).await;
         }
@@ -654,7 +724,11 @@ where
                     ok = false;
                     break;
                 }
-                if !r.ingesters.values().all(|m| m.state == InstanceState::Active as i32) {
+                if !r
+                    .ingesters
+                    .values()
+                    .all(|m| m.state == InstanceState::Active as i32)
+                {
                     last_err = Err(format!("Member {i} has non-active members"));
                     ok = false;
                     break;
@@ -857,7 +931,10 @@ async fn test_multiple_codecs() {
     .unwrap();
 
     let got_data = get_typed::<RingDesc>(&kv1, "data").await.unwrap().unwrap();
-    assert_eq!(InstanceState::Active as i32, got_data.ingesters["test"].state);
+    assert_eq!(
+        InstanceState::Active as i32,
+        got_data.ingesters["test"].state
+    );
     let got_counter = get_typed::<DistributedCounter>(&kv2, "counter")
         .await
         .unwrap()
@@ -880,11 +957,28 @@ async fn test_notify_msg_resends_only_changes() {
 
     assert_eq!(0, kv.delegate_get_broadcasts(0, i32::MAX as usize).len());
 
-    let now_s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
     cas_ring(&client, KEY, move |_| {
         let mut r = RingDesc::default();
-        r.ingesters.insert("a".into(), InstanceDesc { timestamp: now_s, state: InstanceState::Joining as i32, ..Default::default() });
-        r.ingesters.insert("b".into(), InstanceDesc { timestamp: now_s, state: InstanceState::Joining as i32, ..Default::default() });
+        r.ingesters.insert(
+            "a".into(),
+            InstanceDesc {
+                timestamp: now_s,
+                state: InstanceState::Joining as i32,
+                ..Default::default()
+            },
+        );
+        r.ingesters.insert(
+            "b".into(),
+            InstanceDesc {
+                timestamp: now_s,
+                state: InstanceState::Joining as i32,
+                ..Default::default()
+            },
+        );
         Ok(Some((r, true)))
     })
     .await
@@ -894,9 +988,31 @@ async fn test_notify_msg_resends_only_changes() {
     assert_eq!(0, kv.delegate_get_broadcasts(0, i32::MAX as usize).len());
 
     let mut incoming = RingDesc::default();
-    incoming.ingesters.insert("a".into(), InstanceDesc { timestamp: now_s - 5, state: InstanceState::Active as i32, ..Default::default() });
-    incoming.ingesters.insert("b".into(), InstanceDesc { timestamp: now_s + 5, state: InstanceState::Active as i32, tokens: vec![1, 2, 3], ..Default::default() });
-    incoming.ingesters.insert("c".into(), InstanceDesc { timestamp: now_s, state: InstanceState::Active as i32, ..Default::default() });
+    incoming.ingesters.insert(
+        "a".into(),
+        InstanceDesc {
+            timestamp: now_s - 5,
+            state: InstanceState::Active as i32,
+            ..Default::default()
+        },
+    );
+    incoming.ingesters.insert(
+        "b".into(),
+        InstanceDesc {
+            timestamp: now_s + 5,
+            state: InstanceState::Active as i32,
+            tokens: vec![1, 2, 3],
+            ..Default::default()
+        },
+    );
+    incoming.ingesters.insert(
+        "c".into(),
+        InstanceDesc {
+            timestamp: now_s,
+            state: InstanceState::Active as i32,
+            ..Default::default()
+        },
+    );
     kv.notify_msg(&marshal_kvp(KEY, codec.as_ref(), &incoming));
 
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -929,10 +1045,20 @@ async fn test_sending_old_tombstone_should_not_forward_message() {
     let client = MemberlistKvClient::new(Arc::clone(&kv), Arc::clone(&codec)).unwrap();
     assert_eq!(0, kv.delegate_get_broadcasts(0, i32::MAX as usize).len());
 
-    let now_s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
     let mk = |ts: i64| {
         let mut r = RingDesc::default();
-        r.ingesters.insert("instance".into(), InstanceDesc { timestamp: ts, state: InstanceState::Left as i32, ..Default::default() });
+        r.ingesters.insert(
+            "instance".into(),
+            InstanceDesc {
+                timestamp: ts,
+                state: InstanceState::Left as i32,
+                ..Default::default()
+            },
+        );
         r
     };
 
@@ -948,7 +1074,10 @@ async fn test_sending_old_tombstone_should_not_forward_message() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let bs = kv.delegate_get_broadcasts(0, i32::MAX as usize);
     assert_eq!(1, bs.len());
-    assert_eq!(now_s, decode_kvp_ring(&bs[0], KEY, codec.as_ref()).ingesters["instance"].timestamp);
+    assert_eq!(
+        now_s,
+        decode_kvp_ring(&bs[0], KEY, codec.as_ref()).ingesters["instance"].timestamp
+    );
 
     // 3) old tombstone, KV contains tombstone -> ignored
     kv.notify_msg(&marshal_kvp(KEY, codec.as_ref(), &mk(now_s - 10)));
@@ -960,7 +1089,10 @@ async fn test_sending_old_tombstone_should_not_forward_message() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let bs = kv.delegate_get_broadcasts(0, i32::MAX as usize);
     assert_eq!(1, bs.len());
-    assert_eq!(now_s + 10, decode_kvp_ring(&bs[0], KEY, codec.as_ref()).ingesters["instance"].timestamp);
+    assert_eq!(
+        now_s + 10,
+        decode_kvp_ring(&bs[0], KEY, codec.as_ref()).ingesters["instance"].timestamp
+    );
 
     kv.shutdown().await;
 }
@@ -982,10 +1114,28 @@ async fn test_delegate_methods_dont_crash_before_kv_starts() {
     kv.merge_remote_state(&[], true);
     let _ = kv.delegate_get_broadcasts(100, 100);
 
-    let now_s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
     let mut msg = RingDesc::default();
-    msg.ingesters.insert("a".into(), InstanceDesc { timestamp: now_s - 5, state: InstanceState::Active as i32, ..Default::default() });
-    msg.ingesters.insert("b".into(), InstanceDesc { timestamp: now_s + 5, state: InstanceState::Active as i32, tokens: vec![1, 2, 3], ..Default::default() });
+    msg.ingesters.insert(
+        "a".into(),
+        InstanceDesc {
+            timestamp: now_s - 5,
+            state: InstanceState::Active as i32,
+            ..Default::default()
+        },
+    );
+    msg.ingesters.insert(
+        "b".into(),
+        InstanceDesc {
+            timestamp: now_s + 5,
+            state: InstanceState::Active as i32,
+            tokens: vec![1, 2, 3],
+            ..Default::default()
+        },
+    );
     kv.notify_msg(&marshal_kvp(KEY, codec.as_ref(), &msg));
 
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1009,11 +1159,25 @@ async fn test_cleanup_obsolete_entries_stops_key_workers() {
     let codec = ring_desc_codec();
     let mut cfg = localhost_cfg("cleanup-workers");
     cfg.obsolete_entries_timeout = GoDuration::from_millis(100);
-    let kv = MemberlistKv::new(cfg, vec![Arc::clone(&codec)], "", None, KvOptions::default()).unwrap();
+    let kv = MemberlistKv::new(
+        cfg,
+        vec![Arc::clone(&codec)],
+        "",
+        None,
+        KvOptions::default(),
+    )
+    .unwrap();
 
     let enqueue = |k: &str, deleted: bool| {
         let mut r = RingDesc::default();
-        r.ingesters.insert("a".into(), InstanceDesc { timestamp: 1, state: InstanceState::Joining as i32, ..Default::default() });
+        r.ingesters.insert(
+            "a".into(),
+            InstanceDesc {
+                timestamp: 1,
+                state: InstanceState::Joining as i32,
+                ..Default::default()
+            },
+        );
         let bytes = Bytes::from(codec.encode(&r).unwrap());
         assert!(kv.enqueue_key_update_for_test(k, bytes, Arc::clone(&codec), deleted));
     };
@@ -1063,36 +1227,124 @@ async fn test_get_broadcasts_prefers_local_updates() {
 
     let small = {
         let mut r = RingDesc::default();
-        r.ingesters.insert("a".into(), InstanceDesc { timestamp: 1, state: InstanceState::Joining as i32, ..Default::default() });
+        r.ingesters.insert(
+            "a".into(),
+            InstanceDesc {
+                timestamp: 1,
+                state: InstanceState::Joining as i32,
+                ..Default::default()
+            },
+        );
         r
     };
     let medium = {
         let mut r = RingDesc::default();
-        r.ingesters.insert("d".into(), InstanceDesc { timestamp: 1, state: InstanceState::Joining as i32, ..Default::default() });
-        r.ingesters.insert("e".into(), InstanceDesc { timestamp: 1, state: InstanceState::Joining as i32, ..Default::default() });
+        r.ingesters.insert(
+            "d".into(),
+            InstanceDesc {
+                timestamp: 1,
+                state: InstanceState::Joining as i32,
+                ..Default::default()
+            },
+        );
+        r.ingesters.insert(
+            "e".into(),
+            InstanceDesc {
+                timestamp: 1,
+                state: InstanceState::Joining as i32,
+                ..Default::default()
+            },
+        );
         r
     };
     let big = {
         let mut r = RingDesc::default();
-        r.ingesters.insert("b".into(), InstanceDesc { timestamp: 1, state: InstanceState::Joining as i32, ..Default::default() });
-        r.ingesters.insert("c".into(), InstanceDesc { timestamp: 1, state: InstanceState::Joining as i32, ..Default::default() });
-        r.ingesters.insert("d".into(), InstanceDesc { timestamp: 1, state: InstanceState::Joining as i32, ..Default::default() });
+        r.ingesters.insert(
+            "b".into(),
+            InstanceDesc {
+                timestamp: 1,
+                state: InstanceState::Joining as i32,
+                ..Default::default()
+            },
+        );
+        r.ingesters.insert(
+            "c".into(),
+            InstanceDesc {
+                timestamp: 1,
+                state: InstanceState::Joining as i32,
+                ..Default::default()
+            },
+        );
+        r.ingesters.insert(
+            "d".into(),
+            InstanceDesc {
+                timestamp: 1,
+                state: InstanceState::Joining as i32,
+                ..Default::default()
+            },
+        );
         r
     };
 
     assert_eq!(0, kv.delegate_get_broadcasts(0, i32::MAX as usize).len());
 
-    kv.broadcast_new_value("non-local", &small, 1, codec.as_ref(), false, false, Some(SystemTime::now()));
-    kv.broadcast_new_value("non-local", &big, 2, codec.as_ref(), false, false, Some(SystemTime::now()));
-    kv.broadcast_new_value("local", &small, 1, codec.as_ref(), true, false, Some(SystemTime::now()));
-    kv.broadcast_new_value("local", &big, 2, codec.as_ref(), true, false, Some(SystemTime::now()));
-    kv.broadcast_new_value("local", &medium, 3, codec.as_ref(), true, false, Some(SystemTime::now()));
+    kv.broadcast_new_value(
+        "non-local",
+        &small,
+        1,
+        codec.as_ref(),
+        false,
+        false,
+        Some(SystemTime::now()),
+    );
+    kv.broadcast_new_value(
+        "non-local",
+        &big,
+        2,
+        codec.as_ref(),
+        false,
+        false,
+        Some(SystemTime::now()),
+    );
+    kv.broadcast_new_value(
+        "local",
+        &small,
+        1,
+        codec.as_ref(),
+        true,
+        false,
+        Some(SystemTime::now()),
+    );
+    kv.broadcast_new_value(
+        "local",
+        &big,
+        2,
+        codec.as_ref(),
+        true,
+        false,
+        Some(SystemTime::now()),
+    );
+    kv.broadcast_new_value(
+        "local",
+        &medium,
+        3,
+        codec.as_ref(),
+        true,
+        false,
+        Some(SystemTime::now()),
+    );
 
     let mut buf = Vec::new();
     TextEncoder::new().encode(&reg.gather(), &mut buf).unwrap();
     let text = String::from_utf8(buf).unwrap();
-    assert!(text.contains(r#"memberlist_client_messages_in_broadcast_queue{queue="gossip"} 2"#), "{text}");
-    assert!(text.contains(r#"memberlist_client_messages_in_broadcast_queue{queue="local"} 3"#), "{text}");
+    assert!(
+        text.contains(r#"memberlist_client_messages_in_broadcast_queue{queue="gossip"} 2"#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"memberlist_client_messages_in_broadcast_queue{queue="local"} 3"#),
+        "{text}"
+    );
 
     let msgs = kv.delegate_get_broadcasts(0, 10000);
     assert_eq!(5, msgs.len());
@@ -1113,9 +1365,14 @@ async fn test_get_broadcasts_prefers_local_updates() {
 #[tokio::test]
 async fn test_race_between_storing_new_value_for_key_and_updating_it() {
     let codec = ring_desc_codec();
-    let kv = MemberlistKv::start(localhost_cfg("race-store"), vec![Arc::clone(&codec)], "", None)
-        .await
-        .unwrap();
+    let kv = MemberlistKv::start(
+        localhost_cfg("race-store"),
+        vec![Arc::clone(&codec)],
+        "",
+        None,
+    )
+    .await
+    .unwrap();
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<i64>(100);
     let kv_cas = Arc::clone(&kv);
@@ -1128,16 +1385,28 @@ async fn test_race_between_storing_new_value_for_key_and_updating_it() {
         for i in 0..100 {
             d.ingesters.insert(
                 format!("member_{i}"),
-                InstanceDesc { timestamp: 1, state: i % 3, ..Default::default() },
+                InstanceDesc {
+                    timestamp: 1,
+                    state: i % 3,
+                    ..Default::default()
+                },
             );
         }
         let d_clone = d.clone();
         kv_cas
-            .cas_with_codec(KEY, c_cas.as_ref(), Box::new(move |_| Ok(CasOutcome::Update(Box::new(d_clone.clone())))))
+            .cas_with_codec(
+                KEY,
+                c_cas.as_ref(),
+                Box::new(move |_| Ok(CasOutcome::Update(Box::new(d_clone.clone())))),
+            )
             .await
             .unwrap();
         while !stop_c.is_canceled() {
-            let sum: i64 = d.ingesters.iter().map(|(k, v)| k.len() as i64 + v.timestamp + v.tokens.len() as i64).sum();
+            let sum: i64 = d
+                .ingesters
+                .iter()
+                .map(|(k, v)| k.len() as i64 + v.timestamp + v.tokens.len() as i64)
+                .sum();
             let _ = tx.try_send(sum);
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -1149,7 +1418,11 @@ async fn test_race_between_storing_new_value_for_key_and_updating_it() {
         for i in 0..100 {
             d.ingesters.insert(
                 format!("member_{i}"),
-                InstanceDesc { timestamp: 2, state: (i + s) % 3, ..Default::default() },
+                InstanceDesc {
+                    timestamp: 2,
+                    state: (i + s) % 3,
+                    ..Default::default()
+                },
             );
         }
         let encoded = codec.encode(&d).unwrap();
@@ -1208,7 +1481,8 @@ async fn test_notification_delay() {
     tokio::task::yield_now().await;
 
     let drain = |r: &mut tokio::sync::mpsc::UnboundedReceiver<&'static str>| {
-        let mut counts: HashMap<&'static str, usize> = [("foo_123", 0), ("foo_124", 0)].into_iter().collect();
+        let mut counts: HashMap<&'static str, usize> =
+            [("foo_123", 0), ("foo_124", 0)].into_iter().collect();
         while let Ok(k) = r.try_recv() {
             *counts.get_mut(k).unwrap() += 1;
         }
@@ -1289,7 +1563,8 @@ async fn test_memberlist_watch_prefix() {
         let kv = MemberlistKv::start(cfg, vec![Arc::clone(&codec)], "", None)
             .await
             .unwrap();
-        let client = Arc::new(MemberlistKvClient::new(Arc::clone(&kv), Arc::clone(&codec)).unwrap());
+        let client =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&kv), Arc::clone(&codec)).unwrap());
 
         const PREFIX: &str = "test_prefix_";
         let keys = vec![
@@ -1316,9 +1591,11 @@ async fn test_memberlist_watch_prefix() {
 
         tokio::time::sleep(Duration::from_millis(100)).await;
         for k in &keys {
-            cas_ring(&client, k, |d| Ok(Some((add_or_activate_member("test", d), true))))
-                .await
-                .unwrap();
+            cas_ring(&client, k, |d| {
+                Ok(Some((add_or_activate_member("test", d), true)))
+            })
+            .await
+            .unwrap();
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
@@ -1353,7 +1630,8 @@ async fn test_memberlist_watch_key_notifies_before_full_join_completed() {
         )
         .await
         .unwrap();
-        let p_client = Arc::new(MemberlistKvClient::new(Arc::clone(&producer), Arc::clone(&codec)).unwrap());
+        let p_client =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&producer), Arc::clone(&codec)).unwrap());
         let p_stop = ServiceContext::background();
         let p_stop_c = p_stop.clone();
         let pc = Arc::clone(&p_client);
@@ -1364,7 +1642,13 @@ async fn test_memberlist_watch_key_notifies_before_full_join_completed() {
                 seq += 1;
                 let _ = cas_ring(&pc, KEY, move |_| {
                     let mut r = RingDesc::default();
-                    r.ingesters.insert("test".into(), InstanceDesc { timestamp: s, ..Default::default() });
+                    r.ingesters.insert(
+                        "test".into(),
+                        InstanceDesc {
+                            timestamp: s,
+                            ..Default::default()
+                        },
+                    );
                     Ok(Some((r, true)))
                 })
                 .await;
@@ -1398,7 +1682,8 @@ async fn test_memberlist_watch_key_notifies_before_full_join_completed() {
         )
         .await
         .unwrap();
-        let c_client = Arc::new(MemberlistKvClient::new(Arc::clone(&consumer), Arc::clone(&codec)).unwrap());
+        let c_client =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&consumer), Arc::clone(&codec)).unwrap());
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         let tx = Mutex::new(Some(tx));
@@ -1445,12 +1730,15 @@ async fn test_memberlist_watch_key_notifies_current_value_on_start() {
         let kv = MemberlistKv::start(localhost_cfg("wk-cur"), vec![Arc::clone(&codec)], "", None)
             .await
             .unwrap();
-        let client = Arc::new(MemberlistKvClient::new(Arc::clone(&kv), Arc::clone(&codec)).unwrap());
+        let client =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&kv), Arc::clone(&codec)).unwrap());
 
         if set_before_watch {
-            cas_ring(&client, KEY, |d| Ok(Some((add_or_activate_member("Ing 1", d), true))))
-                .await
-                .unwrap();
+            cas_ring(&client, KEY, |d| {
+                Ok(Some((add_or_activate_member("Ing 1", d), true)))
+            })
+            .await
+            .unwrap();
         }
 
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -1474,9 +1762,11 @@ async fn test_memberlist_watch_key_notifies_current_value_on_start() {
         });
 
         if !set_before_watch {
-            cas_ring(&client, KEY, |d| Ok(Some((add_or_activate_member("Ing 1", d), true))))
-                .await
-                .unwrap();
+            cas_ring(&client, KEY, |d| {
+                Ok(Some((add_or_activate_member("Ing 1", d), true)))
+            })
+            .await
+            .unwrap();
         }
 
         let got = tokio::time::timeout(Duration::from_secs(5), rx)
@@ -1512,7 +1802,10 @@ async fn test_watch_prefix_handles_gracefully_notification_for_already_deleted_e
             "test",
             w_ctx_c,
             Box::new(move |k, val| {
-                assert!(val.downcast_ref::<RingDesc>().is_some(), "unexpected non-RingDesc/nil for {k}");
+                assert!(
+                    val.downcast_ref::<RingDesc>().is_some(),
+                    "unexpected non-RingDesc/nil for {k}"
+                );
                 let _ = tx.send(k.to_string());
                 true
             }),
@@ -1520,9 +1813,11 @@ async fn test_watch_prefix_handles_gracefully_notification_for_already_deleted_e
         .await;
     });
 
-    cas_ring(&client, KEY, |d| Ok(Some((add_or_activate_member("test", d), true))))
-        .await
-        .unwrap();
+    cas_ring(&client, KEY, |d| {
+        Ok(Some((add_or_activate_member("test", d), true)))
+    })
+    .await
+    .unwrap();
     client.delete(KEY).await.unwrap();
 
     let _ = tokio::time::timeout(Duration::from_millis(700), rx.recv()).await;
@@ -1588,7 +1883,11 @@ async fn test_network_partition_recovery_via_rejoin() {
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            panic!("node {} expected {expected} members, got {}", kv.node_name(), kv.num_members());
+            panic!(
+                "node {} expected {expected} members, got {}",
+                kv.node_name(),
+                kv.num_members()
+            );
         }
     };
 
@@ -1620,16 +1919,27 @@ async fn test_network_partition_recovery_via_rejoin() {
 
         let mkv_a = start_node(make_cfg("bridge-zone-a", "zone-a", "bridge", ports[0])).await;
         let mkv_b = start_node(make_cfg("bridge-zone-b", "zone-b", "bridge", ports[1])).await;
-        let c_a = Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_a), Arc::clone(&codec)).unwrap());
-        let c_b = Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_b), Arc::clone(&codec)).unwrap());
+        let c_a =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_a), Arc::clone(&codec)).unwrap());
+        let c_b =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_b), Arc::clone(&codec)).unwrap());
 
-        cas_ring(&c_a, KEY, |d| Ok(Some((add_or_activate_member("member-A", d), true)))).await.unwrap();
+        cas_ring(&c_a, KEY, |d| {
+            Ok(Some((add_or_activate_member("member-A", d), true)))
+        })
+        .await
+        .unwrap();
 
         dns.set("dns+member-zone-b-join", vec![b_addr.clone()]);
         dns.set("dns+member-zone-b-rejoin", vec![b_addr.clone()]);
         let mkv_mb = start_node(make_cfg("member-zone-b", "zone-b", "member", ports[2])).await;
-        let c_mb = Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_mb), Arc::clone(&codec)).unwrap());
-        cas_ring(&c_mb, KEY, |d| Ok(Some((add_or_activate_member("member-B", d), true)))).await.unwrap();
+        let c_mb =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_mb), Arc::clone(&codec)).unwrap());
+        cas_ring(&c_mb, KEY, |d| {
+            Ok(Some((add_or_activate_member("member-B", d), true)))
+        })
+        .await
+        .unwrap();
 
         wait_members(&mkv_a, 1).await;
         wait_members(&mkv_b, 2).await;
@@ -1661,14 +1971,24 @@ async fn test_network_partition_recovery_via_rejoin() {
 
         let mkv_a = start_node(make_cfg("bridge-zone-a", "zone-a", "bridge", ports[0])).await;
         let mkv_b = start_node(make_cfg("bridge-zone-b", "zone-b", "bridge", ports[1])).await;
-        let c_a = Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_a), Arc::clone(&codec)).unwrap());
-        cas_ring(&c_a, KEY, |d| Ok(Some((add_or_activate_member("member-A", d), true)))).await.unwrap();
+        let c_a =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_a), Arc::clone(&codec)).unwrap());
+        cas_ring(&c_a, KEY, |d| {
+            Ok(Some((add_or_activate_member("member-A", d), true)))
+        })
+        .await
+        .unwrap();
 
         dns.set("dns+member-zone-b-join", vec![b_addr.clone()]);
         dns.set("dns+member-zone-b-rejoin", vec![b_addr.clone()]);
         let mkv_mb = start_node(make_cfg("member-zone-b", "zone-b", "member", ports[2])).await;
-        let c_mb = Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_mb), Arc::clone(&codec)).unwrap());
-        cas_ring(&c_mb, KEY, |d| Ok(Some((add_or_activate_member("member-B", d), true)))).await.unwrap();
+        let c_mb =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_mb), Arc::clone(&codec)).unwrap());
+        cas_ring(&c_mb, KEY, |d| {
+            Ok(Some((add_or_activate_member("member-B", d), true)))
+        })
+        .await
+        .unwrap();
 
         wait_members(&mkv_a, 1).await;
         wait_members(&mkv_b, 2).await;
@@ -1677,7 +1997,8 @@ async fn test_network_partition_recovery_via_rejoin() {
         dns.set("dns+bridge-zone-b-join", vec![a_addr.clone()]);
         dns.set("dns+bridge-zone-b-rejoin", vec![a_addr]);
         let mkv_b_new = start_node(make_cfg("bridge-zone-b", "zone-b", "bridge", ports[1])).await;
-        let c_b_new = Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_b_new), Arc::clone(&codec)).unwrap());
+        let c_b_new =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_b_new), Arc::clone(&codec)).unwrap());
 
         wait_members(&mkv_a, 3).await;
         wait_members(&mkv_b_new, 3).await;
@@ -1698,10 +2019,22 @@ async fn test_network_partition_recovery_via_rejoin() {
         let a_addr = format!("127.0.0.1:{}", ports[0]);
         let b_addr = format!("127.0.0.1:{}", ports[1]);
 
-        dns.set("dns+bridge-zone-a-join", vec![a_addr.clone(), b_addr.clone()]);
-        dns.set("dns+bridge-zone-a-rejoin", vec![a_addr.clone(), b_addr.clone()]);
-        dns.set("dns+bridge-zone-b-join", vec![a_addr.clone(), b_addr.clone()]);
-        dns.set("dns+bridge-zone-b-rejoin", vec![a_addr.clone(), b_addr.clone()]);
+        dns.set(
+            "dns+bridge-zone-a-join",
+            vec![a_addr.clone(), b_addr.clone()],
+        );
+        dns.set(
+            "dns+bridge-zone-a-rejoin",
+            vec![a_addr.clone(), b_addr.clone()],
+        );
+        dns.set(
+            "dns+bridge-zone-b-join",
+            vec![a_addr.clone(), b_addr.clone()],
+        );
+        dns.set(
+            "dns+bridge-zone-b-rejoin",
+            vec![a_addr.clone(), b_addr.clone()],
+        );
 
         let mkv_a = start_node(make_cfg("bridge-zone-a", "zone-a", "bridge", ports[0])).await;
         let mkv_b = start_node(make_cfg("bridge-zone-b", "zone-b", "bridge", ports[1])).await;
@@ -1711,15 +2044,25 @@ async fn test_network_partition_recovery_via_rejoin() {
         dns.set("dns+member-zone-a-join", vec![a_addr.clone()]);
         dns.set("dns+member-zone-a-rejoin", vec![a_addr]);
         let mkv_ma = start_node(make_cfg("member-zone-a", "zone-a", "member", ports[2])).await;
-        let c_ma = Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_ma), Arc::clone(&codec)).unwrap());
+        let c_ma =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_ma), Arc::clone(&codec)).unwrap());
 
         dns.set("dns+member-zone-b-join", vec![b_addr.clone()]);
         dns.set("dns+member-zone-b-rejoin", vec![b_addr]);
         let mkv_mb = start_node(make_cfg("member-zone-b", "zone-b", "member", ports[3])).await;
-        let c_mb = Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_mb), Arc::clone(&codec)).unwrap());
+        let c_mb =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_mb), Arc::clone(&codec)).unwrap());
 
-        cas_ring(&c_ma, KEY, |d| Ok(Some((add_or_activate_member("member-A", d), true)))).await.unwrap();
-        cas_ring(&c_mb, KEY, |d| Ok(Some((add_or_activate_member("member-B", d), true)))).await.unwrap();
+        cas_ring(&c_ma, KEY, |d| {
+            Ok(Some((add_or_activate_member("member-A", d), true)))
+        })
+        .await
+        .unwrap();
+        cas_ring(&c_mb, KEY, |d| {
+            Ok(Some((add_or_activate_member("member-B", d), true)))
+        })
+        .await
+        .unwrap();
 
         wait_members(&mkv_a, 4).await;
         wait_members(&mkv_b, 4).await;
@@ -1731,8 +2074,10 @@ async fn test_network_partition_recovery_via_rejoin() {
 
         let mkv_a_new = start_node(make_cfg("bridge-zone-a", "zone-a", "bridge", ports[0])).await;
         let mkv_b_new = start_node(make_cfg("bridge-zone-b", "zone-b", "bridge", ports[1])).await;
-        let c_a_new = Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_a_new), Arc::clone(&codec)).unwrap());
-        let c_b_new = Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_b_new), Arc::clone(&codec)).unwrap());
+        let c_a_new =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_a_new), Arc::clone(&codec)).unwrap());
+        let c_b_new =
+            Arc::new(MemberlistKvClient::new(Arc::clone(&mkv_b_new), Arc::clone(&codec)).unwrap());
 
         wait_members(&mkv_a_new, 4).await;
         wait_members(&mkv_b_new, 4).await;
@@ -1749,4 +2094,3 @@ async fn test_network_partition_recovery_via_rejoin() {
         mkv_b_new.shutdown().await;
     }
 }
-

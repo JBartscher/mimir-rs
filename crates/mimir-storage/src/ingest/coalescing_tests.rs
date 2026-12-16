@@ -247,8 +247,7 @@ async fn produce_multi_enforces_aggregate_wire_cap_and_sequences_duplicate_parti
     let addr = listener.local_addr().unwrap();
     let frame_wire_lens: Arc<SyncMutex<Vec<usize>>> = Arc::new(SyncMutex::new(Vec::new()));
     type RecordedFrame = Vec<(i32, Vec<Vec<u8>>)>;
-    let frame_parts: Arc<SyncMutex<Vec<RecordedFrame>>> =
-        Arc::new(SyncMutex::new(Vec::new()));
+    let frame_parts: Arc<SyncMutex<Vec<RecordedFrame>>> = Arc::new(SyncMutex::new(Vec::new()));
     let next_offsets: Arc<SyncMutex<HashMap<i32, i64>>> = Arc::new(SyncMutex::new(HashMap::new()));
     let fail_first_dup_once = Arc::new(AtomicBool::new(false));
     let accepted_p1: Arc<SyncMutex<Vec<Vec<u8>>>> = Arc::new(SyncMutex::new(Vec::new()));
@@ -353,9 +352,8 @@ async fn produce_multi_enforces_aggregate_wire_cap_and_sequences_duplicate_parti
                                         pr.base_offset = -1;
                                     } else {
                                         let mut map = offs_c.lock();
-                                        let entry = map
-                                            .entry(rp.index)
-                                            .or_insert((rp.index as i64) * 100);
+                                        let entry =
+                                            map.entry(rp.index).or_insert((rp.index as i64) * 100);
                                         let base = *entry;
                                         *entry += count;
                                         pr.error_code = 0;
@@ -393,7 +391,10 @@ async fn produce_multi_enforces_aggregate_wire_cap_and_sequences_duplicate_parti
     )
     .unwrap();
     // Default matches upstream franz-go maxBrokerWriteBytes (100 MiB).
-    assert_eq!(client.max_broker_write_bytes(), DEFAULT_MAX_BROKER_WRITE_BYTES);
+    assert_eq!(
+        client.max_broker_write_bytes(),
+        DEFAULT_MAX_BROKER_WRITE_BYTES
+    );
     assert_eq!(client.max_broker_write_bytes(), 100 << 20);
 
     // Lower cap to 2 KiB and send 4x 800B partition batches -> must split into multiple frames,
@@ -421,7 +422,10 @@ async fn produce_multi_enforces_aggregate_wire_cap_and_sequences_duplicate_parti
         assert_eq!(res.as_ref().unwrap(), &((pid as i64) * 100));
     }
     let lens = frame_wire_lens.lock().clone();
-    assert!(lens.len() >= 2, "expected wire-cap split, got frames {lens:?}");
+    assert!(
+        lens.len() >= 2,
+        "expected wire-cap split, got frames {lens:?}"
+    );
     for &wl in &lens {
         assert!(wl <= 2048, "frame wire length {wl} exceeded 2048-byte cap");
     }
@@ -482,7 +486,10 @@ async fn produce_multi_enforces_aggregate_wire_cap_and_sequences_duplicate_parti
         "oversized multi-record singleton must split across >= 2 frames, got {split_lens:?}"
     );
     for &wl in &split_lens {
-        assert!(wl <= 2048, "split singleton frame {wl} exceeded 2048-byte cap");
+        assert!(
+            wl <= 2048,
+            "split singleton frame {wl} exceeded 2048-byte cap"
+        );
     }
     let split_p0_keys: Vec<Vec<u8>> = frame_parts
         .lock()
@@ -543,7 +550,11 @@ async fn produce_multi_enforces_aggregate_wire_cap_and_sequences_duplicate_parti
     assert_eq!(dup_outcomes[1].as_ref().unwrap(), &103);
     assert_eq!(
         *accepted_p1.lock(),
-        vec![b"first-a".to_vec(), b"first-b".to_vec(), b"second-a".to_vec()],
+        vec![
+            b"first-a".to_vec(),
+            b"first-b".to_vec(),
+            b"second-a".to_vec()
+        ],
         "second duplicate batch MUST NOT commit before first duplicate's retry succeeds (F17)"
     );
     let recorded = frame_parts.lock().clone();
@@ -639,8 +650,7 @@ async fn ingest_writer_multi_write_sync_preserves_acknowledged_offsets_on_stalle
                                 b1.host = StrBytes::from_static_str("127.0.0.1");
                                 b1.port = a1.port() as i32;
                                 let mut mt = MetadataResponseTopic::default();
-                                mt.name =
-                                    Some(TopicName(StrBytes::from_static_str("two-leaders")));
+                                mt.name = Some(TopicName(StrBytes::from_static_str("two-leaders")));
                                 for (pid, leader) in [(0, 0), (1, 1)] {
                                     let mut mp = MetadataResponsePartition::default();
                                     mp.partition_index = pid;
@@ -793,8 +803,7 @@ async fn ingest_writer_multi_write_sync_preserves_acknowledged_offsets_on_stalle
                             b.host = StrBytes::from_static_str("127.0.0.1");
                             b.port = addr_s.port() as i32;
                             let mut mt = MetadataResponseTopic::default();
-                            mt.name =
-                                Some(TopicName(StrBytes::from_static_str("mixed-stall")));
+                            mt.name = Some(TopicName(StrBytes::from_static_str("mixed-stall")));
                             for pid in 0..2 {
                                 let mut mp = MetadataResponsePartition::default();
                                 mp.partition_index = pid;
@@ -948,10 +957,9 @@ async fn cold_metadata_does_not_block_warm_writes_or_close() {
                         ApiKey::Metadata => {
                             let mreq = MetadataRequest::decode(&mut buf, ver).unwrap();
                             let topics = mreq.topics.unwrap_or_default();
-                            if topics
-                                .iter()
-                                .any(|t| t.name.as_ref().map(|n| n.0.as_str()) == Some("cold-stall"))
-                            {
+                            if topics.iter().any(|t| {
+                                t.name.as_ref().map(|n| n.0.as_str()) == Some("cold-stall")
+                            }) {
                                 // Stall metadata lookup for cold-stall well past close().
                                 tokio::time::sleep(Duration::from_secs(30)).await;
                                 break;
@@ -1148,8 +1156,8 @@ async fn cold_metadata_does_not_block_warm_writes_or_close() {
 /// responses, terminal + missing-partition errors, AND overlapping follow-up write + forced
 /// retry past internal client retry (both max_inflight=1 and close-while-held).
 #[tokio::test]
-async fn coalesced_producer_preserves_fifo_order_under_overlapping_retry_shuffled_responses_and_close()
-{
+async fn coalesced_producer_preserves_fifo_order_under_overlapping_retry_shuffled_responses_and_close(
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
@@ -1234,8 +1242,7 @@ async fn coalesced_producer_preserves_fifo_order_under_overlapping_retry_shuffle
                             b.host = StrBytes::from_static_str("127.0.0.1");
                             b.port = addr.port() as i32;
                             let mut mt = MetadataResponseTopic::default();
-                            mt.name =
-                                Some(TopicName(StrBytes::from_static_str("fifo-coalesce")));
+                            mt.name = Some(TopicName(StrBytes::from_static_str("fifo-coalesce")));
                             for pid in 0..5 {
                                 let mut mp = MetadataResponsePartition::default();
                                 mp.partition_index = pid;
@@ -1292,9 +1299,8 @@ async fn coalesced_producer_preserves_fifo_order_under_overlapping_retry_shuffle
                                         pr.base_offset = -1;
                                     } else {
                                         let mut map = offs.lock();
-                                        let base = map
-                                            .entry(rp.index)
-                                            .or_insert((rp.index as i64) * 100);
+                                        let base =
+                                            map.entry(rp.index).or_insert((rp.index as i64) * 100);
                                         pr.base_offset = *base;
                                         *base += keys.len() as i64;
                                         acc.lock().entry(rp.index).or_default().extend(keys);
@@ -1397,7 +1403,10 @@ async fn coalesced_producer_preserves_fifo_order_under_overlapping_retry_shuffle
     // Wait until the broker actually receives the first coalesced ProduceRequest (and is holding it).
     let started = Instant::now();
     while !first_seen.load(Ordering::SeqCst) {
-        assert!(started.elapsed() < Duration::from_secs(3), "first batch never reached broker");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "first batch never reached broker"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
@@ -1655,8 +1664,7 @@ async fn coalesced_producer_preserves_fifo_order_under_overlapping_retry_shuffle
                             b.host = StrBytes::from_static_str("127.0.0.1");
                             b.port = addr_close.port() as i32;
                             let mut mt = MetadataResponseTopic::default();
-                            mt.name =
-                                Some(TopicName(StrBytes::from_static_str("close-held")));
+                            mt.name = Some(TopicName(StrBytes::from_static_str("close-held")));
                             for pid in 0..2 {
                                 let mut mp = MetadataResponsePartition::default();
                                 mp.partition_index = pid;
@@ -1727,7 +1735,10 @@ async fn coalesced_producer_preserves_fifo_order_under_overlapping_retry_shuffle
     });
     let st = Instant::now();
     while !seen_close.load(Ordering::SeqCst) {
-        assert!(st.elapsed() < Duration::from_secs(3), "held close batch never sent");
+        assert!(
+            st.elapsed() < Duration::from_secs(3),
+            "held close batch never sent"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     prod_close.close();
@@ -1737,7 +1748,11 @@ async fn coalesced_producer_preserves_fifo_order_under_overlapping_retry_shuffle
         .unwrap();
     assert_eq!(close_res.len(), 2);
     for r in &close_res {
-        assert!(matches!(r.err, Some(ProducerError::Closed)), "expected Closed, got {:?}", r.err);
+        assert!(
+            matches!(r.err, Some(ProducerError::Closed)),
+            "expected Closed, got {:?}",
+            r.err
+        );
     }
     assert_eq!(prod_close.buffered_produce_records(), 0);
     srv_close.abort();

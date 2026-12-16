@@ -63,9 +63,10 @@ async fn check_normalised(kv: &Arc<dyn KvClient>, id: &str) -> bool {
         return false;
     };
     desc.ingesters.len() == 1
-        && desc.ingesters.get(id).is_some_and(|i| {
-            i.state == InstanceState::Active as i32 && i.tokens.len() == 1
-        })
+        && desc
+            .ingesters
+            .get(id)
+            .is_some_and(|i| i.state == InstanceState::Active as i32 && i.tokens.len() == 1)
 }
 
 async fn start_lifecycler(cfg: LifecyclerConfig, kv: &Arc<dyn KvClient>) -> Arc<dyn Service> {
@@ -91,7 +92,13 @@ async fn test_lifecycler_heartbeat_after_backend_reset() {
     let cfg = test_lifecycler_config(INSTANCE_ID);
     let svc = start_lifecycler(cfg, &kv).await;
 
-    assert!(poll(Duration::from_secs(1), || check_normalised(&kv, INSTANCE_ID)).await);
+    assert!(
+        poll(Duration::from_secs(1), || check_normalised(
+            &kv,
+            INSTANCE_ID
+        ))
+        .await
+    );
     let prev = get_instance(kv.as_ref(), INSTANCE_ID).await.unwrap();
 
     // Registration timestamp has second precision.
@@ -109,7 +116,10 @@ async fn test_lifecycler_heartbeat_after_backend_reset() {
         get_instance(kv.as_ref(), INSTANCE_ID).await.is_some()
     })
     .await;
-    assert!(restored, "next heartbeat must re-add the instance after a backend reset");
+    assert!(
+        restored,
+        "next heartbeat must re-add the instance after a backend reset"
+    );
 
     let desc = get_instance(kv.as_ref(), INSTANCE_ID).await.unwrap();
     assert!(desc.registered_timestamp > prev.registered_timestamp);
@@ -129,7 +139,13 @@ async fn test_lifecycler_heartbeat_after_backend_reset() {
 async fn test_lifecycler_should_handle_instance_abruptly_restarted() {
     let kv: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(ring_desc_codec()));
     let l1 = start_lifecycler(test_lifecycler_config(INSTANCE_ID), &kv).await;
-    assert!(poll(Duration::from_secs(1), || check_normalised(&kv, INSTANCE_ID)).await);
+    assert!(
+        poll(Duration::from_secs(1), || check_normalised(
+            &kv,
+            INSTANCE_ID
+        ))
+        .await
+    );
     let first = get_instance(kv.as_ref(), INSTANCE_ID).await.unwrap();
 
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -144,7 +160,10 @@ async fn test_lifecycler_should_handle_instance_abruptly_restarted() {
         d.tokens == first.tokens && d.registered_timestamp == first.registered_timestamp
     })
     .await;
-    assert!(same, "restarted instance must keep tokens and registered timestamp");
+    assert!(
+        same,
+        "restarted instance must keep tokens and registered timestamp"
+    );
     l2.stop_async();
     let _ = l2.await_terminated().await;
     l1.stop_async();

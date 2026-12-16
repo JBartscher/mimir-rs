@@ -81,7 +81,9 @@ fn status_with_raw_code(code: i32, tonic_code: tonic::Code, message: String) -> 
     let mut status =
         tonic::Status::with_details(tonic_code, message, rpc_status.encode_to_vec().into());
     if let Ok(val) = tonic::metadata::MetadataValue::try_from(code.to_string()) {
-        status.metadata_mut().insert("x-mimir-httpgrpc-raw-code", val);
+        status
+            .metadata_mut()
+            .insert("x-mimir-httpgrpc-raw-code", val);
     }
     status
 }
@@ -152,17 +154,16 @@ pub fn validate_series_request_matchers(
     hints: Option<&[LabelMatcher]>,
 ) -> Result<(), String> {
     let parsed = matchers_to_tsdb(matchers).map_err(invalid_argument_error)?;
-    mimir_storage::sharding::remove_shard_from_matchers(&parsed).map_err(|err| {
-        invalid_argument_error(format!("parse query sharding label: {err}"))
-    })?;
+    mimir_storage::sharding::remove_shard_from_matchers(&parsed)
+        .map_err(|err| invalid_argument_error(format!("parse query sharding label: {err}")))?;
     if let Some(hints) = hints {
         matchers_to_tsdb(hints)
             .map_err(|err| format!("translate request hints labels matchers: {err}"))?;
     }
     Ok(())
 }
-use mimir_storage::tsdb_blocks::bucketindex::Index;
 use mimir_ring::kv::Registerer;
+use mimir_storage::tsdb_blocks::bucketindex::Index;
 use mimir_tsdb::matcher::{LabelMatcher as TsdbMatcher, MatchType};
 use prometheus::{Counter, Gauge, Histogram, HistogramOpts, Opts, Registry};
 use ulid::Ulid;
@@ -254,7 +255,6 @@ impl AllowList {
         self.enabled.is_empty() || self.enabled.contains(user)
     }
 }
-
 
 /// Go `gate.Gate`. `start_until` is `Start(ctx)` with the context deadline.
 pub trait Gate: Send + Sync {
@@ -349,7 +349,9 @@ impl<G: Gate> Gate for TimeoutGate<G> {
             Some(d) if d < own => d,
             _ => own,
         };
-        let result = self.delegate.start_with_cancel(Some(effective), is_canceled);
+        let result = self
+            .delegate
+            .start_with_cancel(Some(effective), is_canceled);
         if result.is_err() && effective == own && Instant::now() >= own {
             return Err(ERR_GATE_TIMEOUT.to_string());
         }
@@ -426,8 +428,8 @@ impl BucketStoresMetrics {
     ) -> Self {
         // Go NewStoreGateway passes reg already wrapped with component="store-gateway"
         // (gateway.go). These metrics are already named with the cortex_ prefix.
-        let component = registry
-            .map(|r| Registerer::new(r).wrap_with([("component", "store-gateway")]));
+        let component =
+            registry.map(|r| Registerer::new(r).wrap_with([("component", "store-gateway")]));
         let component = component.as_ref();
         let mut out = Self {
             sync_times: Histogram::with_opts(
@@ -546,7 +548,12 @@ impl BucketStoresCollector {
     fn new(stores: Arc<parking_lot::RwLock<HashMap<String, Arc<BucketStore>>>>) -> Self {
         let desc = |name: &str, help: &str, labels: &[&str]| {
             crate::must(
-                prometheus::core::Desc::new(name.to_string(), help.to_string(), labels.iter().map(|s| s.to_string()).collect(), HashMap::new()),
+                prometheus::core::Desc::new(
+                    name.to_string(),
+                    help.to_string(),
+                    labels.iter().map(|s| s.to_string()).collect(),
+                    HashMap::new(),
+                ),
                 "bucket stores collector desc",
             )
         };
@@ -644,7 +651,8 @@ pub struct BucketStores {
     pub lazy_loading_reader_gate: mimir_storage::indexheader::LazyLoadingGate,
     pub partitioner_metrics: crate::partitioner::BlockPartitionersMetrics,
     /// Go `NewStoreCachingBucket`; `None` when no bucket cache is configured.
-    pub caching_bucket: Option<mimir_storage::tsdb_blocks::bucketcache::caching_bucket::CachingBucket>,
+    pub caching_bucket:
+        Option<mimir_storage::tsdb_blocks::bucketcache::caching_bucket::CachingBucket>,
     /// Go `NewBucketStores(cfg, cacheBucketID, ...)`: prefix of the caching-bucket keys.
     pub cache_bucket_id: String,
     pub limits: Arc<mimir_config::Overrides>,
@@ -663,7 +671,9 @@ impl BucketStores {
     pub fn with_registry(bucket: mimir_storage::BucketClient, registry: Option<&Registry>) -> Self {
         Self::with_limits(
             Self::with_registry_inner(bucket, registry),
-            Arc::new(mimir_config::Overrides::new(mimir_config::LimitsConfig::default())),
+            Arc::new(mimir_config::Overrides::new(
+                mimir_config::LimitsConfig::default(),
+            )),
         )
     }
 
@@ -671,9 +681,9 @@ impl BucketStores {
         bucket: mimir_storage::BucketClient,
         registry: Option<&Registry>,
     ) -> Self {
-        let bucket_store_metrics = Arc::new(
-            crate::bucket_store_metrics::BucketStoreMetrics::new(registry),
-        );
+        let bucket_store_metrics = Arc::new(crate::bucket_store_metrics::BucketStoreMetrics::new(
+            registry,
+        ));
         let metrics = BucketStoresMetrics::new(registry, &bucket_store_metrics);
         let defaults = mimir_config::BucketStoreConfig::default();
         let max_concurrent = defaults.max_concurrent.max(0) as usize;
@@ -683,8 +693,12 @@ impl BucketStores {
             .unwrap_or_default();
         // Gates are only instrumented once the bucket-store config is applied, so the
         // registered gauges always describe the gates actually in use.
-        let query_gate =
-            crate::gate_metrics::instrumented_gate(None, "query", max_concurrent, max_concurrent_queue_timeout);
+        let query_gate = crate::gate_metrics::instrumented_gate(
+            None,
+            "query",
+            max_concurrent,
+            max_concurrent_queue_timeout,
+        );
         let lazy_loading_gate = crate::gate_metrics::lazy_loading_gate(
             None,
             defaults.index_header.lazy_loading_concurrency.max(0) as usize,
@@ -698,8 +712,8 @@ impl BucketStores {
             &lazy_loading_gate,
             defaults.index_header.lazy_loading_concurrency,
         );
-        let component = registry
-            .map(|r| Registerer::new(r).wrap_with([("component", "store-gateway")]));
+        let component =
+            registry.map(|r| Registerer::new(r).wrap_with([("component", "store-gateway")]));
         let partitioner_metrics =
             crate::partitioner::BlockPartitionersMetrics::new(component.as_ref());
         let max_gap_bytes_chunks = if defaults.partitioner_max_gap_bytes_chunks > 0 {
@@ -758,7 +772,9 @@ impl BucketStores {
             registry: registry.cloned(),
             query_gate,
             lazy_loading_gate,
-            limits: Arc::new(mimir_config::Overrides::new(mimir_config::LimitsConfig::default())),
+            limits: Arc::new(mimir_config::Overrides::new(
+                mimir_config::LimitsConfig::default(),
+            )),
         }
     }
 
@@ -775,8 +791,10 @@ impl BucketStores {
     ) -> Result<Self, String> {
         self.tenant_sync_concurrency = cfg.tenant_sync_concurrency.max(1) as usize;
         self.max_concurrent = cfg.max_concurrent.max(0) as usize;
-        self.max_concurrent_queue_timeout =
-            cfg.max_concurrent_queue_timeout.as_std().unwrap_or_default();
+        self.max_concurrent_queue_timeout = cfg
+            .max_concurrent_queue_timeout
+            .as_std()
+            .unwrap_or_default();
         self.index_header_lazy_loading_concurrency = cfg.index_header.lazy_loading_concurrency;
         self.index_header_lazy_loading_queue_timeout = cfg
             .index_header
@@ -815,8 +833,12 @@ impl BucketStores {
         ));
         let cache_registries = crate::caches::CacheRegistries::new()?;
         self.index_cache = crate::caches::new_index_cache(&cfg.index_cache, &cache_registries)?;
-        self.caching_bucket =
-            crate::caches::new_store_caching_bucket(&self.bucket, &self.cache_bucket_id, &cfg, &cache_registries)?;
+        self.caching_bucket = crate::caches::new_store_caching_bucket(
+            &self.bucket,
+            &self.cache_bucket_id,
+            &cfg,
+            &cache_registries,
+        )?;
         cache_registries.register(registry.as_ref())?;
         self.series_hash_cache = Arc::new(crate::hashcache::SeriesHashCache::new(
             cfg.series_hash_cache_max_size_bytes,
@@ -847,10 +869,7 @@ fn index_header_config_from(
         mimir_storage::indexheader::Config {
             max_idle_file_handles: usize::try_from(cfg.max_idle_file_handles).unwrap_or(usize::MAX),
             lazy_loading_enabled: cfg.lazy_loading_enabled,
-            lazy_loading_idle_timeout: cfg
-                .lazy_loading_idle_timeout
-                .as_std()
-                .unwrap_or_default(),
+            lazy_loading_idle_timeout: cfg.lazy_loading_idle_timeout.as_std().unwrap_or_default(),
             lazy_loading_concurrency: cfg.lazy_loading_concurrency.max(0) as i32,
             lazy_loading_concurrency_queue_timeout: cfg
                 .lazy_loading_concurrency_queue_timeout
@@ -896,7 +915,9 @@ impl BucketStores {
             .write()
             .remove(user_id)
             .ok_or_else(|| ERR_BUCKET_STORE_NOT_FOUND.to_string())?;
-        self.metrics.metadata_fetcher_metrics.remove_user_registry(user_id);
+        self.metrics
+            .metadata_fetcher_metrics
+            .remove_user_registry(user_id);
         store.close_all_blocks()
     }
 
@@ -924,7 +945,9 @@ impl BucketStores {
                     entries
                         .into_iter()
                         .map(|e| e.trim_end_matches('/').to_string())
-                        .filter(|u| !u.is_empty() && !mimir_storage::tsdb_storage::is_user_id_reserved(u))
+                        .filter(|u| {
+                            !u.is_empty() && !mimir_storage::tsdb_storage::is_user_id_reserved(u)
+                        })
                         .collect::<Vec<_>>()
                 }),
                 None => mimir_storage::tsdb_storage::list_users(&bucket).await,
@@ -1015,39 +1038,30 @@ impl BucketStores {
         bucket_store.series_hash_cache = Arc::clone(&self.series_hash_cache);
         let limits_for_chunks = Arc::clone(&self.limits);
         let user_for_chunks = user_id.to_string();
-        bucket_store.chunks_limiter_factory = crate::limiter::new_chunks_limiter_factory(
-            Arc::new(move || {
+        bucket_store.chunks_limiter_factory =
+            crate::limiter::new_chunks_limiter_factory(Arc::new(move || {
                 limits_for_chunks
                     .for_tenant(&user_for_chunks)
                     .max_fetched_chunks_per_query
                     .max(0) as u64
-            }),
-        );
+            }));
         let limits_for_series = Arc::clone(&self.limits);
         let user_for_series = user_id.to_string();
-        bucket_store.series_limiter_factory = crate::limiter::new_series_limiter_factory(
-            Arc::new(move || {
+        bucket_store.series_limiter_factory =
+            crate::limiter::new_series_limiter_factory(Arc::new(move || {
                 limits_for_series
                     .for_tenant(&user_for_series)
                     .max_fetched_series_per_query
                     .max(0) as u64
-            }),
-        );
-        bucket_store.block_sync_concurrency = self
-            .bucket_store_config
-            .block_sync_concurrency
-            .max(1) as usize;
-        bucket_store.max_series_per_batch = self
-            .bucket_store_config
-            .streaming_series_batch_size
-            .max(1) as usize;
-        bucket_store.postings_strategy = Arc::new(
-            crate::bucket_index_postings::WorstCaseFetchedDataStrategy {
-                posting_list_actual_size_factor: self
-                    .bucket_store_config
-                    .series_fetch_preference,
-            },
-        );
+            }));
+        bucket_store.block_sync_concurrency =
+            self.bucket_store_config.block_sync_concurrency.max(1) as usize;
+        bucket_store.max_series_per_batch =
+            self.bucket_store_config.streaming_series_batch_size.max(1) as usize;
+        bucket_store.postings_strategy =
+            Arc::new(crate::bucket_index_postings::WorstCaseFetchedDataStrategy {
+                posting_list_actual_size_factor: self.bucket_store_config.series_fetch_preference,
+            });
         bucket_store.posting_offsets_in_mem_sampling = self
             .bucket_store_config
             .postings_offsets_in_mem_sampling
@@ -1166,8 +1180,7 @@ impl BucketStores {
     pub fn initial_sync(&self) -> Result<(), String> {
         // Go: BucketStores.initialSync calls os.MkdirAll(cfg.BucketStore.SyncDir).
         if !self.sync_dir.is_empty() {
-            std::fs::create_dir_all(&self.sync_dir)
-                .map_err(|e| format!("create sync-dir: {e}"))?;
+            std::fs::create_dir_all(&self.sync_dir).map_err(|e| format!("create sync-dir: {e}"))?;
         }
         let _in_flight = self.sync_lock.lock();
         self.sync_users_blocks_with_retries(BucketStore::initial_sync)
@@ -1182,7 +1195,8 @@ impl BucketStores {
     /// Cancels in-flight `Series` requests, including producers blocked sending to a client that
     /// stopped reading, so they release their block pins before the stores are closed.
     pub fn signal_shutdown(&self) {
-        self.shutdown.store(true, std::sync::atomic::Ordering::Release);
+        self.shutdown
+            .store(true, std::sync::atomic::Ordering::Release);
         self.shutdown_notify.notify_waiters();
     }
 
@@ -1320,7 +1334,9 @@ impl BucketStores {
         };
         if let Err(err) = validate_series_request_matchers(
             &req.matchers,
-            req.request_hints.as_ref().map(|h| h.block_matchers.as_slice()),
+            req.request_hints
+                .as_ref()
+                .map(|h| h.block_matchers.as_slice()),
         ) {
             *terminal.lock() = Some(map_series_error(&err));
             return Box::pin(stream);

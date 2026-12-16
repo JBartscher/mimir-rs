@@ -56,7 +56,10 @@ fn run_both(store: &mimir_storegateway::bucket::BucketStore, req: &SeriesRequest
     assert!(structs.len() >= 3);
     for (i, (s, r)) in structs.iter().zip(&raw).enumerate() {
         assert_eq!(s.encode_to_vec(), r.to_vec(), "frame {i} for {req:?}");
-        assert_eq!(&mimir_proto::storepb::SeriesResponse::decode(&r[..]).unwrap(), s);
+        assert_eq!(
+            &mimir_proto::storepb::SeriesResponse::decode(&r[..]).unwrap(),
+            s
+        );
     }
 }
 
@@ -111,7 +114,11 @@ fn cancellation_mid_batch_aborts_before_encoding_label_batch() {
         };
         let err = result.expect_err("canceled after hints+stats must abort");
         assert!(err.contains("context canceled"), "raw={raw}: {err}");
-        assert_eq!(sent.load(Ordering::SeqCst), 2, "raw={raw}: label batch must not be sent");
+        assert_eq!(
+            sent.load(Ordering::SeqCst),
+            2,
+            "raw={raw}: label batch must not be sent"
+        );
     }
 }
 

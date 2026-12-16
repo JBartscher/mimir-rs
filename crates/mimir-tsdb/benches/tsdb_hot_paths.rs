@@ -185,8 +185,12 @@ fn bench_chunk_encoding(c: &mut Criterion) {
             let mut chunk = XorChunk::new();
             let mut app = chunk.appender().expect("xor appender");
             for i in 0..samples_per_chunk {
-                app.append(0, 1_700_000_000_000 + (i as i64) * 15_000, (i as f64) * 1.25)
-                    .expect("xor append");
+                app.append(
+                    0,
+                    1_700_000_000_000 + (i as i64) * 15_000,
+                    (i as f64) * 1.25,
+                )
+                .expect("xor append");
             }
             black_box(chunk.num_samples());
         });
@@ -200,14 +204,8 @@ fn bench_chunk_encoding(c: &mut Criterion) {
             let mut chunk = HistogramChunk::new();
             let mut app = chunk.appender().expect("hist appender");
             for (i, h) in hist_samples.iter().enumerate() {
-                app.append_histogram(
-                    None,
-                    0,
-                    1_700_000_000_000 + (i as i64) * 15_000,
-                    h,
-                    false,
-                )
-                .expect("hist append");
+                app.append_histogram(None, 0, 1_700_000_000_000 + (i as i64) * 15_000, h, false)
+                    .expect("hist append");
             }
             black_box(chunk.num_samples());
         });
@@ -235,8 +233,9 @@ fn bench_parallel_wal_precompressed_log(c: &mut Criterion) {
     let total_raw_bytes: usize = records.iter().map(|r| r.len()).sum();
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut writer = WlogWriter::with_segment_size(dir.path(), 128 * 1024 * 1024, CompressionType::Snappy)
-        .expect("WlogWriter");
+    let mut writer =
+        WlogWriter::with_segment_size(dir.path(), 128 * 1024 * 1024, CompressionType::Snappy)
+            .expect("WlogWriter");
 
     group.throughput(Throughput::Bytes(total_raw_bytes as u64));
     group.bench_function("parallel_precompress_and_log_precompressed_32_recs", |b| {
@@ -268,7 +267,9 @@ fn bench_parallel_wal_precompressed_log(c: &mut Criterion) {
                     .collect()
             });
             let refs: Vec<(&[u8], bool)> = pre.iter().map(|(b, c)| (b.as_slice(), *c)).collect();
-            writer.log_precompressed(black_box(&refs)).expect("log_precompressed");
+            writer
+                .log_precompressed(black_box(&refs))
+                .expect("log_precompressed");
         });
     });
 
@@ -302,7 +303,12 @@ fn bench_sort_lazy_entries_28k(c: &mut Criterion) {
     }
 
     let matchers = [LabelMatcher::new(MatchType::Equal, "job", "api").expect("matcher")];
-    let q = TsdbQuerier::new(Some(&head), Vec::new(), 1_699_999_000_000, 1_700_001_000_000);
+    let q = TsdbQuerier::new(
+        Some(&head),
+        Vec::new(),
+        1_699_999_000_000,
+        1_700_001_000_000,
+    );
     let prepared = q
         .prepare_select_chunks(&matchers, false)
         .expect("prepare_select_chunks");
@@ -311,20 +317,14 @@ fn bench_sort_lazy_entries_28k(c: &mut Criterion) {
     group.bench_function("sort_lazy_entries_28k_series", |b| {
         b.iter(|| {
             let mut seen = 0usize;
-            q.stream_prepared_chunks_lazy(
-                prepared.clone(),
-                &matchers,
-                true,
-                None,
-                |ev| match ev {
-                    LazyStreamEvent::Series(_, _) => {
-                        seen += 1;
-                        Ok(true)
-                    }
-                    LazyStreamEvent::SeriesEnd => Ok(false),
-                    LazyStreamEvent::SeriesChunks(_, _) => Ok(true),
-                },
-            )
+            q.stream_prepared_chunks_lazy(prepared.clone(), &matchers, true, None, |ev| match ev {
+                LazyStreamEvent::Series(_, _) => {
+                    seen += 1;
+                    Ok(true)
+                }
+                LazyStreamEvent::SeriesEnd => Ok(false),
+                LazyStreamEvent::SeriesChunks(_, _) => Ok(true),
+            })
             .expect("stream_prepared_chunks_lazy");
             black_box(seen);
         });
@@ -339,7 +339,13 @@ fn bench_mem_postings_direct_u32(c: &mut Criterion) {
     let mut syms = SymbolTable::with_capacity(series_count + 64, series_count * 16);
     let postings = MemPostings::new_unordered();
 
-    let namespaces = ["prod-api", "prod-checkout", "prod-auth", "prod-billing", "prod-search"];
+    let namespaces = [
+        "prod-api",
+        "prod-checkout",
+        "prod-auth",
+        "prod-billing",
+        "prod-search",
+    ];
     let statuses = ["200", "201", "400", "404", "500"];
     for k in 0..series_count {
         let pod = format!("pod-{}", k / 10);

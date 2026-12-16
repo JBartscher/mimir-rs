@@ -150,7 +150,10 @@ pub fn redacted_cmdline(args: impl IntoIterator<Item = String>) -> String {
             continue;
         }
         if let Some(val) = arg.strip_prefix("--backend.endpoints=") {
-            out.push(format!("--backend.endpoints={}", redact_endpoints_list(val)));
+            out.push(format!(
+                "--backend.endpoints={}",
+                redact_endpoints_list(val)
+            ));
             continue;
         }
         out.push(redact_url_passwords(&arg));
@@ -235,7 +238,10 @@ mod tests {
                 "-backend.endpoints=http://alice:xxxxx@a:8080/prometheus,https://bob:xxxxx@b",
             ),
             ("http://user-only@a/x", "http://user-only@a/x"),
-            ("http://a:9090/path?x=http://c:d@e", "http://a:9090/path?x=http://c:xxxxx@e"),
+            (
+                "http://a:9090/path?x=http://c:d@e",
+                "http://a:9090/path?x=http://c:xxxxx@e",
+            ),
             ("http://u:p%40ss@h:1", "http://u:xxxxx@h:1"),
             ("http://u:pa@ss@h", "http://u:xxxxx@h"),
             ("http://u:semi;colon@h:80/p", "http://u:xxxxx@h:80/p"),
@@ -244,15 +250,26 @@ mod tests {
             assert_eq!(redact_url_passwords(input), want, "{input}");
         }
         let body = redacted_cmdline(
-            ["query-tee", "-backend.endpoints", "http://u:top;secret@h:8080/p,https://b:p;w@h2"].map(String::from),
+            [
+                "query-tee",
+                "-backend.endpoints",
+                "http://u:top;secret@h:8080/p,https://b:p;w@h2",
+            ]
+            .map(String::from),
         );
-        assert_eq!(body, "query-tee\0-backend.endpoints\0http://u:xxxxx@h:8080/p,https://b:xxxxx@h2/");
+        assert_eq!(
+            body,
+            "query-tee\0-backend.endpoints\0http://u:xxxxx@h:8080/p,https://b:xxxxx@h2/"
+        );
         assert!(!body.contains("top;secret"));
         assert!(!body.contains("p;w"));
         let eq_body = redacted_cmdline(
             ["query-tee", "--backend.endpoints=http://u:a;b;c@h:8080/x"].map(String::from),
         );
-        assert_eq!(eq_body, "query-tee\0--backend.endpoints=http://u:xxxxx@h:8080/x");
+        assert_eq!(
+            eq_body,
+            "query-tee\0--backend.endpoints=http://u:xxxxx@h:8080/x"
+        );
         assert!(!eq_body.contains("a;b;c"));
     }
 }

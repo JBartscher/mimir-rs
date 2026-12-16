@@ -27,7 +27,10 @@ fn run(config: &str, strict: bool) -> (Result<(), String>, String) {
 #[test]
 fn strict_mode_rejects_classic_only_matchers() {
     let (res, out) = run(&cfg("'a=b c'"), true);
-    assert_eq!(res.unwrap_err(), "4:5: unexpected c: expected a comma or close brace");
+    assert_eq!(
+        res.unwrap_err(),
+        "4:5: unexpected c: expected a comma or close brace"
+    );
     assert_eq!(out, "");
 }
 
@@ -35,7 +38,9 @@ fn strict_mode_rejects_classic_only_matchers() {
 fn fallback_mode_warns_on_stdout_with_go_fields() {
     let (res, out) = run(&cfg("'a=b c'"), false);
     assert!(res.is_ok());
-    assert!(out.starts_with("level=warn caller=parse.go:176 time=T msg=\"Alertmanager is moving to a new parser"));
+    assert!(out.starts_with(
+        "level=warn caller=parse.go:176 time=T msg=\"Alertmanager is moving to a new parser"
+    ));
     assert!(out.ends_with(
         "input=\"a=b c\" origin=config err=\"4:5: unexpected c: expected a comma or close brace\" suggestion=\"a=\\\"b c\\\"\""
     ));
@@ -71,16 +76,40 @@ fn inhibit_rules_are_checked() {
 fn error_texts_match_go() {
     let mut sink = Vec::new();
     let cases = [
-        ("a=\"b", true, "2:4: \"b: missing end \": expected label value"),
-        ("a ! b", true, "2:3: !: expected one of '=~': expected an operator such as '=', '!=', '=~' or '!~'"),
+        (
+            "a=\"b",
+            true,
+            "2:4: \"b: missing end \": expected label value",
+        ),
+        (
+            "a ! b",
+            true,
+            "2:3: !: expected one of '=~': expected an operator such as '=', '!=', '=~' or '!~'",
+        ),
         ("{a=b", true, "0:4: end of input: expected close brace"),
-        ("a=\"b", false, "matcher value contains unescaped double quote: \"b"),
+        (
+            "a=\"b",
+            false,
+            "matcher value contains unescaped double quote: \"b",
+        ),
         ("a ! b", false, "bad matcher format: a ! b"),
-        ("a=\\\"b", true, "2:3: \\: invalid input: expected label value"),
-        ("a}", true, "1:2: unexpected }: expected an operator such as '=', '!=', '=~' or '!~'"),
+        (
+            "a=\\\"b",
+            true,
+            "2:3: \\: invalid input: expected label value",
+        ),
+        (
+            "a}",
+            true,
+            "1:2: unexpected }: expected an operator such as '=', '!=', '=~' or '!~'",
+        ),
         ("}a=b", true, "0:1: }: expected opening brace"),
         ("{a=b}}", true, "5:6: }: expected end of input"),
-        ("a=b,,c=d", true, "4:5: unexpected ,: expected a matcher or close brace after comma"),
+        (
+            "a=b,,c=d",
+            true,
+            "4:5: unexpected ,: expected a matcher or close brace after comma",
+        ),
         ("a=b,,c=d", false, "bad matcher format: "),
     ];
     for (input, strict, want) in cases {

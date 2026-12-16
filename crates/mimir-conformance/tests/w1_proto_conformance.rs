@@ -18,22 +18,37 @@ use mimir_proto::zerocopy::{
 fn w1_proto_hash_series_conformance() {
     ensure_go_oracle_built().expect("go-oracle must build");
 
-    type HashCase = (&'static str, &'static str, Vec<(&'static str, &'static str)>);
+    type HashCase = (
+        &'static str,
+        &'static str,
+        Vec<(&'static str, &'static str)>,
+    );
     let mut cases: Vec<HashCase> = vec![
         ("", "", vec![]),
         ("tenant-1", "", vec![]),
         ("", "up", vec![("__name__", "up")]),
-        ("anonymous", "http_requests_total", vec![("__name__", "http_requests_total")]),
+        (
+            "anonymous",
+            "http_requests_total",
+            vec![("__name__", "http_requests_total")],
+        ),
         (
             "tenant-unicode-日本語",
             "метрика_total",
-            vec![("__name__", "метрика_total"), ("env", "prod-🚀"), ("zone", "eu-west-1")],
+            vec![
+                ("__name__", "метрика_total"),
+                ("env", "prod-🚀"),
+                ("zone", "eu-west-1"),
+            ],
         ),
         (
             "a".repeat(256).leak(),
             "very_long_metric_name_0123456789_abcdefghijklmnopqrstuvwxyz",
             vec![
-                ("__name__", "very_long_metric_name_0123456789_abcdefghijklmnopqrstuvwxyz"),
+                (
+                    "__name__",
+                    "very_long_metric_name_0123456789_abcdefghijklmnopqrstuvwxyz",
+                ),
                 ("instance", "10.0.0.1:8080"),
                 ("job", "mimir-ingester"),
             ],
@@ -41,22 +56,15 @@ fn w1_proto_hash_series_conformance() {
         (
             "tenant/with/slashes:and:colons",
             "metric:with:colons",
-            vec![
-                ("__name__", "metric:with:colons"),
-                ("a", ""),
-                ("b", "val"),
-            ],
+            vec![("__name__", "metric:with:colons"), ("a", ""), ("b", "val")],
         ),
-        (
-            "single-char",
-            "x",
-            vec![("__name__", "x"), ("y", "z")],
-        ),
+        ("single-char", "x", vec![("__name__", "x"), ("y", "z")]),
     ];
 
     // Add 55 deterministic varied cases to exceed 60+ total cases.
     for i in 0..55 {
-        let user: &'static str = format!("tenant-{:03}-{}", i, if i % 3 == 0 { "αβγ" } else { "org" }).leak();
+        let user: &'static str =
+            format!("tenant-{:03}-{}", i, if i % 3 == 0 { "αβγ" } else { "org" }).leak();
         let metric: &'static str = format!("cortex_metric_{i}_total").leak();
         let mut lbls: Vec<(&'static str, &'static str)> = vec![("__name__", metric)];
         let num_extra = (i % 6) + 1;
@@ -562,7 +570,10 @@ fn w1_proto_write_request_go_rust_conformance() {
             .unwrap_or_else(|e| panic!("mode {mode} rust zerocopy decode failed: {e}"));
         let zc_owned = zc_decoded.to_owned_write_request();
         let zc_json = rust_write_request_to_json(&zc_owned, mode);
-        assert_eq!(zc_json, go_decoded, "mode {mode} Go->Rust zerocopy mismatch");
+        assert_eq!(
+            zc_json, go_decoded,
+            "mode {mode} Go->Rust zerocopy mismatch"
+        );
 
         // Rust prost decode of Go wire bytes
         let prost_msg = cortexpb::WriteRequest::decode(go_wire.as_slice())
@@ -710,7 +721,10 @@ fn w1_proto_nan_inf_stale_nan_bit_exact() {
         assert_eq!(samples[1].value.to_bits(), qnan.to_bits());
         assert_eq!(samples[2].value.to_bits(), f64::INFINITY.to_bits());
         assert_eq!(samples[3].value.to_bits(), f64::NEG_INFINITY.to_bits());
-        assert_eq!(owned.timeseries[0].exemplars[0].value.to_bits(), qnan.to_bits());
+        assert_eq!(
+            owned.timeseries[0].exemplars[0].value.to_bits(),
+            qnan.to_bits()
+        );
 
         let h = &owned.timeseries[0].histograms[0];
         assert_eq!(h.sum.to_bits(), f64::INFINITY.to_bits());

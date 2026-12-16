@@ -89,7 +89,11 @@ pub struct PromqlErrQueryCanceled(pub String);
 
 impl fmt::Display for PromqlErrQueryCanceled {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "query processing would load too many samples or was canceled: {}", self.0)
+        write!(
+            f,
+            "query processing would load too many samples or was canceled: {}",
+            self.0
+        )
     }
 }
 
@@ -238,7 +242,9 @@ fn type_for_code(code: Code, err_msg: &str, fallback: ErrorType) -> ErrorType {
     }
 }
 
-fn find_in_chain<'a, T: StdError + 'static>(mut cur: &'a (dyn StdError + 'static)) -> Option<&'a T> {
+fn find_in_chain<'a, T: StdError + 'static>(
+    mut cur: &'a (dyn StdError + 'static),
+) -> Option<&'a T> {
     loop {
         if let Some(found) = cur.downcast_ref::<T>() {
             return Some(found);

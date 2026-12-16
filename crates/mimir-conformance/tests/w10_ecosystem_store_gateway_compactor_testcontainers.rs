@@ -141,7 +141,9 @@ impl Silo {
 
     async fn list(&self, prefix: &str) -> Result<Vec<String>> {
         let out = self
-            .sh(&format!("mc ls --recursive --json l/{BUCKET}/{prefix} || true"))
+            .sh(&format!(
+                "mc ls --recursive --json l/{BUCKET}/{prefix} || true"
+            ))
             .await?;
         let mut keys = Vec::new();
         for line in out.lines().filter(|l| !l.trim().is_empty()) {
@@ -432,7 +434,13 @@ limits:
     )
 }
 
-fn compactor_yaml(http: u16, grpc: u16, data_dir: &Path, sync_dir: &Path, silo_port: u16) -> String {
+fn compactor_yaml(
+    http: u16,
+    grpc: u16,
+    data_dir: &Path,
+    sync_dir: &Path,
+    silo_port: u16,
+) -> String {
     format!(
         r#"target: compactor
 multitenancy_enabled: true
@@ -1537,8 +1545,14 @@ fn w10_02_bidirectional_pvc_upgrade_and_emergency_rollback() {
                         labels: vec![lp("__name__", "pvc_pre_float"), lp("phase", "go")],
                         created_timestamp: old_w - 1000,
                         samples: vec![
-                            cortexpb::Sample { value: 1.5, timestamp_ms: old_w },
-                            cortexpb::Sample { value: 2.5, timestamp_ms: old_w + 10_000 },
+                            cortexpb::Sample {
+                                value: 1.5,
+                                timestamp_ms: old_w,
+                            },
+                            cortexpb::Sample {
+                                value: 2.5,
+                                timestamp_ms: old_w + 10_000,
+                            },
                         ],
                         ..Default::default()
                     },
@@ -1546,8 +1560,14 @@ fn w10_02_bidirectional_pvc_upgrade_and_emergency_rollback() {
                         labels: vec![lp("__name__", "pvc_live_float"), lp("phase", "go")],
                         created_timestamp: live_base - 1000,
                         samples: vec![
-                            cortexpb::Sample { value: 10.0, timestamp_ms: live_base },
-                            cortexpb::Sample { value: 20.0, timestamp_ms: live_base + 20_000 },
+                            cortexpb::Sample {
+                                value: 10.0,
+                                timestamp_ms: live_base,
+                            },
+                            cortexpb::Sample {
+                                value: 20.0,
+                                timestamp_ms: live_base + 20_000,
+                            },
                         ],
                         exemplars: vec![cortexpb::Exemplar {
                             labels: vec![lp("trace_id", "go-pre")],
@@ -1596,7 +1616,9 @@ fn w10_02_bidirectional_pvc_upgrade_and_emergency_rollback() {
 
         drop(c1);
         go1.signal("KILL");
-        let st1 = go1.wait_exit(Duration::from_secs(10)).expect("go1 SIGKILL exit");
+        let st1 = go1
+            .wait_exit(Duration::from_secs(10))
+            .expect("go1 SIGKILL exit");
         assert!(!st1.success(), "SIGKILL must exit non-zero");
 
         // -----------------------------------------------------------------
@@ -1617,17 +1639,29 @@ fn w10_02_bidirectional_pvc_upgrade_and_emergency_rollback() {
         wait_ready(&client, &mut rs, rs_http, Duration::from_secs(45)).await;
 
         let mut c2 = connect_ingester(rs_grpc).await.unwrap();
-        let got_pre_old = query_stream_values(&mut c2, TENANT, "pvc_pre_float", old_w - 10_000, now + 60_000)
-            .await
-            .unwrap();
+        let got_pre_old = query_stream_values(
+            &mut c2,
+            TENANT,
+            "pvc_pre_float",
+            old_w - 10_000,
+            now + 60_000,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             got_pre_old,
             vec![(old_w - 1000, 0.0), (old_w, 1.5), (old_w + 10_000, 2.5)],
             "Rust missed Go pre-upgrade historical samples"
         );
-        let got_pre_live = query_stream_values(&mut c2, TENANT, "pvc_live_float", old_w - 10_000, now + 60_000)
-            .await
-            .unwrap();
+        let got_pre_live = query_stream_values(
+            &mut c2,
+            TENANT,
+            "pvc_live_float",
+            old_w - 10_000,
+            now + 60_000,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             got_pre_live,
             vec![
@@ -1638,18 +1672,30 @@ fn w10_02_bidirectional_pvc_upgrade_and_emergency_rollback() {
             ],
             "Rust missed Go pre-upgrade live+OOO samples"
         );
-        let got_pre_hist = query_stream_hist_count(&mut c2, TENANT, "pvc_pre_hist", old_w - 10_000, now + 60_000)
-            .await
-            .unwrap();
+        let got_pre_hist = query_stream_hist_count(
+            &mut c2,
+            TENANT,
+            "pvc_pre_hist",
+            old_w - 10_000,
+            now + 60_000,
+        )
+        .await
+        .unwrap();
         assert_eq!(got_pre_hist, 1, "Rust missed Go pre-upgrade histogram");
 
         // Trigger block compaction via /ingester/flush?wait=true (creates compacted ULID block(s) on tsdb_dir)
         let flush = client
-            .post(format!("http://127.0.0.1:{rs_http}/ingester/flush?wait=true"))
+            .post(format!(
+                "http://127.0.0.1:{rs_http}/ingester/flush?wait=true"
+            ))
             .send()
             .await
             .unwrap();
-        assert!(flush.status().is_success(), "Rust flush failed: {}", flush.status());
+        assert!(
+            flush.status().is_success(),
+            "Rust flush failed: {}",
+            flush.status()
+        );
 
         // Now push >125 float samples on a series so head chunk rolls over into chunks_head/, plus
         // native histograms and an OOO sample (WBL + WAL).
@@ -1725,7 +1771,10 @@ fn w10_02_bidirectional_pvc_upgrade_and_emergency_rollback() {
                 break;
             }
             if Instant::now() >= wait_ch {
-                bail!("expected chunks_head files under {}", chunks_head_dir.display());
+                bail!(
+                    "expected chunks_head files under {}",
+                    chunks_head_dir.display()
+                );
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -1734,7 +1783,9 @@ fn w10_02_bidirectional_pvc_upgrade_and_emergency_rollback() {
 
         drop(c2);
         rs.signal("KILL");
-        let st2 = rs.wait_exit(Duration::from_secs(10)).expect("rust SIGKILL exit");
+        let st2 = rs
+            .wait_exit(Duration::from_secs(10))
+            .expect("rust SIGKILL exit");
         assert!(!st2.success(), "SIGKILL must exit non-zero");
 
         // -----------------------------------------------------------------
@@ -1757,32 +1808,49 @@ fn w10_02_bidirectional_pvc_upgrade_and_emergency_rollback() {
             .await
             .unwrap();
         assert_eq!(mcode, 200);
-        let wal_corrupt = sum_metric_by_prefix(&go3_metrics, "prometheus_tsdb_wal_corruptions_total");
-        let head_trunc_fail =
-            sum_metric_by_prefix(&go3_metrics, "prometheus_tsdb_head_truncations_failed_total");
+        let wal_corrupt =
+            sum_metric_by_prefix(&go3_metrics, "prometheus_tsdb_wal_corruptions_total");
+        let head_trunc_fail = sum_metric_by_prefix(
+            &go3_metrics,
+            "prometheus_tsdb_head_truncations_failed_total",
+        );
         assert_eq!(
-            wal_corrupt, 0.0,
+            wal_corrupt,
+            0.0,
             "Go rollback had WAL corruptions ({wal_corrupt}):\n{}",
             go3.log()
         );
         assert_eq!(
-            head_trunc_fail, 0.0,
+            head_trunc_fail,
+            0.0,
             "Go rollback had head truncation failures ({head_trunc_fail}):\n{}",
             go3.log()
         );
 
         let mut c3 = connect_ingester(go3_grpc).await.unwrap();
-        let rb_old = query_stream_values(&mut c3, TENANT, "pvc_pre_float", old_w - 10_000, now + 600_000)
-            .await
-            .unwrap();
+        let rb_old = query_stream_values(
+            &mut c3,
+            TENANT,
+            "pvc_pre_float",
+            old_w - 10_000,
+            now + 600_000,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             rb_old,
             vec![(old_w - 1000, 0.0), (old_w, 1.5), (old_w + 10_000, 2.5)],
             "Go rollback missing pre-upgrade historical samples"
         );
-        let rb_live = query_stream_values(&mut c3, TENANT, "pvc_live_float", old_w - 10_000, now + 600_000)
-            .await
-            .unwrap();
+        let rb_live = query_stream_values(
+            &mut c3,
+            TENANT,
+            "pvc_live_float",
+            old_w - 10_000,
+            now + 600_000,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             rb_live,
             vec![
@@ -1793,14 +1861,26 @@ fn w10_02_bidirectional_pvc_upgrade_and_emergency_rollback() {
             ],
             "Go rollback missing pre-upgrade live+OOO samples"
         );
-        let rb_pre_hist = query_stream_hist_count(&mut c3, TENANT, "pvc_pre_hist", old_w - 10_000, now + 600_000)
-            .await
-            .unwrap();
+        let rb_pre_hist = query_stream_hist_count(
+            &mut c3,
+            TENANT,
+            "pvc_pre_hist",
+            old_w - 10_000,
+            now + 600_000,
+        )
+        .await
+        .unwrap();
         assert_eq!(rb_pre_hist, 1, "Go rollback missing pre-upgrade histogram");
 
-        let rb_bulk = query_stream_values(&mut c3, TENANT, "pvc_rust_bulk", old_w - 10_000, now + 600_000)
-            .await
-            .unwrap();
+        let rb_bulk = query_stream_values(
+            &mut c3,
+            TENANT,
+            "pvc_rust_bulk",
+            old_w - 10_000,
+            now + 600_000,
+        )
+        .await
+        .unwrap();
         let mut expected_bulk: Vec<(i64, f64)> = bulk_samples
             .iter()
             .map(|s| (s.timestamp_ms, s.value))
@@ -1813,10 +1893,19 @@ fn w10_02_bidirectional_pvc_upgrade_and_emergency_rollback() {
             "Go rollback missing Rust-written chunks_head/WAL/WBL samples"
         );
 
-        let rb_rust_hist = query_stream_hist_count(&mut c3, TENANT, "pvc_rust_hist", old_w - 10_000, now + 600_000)
-            .await
-            .unwrap();
-        assert_eq!(rb_rust_hist, 2, "Go rollback missing Rust-written histograms");
+        let rb_rust_hist = query_stream_hist_count(
+            &mut c3,
+            TENANT,
+            "pvc_rust_hist",
+            old_w - 10_000,
+            now + 600_000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rb_rust_hist, 2,
+            "Go rollback missing Rust-written histograms"
+        );
 
         let mut ex_req = tonic::Request::new(ingesterpb::ExemplarQueryRequest {
             start_timestamp_ms: old_w - 10_000,
@@ -1829,9 +1918,10 @@ fn w10_02_bidirectional_pvc_upgrade_and_emergency_rollback() {
                 }],
             }],
         });
-        ex_req
-            .metadata_mut()
-            .insert(LOWER_ORG_ID_HEADER_NAME, MetadataValue::try_from(TENANT).unwrap());
+        ex_req.metadata_mut().insert(
+            LOWER_ORG_ID_HEADER_NAME,
+            MetadataValue::try_from(TENANT).unwrap(),
+        );
         let ex_resp = c3.query_exemplars(ex_req).await.unwrap().into_inner();
         assert!(
             !ex_resp.timeseries.is_empty(),

@@ -68,7 +68,11 @@ impl Proxy {
                     "failed to read backend config file ({}): {}",
                     cfg.backend_config_file,
                     mimir_config::error::go_path_error(
-                        if e.raw_os_error() == Some(21) { "read" } else { "open" },
+                        if e.raw_os_error() == Some(21) {
+                            "read"
+                        } else {
+                            "open"
+                        },
                         &cfg.backend_config_file,
                         &e
                     )

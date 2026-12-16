@@ -13,14 +13,25 @@ fn run(args: &[&str]) -> mimir_cmd::CliOutcome {
 #[test]
 fn invalid_yaml_custom_tracker_matchers_fail_config_loading() {
     let dir = tempfile::tempdir().unwrap();
-    for key in ["active_series_custom_trackers", "active_series_additional_custom_trackers"] {
+    for key in [
+        "active_series_custom_trackers",
+        "active_series_additional_custom_trackers",
+    ] {
         let path = dir.path().join(format!("{key}.yaml"));
-        fs::write(&path, format!("limits:\n  {key}:\n    bad: 'not a matcher'\n")).unwrap();
-        let out = run(&["-target=ingester", &format!("-config.file={}", path.display())]);
+        fs::write(
+            &path,
+            format!("limits:\n  {key}:\n    bad: 'not a matcher'\n"),
+        )
+        .unwrap();
+        let out = run(&[
+            "-target=ingester",
+            &format!("-config.file={}", path.display()),
+        ]);
         assert_eq!(out.exit_code, 1, "{key}: {out:?}");
         assert!(
-            out.stderr
-                .contains("can't build active series matcher bad: bad matcher format: not a matcher"),
+            out.stderr.contains(
+                "can't build active series matcher bad: bad matcher format: not a matcher"
+            ),
             "{key}: {}",
             out.stderr
         );
@@ -32,7 +43,10 @@ fn invalid_yaml_custom_tracker_matchers_fail_config_loading() {
         "limits:\n  active_series_custom_trackers:\n    good: '{team=\"a\"}'\n  active_series_additional_custom_trackers:\n    more: '{team=~\"b.*\"}'\n",
     )
     .unwrap();
-    let out = run(&["-target=ingester", &format!("-config.file={}", ok.display())]);
+    let out = run(&[
+        "-target=ingester",
+        &format!("-config.file={}", ok.display()),
+    ]);
     assert_eq!(out.exit_code, 0, "{}", out.stderr);
 }
 

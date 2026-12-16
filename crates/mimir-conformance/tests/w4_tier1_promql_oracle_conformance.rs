@@ -38,7 +38,7 @@ fn format_float(v: f64) -> String {
     } else if v == 0.0 && v.is_sign_negative() {
         "-0".to_string()
     } else {
-mimir_promql::engine::value::format_go_float(v)
+        mimir_promql::engine::value::format_go_float(v)
     }
 }
 
@@ -108,11 +108,8 @@ fn json_histogram(h: &HistogramJson) -> FloatHistogram {
 fn build_storage(series: &[PromSeriesJson]) -> Arc<MemoryStorage> {
     let mut out = Vec::new();
     for s in series {
-        let labels = Labels::from_pairs(
-            s.labels
-                .iter()
-                .map(|l| (l.name.as_str(), l.value.as_str())),
-        );
+        let labels =
+            Labels::from_pairs(s.labels.iter().map(|l| (l.name.as_str(), l.value.as_str())));
         let mut samples = Vec::new();
         for f in &s.samples {
             samples.push(StorageSample::Float(FPoint::new(f.t, f.v)));
@@ -156,9 +153,15 @@ fn matrix_series() -> Vec<PromSeriesJson> {
         count_float: count,
         sum,
         is_float: true,
-        positive_spans: vec![SpanJson { offset: 0, length: 2 }],
+        positive_spans: vec![SpanJson {
+            offset: 0,
+            length: 2,
+        }],
         positive_counts: pb,
-        negative_spans: vec![SpanJson { offset: 1, length: 1 }],
+        negative_spans: vec![SpanJson {
+            offset: 1,
+            length: 1,
+        }],
         negative_counts: vec![2.0],
         ..HistogramJson::default()
     };
@@ -247,7 +250,12 @@ fn range(expr: &str) -> PromQueryJson {
     }
 }
 
-fn diff(label: &str, expr: &str, actual: &PromQueryResultJson, expected: &PromQueryResultJson) -> Vec<String> {
+fn diff(
+    label: &str,
+    expr: &str,
+    actual: &PromQueryResultJson,
+    expected: &PromQueryResultJson,
+) -> Vec<String> {
     let mut out = Vec::new();
     if actual.kind != expected.kind {
         out.push(format!(
@@ -498,8 +506,10 @@ fn slice5_promql_edge_matrix_matches_go() {
             "{} divergence(s):
 {}",
             failures.len(),
-            failures.join("
-")
+            failures.join(
+                "
+"
+            )
         );
     }
 
@@ -539,8 +549,10 @@ fn slice5_promql_edge_matrix_matches_go() {
             "{} delayed-name-removal divergence(s):
 {}",
             failures.len(),
-            failures.join("
-")
+            failures.join(
+                "
+"
+            )
         );
     }
 }
@@ -642,17 +654,12 @@ fn rust_mimir_result(req: &PromQueryJson, storage: Arc<MemoryStorage>) -> PromQu
 }
 
 fn rust_prom_result(req: &PromQueryJson, series: &[PromSeriesJson]) -> PromQueryResultJson {
-    use mimir_promql::engine::{
-        Engine, EngineOpts, StaticSeries, StorageSample, StorageSeries,
-    };
+    use mimir_promql::engine::{Engine, EngineOpts, StaticSeries, StorageSample, StorageSeries};
 
     let mut storage_series = Vec::new();
     for s in series {
-        let labels = Labels::from_pairs(
-            s.labels
-                .iter()
-                .map(|l| (l.name.as_str(), l.value.as_str())),
-        );
+        let labels =
+            Labels::from_pairs(s.labels.iter().map(|l| (l.name.as_str(), l.value.as_str())));
         let mut samples = Vec::new();
         for f in &s.samples {
             samples.push(StorageSample {
@@ -673,10 +680,8 @@ fn rust_prom_result(req: &PromQueryJson, series: &[PromSeriesJson]) -> PromQuery
             });
         }
         samples.sort_by_key(|s| s.t);
-        storage_series.push(
-            Box::new(StorageSeries::new(labels, samples))
-                as Box<dyn mimir_promql::engine::StorageSeriesTrait>
-        );
+        storage_series.push(Box::new(StorageSeries::new(labels, samples))
+            as Box<dyn mimir_promql::engine::StorageSeriesTrait>);
     }
     let queryable = Arc::new(StaticSeries::new(storage_series));
     let engine = Engine::new(EngineOpts {
@@ -786,7 +791,9 @@ fn rust_prom_result(req: &PromQueryJson, series: &[PromSeriesJson]) -> PromQuery
 fn normalize(mut result: PromQueryResultJson) -> PromQueryResultJson {
     result.warnings.sort();
     result.infos.sort();
-    result.vector.sort_by(|a, b| a.metric.cmp(&b.metric).then(a.t.cmp(&b.t)));
+    result
+        .vector
+        .sort_by(|a, b| a.metric.cmp(&b.metric).then(a.t.cmp(&b.t)));
     result.matrix.sort_by(|a, b| a.metric.cmp(&b.metric));
     for s in &mut result.matrix {
         s.floats.sort_by_key(|p| p.t);
@@ -794,4 +801,3 @@ fn normalize(mut result: PromQueryResultJson) -> PromQueryResultJson {
     }
     result
 }
-

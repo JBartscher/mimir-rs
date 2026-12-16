@@ -206,7 +206,10 @@ fn multi_cycle_compaction_retention_and_churn_working_set_plateaus() {
             let mut app = db.appender();
             app.append_float(
                 None,
-                &[("__name__", "persistent_metric_0"), ("instance", "inst-000")],
+                &[
+                    ("__name__", "persistent_metric_0"),
+                    ("instance", "inst-000"),
+                ],
                 trigger_t,
                 1.0,
             )

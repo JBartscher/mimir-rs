@@ -128,7 +128,11 @@ async fn start_pair(extra_yaml: &str, extra_args: &[&str]) -> PairInstance {
     for (port, label, proc) in [(go_http, "go", &go_proc), (rust_http, "rust", &rust_proc)] {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            if let Ok(r) = client.get(format!("http://127.0.0.1:{port}/ready")).send().await {
+            if let Ok(r) = client
+                .get(format!("http://127.0.0.1:{port}/ready"))
+                .send()
+                .await
+            {
                 if r.status().as_u16() == 200 {
                     break;
                 }
@@ -170,7 +174,11 @@ async fn p0_1_runtime_config_and_user_limits_return_404_when_unconfigured() {
             .unwrap();
         assert_eq!(gr.status().as_u16(), 404, "go {path}");
         assert_eq!(rr.status().as_u16(), 404, "rust {path}");
-        assert_eq!(rr.text().await.unwrap(), gr.text().await.unwrap(), "body {path}");
+        assert_eq!(
+            rr.text().await.unwrap(),
+            gr.text().await.unwrap(),
+            "body {path}"
+        );
     }
 }
 
@@ -198,7 +206,10 @@ ruler_storage:
     .unwrap();
 
     let run_print = |bin: &Path, extra: &[&str]| {
-        let mut args = vec![format!("-config.file={}", cfg_path.display()), "-print.config".to_string()];
+        let mut args = vec![
+            format!("-config.file={}", cfg_path.display()),
+            "-print.config".to_string(),
+        ];
         args.extend(extra.iter().map(|s| (*s).to_string()));
         Command::new(bin)
             .args(&args)
@@ -207,32 +218,90 @@ ruler_storage:
             .unwrap()
     };
 
-    let go_out = run_print(&go_bin, &["-common.storage.backend=filesystem", "-ruler.enable-api=True"]);
-    let rust_out = run_print(&rust_bin, &["-common.storage.backend=filesystem", "-ruler.enable-api=True"]);
-    assert!(go_out.status.success(), "go failed: {}", String::from_utf8_lossy(&go_out.stderr));
-    assert!(rust_out.status.success(), "rust failed: {}", String::from_utf8_lossy(&rust_out.stderr));
+    let go_out = run_print(
+        &go_bin,
+        &[
+            "-common.storage.backend=filesystem",
+            "-ruler.enable-api=True",
+        ],
+    );
+    let rust_out = run_print(
+        &rust_bin,
+        &[
+            "-common.storage.backend=filesystem",
+            "-ruler.enable-api=True",
+        ],
+    );
+    assert!(
+        go_out.status.success(),
+        "go failed: {}",
+        String::from_utf8_lossy(&go_out.stderr)
+    );
+    assert!(
+        rust_out.status.success(),
+        "rust failed: {}",
+        String::from_utf8_lossy(&rust_out.stderr)
+    );
 
     let go_yaml: Value = serde_yaml::from_slice(&go_out.stdout).unwrap();
     let rust_yaml: Value = serde_yaml::from_slice(&rust_out.stdout).unwrap();
 
-    assert_eq!(rust_yaml["multitenancy_enabled"], go_yaml["multitenancy_enabled"]);
+    assert_eq!(
+        rust_yaml["multitenancy_enabled"],
+        go_yaml["multitenancy_enabled"]
+    );
     assert_eq!(rust_yaml["no_auth_tenant"], Value::String("12345".into()));
     assert_eq!(rust_yaml["no_auth_tenant"], go_yaml["no_auth_tenant"]);
-    assert_eq!(rust_yaml["blocks_storage"]["storage_prefix"], go_yaml["blocks_storage"]["storage_prefix"]);
-    assert_eq!(rust_yaml["limits"]["max_global_series_per_user"], Value::Number(1000.into()));
-    assert_eq!(rust_yaml["limits"]["max_global_series_per_user"], go_yaml["limits"]["max_global_series_per_user"]);
-    assert_eq!(rust_yaml["limits"]["ha_cluster_label"], Value::String("True".into()));
-    assert_eq!(rust_yaml["limits"]["ha_cluster_label"], go_yaml["limits"]["ha_cluster_label"]);
-    assert_eq!(rust_yaml["ruler_storage"]["backend"], Value::String("filesystem".into()));
-    assert_eq!(rust_yaml["ruler_storage"]["backend"], go_yaml["ruler_storage"]["backend"]);
+    assert_eq!(
+        rust_yaml["blocks_storage"]["storage_prefix"],
+        go_yaml["blocks_storage"]["storage_prefix"]
+    );
+    assert_eq!(
+        rust_yaml["limits"]["max_global_series_per_user"],
+        Value::Number(1000.into())
+    );
+    assert_eq!(
+        rust_yaml["limits"]["max_global_series_per_user"],
+        go_yaml["limits"]["max_global_series_per_user"]
+    );
+    assert_eq!(
+        rust_yaml["limits"]["ha_cluster_label"],
+        Value::String("True".into())
+    );
+    assert_eq!(
+        rust_yaml["limits"]["ha_cluster_label"],
+        go_yaml["limits"]["ha_cluster_label"]
+    );
+    assert_eq!(
+        rust_yaml["ruler_storage"]["backend"],
+        Value::String("filesystem".into())
+    );
+    assert_eq!(
+        rust_yaml["ruler_storage"]["backend"],
+        go_yaml["ruler_storage"]["backend"]
+    );
     assert_eq!(rust_yaml["ruler"]["enable_api"], Value::Bool(true));
-    assert_eq!(rust_yaml["ruler"]["enable_api"], go_yaml["ruler"]["enable_api"]);
+    assert_eq!(
+        rust_yaml["ruler"]["enable_api"],
+        go_yaml["ruler"]["enable_api"]
+    );
 
     for sec in ["block_builder", "block_builder_scheduler", "usage_tracker"] {
-        assert!(!rust_yaml[sec].is_null(), "missing {sec} in rust -print.config");
+        assert!(
+            !rust_yaml[sec].is_null(),
+            "missing {sec} in rust -print.config"
+        );
         assert_eq!(
-            rust_yaml[sec].as_mapping().unwrap().keys().collect::<Vec<_>>(),
-            go_yaml[sec].as_mapping().unwrap().keys().collect::<Vec<_>>(),
+            rust_yaml[sec]
+                .as_mapping()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            go_yaml[sec]
+                .as_mapping()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
             "{sec} keys"
         );
     }
@@ -246,8 +315,14 @@ ruler_storage:
     );
 
     for flag in ["-print.config", "-modules"] {
-        let go_e = Command::new(&go_bin).args(["-target=", flag]).output().unwrap();
-        let rs_e = Command::new(&rust_bin).args(["-target=", flag]).output().unwrap();
+        let go_e = Command::new(&go_bin)
+            .args(["-target=", flag])
+            .output()
+            .unwrap();
+        let rs_e = Command::new(&rust_bin)
+            .args(["-target=", flag])
+            .output()
+            .unwrap();
         assert!(!go_e.status.success(), "go -target= {flag}");
         assert!(!rs_e.status.success(), "rust -target= {flag}");
     }
@@ -309,7 +384,10 @@ limits:
             .await
             .unwrap();
         let r = client
-            .get(format!("http://127.0.0.1:{}/runtime_config{q}", p.rust_http))
+            .get(format!(
+                "http://127.0.0.1:{}/runtime_config{q}",
+                p.rust_http
+            ))
             .send()
             .await
             .unwrap();
@@ -318,19 +396,40 @@ limits:
         let g_txt = g.text().await.unwrap();
         let r_txt = r.text().await.unwrap();
         if r_txt != g_txt {
-            let first = g_txt.lines().zip(r_txt.lines()).position(|(a, b)| a != b).unwrap_or(0);
-            let ctx = |s: &str| s.lines().skip(first.saturating_sub(3)).take(10).collect::<Vec<_>>().join("\n");
-            panic!("/runtime_config{q} differs at line {}:\n--- go ---\n{}\n--- rust ---\n{}", first + 1, ctx(&g_txt), ctx(&r_txt));
+            let first = g_txt
+                .lines()
+                .zip(r_txt.lines())
+                .position(|(a, b)| a != b)
+                .unwrap_or(0);
+            let ctx = |s: &str| {
+                s.lines()
+                    .skip(first.saturating_sub(3))
+                    .take(10)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            panic!(
+                "/runtime_config{q} differs at line {}:\n--- go ---\n{}\n--- rust ---\n{}",
+                first + 1,
+                ctx(&g_txt),
+                ctx(&r_txt)
+            );
         }
     }
 
     let g_cfg = client
-        .get(format!("http://127.0.0.1:{}/config?mode=diff&mode=defaults", p.go_http))
+        .get(format!(
+            "http://127.0.0.1:{}/config?mode=diff&mode=defaults",
+            p.go_http
+        ))
         .send()
         .await
         .unwrap();
     let r_cfg = client
-        .get(format!("http://127.0.0.1:{}/config?mode=diff&mode=defaults", p.rust_http))
+        .get(format!(
+            "http://127.0.0.1:{}/config?mode=diff&mode=defaults",
+            p.rust_http
+        ))
         .send()
         .await
         .unwrap();
@@ -375,7 +474,10 @@ limits:
         .await
         .unwrap();
     let r_ep = client
-        .get(format!("http://127.0.0.1:{}/runtime_config", p_ep.rust_http))
+        .get(format!(
+            "http://127.0.0.1:{}/runtime_config",
+            p_ep.rust_http
+        ))
         .send()
         .await
         .unwrap()
@@ -391,13 +493,19 @@ async fn p1_3_user_limits_federation_422_multi_header_and_noauth_metadata() {
     let rt_path = tmp.path().join("runtime.yaml");
     fs::write(&rt_path, "overrides: {}\n").unwrap();
 
-    let extra = format!("multitenancy_enabled: true\nruntime_config:\n  file: {}\n", rt_path.display());
+    let extra = format!(
+        "multitenancy_enabled: true\nruntime_config:\n  file: {}\n",
+        rt_path.display()
+    );
     let p = start_pair(&extra, &[]).await;
 
     let client = reqwest::Client::new();
     for (hdrs, want_status) in [
         (vec![("X-Scope-OrgID", "orgA|orgB")], 422u16),
-        (vec![("X-Scope-OrgID", "orgA"), ("X-Scope-OrgID", "orgB")], 200),
+        (
+            vec![("X-Scope-OrgID", "orgA"), ("X-Scope-OrgID", "orgB")],
+            200,
+        ),
         (vec![("X-Scope-OrgID", "bad/tenant")], 401),
     ] {
         let call = |port: u16| {
@@ -415,7 +523,10 @@ async fn p1_3_user_limits_federation_422_multi_header_and_noauth_metadata() {
         let (gs, gb) = call(p.go_http).await;
         let (rs, rb) = call(p.rust_http).await;
         assert_eq!(gs, want_status, "go status hdrs={hdrs:?} body={gb:?}");
-        assert_eq!(rs, gs, "rust vs go status hdrs={hdrs:?} body={rb:?} vs {gb:?}");
+        assert_eq!(
+            rs, gs,
+            "rust vs go status hdrs={hdrs:?} body={rb:?} vs {gb:?}"
+        );
         if want_status != 200 {
             assert_eq!(rb, gb, "error body hdrs={hdrs:?}");
         }
@@ -435,7 +546,10 @@ async fn p1_3_user_limits_federation_422_multi_header_and_noauth_metadata() {
         &[],
     ).await;
     let g2: serde_json::Value = client
-        .get(format!("http://127.0.0.1:{}/api/v1/user_limits", p2.go_http))
+        .get(format!(
+            "http://127.0.0.1:{}/api/v1/user_limits",
+            p2.go_http
+        ))
         .send()
         .await
         .unwrap()
@@ -443,7 +557,10 @@ async fn p1_3_user_limits_federation_422_multi_header_and_noauth_metadata() {
         .await
         .unwrap();
     let r2: serde_json::Value = client
-        .get(format!("http://127.0.0.1:{}/api/v1/user_limits", p2.rust_http))
+        .get(format!(
+            "http://127.0.0.1:{}/api/v1/user_limits",
+            p2.rust_http
+        ))
         .send()
         .await
         .unwrap()
@@ -453,7 +570,10 @@ async fn p1_3_user_limits_federation_422_multi_header_and_noauth_metadata() {
     assert_eq!(g2["max_global_series_per_user"], 7777);
     let go_obj = g2.as_object().unwrap();
     let rs_obj = r2.as_object().unwrap();
-    assert_eq!(rs_obj.keys().collect::<Vec<_>>(), go_obj.keys().collect::<Vec<_>>());
+    assert_eq!(
+        rs_obj.keys().collect::<Vec<_>>(),
+        go_obj.keys().collect::<Vec<_>>()
+    );
     for (k, gv) in go_obj {
         assert_eq!(rs_obj[k].as_f64(), gv.as_f64(), "user_limits field {k}");
     }
@@ -463,10 +583,7 @@ async fn p1_3_user_limits_federation_422_multi_header_and_noauth_metadata() {
 async fn p1_6_p1_7_p1_8_p2_2_httpgrpc_urls_headers_compression_and_cost_attribution() {
     let p = start_pair("", &["-cost-attribution.registry-path=/usage-metrics"]).await;
 
-    let client = reqwest::Client::builder()
-        .no_gzip()
-        .build()
-        .unwrap();
+    let client = reqwest::Client::builder().no_gzip().build().unwrap();
     let mut ca_results = Vec::new();
     for port in [p.go_http, p.rust_http] {
         let post_resp = client
@@ -498,10 +615,16 @@ async fn p1_6_p1_7_p1_8_p2_2_httpgrpc_urls_headers_compression_and_cost_attribut
             .headers()
             .get("content-encoding")
             .map(|v| v.to_str().unwrap().to_string());
-        assert!(ct.starts_with("text/plain;"), "expected text/plain on cost attribution, got {ct}");
+        assert!(
+            ct.starts_with("text/plain;"),
+            "expected text/plain on cost attribution, got {ct}"
+        );
         ca_results.push((ct, ce));
     }
-    assert_eq!(ca_results[1], ca_results[0], "cost attribution content-type/encoding parity");
+    assert_eq!(
+        ca_results[1], ca_results[0],
+        "cost attribution content-type/encoding parity"
+    );
 
     let go_ch = Endpoint::from_shared(format!("http://127.0.0.1:{}", p.go_grpc))
         .unwrap()
@@ -539,7 +662,8 @@ async fn p1_6_p1_7_p1_8_p2_2_httpgrpc_urls_headers_compression_and_cost_attribut
 
     let with_org = |r: HttpRequest| {
         let mut tr = tonic::Request::new(r);
-        tr.metadata_mut().insert("x-scope-orgid", "tenant-1".parse().unwrap());
+        tr.metadata_mut()
+            .insert("x-scope-orgid", "tenant-1".parse().unwrap());
         tr
     };
     let g_resp = gc.handle(with_org(req())).await.unwrap().into_inner();

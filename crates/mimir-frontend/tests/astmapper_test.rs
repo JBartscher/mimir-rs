@@ -197,7 +197,11 @@ fn test_clone_expr_engine_test_cases() {
     let test_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../mimir-streamingpromql/tests/testdata");
     let test_dir = test_dir.as_path();
-    assert!(test_dir.is_dir(), "missing streaming PromQL test data {}", test_dir.display());
+    assert!(
+        test_dir.is_dir(),
+        "missing streaming PromQL test data {}",
+        test_dir.display()
+    );
     let pattern = regex::Regex::new(
         r"(?m)^eval.*(instant at [^ ]+|range from [^ ]+ to [^ ]+ step [^ ]+) (?P<expression>.*)$",
     )
@@ -228,7 +232,11 @@ fn test_clone_expr_engine_test_cases() {
             expressions.insert(expr);
         }
     }
-    assert!(expressions.len() > 100, "expected a real corpus, found {} expressions", expressions.len());
+    assert!(
+        expressions.len() > 100,
+        "expected a real corpus, found {} expressions",
+        expressions.len()
+    );
     for tc in expressions {
         let original = parse_with_options(&tc, true, true);
         let cloned = clone_expr(&original).unwrap_or_else(|e| panic!("clone failed for {tc}: {e}"));

@@ -332,7 +332,10 @@ pub fn write_offset_catalogue_to_file(
     let file_path = dir.as_ref().join(OFFSET_CATALOGUE_FILENAME);
     let mut encoded = Vec::new();
     let formatter = serde_json::ser::PrettyFormatter::with_indent(b"\t");
-    data.serialize(&mut serde_json::Serializer::with_formatter(&mut encoded, formatter))?;
+    data.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut encoded,
+        formatter,
+    ))?;
     encoded.push(b'\n');
     atomic_write_file(&file_path, &encoded)?;
     Ok(())
@@ -378,23 +381,56 @@ mod tests {
         assert!(!dir.path().join(OFFSET_CATALOGUE_FILENAME).exists());
 
         // Partial offset (50, -1) writes cluster 0.
-        cat.sync(&PartitionOffsets::new_multi_cluster(vec![50, -1])).unwrap();
+        cat.sync(&PartitionOffsets::new_multi_cluster(vec![50, -1]))
+            .unwrap();
         let data = read_offset_catalogue_from_file(dir.path()).unwrap();
-        assert_eq!(data.data[&id1.to_string()][&0], OffsetWatermark { partition: 1, offset: 50 });
+        assert_eq!(
+            data.data[&id1.to_string()][&0],
+            OffsetWatermark {
+                partition: 1,
+                offset: 50
+            }
+        );
         assert!(!data.data[&id1.to_string()].contains_key(&1));
 
         // New block id2 appears + cluster 1 gets offset 400; id1 preserves cluster 0=50 and adds cluster 1=400.
         create_dummy_block_dir(dir.path(), id2);
-        cat.sync(&PartitionOffsets::new_multi_cluster(vec![200, 400])).unwrap();
+        cat.sync(&PartitionOffsets::new_multi_cluster(vec![200, 400]))
+            .unwrap();
         let data = read_offset_catalogue_from_file(dir.path()).unwrap();
-        assert_eq!(data.data[&id1.to_string()][&0], OffsetWatermark { partition: 1, offset: 50 });
-        assert_eq!(data.data[&id1.to_string()][&1], OffsetWatermark { partition: 1, offset: 400 });
-        assert_eq!(data.data[&id2.to_string()][&0], OffsetWatermark { partition: 1, offset: 200 });
-        assert_eq!(data.data[&id2.to_string()][&1], OffsetWatermark { partition: 1, offset: 400 });
+        assert_eq!(
+            data.data[&id1.to_string()][&0],
+            OffsetWatermark {
+                partition: 1,
+                offset: 50
+            }
+        );
+        assert_eq!(
+            data.data[&id1.to_string()][&1],
+            OffsetWatermark {
+                partition: 1,
+                offset: 400
+            }
+        );
+        assert_eq!(
+            data.data[&id2.to_string()][&0],
+            OffsetWatermark {
+                partition: 1,
+                offset: 200
+            }
+        );
+        assert_eq!(
+            data.data[&id2.to_string()][&1],
+            OffsetWatermark {
+                partition: 1,
+                offset: 400
+            }
+        );
 
         // Delete id1 -> dropped on next sync.
         fs::remove_dir_all(dir.path().join(id1.to_string())).unwrap();
-        cat.sync(&PartitionOffsets::new_single_cluster(300)).unwrap();
+        cat.sync(&PartitionOffsets::new_single_cluster(300))
+            .unwrap();
         let data = read_offset_catalogue_from_file(dir.path()).unwrap();
         assert!(!data.data.contains_key(&id1.to_string()));
         assert!(data.data.contains_key(&id2.to_string()));
@@ -410,15 +446,31 @@ mod tests {
         fs::write(dir.path().join(OFFSET_CATALOGUE_FILENAME), old).unwrap();
         assert!(matches!(
             read_offset_catalogue_from_file(dir.path()),
-            Err(OffsetCatalogueError::VersionTooOld { expected: 2, got: 1 })
+            Err(OffsetCatalogueError::VersionTooOld {
+                expected: 2,
+                got: 1
+            })
         ));
 
         let cat = OffsetCatalogue::new(dir.path(), "user-1", 1, OffsetCatalogueMetrics::new(None));
-        cat.sync(&PartitionOffsets::new_multi_cluster(vec![100, 250])).unwrap();
+        cat.sync(&PartitionOffsets::new_multi_cluster(vec![100, 250]))
+            .unwrap();
         let data = read_offset_catalogue_from_file(dir.path()).unwrap();
         assert_eq!(data.version, 2);
-        assert_eq!(data.data[&id.to_string()][&0], OffsetWatermark { partition: 1, offset: 100 });
-        assert_eq!(data.data[&id.to_string()][&1], OffsetWatermark { partition: 1, offset: 250 });
+        assert_eq!(
+            data.data[&id.to_string()][&0],
+            OffsetWatermark {
+                partition: 1,
+                offset: 100
+            }
+        );
+        assert_eq!(
+            data.data[&id.to_string()][&1],
+            OffsetWatermark {
+                partition: 1,
+                offset: 250
+            }
+        );
     }
 
     #[test]
@@ -429,7 +481,12 @@ mod tests {
         let id = Ulid::from_parts(1000, 1);
         create_dummy_block_dir(&tenant_dir, id);
 
-        let cat = OffsetCatalogue::new(&tenant_dir, "tenant-a", 1, OffsetCatalogueMetrics::new(None));
+        let cat = OffsetCatalogue::new(
+            &tenant_dir,
+            "tenant-a",
+            1,
+            OffsetCatalogueMetrics::new(None),
+        );
         // Simulate concurrent close_and_delete_user_tsdb_if_idle removing the tenant dir.
         fs::remove_dir_all(&tenant_dir).unwrap();
 

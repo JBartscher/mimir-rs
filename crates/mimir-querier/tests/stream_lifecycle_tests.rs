@@ -13,8 +13,8 @@ use mimir_config::CompartmentsConfig;
 use mimir_proto::client::streaming::{MemoryConsumptionTracker, QueryLimiter};
 use mimir_proto::storepb::SeriesResponse;
 use mimir_querier::block_streaming::{
-    BlocksStoreQueryableMetrics, StoreGatewayStreamClient, StoreGatewayStreamReader,
-    StreamContext, StreamError,
+    BlocksStoreQueryableMetrics, StoreGatewayStreamClient, StoreGatewayStreamReader, StreamContext,
+    StreamError,
 };
 use mimir_querier::query_context::{query_cancellation, with_query_cancellation};
 use mimir_querier::stats::SafeStats;

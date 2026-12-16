@@ -4,15 +4,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use parking_lot::Mutex;
 use prometheus::core::{Collector, Desc};
-use prometheus::proto::{Gauge as ProtoGauge, Metric as ProtoMetric, MetricFamily, MetricType as PromMetricType};
+use prometheus::proto::{
+    Gauge as ProtoGauge, Metric as ProtoMetric, MetricFamily, MetricType as PromMetricType,
+};
 use prometheus::{Counter, CounterVec, Opts, Registry};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -41,7 +43,10 @@ impl Hasher for FastU64Hasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
         for &b in bytes {
-            self.0 = self.0.wrapping_mul(0x517cc1b727220a95).wrapping_add(u64::from(b));
+            self.0 = self
+                .0
+                .wrapping_mul(0x517cc1b727220a95)
+                .wrapping_add(u64::from(b));
         }
     }
 
@@ -467,7 +472,10 @@ pub struct MemoryConsumptionTracker {
 impl fmt::Debug for MemoryConsumptionTracker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MemoryConsumptionTracker")
-            .field("max_estimated_memory_bytes", &self.max_estimated_memory_bytes)
+            .field(
+                "max_estimated_memory_bytes",
+                &self.max_estimated_memory_bytes,
+            )
             .field("query_description", &self.query_description)
             .field("trace_id", &self.trace_id)
             .finish()
@@ -1067,7 +1075,6 @@ impl SeriesLabelsDeduplicator {
         )
     }
 
-
     /// Deduplicates borrowed string pairs with one lock acquisition for the whole batch.
     ///
     /// Results are appended to out in input order. The caller-owned post callback is invoked
@@ -1082,15 +1089,17 @@ impl SeriesLabelsDeduplicator {
         self.deduplicate_str_pairs_batch_with(batches, tracker, out, |_, _| Ok(()))
     }
 
-    pub fn deduplicate_str_pairs_batch_with(
+    pub fn deduplicate_str_pairs_batch_with<E>(
         &self,
         batches: &[&[(&str, &str)]],
         tracker: &MemoryConsumptionTracker,
         out: &mut Vec<(SharedPromLabels, u64)>,
-        mut after_each: impl FnMut(usize, &(SharedPromLabels, u64)) -> Result<(), LimitError>,
-    ) -> Result<(), LimitError> {
+        mut after_each: impl FnMut(usize, &(SharedPromLabels, u64)) -> Result<(), E>,
+    ) -> Result<(), E>
+    where
+        E: From<LimitError>,
+    {
         out.reserve(batches.len());
-        let mut state = self.state.lock();
         for (index, pairs) in batches.iter().enumerate() {
             self.metrics.series_labels_total.inc();
             let sorted = are_str_pairs_sorted_by_name(pairs);
@@ -1107,6 +1116,8 @@ impl SeriesLabelsDeduplicator {
                 }
                 PromLabels { labels }
             });
+            // Hash before locking: a custom hash function is caller code and may call back
+            // into this deduplicator (e.g. series_count()).
             let fingerprint = if let Some(hash_func) = &self.custom_hash_func {
                 hash_func(prepared.as_ref().unwrap())
             } else if let Some(labels) = &prepared {
@@ -1115,75 +1126,81 @@ impl SeriesLabelsDeduplicator {
                 hash_sorted_str_pairs(pairs.iter().copied())
             };
 
-            let equals = |existing: &PromLabels| match &prepared {
-                Some(labels) => existing == labels,
-                None => prom_labels_eq_str_pairs(existing, pairs),
-            };
-
-            let mut found = None;
-            if let Some(existing) = state.unique_series.get(&fingerprint) {
-                if equals(existing.as_prom_labels()) {
-                    self.metrics.series_labels_deduplicated.inc();
-                    found = Some(existing.clone());
-                }
-            } else {
-                let labels = match &prepared {
-                    Some(labels) => labels.clone(),
-                    None => labels_from_str_pairs(pairs),
-                };
-                tracker.increase_memory_consumption_for_labels(&labels)?;
-                #[cfg(test)]
-                self.label_build_count.fetch_add(1, Ordering::Relaxed);
-                let shared = SharedPromLabels::new(labels);
-                let canonical = self.canonical_hash(&shared, fingerprint);
-                state.unique_series.insert(fingerprint, shared.clone());
-                out.push((shared, canonical));
-                after_each(index, out.last().unwrap())?;
-                continue;
-            }
-
-            if found.is_none() {
-                if let Some(bucket) = state
-                    .conflict_series
-                    .as_ref()
-                    .and_then(|conflicts| conflicts.get(&fingerprint))
-                {
-                    for existing in bucket {
-                        if equals(existing.as_prom_labels()) {
-                            self.metrics.series_labels_deduplicated.inc();
-                            found = Some(existing.clone());
-                            break;
-                        }
-                    }
-                }
-            }
-
-            let shared = match found {
-                Some(shared) => shared,
-                None => {
-                    let labels = match &prepared {
-                        Some(labels) => labels.clone(),
-                        None => labels_from_str_pairs(pairs),
-                    };
-                    tracker.increase_memory_consumption_for_labels(&labels)?;
-                    #[cfg(test)]
-                    self.label_build_count.fetch_add(1, Ordering::Relaxed);
-                    let shared = SharedPromLabels::new(labels);
-                    let conflicts = state
-                        .conflict_series
-                        .get_or_insert_with(|| HashMap::with_hasher(FastU64BuildHasher));
-                    conflicts
-                        .entry(fingerprint)
-                        .or_default()
-                        .push(shared.clone());
-                    shared
-                }
-            };
+            let mut state = self.state.lock();
+            let shared = self.deduplicate_str_pairs_batch_entry(
+                &mut state,
+                fingerprint,
+                prepared.as_ref(),
+                pairs,
+                tracker,
+            );
+            drop(state);
+            let shared = shared.map_err(E::from)?;
             let canonical = self.canonical_hash(&shared, fingerprint);
             out.push((shared, canonical));
             after_each(index, out.last().unwrap())?;
         }
         Ok(())
+    }
+
+    fn deduplicate_str_pairs_batch_entry(
+        &self,
+        state: &mut DeduplicatorState,
+        fingerprint: u64,
+        prepared: Option<&PromLabels>,
+        pairs: &[(&str, &str)],
+        tracker: &MemoryConsumptionTracker,
+    ) -> Result<SharedPromLabels, LimitError> {
+        let equals = |existing: &PromLabels| match prepared {
+            Some(labels) => existing == labels,
+            None => prom_labels_eq_str_pairs(existing, pairs),
+        };
+        let build_labels = || match prepared {
+            Some(labels) => labels.clone(),
+            None => labels_from_str_pairs(pairs),
+        };
+
+        if let Some(existing) = state.unique_series.get(&fingerprint) {
+            if equals(existing.as_prom_labels()) {
+                self.metrics.series_labels_deduplicated.inc();
+                return Ok(existing.clone());
+            }
+        } else {
+            let labels = build_labels();
+            tracker.increase_memory_consumption_for_labels(&labels)?;
+            #[cfg(test)]
+            self.label_build_count.fetch_add(1, Ordering::Relaxed);
+            let shared = SharedPromLabels::new(labels);
+            state.unique_series.insert(fingerprint, shared.clone());
+            return Ok(shared);
+        }
+
+        if let Some(bucket) = state
+            .conflict_series
+            .as_ref()
+            .and_then(|conflicts| conflicts.get(&fingerprint))
+        {
+            for existing in bucket {
+                if equals(existing.as_prom_labels()) {
+                    self.metrics.series_labels_deduplicated.inc();
+                    return Ok(existing.clone());
+                }
+            }
+        }
+
+        let labels = build_labels();
+        tracker.increase_memory_consumption_for_labels(&labels)?;
+        #[cfg(test)]
+        self.label_build_count.fetch_add(1, Ordering::Relaxed);
+        let shared = SharedPromLabels::new(labels);
+        let conflicts = state
+            .conflict_series
+            .get_or_insert_with(|| HashMap::with_hasher(FastU64BuildHasher));
+        conflicts
+            .entry(fingerprint)
+            .or_default()
+            .push(shared.clone());
+        Ok(shared)
     }
 
     fn canonical_hash(&self, shared: &SharedPromLabels, fingerprint: u64) -> u64 {
@@ -1256,10 +1273,7 @@ tokio::task_local! {
 pub const ERR_NO_MEMORY_CONSUMPTION_TRACKER_IN_CONTEXT: &str =
     "no memory consumption tracker in context";
 
-pub async fn with_memory_tracker<F>(
-    tracker: Arc<MemoryConsumptionTracker>,
-    fut: F,
-) -> F::Output
+pub async fn with_memory_tracker<F>(tracker: Arc<MemoryConsumptionTracker>, fut: F) -> F::Output
 where
     F: std::future::Future,
 {
@@ -1396,9 +1410,7 @@ impl QueryStreamClient for tonic::codec::Streaming<ingesterpb::QueryStreamRespon
 }
 
 #[tonic::async_trait]
-impl QueryStreamClient
-    for tonic::codec::Streaming<crate::query_stream_dec::RawQueryStreamFrame>
-{
+impl QueryStreamClient for tonic::codec::Streaming<crate::query_stream_dec::RawQueryStreamFrame> {
     async fn recv(&mut self) -> Result<Option<ingesterpb::QueryStreamResponse>, StreamError> {
         match self.message().await {
             Ok(Some(msg)) => Ok(Some(msg.into_owned())),
@@ -1731,7 +1743,10 @@ impl SeriesChunksStreamReader {
         }
     }
 
-    pub async fn get_chunks(&mut self, series_index: u64) -> Result<Vec<ingesterpb::Chunk>, StreamError> {
+    pub async fn get_chunks(
+        &mut self,
+        series_index: u64,
+    ) -> Result<Vec<ingesterpb::Chunk>, StreamError> {
         if let Some(ref prev_err) = self.err {
             return Err(match prev_err {
                 StreamError::Canceled(m) => StreamError::Canceled(format!(
@@ -1857,8 +1872,7 @@ impl SeriesChunksStreamReader {
             self.raw_series_batch.clear();
         } else {
             self.raw_batch = true;
-            self.raw_series_batch =
-                std::mem::take(&mut msg.parsed_mut().streaming_series_chunks);
+            self.raw_series_batch = std::mem::take(&mut msg.parsed_mut().streaming_series_chunks);
             self.owned_series_batch.clear();
         }
         self.series_batch_offset = 0;
@@ -1952,36 +1966,66 @@ mod dedup_shared_tests {
             LabelAdapter::new("job", "api"),
         ];
 
-        let (first, h1) = dedup.deduplicate_label_pairs_shared(&pairs, &tracker).unwrap();
+        let (first, h1) = dedup
+            .deduplicate_label_pairs_shared(&pairs, &tracker)
+            .unwrap();
         let mem_after_first = tracker.current_estimated_memory_consumption_bytes();
         assert!(mem_after_first > 0);
         assert_eq!(h1, first.hash());
         assert_eq!(dedup.label_build_count(), 1);
 
-        let (second, h2) = dedup.deduplicate_label_pairs_shared(&pairs, &tracker).unwrap();
+        let (second, h2) = dedup
+            .deduplicate_label_pairs_shared(&pairs, &tracker)
+            .unwrap();
         assert!(SharedPromLabels::ptr_eq(&first, &second));
         assert_eq!(h1, h2);
-        assert_eq!(tracker.current_estimated_memory_consumption_bytes(), mem_after_first);
-        assert_eq!(dedup.label_build_count(), 1, "primed sorted pair hit must not invoke label builder");
+        assert_eq!(
+            tracker.current_estimated_memory_consumption_bytes(),
+            mem_after_first
+        );
+        assert_eq!(
+            dedup.label_build_count(),
+            1,
+            "primed sorted pair hit must not invoke label builder"
+        );
 
-        let (third, h3) = dedup.deduplicate_adapters_shared(&adapters, &tracker).unwrap();
+        let (third, h3) = dedup
+            .deduplicate_adapters_shared(&adapters, &tracker)
+            .unwrap();
         assert!(SharedPromLabels::ptr_eq(&first, &third));
         assert_eq!(h1, h3);
-        assert_eq!(tracker.current_estimated_memory_consumption_bytes(), mem_after_first);
-        assert_eq!(dedup.label_build_count(), 1, "primed sorted adapter hit must not invoke label builder");
+        assert_eq!(
+            tracker.current_estimated_memory_consumption_bytes(),
+            mem_after_first
+        );
+        assert_eq!(
+            dedup.label_build_count(),
+            1,
+            "primed sorted adapter hit must not invoke label builder"
+        );
         assert_eq!(dedup.unique_series_len(), 1);
         assert_eq!(metrics.series_labels_total.get() as u64, 3);
         assert_eq!(metrics.series_labels_deduplicated.get() as u64, 2);
 
         // Also verify priming via adapters and hitting via both adapters and pairs.
         let dedup2 = SeriesLabelsDeduplicator::new(SeriesDeduplicatorMetrics::new(None));
-        let (a_first, _) = dedup2.deduplicate_adapters_shared(&adapters, &tracker).unwrap();
+        let (a_first, _) = dedup2
+            .deduplicate_adapters_shared(&adapters, &tracker)
+            .unwrap();
         assert_eq!(dedup2.label_build_count(), 1);
-        let (a_second, _) = dedup2.deduplicate_adapters_shared(&adapters, &tracker).unwrap();
-        let (p_third, _) = dedup2.deduplicate_label_pairs_shared(&pairs, &tracker).unwrap();
+        let (a_second, _) = dedup2
+            .deduplicate_adapters_shared(&adapters, &tracker)
+            .unwrap();
+        let (p_third, _) = dedup2
+            .deduplicate_label_pairs_shared(&pairs, &tracker)
+            .unwrap();
         assert!(SharedPromLabels::ptr_eq(&a_first, &a_second));
         assert!(SharedPromLabels::ptr_eq(&a_first, &p_third));
-        assert_eq!(dedup2.label_build_count(), 1, "primed sorted hits must invoke zero builders");
+        assert_eq!(
+            dedup2.label_build_count(),
+            1,
+            "primed sorted hits must invoke zero builders"
+        );
     }
 
     #[test]
@@ -2019,23 +2063,40 @@ mod dedup_shared_tests {
             "test-collision",
             None,
         );
-        assert!(dedup_col.deduplicate_label_pairs_shared(&p1, &col_tracker).is_ok());
-        assert_eq!(col_tracker.current_estimated_memory_consumption_bytes(), p1_size);
-        assert!(dedup_col.deduplicate_label_pairs_shared(&p2, &col_tracker).is_err());
+        assert!(dedup_col
+            .deduplicate_label_pairs_shared(&p1, &col_tracker)
+            .is_ok());
+        assert_eq!(
+            col_tracker.current_estimated_memory_consumption_bytes(),
+            p1_size
+        );
+        assert!(dedup_col
+            .deduplicate_label_pairs_shared(&p2, &col_tracker)
+            .is_err());
         assert_eq!(dedup_col.conflict_bucket_len(42), 0);
         assert_eq!(dedup_col.series_count(), 1);
-        assert_eq!(col_tracker.current_estimated_memory_consumption_bytes(), p1_size);
+        assert_eq!(
+            col_tracker.current_estimated_memory_consumption_bytes(),
+            p1_size
+        );
         // Second lookup of colliding labels must still fail.
-        assert!(dedup_col.deduplicate_label_pairs_shared(&p2, &col_tracker).is_err());
+        assert!(dedup_col
+            .deduplicate_label_pairs_shared(&p2, &col_tracker)
+            .is_err());
         assert_eq!(dedup_col.conflict_bucket_len(42), 0);
         assert_eq!(dedup_col.series_count(), 1);
-        assert_eq!(col_tracker.current_estimated_memory_consumption_bytes(), p1_size);
+        assert_eq!(
+            col_tracker.current_estimated_memory_consumption_bytes(),
+            p1_size
+        );
 
         // 3. Exact budget boundary for empty-valued label (a="" -> 3 encoded bytes).
         let empty_pair = vec![cortexpb::LabelPair::from_strs("a", "")];
         let dedup_empty = SeriesLabelsDeduplicator::new(SeriesDeduplicatorMetrics::new(None));
         let two_bytes = MemoryConsumptionTracker::new_with_details(2, None, "test-empty-2", None);
-        assert!(dedup_empty.deduplicate_label_pairs_shared(&empty_pair, &two_bytes).is_err());
+        assert!(dedup_empty
+            .deduplicate_label_pairs_shared(&empty_pair, &two_bytes)
+            .is_err());
         assert_eq!(dedup_empty.series_count(), 0);
         let three_bytes = MemoryConsumptionTracker::new_with_details(3, None, "test-empty-3", None);
         let (shared, _) = dedup_empty
@@ -2084,8 +2145,12 @@ mod dedup_shared_tests {
             cortexpb::LabelPair::from_strs("job", "api"),
             cortexpb::LabelPair::from_strs("__name__", "up"),
         ];
-        let (s1, h1) = dedup.deduplicate_label_pairs_shared(&sorted, &tracker).unwrap();
-        let (s2, h2) = dedup.deduplicate_label_pairs_shared(&reversed, &tracker).unwrap();
+        let (s1, h1) = dedup
+            .deduplicate_label_pairs_shared(&sorted, &tracker)
+            .unwrap();
+        let (s2, h2) = dedup
+            .deduplicate_label_pairs_shared(&reversed, &tracker)
+            .unwrap();
         assert!(SharedPromLabels::ptr_eq(&s1, &s2));
         assert_eq!(h1, h2);
         assert_eq!(dedup.series_count(), 1);
@@ -2098,7 +2163,9 @@ mod dedup_shared_tests {
         }
         #[tonic::async_trait]
         impl QueryStreamClient for MockClient {
-            async fn recv(&mut self) -> Result<Option<ingesterpb::QueryStreamResponse>, StreamError> {
+            async fn recv(
+                &mut self,
+            ) -> Result<Option<ingesterpb::QueryStreamResponse>, StreamError> {
                 Ok(self.msgs.pop_front())
             }
             fn close_send(&mut self) {}
@@ -2160,9 +2227,16 @@ mod dedup_shared_tests {
 
         // Read series 0 from msg1 (2-series batch).
         let got0 = reader.get_chunks(0).await.expect("series 0");
-        assert_eq!(got0.as_ptr(), ptr0, "chunks Vec must be moved without cloning");
+        assert_eq!(
+            got0.as_ptr(),
+            ptr0,
+            "chunks Vec must be moved without cloning"
+        );
         assert_eq!(got0[0].data.as_ref(), &[0xAA; 16]);
-        assert_eq!(tracker.current_estimated_memory_consumption_bytes(), msg1_size);
+        assert_eq!(
+            tracker.current_estimated_memory_consumption_bytes(),
+            msg1_size
+        );
 
         // Free buffer between series 0 and series 1 (and call idempotently twice).
         reader.free_buffer();
@@ -2171,16 +2245,30 @@ mod dedup_shared_tests {
         assert_eq!(tracker.current_estimated_memory_consumption_bytes(), 0);
 
         // Unread series 1 from msg1 must still be delivered without reading msg2!
-        let got1 = reader.get_chunks(1).await.expect("series 1 after free_buffer");
-        assert_eq!(got1.as_ptr(), ptr1, "chunks Vec must be moved without cloning");
+        let got1 = reader
+            .get_chunks(1)
+            .await
+            .expect("series 1 after free_buffer");
+        assert_eq!(
+            got1.as_ptr(),
+            ptr1,
+            "chunks Vec must be moved without cloning"
+        );
         assert_eq!(got1[0].data.as_ref(), &[0xBB; 16]);
         assert_eq!(tracker.current_estimated_memory_consumption_bytes(), 0);
 
         // Series 2 advances to msg2 and charges msg2_size.
         let got2 = reader.get_chunks(2).await.expect("series 2 from msg2");
-        assert_eq!(got2.as_ptr(), ptr2, "chunks Vec must be moved without cloning");
+        assert_eq!(
+            got2.as_ptr(),
+            ptr2,
+            "chunks Vec must be moved without cloning"
+        );
         assert_eq!(got2[0].data.as_ref(), &[0xCC; 16]);
-        assert_eq!(tracker.current_estimated_memory_consumption_bytes(), msg2_size);
+        assert_eq!(
+            tracker.current_estimated_memory_consumption_bytes(),
+            msg2_size
+        );
 
         reader.free_buffer();
         assert_eq!(tracker.current_estimated_memory_consumption_bytes(), 0);
@@ -2192,11 +2280,17 @@ mod dedup_shared_tests {
         let pairs_list: Vec<Vec<cortexpb::LabelPair>> = (0..series_count)
             .map(|i| {
                 vec![
-                    cortexpb::LabelPair::from_strs("__name__", "http_request_duration_seconds_bucket"),
+                    cortexpb::LabelPair::from_strs(
+                        "__name__",
+                        "http_request_duration_seconds_bucket",
+                    ),
                     cortexpb::LabelPair::from_strs("cluster", "prod-eu-west-1"),
                     cortexpb::LabelPair::from_strs("container", "api-gateway"),
                     cortexpb::LabelPair::from_strs("env", "production"),
-                    cortexpb::LabelPair::from_strs("instance", format!("10.24.{}.{}:8080", i / 256, i % 256)),
+                    cortexpb::LabelPair::from_strs(
+                        "instance",
+                        format!("10.24.{}.{}:8080", i / 256, i % 256),
+                    ),
                     cortexpb::LabelPair::from_strs("job", "ingress-controller"),
                     cortexpb::LabelPair::from_strs("method", "POST"),
                     cortexpb::LabelPair::from_strs("namespace", "payments"),
@@ -2248,7 +2342,10 @@ mod dedup_shared_tests {
         let new_dur = t1.elapsed();
 
         assert_eq!(old_out.len(), new_out.len());
-        assert!(SharedPromLabels::ptr_eq(&new_out[0], &new_out[series_count]));
+        assert!(SharedPromLabels::ptr_eq(
+            &new_out[0],
+            &new_out[series_count]
+        ));
         eprintln!(
             "BENCH label_dedup_rf3 (1000 series x 3 replicas): old={:?} new={:?} speedup={:.2}x",
             old_dur,

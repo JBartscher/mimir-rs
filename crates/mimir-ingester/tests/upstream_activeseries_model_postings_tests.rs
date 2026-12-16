@@ -7,9 +7,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_ingester::active_series::{
     am_label_matcher_to_prom, expand_postings, is_label_value_active, merge_custom_trackers_config,
-    ActivePostings, ActiveSeries, AmMatchType, AmMatcher, BucketCountPostings, CustomTrackersConfig,
-    ListPostings, MemPostingsReader, Matchers, NativeHistogramPostings, PostingsIter,
-    MAX_NUMBER_OF_TRACKERS,
+    ActivePostings, ActiveSeries, AmMatchType, AmMatcher, BucketCountPostings,
+    CustomTrackersConfig, ListPostings, Matchers, MemPostingsReader, NativeHistogramPostings,
+    PostingsIter, MAX_NUMBER_OF_TRACKERS,
 };
 use mimir_tsdb::labels::{Labels, SymbolLabels};
 use mimir_tsdb::matcher::{LabelMatcher, MatchType};
@@ -114,7 +114,13 @@ fn test_is_label_value_active() {
 
     active_series.purge(mocked_time);
 
-    for (value, expected) in [("1", false), ("2", false), ("3", false), ("4", true), ("5", true)] {
+    for (value, expected) in [
+        ("1", false),
+        ("2", false),
+        ("3", false),
+        ("4", true),
+        ("5", true),
+    ] {
         let result = is_label_value_active(&reader, &active_series, "a", value).unwrap();
         assert_eq!(result, expected, "value {value}");
     }
@@ -418,31 +424,41 @@ fn test_custom_trackers_configs() {
             name: "empty matcher fails",
             flags: vec![f("foo:")],
             expected: CustomTrackersConfig::default(),
-            error: Some(format!(r#"invalid value "foo:" for flag -{FLAG}: semicolon-separated values should be <name>:<matcher>, but one of the sides was empty in the value 0: "foo:""#)),
+            error: Some(format!(
+                r#"invalid value "foo:" for flag -{FLAG}: semicolon-separated values should be <name>:<matcher>, but one of the sides was empty in the value 0: "foo:""#
+            )),
         },
         Tc {
             name: "empty whitespace-only matcher fails",
             flags: vec![f("foo: ")],
             expected: CustomTrackersConfig::default(),
-            error: Some(format!(r#"invalid value "foo: " for flag -{FLAG}: semicolon-separated values should be <name>:<matcher>, but one of the sides was empty in the value 0: "foo: ""#)),
+            error: Some(format!(
+                r#"invalid value "foo: " for flag -{FLAG}: semicolon-separated values should be <name>:<matcher>, but one of the sides was empty in the value 0: "foo: ""#
+            )),
         },
         Tc {
             name: "second empty whitespace-only matcher fails",
             flags: vec![f("foo: ;bar:{}")],
             expected: CustomTrackersConfig::default(),
-            error: Some(format!(r#"invalid value "foo: ;bar:{{}}" for flag -{FLAG}: semicolon-separated values should be <name>:<matcher>, but one of the sides was empty in the value 0: "foo: ""#)),
+            error: Some(format!(
+                r#"invalid value "foo: ;bar:{{}}" for flag -{FLAG}: semicolon-separated values should be <name>:<matcher>, but one of the sides was empty in the value 0: "foo: ""#
+            )),
         },
         Tc {
             name: "empty name fails",
             flags: vec![f(":{}")],
             expected: CustomTrackersConfig::default(),
-            error: Some(format!(r#"invalid value ":{{}}" for flag -{FLAG}: semicolon-separated values should be <name>:<matcher>, but one of the sides was empty in the value 0: ":{{}}""#)),
+            error: Some(format!(
+                r#"invalid value ":{{}}" for flag -{FLAG}: semicolon-separated values should be <name>:<matcher>, but one of the sides was empty in the value 0: ":{{}}""#
+            )),
         },
         Tc {
             name: "empty whitespace-only name fails",
             flags: vec![f(" :{}")],
             expected: CustomTrackersConfig::default(),
-            error: Some(format!(r#"invalid value " :{{}}" for flag -{FLAG}: semicolon-separated values should be <name>:<matcher>, but one of the sides was empty in the value 0: " :{{}}""#)),
+            error: Some(format!(
+                r#"invalid value " :{{}}" for flag -{FLAG}: semicolon-separated values should be <name>:<matcher>, but one of the sides was empty in the value 0: " :{{}}""#
+            )),
         },
         Tc {
             name: "one matcher",
@@ -472,13 +488,17 @@ fn test_custom_trackers_configs() {
             name: "two matchers with same name in same flag",
             flags: vec![f(r#"foo:{foo="bar"};foo:{boo="bam"}"#)],
             expected: CustomTrackersConfig::default(),
-            error: Some(format!(r#"invalid value "foo:{{foo=\"bar\"}};foo:{{boo=\"bam\"}}" for flag -{FLAG}: matcher "foo" for active series custom trackers is provided twice"#)),
+            error: Some(format!(
+                r#"invalid value "foo:{{foo=\"bar\"}};foo:{{boo=\"bam\"}}" for flag -{FLAG}: matcher "foo" for active series custom trackers is provided twice"#
+            )),
         },
         Tc {
             name: "two matchers with same name in separate flags",
             flags: vec![f(r#"foo:{foo="bar"}"#), f(r#"foo:{boo="bam"}"#)],
             expected: CustomTrackersConfig::default(),
-            error: Some(format!(r#"invalid value "foo:{{boo=\"bam\"}}" for flag -{FLAG}: matcher "foo" for active series custom trackers is provided more than once"#)),
+            error: Some(format!(
+                r#"invalid value "foo:{{boo=\"bam\"}}" for flag -{FLAG}: matcher "foo" for active series custom trackers is provided more than once"#
+            )),
         },
     ];
 
@@ -605,8 +625,7 @@ fn test_trackers_configs_deserialization() {
     // ShouldDeserializeCorrectInput
     {
         let config = yaml_unmarshal(correct_input).expect("failed do deserialize Matchers");
-        let expected_config =
-            must_new_from_map(&[("baz", "{baz='bar'}"), ("foo", "{foo='bar'}")]);
+        let expected_config = must_new_from_map(&[("baz", "{baz='bar'}"), ("foo", "{foo='bar'}")]);
         assert_eq!(expected_config.to_string(), config.to_string());
     }
 
@@ -783,18 +802,27 @@ fn test_merge_custom_trackers_config() {
         let merged = merge_custom_trackers_config(&first, &second);
         assert_eq!(expected.source, merged.source, "case {name:?}");
         assert_eq!(expected.config, merged.config, "case {name:?}");
-        assert_eq!(expected.canonical_string, merged.canonical_string, "case {name:?}");
+        assert_eq!(
+            expected.canonical_string, merged.canonical_string,
+            "case {name:?}"
+        );
 
         // The original configs should NOT have been changed.
         let expected_first = must_new_from_yaml(first_s);
         assert_eq!(expected_first.source, first.source, "case {name:?}");
         assert_eq!(expected_first.config, first.config, "case {name:?}");
-        assert_eq!(expected_first.canonical_string, first.canonical_string, "case {name:?}");
+        assert_eq!(
+            expected_first.canonical_string, first.canonical_string,
+            "case {name:?}"
+        );
 
         let expected_second = must_new_from_yaml(second_s);
         assert_eq!(expected_second.source, second.source, "case {name:?}");
         assert_eq!(expected_second.config, second.config, "case {name:?}");
-        assert_eq!(expected_second.canonical_string, second.canonical_string, "case {name:?}");
+        assert_eq!(
+            expected_second.canonical_string, second.canonical_string,
+            "case {name:?}"
+        );
     }
 }
 
@@ -811,7 +839,10 @@ fn test_custom_trackers_config_validate() {
     let tests = vec![
         Tc {
             name: "within limit",
-            config: vec![("tracker1", r#"{foo="bar"}"#), ("tracker2", r#"{baz="qux"}"#)],
+            config: vec![
+                ("tracker1", r#"{foo="bar"}"#),
+                ("tracker2", r#"{baz="qux"}"#),
+            ],
             length: 5,
             expect_error: false,
             error_contains: "",
@@ -894,13 +925,22 @@ fn test_matcher_matches_series() {
         ("does_not_have_foo_label", r#"{foo=""}"#),
         ("has_foo_and_bar_starts_with_1", r#"{foo!="", bar=~"1.*"}"#),
         ("has_foo_label", r#"{foo!=""}"#),
-        ("has_foo_and_is_not_true_or_false", r#"{foo!="", foo!~"(true|false)"}"#),
+        (
+            "has_foo_and_is_not_true_or_false",
+            r#"{foo!="", foo!~"(true|false)"}"#,
+        ),
         ("foo_is_true", r#"{foo="true"}"#),
         ("foo_is_false", r#"{foo="false"}"#),
-        ("foo_is_true_bar_starts_with_1", r#"{foo="true", bar=~"1.*"}"#),
+        (
+            "foo_is_true_bar_starts_with_1",
+            r#"{foo="true", bar=~"1.*"}"#,
+        ),
         ("foo_is_true_bar_is_100", r#"{foo="true", bar="100"}"#),
         ("baz_is_boolean", r#"{baz=~"true|false"}"#),
-        ("baz_is_boolean_zzz_is_ok", r#"{baz=~"true|false", zzz="ok"}"#),
+        (
+            "baz_is_boolean_zzz_is_ok",
+            r#"{baz=~"true|false", zzz="ok"}"#,
+        ),
     ]));
 
     #[allow(clippy::type_complexity)]
@@ -1018,7 +1058,12 @@ fn test_matcher_matches_series() {
         ),
         // Complex combinations
         (
-            vec![("foo", "true"), ("bar", "123"), ("baz", "true"), ("zzz", "ok")],
+            vec![
+                ("foo", "true"),
+                ("bar", "123"),
+                ("baz", "true"),
+                ("zzz", "ok"),
+            ],
             vec![
                 "bar_starts_with_1",
                 "baz_is_boolean",
@@ -1030,7 +1075,12 @@ fn test_matcher_matches_series() {
             ],
         ),
         (
-            vec![("foo", "false"), ("bar", "155"), ("baz", "false"), ("zzz", "ok")],
+            vec![
+                ("foo", "false"),
+                ("bar", "155"),
+                ("baz", "false"),
+                ("zzz", "ok"),
+            ],
             vec![
                 "bar_starts_with_1",
                 "baz_is_boolean",

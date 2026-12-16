@@ -12,12 +12,12 @@ mod support {
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use support::*;
 use mimir_proto::streamingpromqlpb::planning::EncodedQueryPlan;
 use mimir_streamingpromql::planning::{
     decode_nodes, decode_parameters, QueryContext, QueryPlanOptimizationPass, QueryPlanVersion,
 };
 use prost::Message;
+use support::*;
 
 struct GoEncodedPlan {
     expr: String,
@@ -90,7 +90,10 @@ fn decode_hex(hex: &str) -> Vec<u8> {
 fn decode_plan(plan: &GoEncodedPlan) -> QueryPlan {
     let encoded = EncodedQueryPlan::decode(decode_hex(&plan.plan_hex).as_slice()).unwrap();
     let mut root = decode_nodes(&encoded, &[encoded.root_node]).unwrap_or_else(|err| {
-        panic!("{} (instant={}): could not decode plan: {err}", plan.expr, plan.instant)
+        panic!(
+            "{} (instant={}): could not decode plan: {err}",
+            plan.expr, plan.instant
+        )
     });
     QueryPlan {
         root: Some(root.remove(0)),

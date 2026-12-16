@@ -19,7 +19,10 @@ pub struct Context {
 
 impl Context {
     pub fn new(command: Vec<String>) -> Self {
-        Self { command, ..Self::default() }
+        Self {
+            command,
+            ..Self::default()
+        }
     }
 
     /// Test/builder helper: `ctx.with_flag("address", "http://x")` (repeat for cumulative flags).
@@ -34,7 +37,10 @@ impl Context {
     }
 
     pub fn set_flag(&mut self, name: &str, value: &str, explicit: bool) {
-        self.flags.entry(name.to_string()).or_default().push(value.to_string());
+        self.flags
+            .entry(name.to_string())
+            .or_default()
+            .push(value.to_string());
         if explicit {
             self.explicit.insert(name.to_string());
         }
@@ -48,7 +54,10 @@ impl Context {
         if !self.args.contains_key(name) {
             self.arg_order.push(name.to_string());
         }
-        self.args.entry(name.to_string()).or_default().push(value.to_string());
+        self.args
+            .entry(name.to_string())
+            .or_default()
+            .push(value.to_string());
     }
 
     /// `"rules sync"`.

@@ -14,14 +14,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use mimir_common::native_histogram::{
+    HistogramOpts as NativeHistogramOpts, HistogramVec, SingleHistogram, DEF_BUCKETS,
+};
 use mimir_config::KafkaConfig;
 use mimir_proto::cortexpb::{self, is_client_error_cause, ErrorCause};
 use mimir_proto::symbols::V2_COMMON_SYMBOLS_LIST;
 use mimir_proto::zerocopy::{BorrowedWriteRequest, WriteRequestScratch};
 use parking_lot::Mutex as SyncMutex;
-use mimir_common::native_histogram::{
-    HistogramOpts as NativeHistogramOpts, HistogramVec, SingleHistogram, DEF_BUCKETS,
-};
 use prometheus::{Counter, CounterVec, Opts, Registry};
 use thiserror::Error;
 use tokio::sync::{mpsc, watch, Mutex};
@@ -233,18 +233,14 @@ fn borrowed_write_request_to_owned_with_backing(
 // ---------------------------------------------------------------------------
 
 pub trait PreCommitNotifier: Send + Sync + 'static {
-    fn notify_pre_commit(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>>;
+    fn notify_pre_commit(&self) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>>;
 }
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoOpPreCommitNotifier;
 
 impl PreCommitNotifier for NoOpPreCommitNotifier {
-    fn notify_pre_commit(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+    fn notify_pre_commit(&self) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -254,10 +250,7 @@ impl PreCommitNotifier for NoOpPreCommitNotifier {
 pub enum LogPolicy {
     Always,
     DoNotLog,
-    Sampled {
-        should_log: bool,
-        reason: String,
-    },
+    Sampled { should_log: bool, reason: String },
 }
 
 /// Rate-limited error sampler matching `pkg/util/log.Sampler`.
@@ -319,7 +312,11 @@ impl PusherError {
         }
     }
 
-    pub fn ingester(cause: ErrorCause, grpc_code: impl Into<String>, msg: impl Into<String>) -> Self {
+    pub fn ingester(
+        cause: ErrorCause,
+        grpc_code: impl Into<String>,
+        msg: impl Into<String>,
+    ) -> Self {
         Self {
             message: msg.into(),
             cause: Some(cause),
@@ -694,24 +691,25 @@ impl PusherConsumer {
             return Ok(());
         }
 
-        let bytes_per_tenant: HashMap<String, usize> = if self.kafka_cfg.ingestion_concurrency_max > 0 {
-            let mut map: HashMap<String, usize> = HashMap::new();
-            for rec in &records {
-                if let Ok(tenant) = std::str::from_utf8(&rec.key) {
-                    if let Some(entry) = map.get_mut(tenant) {
-                        *entry += rec.value.len();
+        let bytes_per_tenant: HashMap<String, usize> =
+            if self.kafka_cfg.ingestion_concurrency_max > 0 {
+                let mut map: HashMap<String, usize> = HashMap::new();
+                for rec in &records {
+                    if let Ok(tenant) = std::str::from_utf8(&rec.key) {
+                        if let Some(entry) = map.get_mut(tenant) {
+                            *entry += rec.value.len();
+                        } else {
+                            map.insert(tenant.to_owned(), rec.value.len());
+                        }
                     } else {
-                        map.insert(tenant.to_owned(), rec.value.len());
+                        let tenant = String::from_utf8_lossy(&rec.key).into_owned();
+                        *map.entry(tenant).or_insert(0) += rec.value.len();
                     }
-                } else {
-                    let tenant = String::from_utf8_lossy(&rec.key).into_owned();
-                    *map.entry(tenant).or_insert(0) += rec.value.len();
                 }
-            }
-            map
-        } else {
-            HashMap::new()
-        };
+                map
+            } else {
+                HashMap::new()
+            };
 
         let sampler = if self.fallback_client_error_sample_rate > 0 {
             Some(Arc::new(ErrorSampler::new(
@@ -757,13 +755,12 @@ impl PusherConsumer {
             let mut scratch = take_wr_scratch();
             for rec in records {
                 let tenant_id_cow = String::from_utf8_lossy(&rec.key);
-                let version = parse_record_version(
-                    rec.headers.iter().map(|(k, v)| (k.as_str(), v.as_ref())),
-                );
+                let version =
+                    parse_record_version(rec.headers.iter().map(|(k, v)| (k.as_str(), v.as_ref())));
                 let parsed = match deserialize_record_content(&rec.value, version, &mut scratch) {
-                    Ok(borrowed) => {
-                        Ok(borrowed_write_request_to_owned_with_backing(&borrowed, &rec.value))
-                    }
+                    Ok(borrowed) => Ok(borrowed_write_request_to_owned_with_backing(
+                        &borrowed, &rec.value,
+                    )),
                     Err(e) => Err(format!("parsing ingest consumer write request: {e}")),
                 };
                 scratch.clear();
@@ -823,17 +820,18 @@ impl PusherConsumer {
                             let version = parse_record_version(
                                 rec.headers.iter().map(|(k, v)| (k.as_str(), v.as_ref())),
                             );
-                            let parsed = match deserialize_record_content(
-                                &rec.value,
-                                version,
-                                &mut scratch,
-                            ) {
-                                Ok(borrowed) => Ok(borrowed_write_request_to_owned_with_backing(
-                                    &borrowed,
-                                    &rec.value,
-                                )),
-                                Err(e) => Err(format!("parsing ingest consumer write request: {e}")),
-                            };
+                            let parsed =
+                                match deserialize_record_content(&rec.value, version, &mut scratch)
+                                {
+                                    Ok(borrowed) => {
+                                        Ok(borrowed_write_request_to_owned_with_backing(
+                                            &borrowed, &rec.value,
+                                        ))
+                                    }
+                                    Err(e) => {
+                                        Err(format!("parsing ingest consumer write request: {e}"))
+                                    }
+                                };
                             scratch.clear();
                             out.push(ParsedRecord {
                                 tenant_id,
@@ -972,7 +970,10 @@ impl SequentialStoragePusher {
             .observe(start.elapsed().as_secs_f64());
 
         if let Err(err) = res {
-            if self.error_handler.is_server_error(tenant_id, None, Some(&err)) {
+            if self
+                .error_handler
+                .is_server_error(tenant_id, None, Some(&err))
+            {
                 return Err(err);
             }
         } else {
@@ -1037,11 +1038,7 @@ impl ParallelStoragePusher {
         r
     }
 
-    fn shards_for_mut(
-        &mut self,
-        user_id: &str,
-        source: i32,
-    ) -> &mut ParallelStorageShards {
+    fn shards_for_mut(&mut self, user_id: &str, source: i32) -> &mut ParallelStorageShards {
         let norm_source = cortexpb::write_request::SourceEnum::try_from(source)
             .map(|s| s as i32)
             .unwrap_or(cortexpb::write_request::SourceEnum::Api as i32);
@@ -1077,7 +1074,9 @@ impl ParallelStoragePusher {
     ) -> Result<(), PusherError> {
         let source = wr.source;
         let shards = self.shards_for_mut(tenant_id, source);
-        shards.push_to_storage_and_release_request(tenant_id, wr).await
+        shards
+            .push_to_storage_and_release_request(tenant_id, wr)
+            .await
     }
 
     pub async fn close(&mut self) -> Vec<PusherError> {
@@ -1132,11 +1131,8 @@ impl ParallelStorageShards {
         let mut workers = Vec::with_capacity(num_shards);
 
         for _ in 0..num_shards {
-            let (queue, mut rx) = BatchingQueue::new(
-                capacity,
-                batch_size,
-                metrics.batching_queue_metrics.clone(),
-            );
+            let (queue, mut rx) =
+                BatchingQueue::new(capacity, batch_size, metrics.batching_queue_metrics.clone());
             let done_handle = queue.done_handle();
             let err_store = queue.errors_handle();
             let m = metrics.clone();
@@ -1522,7 +1518,10 @@ mod tests {
         assert_eq!(owned.timeseries[0].labels[1].name.as_ref(), b"custom_lbl");
         assert_eq!(owned.timeseries[0].labels[1].value.as_ref(), b"custom_val");
         assert_eq!(owned.timeseries[0].labels[2].name.as_ref(), b"job");
-        assert_eq!(owned.timeseries[0].labels[2].value.as_ref(), b"node-exporter");
+        assert_eq!(
+            owned.timeseries[0].labels[2].value.as_ref(),
+            b"node-exporter"
+        );
         assert_eq!(owned.metadata.len(), 1);
         assert_eq!(owned.metadata[0].metric_family_name, "up");
         assert_eq!(owned.metadata[0].help, "Target up");

@@ -116,11 +116,9 @@ impl Ingester {
         } else {
             reason = "regular";
             let db = Arc::clone(&user_db);
-            tokio::task::spawn_blocking(move || {
-                db.compact().map(|_| ()).map_err(|e| e.to_string())
-            })
-            .await
-            .unwrap_or_else(|e| Err(format!("compaction task failed: {e}")))
+            tokio::task::spawn_blocking(move || db.compact().map(|_| ()).map_err(|e| e.to_string()))
+                .await
+                .unwrap_or_else(|e| Err(format!("compaction task failed: {e}")))
         };
 
         user_db.update_last_series_removal();
@@ -283,7 +281,9 @@ pub fn filter_users_to_compact_to_reduce_in_memory_series(
     mut estimations: Vec<SeriesReductionEstimation>,
 ) -> Vec<String> {
     let total_est: i64 = estimations.iter().map(|e| e.estimated_count).sum();
-    if num_memory_series <= 0 || (total_est * 100) / num_memory_series < early_compaction_min_percentage {
+    if num_memory_series <= 0
+        || (total_est * 100) / num_memory_series < early_compaction_min_percentage
+    {
         return Vec::new();
     }
 
@@ -292,7 +292,9 @@ pub fn filter_users_to_compact_to_reduce_in_memory_series(
     let mut sum_reduction = 0i64;
     let mut users = Vec::new();
     for entry in estimations {
-        if sum_reduction < target_reduction || entry.estimated_percentage >= early_compaction_min_percentage {
+        if sum_reduction < target_reduction
+            || entry.estimated_percentage >= early_compaction_min_percentage
+        {
             users.push(entry.user_id);
             sum_reduction += entry.estimated_count;
         }
@@ -434,7 +436,10 @@ impl Ingester {
     }
 
     pub async fn compact_blocks_to_reduce_in_memory_series(&self, now: SystemTime) {
-        let mut min_series = self.blocks_cfg.tsdb.early_head_compaction_min_in_memory_series;
+        let mut min_series = self
+            .blocks_cfg
+            .tsdb
+            .early_head_compaction_min_in_memory_series;
         if let Some(il) = self.get_instance_limits() {
             if il.early_head_compaction_min_in_memory_series > 0 {
                 min_series = il.early_head_compaction_min_in_memory_series;
@@ -565,7 +570,8 @@ impl Ingester {
 
             let mut allowed = HashSet::new();
             allowed.insert(user_id.clone());
-            self.compact_blocks(true, forced_max_ms, Some(&allowed)).await;
+            self.compact_blocks(true, forced_max_ms, Some(&allowed))
+                .await;
             self.metrics.per_tenant_early_compactions_triggered.inc();
             db.set_last_early_compaction(now);
         }
@@ -667,7 +673,9 @@ impl Ingester {
             return;
         }
         for user_id in self.get_tsdb_users() {
-            let res = self.close_and_delete_user_tsdb_if_idle(&user_id, idle_timeout).await;
+            let res = self
+                .close_and_delete_user_tsdb_if_idle(&user_id, idle_timeout)
+                .await;
             self.metrics
                 .idle_tsdb_checks
                 .with_label_values(&[res.as_label()])
@@ -684,10 +692,7 @@ impl Ingester {
             return TsdbCloseCheckResult::ShippingDisabled;
         };
         if user_db.shipper.read().is_none()
-            && !self
-                .blocks_cfg
-                .tsdb
-                .close_idle_tsdb_when_shipping_disabled
+            && !self.blocks_cfg.tsdb.close_idle_tsdb_when_shipping_disabled
         {
             return TsdbCloseCheckResult::ShippingDisabled;
         }
@@ -717,18 +722,16 @@ impl Ingester {
         self.series_count.fetch_sub(num_series, Ordering::Relaxed);
         let dir = user_db.db.dir().to_path_buf();
         let tracker_names = user_db.active_series.current_matcher_names();
-        let label_value_bytes_names: Vec<String> = user_db
-            .db
-            .head()
-            .label_values_bytes()
-            .into_keys()
-            .collect();
+        let label_value_bytes_names: Vec<String> =
+            user_db.db.head().label_values_bytes().into_keys().collect();
 
         let user_db_close = Arc::clone(&user_db);
         let close_res = tokio::task::spawn_blocking(move || {
             let res = user_db_close.close();
             if (res.is_ok() || user_db_close.db.is_closed())
-                && user_db_close.change_state(TsdbState::Closing, TsdbState::Closed).0
+                && user_db_close
+                    .change_state(TsdbState::Closing, TsdbState::Closed)
+                    .0
             {
                 state_guard.disarm();
             }
@@ -783,7 +786,8 @@ impl Ingester {
         };
         self.tsdb_metrics.remove_registry_for_tenant(user_id);
         self.delete_user_metadata(user_id);
-        self.metrics.delete_per_user_metrics(user_id, &tracker_names);
+        self.metrics
+            .delete_per_user_metrics(user_id, &tracker_names);
         self.compute_worker_pool.remove_tenant(user_id);
         self.metrics
             .delete_user_label_value_bytes_metrics(user_id, &label_value_bytes_names);
@@ -829,8 +833,12 @@ impl Ingester {
             let new_cat = self
                 .cost_attribution_manager()
                 .and_then(|m| m.active_series_tracker(&user_id));
-            let matchers_changed = user_db.active_series.matchers_differ(new_matcher_set.config());
-            let cat_changed = user_db.active_series.cost_attribution_differs(new_cat.as_ref());
+            let matchers_changed = user_db
+                .active_series
+                .matchers_differ(new_matcher_set.config());
+            let cat_changed = user_db
+                .active_series
+                .cost_attribution_differs(new_cat.as_ref());
             // Go keeps the old matcher metrics until after the reload (to avoid staleness markers
             // if a scrape races with the reload) and then deletes those no longer present.
             let mut old_matcher_names = Vec::new();
@@ -905,7 +913,9 @@ impl Ingester {
                     .remove_label_values(&[&user_id]);
             }
 
-            let attribution_failures = user_db.active_series.active_series_attribution_failure_count();
+            let attribution_failures = user_db
+                .active_series
+                .active_series_attribution_failure_count();
             if attribution_failures > 0.0 {
                 self.metrics
                     .attributed_active_series_failures_per_user
@@ -976,8 +986,7 @@ impl Ingester {
                 continue;
             };
             let mut min_local = 0usize;
-            if self.cfg.use_ingester_owned_series_for_limits
-                || self.cfg.track_ingester_owned_series
+            if self.cfg.use_ingester_owned_series_for_limits || self.cfg.track_ingester_owned_series
             {
                 let os = db.owned_series_state();
                 self.metrics
@@ -1196,7 +1205,9 @@ pub fn spawn_shipping_loop(
 }
 
 pub fn spawn_idle_tsdb_loop(ingester: Arc<Ingester>, ctx: ServiceContext) -> JoinHandle<()> {
-    let interval = ingester.close_idle_tsdb_interval().max(Duration::from_millis(10));
+    let interval = ingester
+        .close_idle_tsdb_interval()
+        .max(Duration::from_millis(10));
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1228,9 +1239,8 @@ pub fn spawn_metadata_purger_loop(ingester: Arc<Ingester>, ctx: ServiceContext) 
 }
 
 pub fn spawn_metrics_updater_loop(ingester: Arc<Ingester>, ctx: ServiceContext) -> JoinHandle<()> {
-    let rate_period = Duration::from_nanos(
-        ingester.cfg.rate_update_period.as_nanos().max(10_000_000) as u64,
-    );
+    let rate_period =
+        Duration::from_nanos(ingester.cfg.rate_update_period.as_nanos().max(10_000_000) as u64);
     let active_period = Duration::from_nanos(
         ingester
             .cfg
@@ -1248,7 +1258,9 @@ pub fn spawn_metrics_updater_loop(ingester: Arc<Ingester>, ctx: ServiceContext) 
             .max(0) as u64,
     );
 
-    let limit_period = ingester.limit_metrics_update_period().max(Duration::from_millis(10));
+    let limit_period = ingester
+        .limit_metrics_update_period()
+        .max(Duration::from_millis(10));
 
     tokio::spawn(async move {
         ingester.set_metrics_updater_service_state(State::Running);
@@ -1458,15 +1470,18 @@ mod tests {
                 saw_non_equal = true;
             }
         }
-        assert!(saw_non_equal, "expected at least one jittered sample != input");
+        assert!(
+            saw_non_equal,
+            "expected at least one jittered sample != input"
+        );
     }
 
     #[tokio::test]
     async fn compaction_zone_stagger_key_tracks_count_index_and_state() {
+        use crate::ingester::Ingester;
         use mimir_common::services::State;
         use mimir_config::limits::LimitsConfig;
         use mimir_config::{BlocksStorageConfig, IngestStorageConfig, IngesterConfig, Overrides};
-        use crate::ingester::Ingester;
 
         let tmp = tempfile::tempdir().unwrap();
         let mut cfg = IngesterConfig::default();
@@ -1506,7 +1521,10 @@ mod tests {
 
         ing.set_state_for_test(State::Running);
         assert_eq!(ing.compaction_zone_stagger_key(&[]), None);
-        assert_eq!(ing.compaction_zone_stagger_key(&["zone-b".to_string()]), None);
+        assert_eq!(
+            ing.compaction_zone_stagger_key(&["zone-b".to_string()]),
+            None
+        );
         assert_eq!(
             ing.compaction_zone_stagger_key(&["zone-b".to_string(), "zone-c".to_string()]),
             Some((2, 0))
@@ -1599,7 +1617,10 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(2);
         while ring.zones().len() != 1 {
-            assert!(Instant::now() < deadline, "timed out waiting for initial zone");
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for initial zone"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
@@ -1793,12 +1814,10 @@ mod tests {
         let now_ms = 1_700_000_000_000i64;
         let ts_vec: Vec<TimeSeries> = (0..1000)
             .map(|k| TimeSeries {
-                labels: vec![
-                    LabelPair {
-                        name: bytes::Bytes::from_static(b"__name__"),
-                        value: bytes::Bytes::from(format!("non_owned_{k}")),
-                    },
-                ],
+                labels: vec![LabelPair {
+                    name: bytes::Bytes::from_static(b"__name__"),
+                    value: bytes::Bytes::from(format!("non_owned_{k}")),
+                }],
                 samples: vec![Sample {
                     timestamp_ms: now_ms,
                     value: k as f64,
@@ -1806,10 +1825,13 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-        ing.push_grpc("user-f6", &WriteRequest {
-            timeseries: ts_vec,
-            ..Default::default()
-        })
+        ing.push_grpc(
+            "user-f6",
+            &WriteRequest {
+                timeseries: ts_vec,
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
 
@@ -1899,7 +1921,11 @@ mod tests {
                 location: &'life1 ObjPath,
                 payload: PutPayload,
             ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = object_store::Result<PutResult>> + Send + 'async_trait>,
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<PutResult>>
+                        + Send
+                        + 'async_trait,
+                >,
             >
             where
                 'life0: 'async_trait,
@@ -1921,7 +1947,11 @@ mod tests {
                 payload: PutPayload,
                 opts: PutOptions,
             ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = object_store::Result<PutResult>> + Send + 'async_trait>,
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<PutResult>>
+                        + Send
+                        + 'async_trait,
+                >,
             >
             where
                 'life0: 'async_trait,
@@ -1937,9 +1967,8 @@ mod tests {
                 opts: PutMultipartOpts,
             ) -> std::pin::Pin<
                 Box<
-                    dyn std::future::Future<
-                            Output = object_store::Result<Box<dyn MultipartUpload>>,
-                        > + Send
+                    dyn std::future::Future<Output = object_store::Result<Box<dyn MultipartUpload>>>
+                        + Send
                         + 'async_trait,
                 >,
             >
@@ -1956,7 +1985,11 @@ mod tests {
                 location: &'life1 ObjPath,
                 options: GetOptions,
             ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = object_store::Result<GetResult>> + Send + 'async_trait>,
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<GetResult>>
+                        + Send
+                        + 'async_trait,
+                >,
             >
             where
                 'life0: 'async_trait,
@@ -1970,7 +2003,11 @@ mod tests {
                 &'life0 self,
                 location: &'life1 ObjPath,
             ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = object_store::Result<()>> + Send + 'async_trait>,
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<()>>
+                        + Send
+                        + 'async_trait,
+                >,
             >
             where
                 'life0: 'async_trait,
@@ -1990,7 +2027,11 @@ mod tests {
                 &'life0 self,
                 prefix: Option<&'life1 ObjPath>,
             ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = object_store::Result<ListResult>> + Send + 'async_trait>,
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<ListResult>>
+                        + Send
+                        + 'async_trait,
+                >,
             >
             where
                 'life0: 'async_trait,
@@ -2005,7 +2046,11 @@ mod tests {
                 from: &'life1 ObjPath,
                 to: &'life2 ObjPath,
             ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = object_store::Result<()>> + Send + 'async_trait>,
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<()>>
+                        + Send
+                        + 'async_trait,
+                >,
             >
             where
                 'life0: 'async_trait,
@@ -2022,7 +2067,11 @@ mod tests {
                 from: &'life1 ObjPath,
                 to: &'life2 ObjPath,
             ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = object_store::Result<()>> + Send + 'async_trait>,
+                Box<
+                    dyn std::future::Future<Output = object_store::Result<()>>
+                        + Send
+                        + 'async_trait,
+                >,
             >
             where
                 'life0: 'async_trait,
@@ -2066,8 +2115,7 @@ mod tests {
         let db = ing.get_or_create_tsdb("u-idle-cancel").unwrap();
         let append_guard = db.acquire_append_lock(1_000).unwrap();
         {
-            let close_fut =
-                ing.close_and_delete_user_tsdb_if_idle("u-idle-cancel", Duration::ZERO);
+            let close_fut = ing.close_and_delete_user_tsdb_if_idle("u-idle-cancel", Duration::ZERO);
             tokio::pin!(close_fut);
             let timed = tokio::time::timeout(Duration::from_millis(15), &mut close_fut).await;
             assert!(timed.is_err());

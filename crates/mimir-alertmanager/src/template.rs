@@ -291,7 +291,9 @@ impl<T> GoSlice<T> {
     }
 
     fn as_slice(&self) -> MappedRwLockReadGuard<'_, [T]> {
-        RwLockReadGuard::map(self.backing.read(), |v| &v[self.start..self.start + self.len])
+        RwLockReadGuard::map(self.backing.read(), |v| {
+            &v[self.start..self.start + self.len]
+        })
     }
 
     fn len(&self) -> usize {
@@ -327,11 +329,11 @@ impl<T> GoSlice<T> {
 
 /// Go's malloc size classes up to 32 KiB, used to reproduce `append` capacity growth.
 const GO_SIZE_CLASSES: &[usize] = &[
-    8, 16, 24, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 288, 320,
-    352, 384, 416, 448, 480, 512, 576, 640, 704, 768, 896, 1024, 1152, 1280, 1408, 1536, 1792,
-    2048, 2304, 2688, 3072, 3200, 3456, 4096, 4864, 5376, 6144, 6528, 6784, 6912, 8192, 9472,
-    9728, 10240, 10880, 12288, 13568, 14336, 16384, 18432, 19072, 20480, 21760, 24576, 27264,
-    28672, 32768,
+    8, 16, 24, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256, 288, 320, 352,
+    384, 416, 448, 480, 512, 576, 640, 704, 768, 896, 1024, 1152, 1280, 1408, 1536, 1792, 2048,
+    2304, 2688, 3072, 3200, 3456, 4096, 4864, 5376, 6144, 6528, 6784, 6912, 8192, 9472, 9728,
+    10240, 10880, 12288, 13568, 14336, 16384, 18432, 19072, 20480, 21760, 24576, 27264, 28672,
+    32768,
 ];
 
 /// Whether `value` (transitively, through every backing element and not only the visible
@@ -435,7 +437,10 @@ enum Value {
     Float(f64),
     String(String),
     SafeHtml(String),
-    RawString { bytes: Vec<u8>, safe_html: bool },
+    RawString {
+        bytes: Vec<u8>,
+        safe_html: bool,
+    },
     Time(TemplateTime),
     KV(KV),
     Pair(Pair),
@@ -691,7 +696,10 @@ impl Value {
                     .first()
                     .map(|v| v.render_bytes(false))
                     .unwrap_or_default();
-                Ok(value_from_bytes(join_byte_slices(&values.as_slice(), &sep), false))
+                Ok(value_from_bytes(
+                    join_byte_slices(&values.as_slice(), &sep),
+                    false,
+                ))
             }
             (Value::Alerts(alerts), "Firing") => Ok(Value::Alerts(GoSlice::from_vec(
                 Alerts(alerts.as_slice().to_vec()).firing().0,
@@ -896,8 +904,8 @@ fn escape_url_bytes(bytes: &[u8], normalize: bool) -> Vec<u8> {
     for &b in bytes {
         let keep = match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => true,
-            b'!' | b'#' | b'$' | b'&' | b'*' | b'+' | b',' | b'/' | b':' | b';' | b'='
-            | b'?' | b'@' | b'[' | b']' => normalize,
+            b'!' | b'#' | b'$' | b'&' | b'*' | b'+' | b',' | b'/' | b':' | b';' | b'=' | b'?'
+            | b'@' | b'[' | b']' => normalize,
             b'%' => normalize,
             _ => false,
         };
@@ -1017,9 +1025,7 @@ fn classify_attr(tag: &str, name: &str) -> AttrKind {
         "action" | "archive" | "background" | "cite" | "classid" | "codebase" | "data"
         | "formaction" | "href" | "icon" | "longdesc" | "manifest" | "poster" | "profile"
         | "src" | "usemap" | "xmlns" => AttrKind::Url,
-        _ if name.contains("src") || name.contains("uri") || name.contains("url") => {
-            AttrKind::Url
-        }
+        _ if name.contains("src") || name.contains("uri") || name.contains("url") => AttrKind::Url,
         _ => AttrKind::Plain,
     }
 }
@@ -1130,11 +1136,23 @@ impl HtmlContext {
                 }
             }
             Bang => {
-                self.state = if c == '-' { BangDash } else if c == '>' { Text } else { BogusComment };
+                self.state = if c == '-' {
+                    BangDash
+                } else if c == '>' {
+                    Text
+                } else {
+                    BogusComment
+                };
             }
             BangDash => {
                 self.tail.clear();
-                self.state = if c == '-' { Comment } else if c == '>' { Text } else { BogusComment };
+                self.state = if c == '-' {
+                    Comment
+                } else if c == '>' {
+                    Text
+                } else {
+                    BogusComment
+                };
             }
             Comment => {
                 self.tail.push(if matches!(c, '-' | '>') { c } else { 'x' });
@@ -1233,8 +1251,11 @@ impl HtmlContext {
                 }
             }
             RawText(end) => {
-                self.tail
-                    .push(if c.is_ascii() { c.to_ascii_lowercase() } else { '\u{1}' });
+                self.tail.push(if c.is_ascii() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '\u{1}'
+                });
                 let marker = format!("</{end}");
                 let window = marker.len() + 1;
                 if self.tail.len() >= window {
@@ -1813,7 +1834,10 @@ impl ExprParser {
                 self.paren_depth -= 1;
                 let (mut expr, mut height) = res?;
                 if !self.eat(&TokenKind::RParen) {
-                    return Err(ParseErr::new(self.cur_line(), "missing closing parenthesis"));
+                    return Err(ParseErr::new(
+                        self.cur_line(),
+                        "missing closing parenthesis",
+                    ));
                 }
                 // Collect postfix .field chains into a single flat Vec (no recursive AST edge per dot).
                 let mut fields = Vec::new();
@@ -1844,13 +1868,17 @@ impl ExprParser {
                         .text
                         .parse::<f64>()
                         .map(|f| (Expr::Float(f), 1))
-                        .map_err(|_| ParseErr::new(tok_line, format!("invalid number {}", token.text)))
+                        .map_err(|_| {
+                            ParseErr::new(tok_line, format!("invalid number {}", token.text))
+                        })
                 } else {
                     token
                         .text
                         .parse::<i64>()
                         .map(|n| (Expr::Int(n), 1))
-                        .map_err(|_| ParseErr::new(tok_line, format!("invalid number {}", token.text)))
+                        .map_err(|_| {
+                            ParseErr::new(tok_line, format!("invalid number {}", token.text))
+                        })
                 }
             }
             TokenKind::Dot => {
@@ -2227,7 +2255,9 @@ impl TemplateLexer {
                         self.pos += 1;
                         continue;
                     }
-                    if c == '}' && self.pos + 1 < self.chars.len() && self.chars[self.pos + 1] == '}'
+                    if c == '}'
+                        && self.pos + 1 < self.chars.len()
+                        && self.chars[self.pos + 1] == '}'
                     {
                         closed = true;
                         self.pos += 2;
@@ -2400,7 +2430,11 @@ impl Parser {
 
     fn check_expr_parse_time(&self, expr: &Expr) -> Result<(), ParseErr> {
         match expr {
-            Expr::Nil | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::String(_)
+            Expr::Nil
+            | Expr::Bool(_)
+            | Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::String(_)
             | Expr::Dot(_) => Ok(()),
             Expr::Var(segments, line) => {
                 if let Some(first) = segments.first() {
@@ -2417,7 +2451,10 @@ impl Parser {
                 if is_known_function(name) {
                     Ok(())
                 } else {
-                    Err(ParseErr::new(*line, format!("function {name:?} not defined")))
+                    Err(ParseErr::new(
+                        *line,
+                        format!("function {name:?} not defined"),
+                    ))
                 }
             }
             Expr::Field(base, _) => self.check_expr_parse_time(base),
@@ -2430,7 +2467,10 @@ impl Parser {
             }
             Expr::Call(name, args, line) => {
                 if !is_known_function(name) {
-                    return Err(ParseErr::new(*line, format!("function {name:?} not defined")));
+                    return Err(ParseErr::new(
+                        *line,
+                        format!("function {name:?} not defined"),
+                    ));
                 }
                 for arg in args {
                     self.check_expr_parse_time(arg)?;
@@ -2522,7 +2562,10 @@ impl Parser {
         clause_line: usize,
     ) -> Result<SpannedNode, ParseErr> {
         if self.depth >= self.max_depth {
-            return Err(ParseErr::new(clause_line, "template nesting depth exceeded"));
+            return Err(ParseErr::new(
+                clause_line,
+                "template nesting depth exceeded",
+            ));
         }
         self.depth += 1;
         let var_mark = self.vars.len();
@@ -2544,7 +2587,8 @@ impl Parser {
                 Some((a, else_line)) => {
                     let (kw1, after1, after1_line) = split_keyword_and_rest(&a, else_line);
                     if kw1 == "else" {
-                        let (kw2, after2, after2_line) = split_keyword_and_rest(after1, after1_line);
+                        let (kw2, after2, after2_line) =
+                            split_keyword_and_rest(after1, after1_line);
                         if kw2 == "with" {
                             let _ = self.next_token()?;
                             let nested = self.parse_with_clause(after2, after2_line, else_line)?;
@@ -2866,7 +2910,10 @@ impl Parser {
                 Ok(())
             }
             None => Err(ParseErr::new(self.lexer.current_line(), "unexpected EOF")),
-            Some((other, line)) => Err(ParseErr::new(line, format!("expected end, found {other:?}"))),
+            Some((other, line)) => Err(ParseErr::new(
+                line,
+                format!("expected end, found {other:?}"),
+            )),
         }
     }
 }
@@ -3426,10 +3473,14 @@ impl<'a> RenderContext<'a> {
                             .cloned()
                             .map(Value::String)
                             .unwrap_or(Value::Nil),
-                        (Value::Alerts(alerts), Value::Int(i)) if *i >= 0 && (*i as usize) < alerts.len() => {
+                        (Value::Alerts(alerts), Value::Int(i))
+                            if *i >= 0 && (*i as usize) < alerts.len() =>
+                        {
                             Value::Alert(alerts.as_slice()[*i as usize].clone())
                         }
-                        (Value::List(items), Value::Int(i)) if *i >= 0 && (*i as usize) < items.len() => {
+                        (Value::List(items), Value::Int(i))
+                            if *i >= 0 && (*i as usize) < items.len() =>
+                        {
                             items.as_slice()[*i as usize].clone()
                         }
                         (Value::Map(m), Value::String(key)) => {
@@ -3441,7 +3492,9 @@ impl<'a> RenderContext<'a> {
                             .cloned()
                             .map(Value::String)
                             .unwrap_or(Value::Nil),
-                        (Value::Pairs(pairs), Value::Int(i)) if *i >= 0 && (*i as usize) < pairs.len() => {
+                        (Value::Pairs(pairs), Value::Int(i))
+                            if *i >= 0 && (*i as usize) < pairs.len() =>
+                        {
                             Value::Pair(pairs.as_slice()[*i as usize].clone())
                         }
                         (Value::Pair(pair), Value::String(field)) => match field.as_str() {
@@ -3449,14 +3502,13 @@ impl<'a> RenderContext<'a> {
                             "Value" => Value::String(pair.value.clone()),
                             _ => Value::Nil,
                         },
-                        (Value::Strings(values), Value::Int(i)) if *i >= 0 && (*i as usize) < values.len() => {
+                        (Value::Strings(values), Value::Int(i))
+                            if *i >= 0 && (*i as usize) < values.len() =>
+                        {
                             value_from_bytes(values.as_slice()[*i as usize].clone(), false)
                         }
                         (
-                            Value::Alerts(_)
-                            | Value::Pairs(_)
-                            | Value::Strings(_)
-                            | Value::List(_),
+                            Value::Alerts(_) | Value::Pairs(_) | Value::Strings(_) | Value::List(_),
                             Value::Int(i),
                         ) => {
                             return Err(format!("error calling index: index out of range: {i}"));
@@ -3513,14 +3565,13 @@ impl<'a> RenderContext<'a> {
                 &s(4),
             ))),
             "queryFromGeneratorURL" => query_from_generator_url(&s(0)).map(Value::String),
-            "date" => {
-                match arg(1) {
-                    Value::Time(t) => Ok(Value::String(format_go_layout(&t, &s(0)))),
-                    other => Err(wrong_time_arg(&other)),
-                }
-            }
+            "date" => match arg(1) {
+                Value::Time(t) => Ok(Value::String(format_go_layout(&t, &s(0)))),
+                other => Err(wrong_time_arg(&other)),
+            },
             "toDate" => Ok(Value::Time(
-                parse_go_layout(&s(0), &s(1)).unwrap_or_else(|_| TemplateTime::from_utc(go_zero_time())),
+                parse_go_layout(&s(0), &s(1))
+                    .unwrap_or_else(|_| TemplateTime::from_utc(go_zero_time())),
             )),
             "mustToDate" => parse_go_layout(&s(0), &s(1)).map(Value::Time),
             "tz" => {
@@ -3643,7 +3694,10 @@ impl<'a> RenderContext<'a> {
         if self.route_resolver.in_progress.contains(name) {
             let mut chain = self.route_resolver.stack.clone();
             chain.push(name.to_string());
-            return Err(format!("route label cycle detected: {}", chain.join(" -> ")));
+            return Err(format!(
+                "route label cycle detected: {}",
+                chain.join(" -> ")
+            ));
         }
         if depth >= self.max_depth {
             return Err("template nesting depth exceeded".into());
@@ -3662,7 +3716,9 @@ impl<'a> RenderContext<'a> {
         self.route_resolver.stack.pop();
         self.route_resolver.in_progress.remove(name);
         let value = res.map_err(|e| e.to_string())?;
-        self.route_resolver.memo.insert(name.to_string(), value.clone());
+        self.route_resolver
+            .memo
+            .insert(name.to_string(), value.clone());
         Ok(value)
     }
 
@@ -3923,11 +3979,11 @@ fn value_to_iterable(value: Value) -> Vec<(Value, Value)> {
             .enumerate()
             .map(|(i, b)| (Value::Int(i as i64), value_from_bytes(b, false)))
             .collect(),
-        Value::KV(kv) => kv
-            .0
-            .into_iter()
-            .map(|(k, v)| (Value::String(k), Value::String(v)))
-            .collect(),
+        Value::KV(kv) => {
+            kv.0.into_iter()
+                .map(|(k, v)| (Value::String(k), Value::String(v)))
+                .collect()
+        }
         Value::List(items) => items
             .as_slice()
             .iter()
@@ -4026,7 +4082,11 @@ fn validate_expr_with_limit(
         return Err(ParseErr::new(line, "template nesting depth exceeded"));
     }
     match expr {
-        Expr::Nil | Expr::Bool(_) | Expr::Int(_) | Expr::Float(_) | Expr::String(_)
+        Expr::Nil
+        | Expr::Bool(_)
+        | Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::String(_)
         | Expr::Dot(_) => Ok(()),
         Expr::Var(segments, vline) => {
             if let Some(first) = segments.first() {
@@ -4043,7 +4103,10 @@ fn validate_expr_with_limit(
             if is_known_function(name) {
                 Ok(())
             } else {
-                Err(ParseErr::new(*nline, format!("function {name:?} not defined")))
+                Err(ParseErr::new(
+                    *nline,
+                    format!("function {name:?} not defined"),
+                ))
             }
         }
         Expr::Field(base, _) => validate_expr_with_limit(base, vars, line, depth + 1, max_depth),
@@ -4056,7 +4119,10 @@ fn validate_expr_with_limit(
         }
         Expr::Call(name, args, cline) => {
             if !is_known_function(name) {
-                return Err(ParseErr::new(*cline, format!("function {name:?} not defined")));
+                return Err(ParseErr::new(
+                    *cline,
+                    format!("function {name:?} not defined"),
+                ));
             }
             for arg in args {
                 validate_expr_with_limit(arg, vars, line, depth + 1, max_depth)?;
@@ -4443,7 +4509,11 @@ fn go_format_g(v: f64, prec: Option<usize>, upper: bool) -> String {
         return "NaN".into();
     }
     if v.is_infinite() {
-        return if v > 0.0 { "+Inf".into() } else { "-Inf".into() };
+        return if v > 0.0 {
+            "+Inf".into()
+        } else {
+            "-Inf".into()
+        };
     }
     let mut out = String::new();
     if v.is_sign_negative() {
@@ -4605,7 +4675,13 @@ fn fmt_float(v: f64, verb: char, f: &FmtFlags) -> Option<String> {
     }
     if v.is_nan() || v.is_infinite() {
         let sign = if v.is_nan() {
-            if f.plus { "+" } else if f.space { " " } else { "" }
+            if f.plus {
+                "+"
+            } else if f.space {
+                " "
+            } else {
+                ""
+            }
         } else if v > 0.0 {
             "+"
         } else {
@@ -4859,9 +4935,13 @@ fn value_to_json(value: &Value) -> serde_json::Value {
                 .map(|a| value_to_json(&Value::Alert(a.clone())))
                 .collect(),
         ),
-        Value::List(v) => serde_json::Value::Array(v.as_slice().iter().map(value_to_json).collect()),
+        Value::List(v) => {
+            serde_json::Value::Array(v.as_slice().iter().map(value_to_json).collect())
+        }
         Value::Map(v) => serde_json::Value::Object(
-            v.iter().map(|(k, i)| (k.clone(), value_to_json(i))).collect(),
+            v.iter()
+                .map(|(k, i)| (k.clone(), value_to_json(i)))
+                .collect(),
         ),
         Value::Data(v) => serde_json::json!({
             "receiver": v.receiver,
@@ -4941,39 +5021,39 @@ fn go_zero_time() -> DateTime<Utc> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum GoTimeChunk<'a> {
     Literal(&'a str),
-    Year4,          // 2006
-    Year2,          // 06
-    LongMonth,      // January
-    Month,          // Jan
-    ZeroMonth,      // 01
-    NumMonth,       // 1
-    LongWeekDay,    // Monday
-    WeekDay,        // Mon
-    ZeroYearDay,    // 002
-    UnderYearDay,   // __2
-    ZeroDay,        // 02
-    UnderDay,       // _2
-    Day,            // 2
-    Hour24,         // 15
-    ZeroHour12,     // 03
-    Hour12,         // 3
-    ZeroMinute,     // 04
-    Minute,         // 4
-    ZeroSecond,     // 05
-    Second,         // 5
-    PM,             // PM
-    PmLower,        // pm
-    TzName,         // MST
-    ISO8601ColonSecTz, // Z07:00:00
-    ISO8601ColonTz,    // Z07:00
-    ISO8601SecTz,      // Z070000
-    ISO8601Tz,         // Z0700
-    ISO8601ShortTz,    // Z07
-    NumColonSecTz,     // -07:00:00
-    NumColonTz,        // -07:00
-    NumSecTz,          // -070000
-    NumTz,             // -0700
-    NumShortTz,        // -07
+    Year4,              // 2006
+    Year2,              // 06
+    LongMonth,          // January
+    Month,              // Jan
+    ZeroMonth,          // 01
+    NumMonth,           // 1
+    LongWeekDay,        // Monday
+    WeekDay,            // Mon
+    ZeroYearDay,        // 002
+    UnderYearDay,       // __2
+    ZeroDay,            // 02
+    UnderDay,           // _2
+    Day,                // 2
+    Hour24,             // 15
+    ZeroHour12,         // 03
+    Hour12,             // 3
+    ZeroMinute,         // 04
+    Minute,             // 4
+    ZeroSecond,         // 05
+    Second,             // 5
+    PM,                 // PM
+    PmLower,            // pm
+    TzName,             // MST
+    ISO8601ColonSecTz,  // Z07:00:00
+    ISO8601ColonTz,     // Z07:00
+    ISO8601SecTz,       // Z070000
+    ISO8601Tz,          // Z0700
+    ISO8601ShortTz,     // Z07
+    NumColonSecTz,      // -07:00:00
+    NumColonTz,         // -07:00
+    NumSecTz,           // -070000
+    NumTz,              // -0700
+    NumShortTz,         // -07
     FracZero(u8, char), // .000 / ,000 (n digits, sep)
     FracNine(u8, char), // .999 / ,999 (max n digits, sep)
 }
@@ -5049,7 +5129,10 @@ fn tokenize_go_layout<'a>(layout: &'a str) -> Vec<GoTimeChunk<'a>> {
             Some((GoTimeChunk::PM, 2))
         } else if rest.starts_with("pm") {
             Some((GoTimeChunk::PmLower, 2))
-        } else if (b[i] == b'.' || b[i] == b',') && i + 1 < b.len() && (b[i + 1] == b'0' || b[i + 1] == b'9') {
+        } else if (b[i] == b'.' || b[i] == b',')
+            && i + 1 < b.len()
+            && (b[i + 1] == b'0' || b[i + 1] == b'9')
+        {
             let sep = b[i] as char;
             let digit = b[i + 1];
             let mut n = 0usize;
@@ -5096,7 +5179,13 @@ fn tokenize_go_layout<'a>(layout: &'a str) -> Vec<GoTimeChunk<'a>> {
     chunks
 }
 
-fn format_go_tz(offset_secs: i32, iso_z: bool, colon: bool, include_min: bool, include_sec: bool) -> String {
+fn format_go_tz(
+    offset_secs: i32,
+    iso_z: bool,
+    colon: bool,
+    include_min: bool,
+    include_sec: bool,
+) -> String {
     if iso_z && offset_secs == 0 {
         return "Z".to_string();
     }
@@ -5229,7 +5318,11 @@ fn parse_go_nanos(after_sep: &str, digits: usize) -> u32 {
 
 fn parse_n_digits(s: &str, min: usize, max: usize) -> Option<(u32, &str)> {
     let b = s.as_bytes();
-    let count = b.iter().take(max).take_while(|c| c.is_ascii_digit()).count();
+    let count = b
+        .iter()
+        .take(max)
+        .take_while(|c| c.is_ascii_digit())
+        .count();
     if count < min {
         return None;
     }
@@ -5311,15 +5404,30 @@ fn parse_go_layout(layout: &str, value: &str) -> Result<TemplateTime, String> {
     let mut has_explicit_tz = false;
 
     const LONG_MONTHS: [&str; 12] = [
-        "January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December",
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
     ];
     const SHORT_MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     const LONG_DAYS: [&str; 7] = [
-        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
     ];
     const SHORT_DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -5335,7 +5443,11 @@ fn parse_go_layout(layout: &str, value: &str) -> Result<TemplateTime, String> {
             }
             GoTimeChunk::Year2 => {
                 let (v, r) = parse_n_digits(rem, 2, 2).ok_or_else(err)?;
-                year = if v >= 69 { 1900 + v as i32 } else { 2000 + v as i32 };
+                year = if v >= 69 {
+                    1900 + v as i32
+                } else {
+                    2000 + v as i32
+                };
                 rem = r;
             }
             GoTimeChunk::LongMonth => {
@@ -5486,7 +5598,11 @@ fn parse_go_layout(layout: &str, value: &str) -> Result<TemplateTime, String> {
                 rem = r;
             }
             GoTimeChunk::ZeroSecond | GoTimeChunk::Second => {
-                let min_d = if matches!(chunk, GoTimeChunk::ZeroSecond) { 2 } else { 1 };
+                let min_d = if matches!(chunk, GoTimeChunk::ZeroSecond) {
+                    2
+                } else {
+                    1
+                };
                 let (v, r) = parse_n_digits(rem, min_d, 2).ok_or_else(err)?;
                 if v > 59 {
                     return Err(err());
@@ -5561,10 +5677,7 @@ fn parse_go_layout(layout: &str, value: &str) -> Result<TemplateTime, String> {
                 }
             }
             GoTimeChunk::TzName => {
-                let len = rem
-                    .bytes()
-                    .take_while(|b| b.is_ascii_uppercase())
-                    .count();
+                let len = rem.bytes().take_while(|b| b.is_ascii_uppercase()).count();
                 if !(2..=5).contains(&len) {
                     return Err(err());
                 }
@@ -5679,12 +5792,18 @@ fn parse_go_layout(layout: &str, value: &str) -> Result<TemplateTime, String> {
         (month.unwrap_or(1), day.unwrap_or(1))
     };
     let date = NaiveDate::from_ymd_opt(year, final_month, final_day).ok_or_else(err)?;
-    let ndt = date.and_hms_nano_opt(hour, min, sec, nsec).ok_or_else(err)?;
+    let ndt = date
+        .and_hms_nano_opt(hour, min, sec, nsec)
+        .ok_or_else(err)?;
     let offset = FixedOffset::east_opt(offset_secs).ok_or_else(err)?;
     let dt = offset.from_local_datetime(&ndt).single().ok_or_else(err)?;
     Ok(TemplateTime {
         dt,
-        tz_name: if has_explicit_tz { tz_name } else { Some("UTC".into()) },
+        tz_name: if has_explicit_tz {
+            tz_name
+        } else {
+            Some("UTC".into())
+        },
     })
 }
 
@@ -5831,7 +5950,8 @@ impl Template {
         let mut resolver = RouteLabelResolver::from_data(data);
         let empty = HashMap::new();
         let root = Value::Data(Box::new(data.clone()));
-        let mut ctx = RenderContext::new(self, &empty, root, false, 0, MAX_PARSE_DEPTH, &mut resolver);
+        let mut ctx =
+            RenderContext::new(self, &empty, root, false, 0, MAX_PARSE_DEPTH, &mut resolver);
         ctx.render_nodes(body).map_err(TemplateError::Render)
     }
 
@@ -5843,7 +5963,8 @@ impl Template {
         let mut resolver = RouteLabelResolver::from_data(data);
         let empty = HashMap::new();
         let root = Value::Data(Box::new(data.clone()));
-        let mut ctx = RenderContext::new(self, &empty, root, true, 0, MAX_PARSE_DEPTH, &mut resolver);
+        let mut ctx =
+            RenderContext::new(self, &empty, root, true, 0, MAX_PARSE_DEPTH, &mut resolver);
         ctx.render_nodes(body).map_err(TemplateError::Render)
     }
 
@@ -5896,7 +6017,8 @@ impl Template {
         let mut resolver = RouteLabelResolver::from_data(data);
         let empty = HashMap::new();
         let root = Value::Data(Box::new(data.clone()));
-        let mut ctx = RenderContext::new(self, &empty, root, false, 0, MAX_PARSE_DEPTH, &mut resolver);
+        let mut ctx =
+            RenderContext::new(self, &empty, root, false, 0, MAX_PARSE_DEPTH, &mut resolver);
         ctx.resolve_route_label(name, 0)
     }
 }
@@ -6225,7 +6347,8 @@ mod tests {
             r#"template: multi.tmpl:6: function "bogusHelper" not defined"#
         );
         // F20/F59/F63: earlier semantic error MUST be reported BEFORE a later lexical/syntax error.
-        let err = validate_template_source("ord.tmpl", "{{ earlyUnknown }} {{ if .Unclosed").unwrap_err();
+        let err =
+            validate_template_source("ord.tmpl", "{{ earlyUnknown }} {{ if .Unclosed").unwrap_err();
         assert_eq!(
             err,
             r#"template: ord.tmpl:1: function "earlyUnknown" not defined"#
@@ -6251,22 +6374,28 @@ mod tests {
             r#"template: same2.tmpl:1: function "firstDefBad" not defined"#
         );
         // Multiline action reports the offending token's line (line 2), not opening delimiter's line (line 1).
-        let err = validate_template_source("ml.tmpl", "{{ .Status |\n  multilineUnknown }}").unwrap_err();
+        let err =
+            validate_template_source("ml.tmpl", "{{ .Status |\n  multilineUnknown }}").unwrap_err();
         assert_eq!(
             err,
             r#"template: ml.tmpl:2: function "multilineUnknown" not defined"#
         );
         // Unknown function in non-alertmanager ruler namespace must be rejected (F19).
-        for rejected in ["{{ humanize1024 10 }}", "{{ stripPort .Status }}", "{{ __index .Status }}"] {
+        for rejected in [
+            "{{ humanize1024 10 }}",
+            "{{ stripPort .Status }}",
+            "{{ __index .Status }}",
+        ] {
             assert!(
                 validate_template_source("ruler.tmpl", rejected).is_err(),
                 "expected {rejected} to be rejected"
             );
         }
-        assert!(
-            validate_template_source("ok.tmpl", r#"{{ define "x" }}{{ .Status | toUpper }}{{ end }}"#)
-                .is_ok()
-        );
+        assert!(validate_template_source(
+            "ok.tmpl",
+            r#"{{ define "x" }}{{ .Status | toUpper }}{{ end }}"#
+        )
+        .is_ok());
     }
 
     #[test]
@@ -6275,10 +6404,21 @@ mod tests {
         let data = test_data(&template);
 
         // F25: pin exact contractual boundary MAX_PARSE_DEPTH = 128 on BOTH sides (accepted + rendered vs rejected).
-        let ok_parens = format!("{{{{ {}1{} }}}}", "(".repeat(MAX_PARSE_DEPTH), ")".repeat(MAX_PARSE_DEPTH));
+        let ok_parens = format!(
+            "{{{{ {}1{} }}}}",
+            "(".repeat(MAX_PARSE_DEPTH),
+            ")".repeat(MAX_PARSE_DEPTH)
+        );
         assert!(validate_template_source("ok_parens.tmpl", &ok_parens).is_ok());
-        assert_eq!(template.execute_text_string(&ok_parens, &data).unwrap(), "1");
-        let bad_parens = format!("{{{{ {}1{} }}}}", "(".repeat(MAX_PARSE_DEPTH + 1), ")".repeat(MAX_PARSE_DEPTH + 1));
+        assert_eq!(
+            template.execute_text_string(&ok_parens, &data).unwrap(),
+            "1"
+        );
+        let bad_parens = format!(
+            "{{{{ {}1{} }}}}",
+            "(".repeat(MAX_PARSE_DEPTH + 1),
+            ")".repeat(MAX_PARSE_DEPTH + 1)
+        );
         let err = validate_template_source("bad_parens.tmpl", &bad_parens).unwrap_err();
         assert!(err.contains("nesting depth"), "{err}");
 
@@ -6288,7 +6428,10 @@ mod tests {
             "{{ end }}".repeat(MAX_PARSE_DEPTH)
         );
         assert!(validate_template_source("ok_blocks.tmpl", &ok_blocks).is_ok());
-        assert_eq!(template.execute_text_string(&ok_blocks, &data).unwrap(), "ok");
+        assert_eq!(
+            template.execute_text_string(&ok_blocks, &data).unwrap(),
+            "ok"
+        );
         let bad_blocks = format!(
             "{}ok{}",
             "{{ if .Status }}".repeat(MAX_PARSE_DEPTH + 1),
@@ -6300,7 +6443,10 @@ mod tests {
         // F1: long pipelines and postfix field chains are represented flat (never stack-overflow on clone/eval/drop).
         let long_pipe = format!("{{{{ \"hi\"{} }}}}", " | toUpper".repeat(500));
         assert!(validate_template_source("pipe.tmpl", &long_pipe).is_ok());
-        assert_eq!(template.execute_text_string(&long_pipe, &data).unwrap(), "HI");
+        assert_eq!(
+            template.execute_text_string(&long_pipe, &data).unwrap(),
+            "HI"
+        );
 
         // F25: independently exercise validator depth guard and renderer depth guard with a small budget (3).
         let depth3 = "{{ if true }}{{ if true }}{{ if true }}ok{{ end }}{{ end }}{{ end }}";
@@ -6310,27 +6456,68 @@ mod tests {
         let mut v3 = vec!["$".to_string()];
         assert!(validate_nodes_with_limit(&parsed3.defines[""], &mut v3, 0, 3).is_ok());
         let mut v4 = vec!["$".to_string()];
-        assert!(validate_nodes_with_limit(&parsed4.defines[""], &mut v4, 0, 3)
-            .unwrap_err()
-            .msg
-            .contains("nesting depth"));
+        assert!(
+            validate_nodes_with_limit(&parsed4.defines[""], &mut v4, 0, 3)
+                .unwrap_err()
+                .msg
+                .contains("nesting depth")
+        );
 
         let empty = HashMap::new();
         let mut r3 = RouteLabelResolver::from_data(&data);
-        let mut ctx3 = RenderContext::new(&template, &empty, Value::Data(Box::new(data.clone())), false, 0, 3, &mut r3);
+        let mut ctx3 = RenderContext::new(
+            &template,
+            &empty,
+            Value::Data(Box::new(data.clone())),
+            false,
+            0,
+            3,
+            &mut r3,
+        );
         assert_eq!(ctx3.render_nodes(&parsed3.defines[""]).unwrap(), "ok");
         let mut r4 = RouteLabelResolver::from_data(&data);
-        let mut ctx4 = RenderContext::new(&template, &empty, Value::Data(Box::new(data.clone())), false, 0, 3, &mut r4);
-        assert!(ctx4.render_nodes(&parsed4.defines[""]).unwrap_err().contains("nesting depth"));
+        let mut ctx4 = RenderContext::new(
+            &template,
+            &empty,
+            Value::Data(Box::new(data.clone())),
+            false,
+            0,
+            3,
+            &mut r4,
+        );
+        assert!(ctx4
+            .render_nodes(&parsed4.defines[""])
+            .unwrap_err()
+            .contains("nesting depth"));
 
         // Expression eval depth guard independently exercised with small budget.
-        let nested_call = parse_template_with_limit("{{ toUpper (toUpper (toUpper \"a\")) }}", 10).unwrap();
+        let nested_call =
+            parse_template_with_limit("{{ toUpper (toUpper (toUpper \"a\")) }}", 10).unwrap();
         let mut r_ok = RouteLabelResolver::from_data(&data);
-        let mut ctx_ok = RenderContext::new(&template, &empty, Value::Data(Box::new(data.clone())), false, 0, 4, &mut r_ok);
+        let mut ctx_ok = RenderContext::new(
+            &template,
+            &empty,
+            Value::Data(Box::new(data.clone())),
+            false,
+            0,
+            4,
+            &mut r_ok,
+        );
         assert_eq!(ctx_ok.render_nodes(&nested_call.defines[""]).unwrap(), "A");
         let mut r_fail = RouteLabelResolver::from_data(&data);
-        let mut ctx_fail = RenderContext::new(&template, &empty, Value::Data(Box::new(data)), false, 0, 2, &mut r_fail);
-        assert!(ctx_fail.render_nodes(&nested_call.defines[""]).unwrap_err().contains("nesting depth"));
+        let mut ctx_fail = RenderContext::new(
+            &template,
+            &empty,
+            Value::Data(Box::new(data)),
+            false,
+            0,
+            2,
+            &mut r_fail,
+        );
+        assert!(ctx_fail
+            .render_nodes(&nested_call.defines[""])
+            .unwrap_err()
+            .contains("nesting depth"));
     }
 
     #[test]
@@ -6420,7 +6607,10 @@ mod tests {
         }
         assert_eq!(
             template
-                .execute_text_string(r#"{{ with "" }}a{{ else with .Status }}b={{ . }}{{ else }}c{{ end }}"#, &data)
+                .execute_text_string(
+                    r#"{{ with "" }}a{{ else with .Status }}b={{ . }}{{ else }}c{{ end }}"#,
+                    &data
+                )
                 .unwrap(),
             "b=firing"
         );
@@ -6437,10 +6627,7 @@ mod tests {
         );
         assert_eq!(
             template
-                .execute_html_string(
-                    r#"{{ block "html_blk" "<a>" }}{{ . }}{{ end }}"#,
-                    &data
-                )
+                .execute_html_string(r#"{{ block "html_blk" "<a>" }}{{ . }}{{ end }}"#, &data)
                 .unwrap(),
             "&lt;a&gt;"
         );
@@ -6506,13 +6693,19 @@ mod tests {
         // F21/F60: time-only layout, fractional seconds, and preserved numeric offset in toDate/mustToDate/date/tz.
         assert_eq!(
             template
-                .execute_text_string(r#"{{ date "2006-01-02" (toDate "2006-01-02" "2024-05-06") }}"#, &data)
+                .execute_text_string(
+                    r#"{{ date "2006-01-02" (toDate "2006-01-02" "2024-05-06") }}"#,
+                    &data
+                )
                 .unwrap(),
             "2024-05-06"
         );
         assert_eq!(
             template
-                .execute_text_string(r#"{{ date "2006-01-02" (mustToDate "2006-01-02" "2024-05-06") }}"#, &data)
+                .execute_text_string(
+                    r#"{{ date "2006-01-02" (mustToDate "2006-01-02" "2024-05-06") }}"#,
+                    &data
+                )
                 .unwrap(),
             "2024-05-06"
         );
@@ -6598,7 +6791,10 @@ mod tests {
             .is_err());
         assert_eq!(
             template
-                .execute_text_string(r#"{{ date "2006" (toDate "2006-01-02" "not-a-date") }}"#, &data)
+                .execute_text_string(
+                    r#"{{ date "2006" (toDate "2006-01-02" "not-a-date") }}"#,
+                    &data
+                )
                 .unwrap(),
             "0001"
         );
@@ -6636,10 +6832,7 @@ mod tests {
             .is_err());
         assert_eq!(
             template
-                .execute_text_string(
-                    r#"{{ len (slice (slice .Alerts 0 1 3) 0 3) }}"#,
-                    &data
-                )
+                .execute_text_string(r#"{{ len (slice (slice .Alerts 0 1 3) 0 3) }}"#, &data)
                 .unwrap(),
             "3"
         );
@@ -6653,10 +6846,7 @@ mod tests {
             "BC"
         );
         assert!(template
-            .execute_text_string(
-                r#"{{ slice (slice .Alerts 0 1 2) 0 3 }}"#,
-                &data
-            )
+            .execute_text_string(r#"{{ slice (slice .Alerts 0 1 2) 0 3 }}"#, &data)
             .is_err());
         assert_eq!(
             template
@@ -6684,7 +6874,8 @@ mod tests {
             r#"{{with(index .CommonLabels "missing")}}no{{else with(.CommonLabels)}}ok{{end}}"#,
             r#"{{range(.Alerts)}}{{.Labels.alertname}}{{end}}"#,
         ] {
-            validate_template_source("paren.tmpl", src).unwrap_or_else(|e| panic!("admission failed for {src}: {e}"));
+            validate_template_source("paren.tmpl", src)
+                .unwrap_or_else(|e| panic!("admission failed for {src}: {e}"));
         }
         assert_eq!(
             template
@@ -6698,8 +6889,14 @@ mod tests {
         // F14: combined expression nesting + acyclic route-label chain enforces shared depth limit.
         let mut chain_data = data.clone();
         chain_data.route_labels = KV(BTreeMap::from([
-            ("l1".into(), r#"{{ print (print (routeLabels "l2")) }}"#.into()),
-            ("l2".into(), r#"{{ print (print (routeLabels "l3")) }}"#.into()),
+            (
+                "l1".into(),
+                r#"{{ print (print (routeLabels "l2")) }}"#.into(),
+            ),
+            (
+                "l2".into(),
+                r#"{{ print (print (routeLabels "l3")) }}"#.into(),
+            ),
             ("l3".into(), "leaf".into()),
         ]));
         chain_data.route_labels_rendered = false;
@@ -6746,7 +6943,9 @@ mod tests {
 
         // F61: empty redefinition in a later file preserves existing non-empty template.
         let mut multi = Template::new("test").unwrap();
-        multi.parse(r#"{{ define "keep" }}working{{ end }}"#).unwrap();
+        multi
+            .parse(r#"{{ define "keep" }}working{{ end }}"#)
+            .unwrap();
         multi.parse(r#"{{ define "keep" }}{{ end }}"#).unwrap();
         assert_eq!(multi.execute_template("keep", &data).unwrap(), "working");
     }
@@ -6755,11 +6954,28 @@ mod tests {
     fn template_admission_rejects_undefined_vars_invalid_blocks_empty_actions_and_dup_defines() {
         // Undefined variable & lexical scope boundaries (F67).
         let err = validate_template_source("vars.tmpl", "{{ $missing }}").unwrap_err();
-        assert_eq!(err, r#"template: vars.tmpl:1: undefined variable "$missing""#);
-        let err = validate_template_source("scope.tmpl", "{{ if true }}{{ $local := 1 }}{{ end }}\n{{ $local }}").unwrap_err();
-        assert_eq!(err, r#"template: scope.tmpl:2: undefined variable "$local""#);
-        let err = validate_template_source("defscope.tmpl", "{{ $outer := 1 }}{{ define \"d\" }}{{ $outer }}{{ end }}").unwrap_err();
-        assert_eq!(err, r#"template: defscope.tmpl:1: undefined variable "$outer""#);
+        assert_eq!(
+            err,
+            r#"template: vars.tmpl:1: undefined variable "$missing""#
+        );
+        let err = validate_template_source(
+            "scope.tmpl",
+            "{{ if true }}{{ $local := 1 }}{{ end }}\n{{ $local }}",
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            r#"template: scope.tmpl:2: undefined variable "$local""#
+        );
+        let err = validate_template_source(
+            "defscope.tmpl",
+            "{{ $outer := 1 }}{{ define \"d\" }}{{ $outer }}{{ end }}",
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            r#"template: defscope.tmpl:1: undefined variable "$outer""#
+        );
 
         // F58: Go parse-time allows $x = 1 (registers target at parse time) and fails at runtime.
         assert!(validate_template_source("assign.tmpl", "{{ $x = 1 }}").is_ok());
@@ -6768,9 +6984,19 @@ mod tests {
         assert!(tmpl.execute_text_string("{{ $x = 1 }}", &data).is_err());
 
         // F14: nested define and malformed closing end with extra tokens rejected.
-        assert!(validate_template_source("nested_def.tmpl", r#"{{ if true }}{{ define "x" }}a{{ end }}{{ end }}"#).is_err());
-        assert!(validate_template_source("bad_end.tmpl", r#"{{ if true }}a{{ end extra }}"#).is_err());
-        assert!(validate_template_source("bad_end2.tmpl", r#"{{ range .Alerts }}a{{ end extra }}"#).is_err());
+        assert!(validate_template_source(
+            "nested_def.tmpl",
+            r#"{{ if true }}{{ define "x" }}a{{ end }}{{ end }}"#
+        )
+        .is_err());
+        assert!(
+            validate_template_source("bad_end.tmpl", r#"{{ if true }}a{{ end extra }}"#).is_err()
+        );
+        assert!(validate_template_source(
+            "bad_end2.tmpl",
+            r#"{{ range .Alerts }}a{{ end extra }}"#
+        )
+        .is_err());
 
         // F55: Go comment delimiter strictness ({{ /* */ }} and {{/* */ }} rejected; {{- /* */ -}} accepted).
         assert!(validate_template_source("cmt_ok.tmpl", "a{{- /* comment */ -}}b").is_ok());
@@ -6879,7 +7105,6 @@ mod tests {
             .is_empty());
     }
 
-
     #[test]
     fn printf_widths_precisions_and_output_are_bounded() {
         let template = Template::new("test").unwrap();
@@ -6893,13 +7118,19 @@ mod tests {
             run(r#"{{ printf "ab%.9999999999dcd" 1 }}"#).unwrap(),
             "ab%!(NOVERB)%!(EXTRA int=1)"
         );
-        assert_eq!(run(r#"{{ printf "%5s|%-5s|%05d|%.3d" "x" "y" 42 7 }}"#).unwrap(), "    x|y    |00042|007");
+        assert_eq!(
+            run(r#"{{ printf "%5s|%-5s|%05d|%.3d" "x" "y" 42 7 }}"#).unwrap(),
+            "    x|y    |00042|007"
+        );
         assert!(run(r#"{{ printf "%5000000s" "x" }}"#).is_err());
         assert!(run(r#"{{ printf "%.5000000f" 1.5 }}"#).is_err());
         let many = "%1000000s".repeat(5);
         let err = run(&format!(r#"{{{{ printf "{many}" "a" "b" "c" "d" "e" }}}}"#)).unwrap_err();
         assert!(err.to_string().contains("exceeds"), "{err}");
-        assert_eq!(run(r#"{{ len (printf "%1000000s" "x") }}"#).unwrap(), "1000000");
+        assert_eq!(
+            run(r#"{{ len (printf "%1000000s" "x") }}"#).unwrap(),
+            "1000000"
+        );
     }
 
     #[test]
@@ -6916,14 +7147,10 @@ mod tests {
                 run(&format!(r#"{{{{ len (printf "%.{prec}e" 1.5) }}}}"#)),
                 (prec + 6).to_string()
             );
-            assert_eq!(
-                run(&format!(r#"{{{{ printf "%.{prec}g" 1.5 }}}}"#)),
-                "1.5"
-            );
+            assert_eq!(run(&format!(r#"{{{{ printf "%.{prec}g" 1.5 }}}}"#)), "1.5");
         }
-        assert!(run(r#"{{ printf "%.1000000f" 0.1 }}"#).starts_with(
-            "0.1000000000000000055511151231257827021181583404541015625000"
-        ));
+        assert!(run(r#"{{ printf "%.1000000f" 0.1 }}"#)
+            .starts_with("0.1000000000000000055511151231257827021181583404541015625000"));
     }
 
     #[test]
@@ -6955,9 +7182,16 @@ mod tests {
     fn printf_without_a_format_is_an_error_not_a_panic() {
         let template = Template::new("test").unwrap();
         let data = test_data(&template);
-        let err = template.execute_text_string("{{ printf }}", &data).unwrap_err();
-        assert!(err.to_string().contains("wrong number of args for printf"), "{err}");
-        let err = template.execute_text_string("{{ printf 5 }}", &data).unwrap_err();
+        let err = template
+            .execute_text_string("{{ printf }}", &data)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("wrong number of args for printf"),
+            "{err}"
+        );
+        let err = template
+            .execute_text_string("{{ printf 5 }}", &data)
+            .unwrap_err();
         assert!(err.to_string().contains("expected string"), "{err}");
     }
 
@@ -6985,8 +7219,12 @@ mod tests {
                 &data
             )
             .is_err());
-        assert!(template.execute_text_string("{{ slice (list 1 2) 3 }}", &data).is_err());
-        assert!(template.execute_text_string("{{ slice (list 1 2) 0 1 5 }}", &data).is_err());
+        assert!(template
+            .execute_text_string("{{ slice (list 1 2) 3 }}", &data)
+            .is_err());
+        assert!(template
+            .execute_text_string("{{ slice (list 1 2) 0 1 5 }}", &data)
+            .is_err());
     }
 
     #[test]
@@ -7045,8 +7283,14 @@ mod tests {
             html("<script>😀é</script>{{ \"<\" }}").unwrap(),
             "<script>😀é</script>&lt;"
         );
-        assert_eq!(html("<style>😀</style >{{ \"<\" }}").unwrap(), "<style>😀</style >&lt;");
-        assert_eq!(html("<script>x</script/>{{ \"<\" }}").unwrap(), "<script>x</script/>&lt;");
+        assert_eq!(
+            html("<style>😀</style >{{ \"<\" }}").unwrap(),
+            "<style>😀</style >&lt;"
+        );
+        assert_eq!(
+            html("<script>x</script/>{{ \"<\" }}").unwrap(),
+            "<script>x</script/>&lt;"
+        );
         assert!(html("<script>x</scripty>{{ \"<\" }}").is_err());
         assert!(html("<style>x</styles >{{ \"<\" }}").is_err());
         assert!(html("<script>x</script{{ \"<\" }}").is_err());
@@ -7144,7 +7388,10 @@ mod tests {
         // F6: stringSlice, printf %s, print, trimSpace, safeHtml, and output assembly preserve raw bytes.
         assert_eq!(
             template
-                .execute_text_string(r#"{{ len (index (stringSlice (slice "é" 0 1)) 0) }}"#, &data)
+                .execute_text_string(
+                    r#"{{ len (index (stringSlice (slice "é" 0 1)) 0) }}"#,
+                    &data
+                )
                 .unwrap(),
             "1"
         );
@@ -7205,7 +7452,10 @@ mod tests {
         let t = Template::new("test").unwrap();
         let mut data = t.data(
             "receiver",
-            &BTreeMap::from([("alertname".to_string(), "WtAlert".to_string()), ("job".to_string(), "t014".to_string())]),
+            &BTreeMap::from([
+                ("alertname".to_string(), "WtAlert".to_string()),
+                ("job".to_string(), "t014".to_string()),
+            ]),
             &BTreeMap::new(),
             "",
             &[Alert {
@@ -7225,16 +7475,40 @@ mod tests {
     #[test]
     fn time_methods_work_on_alert_timestamps_and_date_helpers() {
         assert_eq!(
-            go_exec(r#"{{ range .Alerts }}{{ .StartsAt.Format "2006-01-02T15:04:05Z07:00" }}{{ end }}"#).unwrap(),
+            go_exec(
+                r#"{{ range .Alerts }}{{ .StartsAt.Format "2006-01-02T15:04:05Z07:00" }}{{ end }}"#
+            )
+            .unwrap(),
             "1970-01-01T00:00:00Z"
         );
-        assert_eq!(go_exec(r#"{{ range .Alerts }}{{ .EndsAt.Format "2006" }}{{ end }}"#).unwrap(), "0001");
-        assert_eq!(go_exec(r#"{{ (index .Alerts 0).StartsAt.Year }}"#).unwrap(), "1970");
-        assert_eq!(go_exec(r#"{{ (tz "UTC" (index .Alerts 0).StartsAt).Format "15:04 MST" }}"#).unwrap(), "00:00 UTC");
-        assert_eq!(go_exec(r#"{{ (toDate "2006-01-02" "2024-05-06").Year }}"#).unwrap(), "2024");
-        assert_eq!(go_exec(r#"{{ (mustToDate "2006-01-02" "2024-05-06").Format "Jan 2" }}"#).unwrap(), "May 6");
-        assert_eq!(go_exec(r#"{{ (toDate "2006-01-02" "garbage").IsZero }}"#).unwrap(), "true");
-        assert_eq!(go_exec(r#"{{ (index .Alerts 0).StartsAt.Unix }}"#).unwrap(), "0");
+        assert_eq!(
+            go_exec(r#"{{ range .Alerts }}{{ .EndsAt.Format "2006" }}{{ end }}"#).unwrap(),
+            "0001"
+        );
+        assert_eq!(
+            go_exec(r#"{{ (index .Alerts 0).StartsAt.Year }}"#).unwrap(),
+            "1970"
+        );
+        assert_eq!(
+            go_exec(r#"{{ (tz "UTC" (index .Alerts 0).StartsAt).Format "15:04 MST" }}"#).unwrap(),
+            "00:00 UTC"
+        );
+        assert_eq!(
+            go_exec(r#"{{ (toDate "2006-01-02" "2024-05-06").Year }}"#).unwrap(),
+            "2024"
+        );
+        assert_eq!(
+            go_exec(r#"{{ (mustToDate "2006-01-02" "2024-05-06").Format "Jan 2" }}"#).unwrap(),
+            "May 6"
+        );
+        assert_eq!(
+            go_exec(r#"{{ (toDate "2006-01-02" "garbage").IsZero }}"#).unwrap(),
+            "true"
+        );
+        assert_eq!(
+            go_exec(r#"{{ (index .Alerts 0).StartsAt.Unix }}"#).unwrap(),
+            "0"
+        );
     }
 
     #[test]
@@ -7265,10 +7539,16 @@ mod tests {
             (r#"{{ printf "%-5d|" 42 }}"#, "42   |"),
             (r#"{{ printf "%+d" 5 }}"#, "+5"),
             (r#"{{ printf "%5.2f" 3.14159 }}"#, " 3.14"),
-            (r#"{{ printf "%x %X %o %c %U" 255 255 8 65 65 }}"#, "ff FF 10 A U+0041"),
+            (
+                r#"{{ printf "%x %X %o %c %U" 255 255 8 65 65 }}"#,
+                "ff FF 10 A U+0041",
+            ),
             (r#"{{ printf "%e" 1234.5678 }}"#, "1.234568e+03"),
             (r#"{{ printf "%g %v" 100000.0 1000000.0 }}"#, "100000 1e+06"),
-            (r#"{{ printf "%q %v %t" "a\"b" "s" true }}"#, r#""a\"b" s true"#),
+            (
+                r#"{{ printf "%q %v %t" "a\"b" "s" true }}"#,
+                r#""a\"b" s true"#,
+            ),
             (r#"{{ printf "%d%%" 5 }}"#, "5%"),
             (r#"{{ printf "%d" "x" }}"#, "%!d(string=x)"),
             (r#"{{ printf "%d %d" 1 }}"#, "1 %!d(MISSING)"),
@@ -7282,7 +7562,10 @@ mod tests {
     fn print_js_and_humanize_duration_follow_go() {
         assert_eq!(go_exec(r#"{{ print 1 2 "a" "b" 3 }}"#).unwrap(), "1 2ab3");
         assert_eq!(go_exec(r#"{{ js "a'b" }}"#).unwrap(), r"a\'b");
-        assert_eq!(go_exec(r#"{{ js "<x>&=" }}"#).unwrap(), r"\u003Cx\u003E\u0026\u003D");
+        assert_eq!(
+            go_exec(r#"{{ js "<x>&=" }}"#).unwrap(),
+            r"\u003Cx\u003E\u0026\u003D"
+        );
         for (input, expected) in [
             ("3725.5", "1h 2m 5s"),
             ("90061", "1d 1h 1m 1s"),
@@ -7305,15 +7588,35 @@ mod tests {
     #[test]
     fn lists_dicts_and_strings_render_and_encode_like_go() {
         assert_eq!(go_exec("{{ list 1 2 3 }}").unwrap(), "[1 2 3]");
-        assert_eq!(go_exec(r#"{{ toJson (list 1 "a" true) }}"#).unwrap(), r#"[1,"a",true]"#);
-        assert_eq!(go_exec(r#"{{ toJson (dict "a" 1 "b" "x") }}"#).unwrap(), r#"{"a":1,"b":"x"}"#);
+        assert_eq!(
+            go_exec(r#"{{ toJson (list 1 "a" true) }}"#).unwrap(),
+            r#"[1,"a",true]"#
+        );
+        assert_eq!(
+            go_exec(r#"{{ toJson (dict "a" 1 "b" "x") }}"#).unwrap(),
+            r#"{"a":1,"b":"x"}"#
+        );
         assert_eq!(go_exec(r#"{{ (dict "a" 1).a }}"#).unwrap(), "1");
         assert!(go_exec("{{ dict 1 2 }}").is_err());
-        assert_eq!(go_exec("{{ .GroupLabels.Values }}").unwrap(), "[WtAlert t014]");
-        assert_eq!(go_exec("{{ .GroupLabels.Names }}").unwrap(), "[alertname job]");
-        assert_eq!(go_exec(r#"{{ .GroupLabels.Values.Join "," }}"#).unwrap(), "WtAlert,t014");
-        assert_eq!(go_exec("{{ .GroupLabels }}").unwrap(), "alertname=WtAlert, job=t014");
-        assert_eq!(go_exec(r#"{{ range $i, $e := list "x" "y" }}{{ $i }}{{ $e }}{{ end }}"#).unwrap(), "0x1y");
+        assert_eq!(
+            go_exec("{{ .GroupLabels.Values }}").unwrap(),
+            "[WtAlert t014]"
+        );
+        assert_eq!(
+            go_exec("{{ .GroupLabels.Names }}").unwrap(),
+            "[alertname job]"
+        );
+        assert_eq!(
+            go_exec(r#"{{ .GroupLabels.Values.Join "," }}"#).unwrap(),
+            "WtAlert,t014"
+        );
+        assert_eq!(
+            go_exec("{{ .GroupLabels }}").unwrap(),
+            "alertname=WtAlert, job=t014"
+        );
+        assert_eq!(
+            go_exec(r#"{{ range $i, $e := list "x" "y" }}{{ $i }}{{ $e }}{{ end }}"#).unwrap(),
+            "0x1y"
+        );
     }
-
 }

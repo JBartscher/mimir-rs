@@ -73,7 +73,9 @@ fn cost_attribution_trackers_are_validated() {
     assert!(validate(vec![("by-team", tracker(&[("a", "x"), ("b", "x")]))]).is_err());
 
     let mut l = LimitsConfig {
-        additional_cost_attribution_trackers: [("bad".to_string(), tracker(&[]))].into_iter().collect(),
+        additional_cost_attribution_trackers: [("bad".to_string(), tracker(&[]))]
+            .into_iter()
+            .collect(),
         ..LimitsConfig::default()
     };
     assert!(l.validate().is_err());

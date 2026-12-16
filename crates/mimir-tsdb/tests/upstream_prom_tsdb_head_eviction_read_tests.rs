@@ -14,8 +14,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mimir_tsdb::chunkenc::{
-    stale_nan, CounterResetHint, EncodedChunk, FloatHistogram, Histogram, HistogramSpan,
-    XorChunk,
+    stale_nan, CounterResetHint, EncodedChunk, FloatHistogram, Histogram, HistogramSpan, XorChunk,
 };
 use mimir_tsdb::compact::{decode_chunk_samples, SampleValue};
 use mimir_tsdb::db::{Tsdb, TsdbOptions};
@@ -111,7 +110,9 @@ fn new_eviction_test_db(exemplar_series: &[usize]) -> EvictionTestDb {
                 } else {
                     i as f64
                 };
-                ref_id = app.append_float(None, &pairs, 100 * (s as i64 + 1), v).unwrap();
+                ref_id = app
+                    .append_float(None, &pairs, 100 * (s as i64 + 1), v)
+                    .unwrap();
             }
             if evicted {
                 evicted_refs.push(ref_id);
@@ -292,7 +293,10 @@ fn gen_hist(v: i64) -> Histogram {
         zero_count: z,
         count: z + 4,
         sum: (v as f64) * 2.5,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         negative_spans: vec![],
         positive_buckets: vec![1, 2],
         negative_buckets: vec![],
@@ -309,7 +313,10 @@ fn gen_fhist(v: i64) -> FloatHistogram {
         zero_count: z,
         count: z + 3.0,
         sum: (v as f64) * 2.5,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         negative_spans: vec![],
         positive_buckets: vec![1.0, 2.0],
         negative_buckets: vec![],
@@ -333,7 +340,9 @@ fn append_kind(
 ) -> u64 {
     match kind {
         SampleKind::Float => app.append_float(None, pairs, t, v as f64).unwrap(),
-        SampleKind::Hist => app.append_histogram(None, pairs, 0, t, gen_hist(v)).unwrap(),
+        SampleKind::Hist => app
+            .append_histogram(None, pairs, 0, t, gen_hist(v))
+            .unwrap(),
         SampleKind::FloatHist => app
             .append_float_histogram(None, pairs, 0, t, gen_fhist(v))
             .unwrap(),
@@ -344,7 +353,9 @@ fn check_sample_value(ds: &mimir_tsdb::compact::DecodedSample, expected: i64) {
     match &ds.value {
         SampleValue::Float(v) => assert_eq!(*v, expected as f64),
         SampleValue::Histogram(h) => assert_eq!(h.zero_count, expected.unsigned_abs()),
-        SampleValue::FloatHistogram(fh) => assert_eq!(fh.zero_count, expected.unsigned_abs() as f64),
+        SampleValue::FloatHistogram(fh) => {
+            assert_eq!(fh.zero_count, expected.unsigned_abs() as f64)
+        }
     }
 }
 
@@ -356,7 +367,10 @@ fn check_sample_value(ds: &mimir_tsdb::compact::DecodedSample, expected: i64) {
 #[test]
 fn test_series_eviction_query_opened_after_waiting_for_readers() {
     let mut all_cases = Vec::new();
-    for mode in [EvictMode::CompactSelectedSeries, EvictMode::CompactStaleHead] {
+    for mode in [
+        EvictMode::CompactSelectedSeries,
+        EvictMode::CompactStaleHead,
+    ] {
         for qk in [QuerierKind::Querier, QuerierKind::ChunkQuerier] {
             for (mint, maxt) in [(0, 1000), (i64::MIN, i64::MAX)] {
                 all_cases.push((mode, qk, mint, maxt));
@@ -377,11 +391,36 @@ fn test_series_eviction_query_opened_after_waiting_for_readers() {
             exemplar_series: vec![],
             append_after_eviction: false,
             cases: vec![
-                (EvictMode::CompactSelectedSeries, QuerierKind::Querier, 0, 1000),
-                (EvictMode::CompactSelectedSeries, QuerierKind::Querier, i64::MIN, i64::MAX),
-                (EvictMode::CompactSelectedSeries, QuerierKind::ChunkQuerier, 0, 1000),
-                (EvictMode::CompactSelectedSeries, QuerierKind::ChunkQuerier, i64::MIN, i64::MAX),
-                (EvictMode::CompactStaleHead, QuerierKind::ChunkQuerier, i64::MIN, i64::MAX),
+                (
+                    EvictMode::CompactSelectedSeries,
+                    QuerierKind::Querier,
+                    0,
+                    1000,
+                ),
+                (
+                    EvictMode::CompactSelectedSeries,
+                    QuerierKind::Querier,
+                    i64::MIN,
+                    i64::MAX,
+                ),
+                (
+                    EvictMode::CompactSelectedSeries,
+                    QuerierKind::ChunkQuerier,
+                    0,
+                    1000,
+                ),
+                (
+                    EvictMode::CompactSelectedSeries,
+                    QuerierKind::ChunkQuerier,
+                    i64::MIN,
+                    i64::MAX,
+                ),
+                (
+                    EvictMode::CompactStaleHead,
+                    QuerierKind::ChunkQuerier,
+                    i64::MIN,
+                    i64::MAX,
+                ),
             ],
         },
         Scenario {
@@ -389,8 +428,18 @@ fn test_series_eviction_query_opened_after_waiting_for_readers() {
             exemplar_series: vec![],
             append_after_eviction: false,
             cases: vec![
-                (EvictMode::CompactSelectedSeries, QuerierKind::ChunkQuerier, 0, 1000),
-                (EvictMode::CompactSelectedSeries, QuerierKind::Querier, i64::MIN, i64::MAX),
+                (
+                    EvictMode::CompactSelectedSeries,
+                    QuerierKind::ChunkQuerier,
+                    0,
+                    1000,
+                ),
+                (
+                    EvictMode::CompactSelectedSeries,
+                    QuerierKind::Querier,
+                    i64::MIN,
+                    i64::MAX,
+                ),
             ],
         },
         Scenario {
@@ -428,8 +477,13 @@ fn test_series_eviction_query_opened_after_waiting_for_readers() {
                     let mut app = db_late.appender();
                     for &i in &late_series {
                         let id_str = format!("{i:02}");
-                        app.append_float(None, &[("__name__", "series"), ("id", &id_str)], 400, 42.0)
-                            .unwrap();
+                        app.append_float(
+                            None,
+                            &[("__name__", "series"), ("id", &id_str)],
+                            400,
+                            42.0,
+                        )
+                        .unwrap();
                     }
                     app.commit().unwrap();
                 })));
@@ -455,12 +509,26 @@ fn test_series_eviction_query_opened_after_waiting_for_readers() {
                 assert!(db.head().get_entry_by_id(ref_id).is_some());
                 if !sc.late_series.contains(&i) {
                     removed -= 1;
-                    assert!(db.head().mmapped_chunks_bounds_for_test(ref_id).unwrap().is_empty());
-                    assert!(db.head().head_chunks_bounds_for_test(ref_id).unwrap().is_empty());
+                    assert!(db
+                        .head()
+                        .mmapped_chunks_bounds_for_test(ref_id)
+                        .unwrap()
+                        .is_empty());
+                    assert!(db
+                        .head()
+                        .head_chunks_bounds_for_test(ref_id)
+                        .unwrap()
+                        .is_empty());
                 }
             }
-            assert_eq!(*num_series_in_cb.lock().unwrap(), EVICTION_TEST_SERIES as u64);
-            assert_eq!(db.head().num_series(), (EVICTION_TEST_SERIES - removed) as u64);
+            assert_eq!(
+                *num_series_in_cb.lock().unwrap(),
+                EVICTION_TEST_SERIES as u64
+            );
+            assert_eq!(
+                db.head().num_series(),
+                (EVICTION_TEST_SERIES - removed) as u64
+            );
 
             let open_q = reading.lock().unwrap().take().unwrap();
             let got = read_prepared_query(&db, open_q);
@@ -487,7 +555,10 @@ fn test_series_eviction_query_opened_after_waiting_for_readers() {
                 .unwrap();
                 app.commit().unwrap();
                 let current = open_prepared_query(&db, qk, mint, maxt);
-                assert_eq!(read_prepared_query(&db, current), eviction_expected_samples(&[0]));
+                assert_eq!(
+                    read_prepared_query(&db, current),
+                    eviction_expected_samples(&[0])
+                );
             }
             db.close().unwrap();
         }
@@ -583,11 +654,10 @@ fn test_series_eviction_other_not_found_errors_are_returned() {
             })));
             tdb.db.compact_selected_series(&tdb.evicted_refs).unwrap();
         }
-        let evicting = captured
-            .lock()
-            .unwrap()
-            .take()
-            .unwrap_or_else(|| Arc::new(EvictedSeries::new(tdb.evicted_refs.clone(), 1000, None)));
+        let evicting =
+            captured.lock().unwrap().take().unwrap_or_else(|| {
+                Arc::new(EvictedSeries::new(tdb.evicted_refs.clone(), 1000, None))
+            });
         let iso = HeadReadIsolation {
             ino_mint: 5000,
             evicting: Some(evicting),
@@ -655,7 +725,10 @@ fn test_series_eviction_series_not_being_evicted_are_not_skipped() {
 // Upstream: github.com/prometheus/prometheus/tsdb/head_series_eviction_test.go::TestSeriesEviction_SeriesAreOnlyPublishedWhileTheyAreEvicted
 #[test]
 fn test_series_eviction_series_are_only_published_while_they_are_evicted() {
-    for mode in [EvictMode::CompactSelectedSeries, EvictMode::CompactStaleHead] {
+    for mode in [
+        EvictMode::CompactSelectedSeries,
+        EvictMode::CompactStaleHead,
+    ] {
         let tdb = new_eviction_test_db(&[]);
         let head = tdb.db.head();
         assert!(head.evicting_series().is_none());
@@ -681,7 +754,10 @@ fn test_series_eviction_series_are_only_published_while_they_are_evicted() {
 // Upstream: github.com/prometheus/prometheus/tsdb/head_series_eviction_test.go::TestSeriesEviction_RecreationIsDeclaredAfterTombstone
 #[test]
 fn test_series_eviction_recreation_is_declared_after_tombstone() {
-    for mode in [EvictMode::CompactSelectedSeries, EvictMode::CompactStaleHead] {
+    for mode in [
+        EvictMode::CompactSelectedSeries,
+        EvictMode::CompactStaleHead,
+    ] {
         let tdb = new_eviction_test_db(&[]);
         let db = Arc::clone(&tdb.db);
         let old_ref = tdb.evicted_refs[0];
@@ -731,7 +807,10 @@ fn test_series_eviction_recreation_is_declared_after_tombstone() {
             })));
 
         mode.run(&db, &tdb.evicted_refs);
-        let new_ref = done_rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        let new_ref = done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
         assert_ne!(new_ref, old_ref);
 
         {
@@ -761,7 +840,10 @@ fn test_series_eviction_recreation_is_declared_after_tombstone() {
 
         let mut stone_pos = None;
         let mut series_pos = None;
-        for (idx, rec) in read_all_wal_records(&dir_path.join("wal")).into_iter().enumerate() {
+        for (idx, rec) in read_all_wal_records(&dir_path.join("wal"))
+            .into_iter()
+            .enumerate()
+        {
             match rec {
                 DecodedRecord::Tombstones(stones) => {
                     if stones.iter().any(|s| s.ref_id == old_ref) {
@@ -776,12 +858,9 @@ fn test_series_eviction_recreation_is_declared_after_tombstone() {
         }
         assert!(series_pos.unwrap() > stone_pos.unwrap());
 
-        let reopened = Tsdb::open_with_reload_interval(
-            &dir_path,
-            TsdbOptions::default(),
-            Duration::ZERO,
-        )
-        .unwrap();
+        let reopened =
+            Tsdb::open_with_reload_interval(&dir_path, TsdbOptions::default(), Duration::ZERO)
+                .unwrap();
         let got_reopened: BTreeMap<String, usize> = reopened
             .querier(i64::MIN, i64::MAX)
             .select(true, &matcher)
@@ -796,7 +875,10 @@ fn test_series_eviction_recreation_is_declared_after_tombstone() {
         let head_q = TsdbQuerier::new(Some(reopened.head()), vec![], i64::MIN, i64::MAX);
         let head_res = head_q.select(true, &matcher).unwrap();
         let s0 = head_res.iter().find(|s| s.labels == lset).unwrap();
-        assert_eq!(s0.samples.iter().map(|x| x.t).collect::<Vec<_>>(), vec![400, 500]);
+        assert_eq!(
+            s0.samples.iter().map(|x| x.t).collect::<Vec<_>>(),
+            vec![400, 500]
+        );
         reopened.close().unwrap();
     }
 }
@@ -832,7 +914,10 @@ fn test_head_gc_series_does_not_block_recreation() {
 // Upstream: github.com/prometheus/prometheus/tsdb/head_series_eviction_test.go::TestSeriesEviction_CreationPausedBeforeInsertionIsDeclaredAfterTombstone
 #[test]
 fn test_series_eviction_creation_paused_before_insertion_is_declared_after_tombstone() {
-    for mode in [EvictMode::CompactSelectedSeries, EvictMode::CompactStaleHead] {
+    for mode in [
+        EvictMode::CompactSelectedSeries,
+        EvictMode::CompactStaleHead,
+    ] {
         let tdb = new_eviction_test_db(&[]);
         let db = Arc::clone(&tdb.db);
         let ls = eviction_labels(20);
@@ -910,24 +995,22 @@ fn test_series_eviction_creation_paused_before_insertion_is_declared_after_tombs
 
         let (evicted_tx, evicted_rx) = mpsc::channel::<Result<(), String>>();
         let db_evict = Arc::clone(&db);
-        let evict_handle = std::thread::spawn(move || {
-            match mode {
-                EvictMode::CompactSelectedSeries => {
-                    let _ = evicted_tx.send(
-                        db_evict
-                            .compact_selected_series(&[target_ref])
-                            .map(|_| ())
-                            .map_err(|e| e.to_string()),
-                    );
-                }
-                EvictMode::CompactStaleHead => {
-                    let _ = evicted_tx.send(
-                        db_evict
-                            .compact_stale_head()
-                            .map(|_| ())
-                            .map_err(|e| e.to_string()),
-                    );
-                }
+        let evict_handle = std::thread::spawn(move || match mode {
+            EvictMode::CompactSelectedSeries => {
+                let _ = evicted_tx.send(
+                    db_evict
+                        .compact_selected_series(&[target_ref])
+                        .map(|_| ())
+                        .map_err(|e| e.to_string()),
+                );
+            }
+            EvictMode::CompactStaleHead => {
+                let _ = evicted_tx.send(
+                    db_evict
+                        .compact_stale_head()
+                        .map(|_| ())
+                        .map_err(|e| e.to_string()),
+                );
             }
         });
 
@@ -942,9 +1025,15 @@ fn test_series_eviction_creation_paused_before_insertion_is_declared_after_tombs
         );
         let _ = finish_tx.send(());
 
-        let new_ref = created_rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        let new_ref = created_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
         assert_ne!(new_ref, target_ref);
-        evicted_rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        evicted_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
         creator_handle.join().unwrap();
         evict_handle.join().unwrap();
 
@@ -961,7 +1050,10 @@ fn test_series_eviction_creation_paused_before_insertion_is_declared_after_tombs
         }
 
         let matcher = [LabelMatcher::new(MatchType::Equal, "id", "20").unwrap()];
-        let before = db.querier(i64::MIN, i64::MAX).select(true, &matcher).unwrap();
+        let before = db
+            .querier(i64::MIN, i64::MAX)
+            .select(true, &matcher)
+            .unwrap();
         assert_eq!(before.len(), 1);
         assert_eq!(before[0].samples.len(), 5);
         let dir_path = db.dir().to_path_buf();
@@ -969,7 +1061,10 @@ fn test_series_eviction_creation_paused_before_insertion_is_declared_after_tombs
 
         let mut old_stone_pos = None;
         let mut new_series_pos = None;
-        for (idx, rec) in read_all_wal_records(&dir_path.join("wal")).into_iter().enumerate() {
+        for (idx, rec) in read_all_wal_records(&dir_path.join("wal"))
+            .into_iter()
+            .enumerate()
+        {
             match rec {
                 DecodedRecord::Tombstones(stones) => {
                     if stones.iter().any(|s| s.ref_id == target_ref) {
@@ -984,12 +1079,9 @@ fn test_series_eviction_creation_paused_before_insertion_is_declared_after_tombs
         }
         assert!(new_series_pos.unwrap() > old_stone_pos.unwrap());
 
-        let reopened = Tsdb::open_with_reload_interval(
-            &dir_path,
-            TsdbOptions::default(),
-            Duration::ZERO,
-        )
-        .unwrap();
+        let reopened =
+            Tsdb::open_with_reload_interval(&dir_path, TsdbOptions::default(), Duration::ZERO)
+                .unwrap();
         let after = reopened
             .querier(i64::MIN, i64::MAX)
             .select(true, &matcher)
@@ -1095,7 +1187,10 @@ fn test_head_wal_replay_recreated_series_keeps_samples_below_old_mmapped_chunks(
 // Upstream: github.com/prometheus/prometheus/tsdb/head_series_eviction_test.go::TestSeriesEviction_CreatorsAreReleasedBeforePostingsAreDeleted
 #[test]
 fn test_series_eviction_creators_are_released_before_postings_are_deleted() {
-    for mode in [EvictMode::CompactSelectedSeries, EvictMode::CompactStaleHead] {
+    for mode in [
+        EvictMode::CompactSelectedSeries,
+        EvictMode::CompactStaleHead,
+    ] {
         let tdb = new_eviction_test_db(&[]);
         let db = Arc::clone(&tdb.db);
         let old_ref = tdb.evicted_refs[0];
@@ -1119,7 +1214,9 @@ fn test_series_eviction_creators_are_released_before_postings_are_deleted() {
             let _ = evicted_tx.send(());
         });
 
-        in_postings_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        in_postings_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
 
         let (rec_tx, rec_rx) = mpsc::channel::<u64>();
         let db_rec = Arc::clone(&db);
@@ -1149,7 +1246,10 @@ fn test_series_eviction_creators_are_released_before_postings_are_deleted() {
 
         let mut stone_pos = None;
         let mut series_pos = None;
-        for (idx, rec) in read_all_wal_records(&dir_path.join("wal")).into_iter().enumerate() {
+        for (idx, rec) in read_all_wal_records(&dir_path.join("wal"))
+            .into_iter()
+            .enumerate()
+        {
             match rec {
                 DecodedRecord::Tombstones(stones) => {
                     if stones.iter().any(|s| s.ref_id == old_ref) {
@@ -1187,7 +1287,10 @@ fn test_evicted_series_contains() {
 // Upstream: github.com/prometheus/prometheus/tsdb/head_series_eviction_test.go::TestSeriesRemoval_BlockIsAddedBeforeSeriesAreRemoved
 #[test]
 fn test_series_removal_block_is_added_before_series_are_removed() {
-    for mode in [EvictMode::CompactSelectedSeries, EvictMode::CompactStaleHead] {
+    for mode in [
+        EvictMode::CompactSelectedSeries,
+        EvictMode::CompactStaleHead,
+    ] {
         let tdb = new_eviction_test_db(&[]);
         let db = Arc::clone(&tdb.db);
         let num_series_before = Arc::new(Mutex::new(0u64));
@@ -1213,10 +1316,16 @@ fn test_series_removal_block_is_added_before_series_are_removed() {
 
         mode.run(&db, &tdb.evicted_refs);
 
-        assert_eq!(*num_series_before.lock().unwrap(), EVICTION_TEST_SERIES as u64);
+        assert_eq!(
+            *num_series_before.lock().unwrap(),
+            EVICTION_TEST_SERIES as u64
+        );
         let counts = in_blocks_before.lock().unwrap();
         for i in 0..EVICTION_TEST_EVICTED_SERIES {
-            assert_eq!(counts[&eviction_labels(i).to_string()], EVICTION_TEST_SAMPLES);
+            assert_eq!(
+                counts[&eviction_labels(i).to_string()],
+                EVICTION_TEST_SAMPLES
+            );
         }
         assert_eq!(
             db.head().num_series(),
@@ -1228,7 +1337,8 @@ fn test_series_removal_block_is_added_before_series_are_removed() {
 
 // Upstream: github.com/prometheus/prometheus/tsdb/head_series_eviction_test.go::TestSeriesEviction_HeadAndOOOQueriersWithoutSkipEvictedSeriesDoNotSkipRemovedSeries
 #[test]
-fn test_series_eviction_head_and_ooo_queriers_without_skip_evicted_series_do_not_skip_removed_series() {
+fn test_series_eviction_head_and_ooo_queriers_without_skip_evicted_series_do_not_skip_removed_series(
+) {
     let tdb = new_eviction_test_db(&[]);
     let db = Arc::clone(&tdb.db);
     let head = db.head();
@@ -1315,7 +1425,10 @@ fn test_series_eviction_query_starting_at_last_timestamp_is_waited_for_by_next_e
         let samples = read_prepared_query(&db, open_q);
         assert_eq!(samples.get(&eviction_labels(0).to_string()), Some(&1));
 
-        done_rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
         h.join().unwrap();
         db.close().unwrap();
     }
@@ -1438,17 +1551,94 @@ fn test_wal_replay_preserves_mapped_chunks_across_series_refs() {
             corrupt_wal: bool,
         }
         let cases = [
-            Case { refs: 1, initial_ooo: 1, total_ooo: 33, mapped_in_order: false, initial_mapped_in_order: false, corrupt_wal: false },
-            Case { refs: 2, initial_ooo: 1, total_ooo: 32, mapped_in_order: false, initial_mapped_in_order: false, corrupt_wal: false },
-            Case { refs: 2, initial_ooo: 1, total_ooo: 33, mapped_in_order: false, initial_mapped_in_order: false, corrupt_wal: false },
-            Case { refs: 2, initial_ooo: 33, total_ooo: 33, mapped_in_order: false, initial_mapped_in_order: false, corrupt_wal: false },
-            Case { refs: 2, initial_ooo: 33, total_ooo: 65, mapped_in_order: false, initial_mapped_in_order: false, corrupt_wal: false },
-            Case { refs: 3, initial_ooo: 1, total_ooo: 33, mapped_in_order: false, initial_mapped_in_order: false, corrupt_wal: false },
-            Case { refs: 2, initial_ooo: 0, total_ooo: 0, mapped_in_order: true, initial_mapped_in_order: false, corrupt_wal: false },
-            Case { refs: 2, initial_ooo: 0, total_ooo: 0, mapped_in_order: true, initial_mapped_in_order: true, corrupt_wal: false },
-            Case { refs: 2, initial_ooo: 1, total_ooo: 33, mapped_in_order: true, initial_mapped_in_order: false, corrupt_wal: false },
-            Case { refs: 1, initial_ooo: 0, total_ooo: 0, mapped_in_order: true, initial_mapped_in_order: false, corrupt_wal: true },
-            Case { refs: 2, initial_ooo: 0, total_ooo: 0, mapped_in_order: true, initial_mapped_in_order: false, corrupt_wal: true },
+            Case {
+                refs: 1,
+                initial_ooo: 1,
+                total_ooo: 33,
+                mapped_in_order: false,
+                initial_mapped_in_order: false,
+                corrupt_wal: false,
+            },
+            Case {
+                refs: 2,
+                initial_ooo: 1,
+                total_ooo: 32,
+                mapped_in_order: false,
+                initial_mapped_in_order: false,
+                corrupt_wal: false,
+            },
+            Case {
+                refs: 2,
+                initial_ooo: 1,
+                total_ooo: 33,
+                mapped_in_order: false,
+                initial_mapped_in_order: false,
+                corrupt_wal: false,
+            },
+            Case {
+                refs: 2,
+                initial_ooo: 33,
+                total_ooo: 33,
+                mapped_in_order: false,
+                initial_mapped_in_order: false,
+                corrupt_wal: false,
+            },
+            Case {
+                refs: 2,
+                initial_ooo: 33,
+                total_ooo: 65,
+                mapped_in_order: false,
+                initial_mapped_in_order: false,
+                corrupt_wal: false,
+            },
+            Case {
+                refs: 3,
+                initial_ooo: 1,
+                total_ooo: 33,
+                mapped_in_order: false,
+                initial_mapped_in_order: false,
+                corrupt_wal: false,
+            },
+            Case {
+                refs: 2,
+                initial_ooo: 0,
+                total_ooo: 0,
+                mapped_in_order: true,
+                initial_mapped_in_order: false,
+                corrupt_wal: false,
+            },
+            Case {
+                refs: 2,
+                initial_ooo: 0,
+                total_ooo: 0,
+                mapped_in_order: true,
+                initial_mapped_in_order: true,
+                corrupt_wal: false,
+            },
+            Case {
+                refs: 2,
+                initial_ooo: 1,
+                total_ooo: 33,
+                mapped_in_order: true,
+                initial_mapped_in_order: false,
+                corrupt_wal: false,
+            },
+            Case {
+                refs: 1,
+                initial_ooo: 0,
+                total_ooo: 0,
+                mapped_in_order: true,
+                initial_mapped_in_order: false,
+                corrupt_wal: true,
+            },
+            Case {
+                refs: 2,
+                initial_ooo: 0,
+                total_ooo: 0,
+                mapped_in_order: true,
+                initial_mapped_in_order: false,
+                corrupt_wal: true,
+            },
         ];
 
         for tc in cases {
@@ -1569,7 +1759,8 @@ fn test_wal_replay_preserves_mapped_chunks_across_series_refs() {
                 let seg_path = segment_name(&dir.path().join("wal"), corrupt_target.0);
                 let mut f = OpenOptions::new().write(true).open(&seg_path).unwrap();
                 use std::io::Seek;
-                f.seek(std::io::SeekFrom::Start(corrupt_target.1 as u64)).unwrap();
+                f.seek(std::io::SeekFrom::Start(corrupt_target.1 as u64))
+                    .unwrap();
                 f.write_all(&[255]).unwrap();
                 expected_ts.pop();
             }
@@ -1648,14 +1839,20 @@ fn test_mem_series_chunk() {
     app.commit().unwrap();
     head.mmap_head_chunks().unwrap();
 
-    assert_eq!(head.mmapped_chunks_bounds_for_test(ref_id).unwrap().len(), 5);
+    assert_eq!(
+        head.mmapped_chunks_bounds_for_test(ref_id).unwrap().len(),
+        5
+    );
     assert_eq!(head.head_chunks_bounds_for_test(ref_id).unwrap().len(), 1);
 
     let (_, chks, _) = head.series_chunks(ref_id, 0, 599).unwrap().unwrap();
     assert_eq!(chks.len(), 6);
     assert_eq!(chks[0].min_time, 0);
     assert_eq!(chks[5].min_time, 500);
-    assert!(head.series_chunks(ref_id, 10_000, 20_000).unwrap().is_none());
+    assert!(head
+        .series_chunks(ref_id, 10_000, 20_000)
+        .unwrap()
+        .is_none());
     head.close().unwrap();
 }
 
@@ -1703,7 +1900,9 @@ fn test_head_chunk_from_series_retains_isolation_for_interleaved_commits() {
     later.append_float(Some(t_ref), &target, 2, 3.0).unwrap();
 
     let mut incomplete = head.appender();
-    incomplete.append_float(Some(t_ref), &target, 1, 2.0).unwrap();
+    incomplete
+        .append_float(Some(t_ref), &target, 1, 2.0)
+        .unwrap();
 
     let (_, chks_before, _) = head.series_chunks(t_ref, 0, 2).unwrap().unwrap();
     let ts_before: Vec<i64> = chks_before
@@ -1768,11 +1967,15 @@ fn test_mem_series_chunk_fast_path() {
 
     let mut app2 = head.appender();
     for t in (400..600).step_by(5) {
-        app2.append_float(Some(ref_id), &pairs, t, t as f64).unwrap();
+        app2.append_float(Some(ref_id), &pairs, t, t as f64)
+            .unwrap();
     }
     app2.commit().unwrap();
 
-    assert_eq!(head.mmapped_chunks_bounds_for_test(ref_id).unwrap().len(), 3);
+    assert_eq!(
+        head.mmapped_chunks_bounds_for_test(ref_id).unwrap().len(),
+        3
+    );
     assert_eq!(head.head_chunks_bounds_for_test(ref_id).unwrap().len(), 3);
 
     let (_, chks, _) = head.series_chunks(ref_id, 0, 600).unwrap().unwrap();
@@ -1860,8 +2063,14 @@ fn test_head_index_reader_postings_for_label_matching() {
     }
     let ir = h.index().unwrap();
     assert_eq!(ir.postings_for_label_matching("n", |v| v == "1").len(), 3);
-    assert_eq!(ir.postings_for_label_matching("n", |v| v.starts_with('2')).len(), 2);
-    assert!(ir.postings_for_label_matching("missing", |_| true).is_empty());
+    assert_eq!(
+        ir.postings_for_label_matching("n", |v| v.starts_with('2'))
+            .len(),
+        2
+    );
+    assert!(ir
+        .postings_for_label_matching("missing", |_| true)
+        .is_empty());
     h.close().unwrap();
 }
 
@@ -1937,7 +2146,10 @@ fn test_head_chunk_reader_cache() {
 
     h.mmap_head_chunks().unwrap();
     assert_eq!(h.head_chunks_bounds_for_test(ref_id).unwrap().len(), 1);
-    let (_, chks_after_mmap, _) = h.series_chunks(ref_id, newest_min, 10_000).unwrap().unwrap();
+    let (_, chks_after_mmap, _) = h
+        .series_chunks(ref_id, newest_min, 10_000)
+        .unwrap()
+        .unwrap();
     assert_eq!(chks_after_mmap.len(), 1);
     assert_eq!(chks_after_mmap[0].min_time, newest_min);
 
@@ -1957,14 +2169,19 @@ fn test_head_chunk_reader_cache() {
     )
     .unwrap();
     let mut app2 = h2.appender();
-    let big_ref = app2.append_float(None, &[("__name__", "big")], 0, 0.0).unwrap();
+    let big_ref = app2
+        .append_float(None, &[("__name__", "big")], 0, 0.0)
+        .unwrap();
     for i in 1..266 {
         app2.append_float(Some(big_ref), &[("__name__", "big")], i, i as f64)
             .unwrap();
     }
     app2.commit().unwrap();
     let ir2 = h2.index().unwrap();
-    let (_, ivs, _) = ir2.series_chunk_metas_no_bytes(big_ref, None).unwrap().unwrap();
+    let (_, ivs, _) = ir2
+        .series_chunk_metas_no_bytes(big_ref, None)
+        .unwrap()
+        .unwrap();
     assert_eq!(ivs.len(), 266);
 
     h.close().unwrap();

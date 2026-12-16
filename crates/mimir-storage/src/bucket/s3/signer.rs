@@ -168,9 +168,9 @@ pub(crate) fn canonical_uri_path(raw_path: &str) -> String {
 
 /// `s3utils.EncodePath`.
 pub(crate) fn encode_path(path_name: &str) -> String {
-    let reserved = path_name.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/')
-    });
+    let reserved = path_name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/'));
     if reserved && !path_name.is_empty() {
         return path_name.to_string();
     }
@@ -366,7 +366,9 @@ impl ChunkSigner {
     pub fn sign_chunk(&mut self, data: &[u8], out: &mut Vec<u8>) {
         let signature = self.chunk_signature(&sum256_hex(data));
         self.prev_signature = signature.clone();
-        out.extend_from_slice(format!("{:x};chunk-signature={}\r\n", data.len(), signature).as_bytes());
+        out.extend_from_slice(
+            format!("{:x};chunk-signature={}\r\n", data.len(), signature).as_bytes(),
+        );
         out.extend_from_slice(data);
         out.extend_from_slice(b"\r\n");
     }
@@ -389,7 +391,10 @@ pub(crate) fn streaming_sign_v4(
     if !session_token.is_empty() {
         req.set_header("X-Amz-Security-Token", session_token)?;
     }
-    req.set_header("X-Amz-Date", &req_time.format(ISO8601_DATE_FORMAT).to_string())?;
+    req.set_header(
+        "X-Amz-Date",
+        &req_time.format(ISO8601_DATE_FORMAT).to_string(),
+    )?;
     let content_length = stream_length(data_len, PAYLOAD_CHUNK_SIZE);
     req.set_header("x-amz-decoded-content-length", &data_len.to_string())?;
 
@@ -449,7 +454,8 @@ mod tests {
             query: vec![],
             headers: HeaderMap::new(),
         };
-        r.set_header("x-amz-storage-class", "REDUCED_REDUNDANCY").unwrap();
+        r.set_header("x-amz-storage-class", "REDUCED_REDUNDANCY")
+            .unwrap();
         r
     }
 
@@ -457,7 +463,17 @@ mod tests {
     #[test]
     fn test_get_seed_signature() {
         let mut req = put_req();
-        let (signer, _) = streaming_sign_v4(&mut req, AK, SK, "", "us-east-1", 66560, t(), SERVICE_TYPE_S3).unwrap();
+        let (signer, _) = streaming_sign_v4(
+            &mut req,
+            AK,
+            SK,
+            "",
+            "us-east-1",
+            66560,
+            t(),
+            SERVICE_TYPE_S3,
+        )
+        .unwrap();
         assert_eq!(
             signer.seed_signature,
             "38cab3af09aa15ddf29e26e36236f60fb6bfb6243a20797ae9a8183674526079"
@@ -473,7 +489,8 @@ mod tests {
             service_type: SERVICE_TYPE_S3,
             req_time: t(),
             seed_signature: String::new(),
-            prev_signature: "4f232c4386841ef735655705268965c44a0e4690baa4adea153f7db9fa80a0a9".into(),
+            prev_signature: "4f232c4386841ef735655705268965c44a0e4690baa4adea153f7db9fa80a0a9"
+                .into(),
         };
         let data = vec![b'a'; 65536];
         assert_eq!(
@@ -486,7 +503,17 @@ mod tests {
     #[test]
     fn test_set_streaming_authorization() {
         let mut req = put_req();
-        streaming_sign_v4(&mut req, AK, SK, "", "us-east-1", 65 * 1024, t(), SERVICE_TYPE_S3).unwrap();
+        streaming_sign_v4(
+            &mut req,
+            AK,
+            SK,
+            "",
+            "us-east-1",
+            65 * 1024,
+            t(),
+            SERVICE_TYPE_S3,
+        )
+        .unwrap();
         assert_eq!(
             req.header("authorization").unwrap(),
             "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-decoded-content-length;x-amz-storage-class,Signature=38cab3af09aa15ddf29e26e36236f60fb6bfb6243a20797ae9a8183674526079"
@@ -497,8 +524,17 @@ mod tests {
     #[test]
     fn test_streaming_body_matches_aws_example() {
         let mut req = put_req();
-        let (mut signer, content_length) =
-            streaming_sign_v4(&mut req, AK, SK, "", "us-east-1", 66560, t(), SERVICE_TYPE_S3).unwrap();
+        let (mut signer, content_length) = streaming_sign_v4(
+            &mut req,
+            AK,
+            SK,
+            "",
+            "us-east-1",
+            66560,
+            t(),
+            SERVICE_TYPE_S3,
+        )
+        .unwrap();
         let body = encode_streaming_body(&mut signer, &vec![b'a'; 66560]);
         assert_eq!(body.len() as u64, content_length);
         assert_eq!(content_length, 66824);
@@ -533,7 +569,8 @@ mod tests {
             headers: HeaderMap::new(),
         };
         req.set_header("Range", "bytes=0-9").unwrap();
-        req.set_header("X-Amz-Content-Sha256", EMPTY_SHA256_HEX).unwrap();
+        req.set_header("X-Amz-Content-Sha256", EMPTY_SHA256_HEX)
+            .unwrap();
         sign_v4(&mut req, AK, SK, "", "us-east-1", SERVICE_TYPE_S3, t()).unwrap();
         // Expected values from the AWS "GET Object" SigV4 example.
         assert_eq!(
@@ -549,10 +586,14 @@ mod tests {
             method: "GET",
             host: "examplebucket.s3.amazonaws.com".into(),
             path: "/".into(),
-            query: vec![("prefix".into(), "J".into()), ("max-keys".into(), "2".into())],
+            query: vec![
+                ("prefix".into(), "J".into()),
+                ("max-keys".into(), "2".into()),
+            ],
             headers: HeaderMap::new(),
         };
-        req.set_header("X-Amz-Content-Sha256", EMPTY_SHA256_HEX).unwrap();
+        req.set_header("X-Amz-Content-Sha256", EMPTY_SHA256_HEX)
+            .unwrap();
         sign_v4(&mut req, AK, SK, "", "us-east-1", SERVICE_TYPE_S3, t()).unwrap();
         assert_eq!(
             req.header("authorization").unwrap(),

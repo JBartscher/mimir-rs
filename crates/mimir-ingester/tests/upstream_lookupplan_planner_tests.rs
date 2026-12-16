@@ -53,7 +53,13 @@ fn parse_csv_test_cases(file: &str, column_names: &[&str]) -> Vec<Vec<String>> {
         .split(';')
         .map(str::to_string)
         .collect();
-    assert_eq!(column_names.iter().map(|s| s.to_string()).collect::<Vec<_>>(), header);
+    assert_eq!(
+        column_names
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>(),
+        header
+    );
     let mut out = Vec::new();
     for line in lines {
         let record: Vec<String> = line.split(';').map(str::to_string).collect();
@@ -169,8 +175,12 @@ fn parse_shard_id_label_value(val: &str) -> Result<(u64, u64), String> {
     if parts.len() != 3 || parts[1] != "of" {
         return Err(format!("invalid shard ID: {val:?}"));
     }
-    let index: u64 = parts[0].parse().map_err(|e| format!("invalid shard ID: {val:?}: {e}"))?;
-    let count: u64 = parts[2].parse().map_err(|e| format!("invalid shard ID: {val:?}: {e}"))?;
+    let index: u64 = parts[0]
+        .parse()
+        .map_err(|e| format!("invalid shard ID: {val:?}: {e}"))?;
+    let count: u64 = parts[2]
+        .parse()
+        .map_err(|e| format!("invalid shard ID: {val:?}: {e}"))?;
     if index == 0 || count == 0 || index > count {
         return Err(format!("invalid shard ID: {val:?}"));
     }
@@ -227,7 +237,12 @@ fn new_mock_statistics() -> MockStatistics {
     );
     m.insert(
         "job".to_string(),
-        vmap(&[("prometheus", 800), ("grafana", 600), ("alertmanager", 400), ("node", 300)]),
+        vmap(&[
+            ("prometheus", 800),
+            ("grafana", 600),
+            ("alertmanager", 400),
+            ("node", 300),
+        ]),
     );
     m.insert(
         "instance".to_string(),
@@ -241,7 +256,10 @@ fn new_mock_statistics() -> MockStatistics {
             ("prod-server-3", 200),
         ]),
     );
-    m.insert("status".to_string(), vmap(&[("200", 800), ("404", 300), ("500", 100)]));
+    m.insert(
+        "status".to_string(),
+        vmap(&[("200", 800), ("404", 300), ("500", 100)]),
+    );
     m.insert(
         "method".to_string(),
         vmap(&[("GET", 600), ("POST", 300), ("PUT", 150), ("DELETE", 50)]),
@@ -306,7 +324,10 @@ fn new_high_cardinality_mock_statistics() -> MockStatistics {
         for az in azs {
             for host_type in host_types {
                 for i in 1..=200 {
-                    instance_map.insert(format!("{host_type}-{region}-{az}-{i:03}"), series_per_instance);
+                    instance_map.insert(
+                        format!("{host_type}-{region}-{az}-{i:03}"),
+                        series_per_instance,
+                    );
                 }
             }
         }
@@ -403,11 +424,35 @@ fn new_high_cardinality_mock_statistics() -> MockStatistics {
 fn generate_pod_names(num_deployments: usize, series_per_pod: u64) -> HashMap<String, u64> {
     let mut pod_map = HashMap::new();
     let deployments = [
-        "prometheus", "grafana", "alertmanager", "node-exporter", "blackbox-exporter",
-        "pushgateway", "nginx-ingress", "cert-manager", "external-dns", "cluster-autoscaler",
-        "fluentd", "elasticsearch", "kibana", "redis", "postgres", "mysql", "mongodb",
-        "rabbitmq", "kafka", "zookeeper", "consul", "vault", "etcd", "coredns",
-        "api-gateway", "user-service", "auth-service", "payment-service", "notification-service",
+        "prometheus",
+        "grafana",
+        "alertmanager",
+        "node-exporter",
+        "blackbox-exporter",
+        "pushgateway",
+        "nginx-ingress",
+        "cert-manager",
+        "external-dns",
+        "cluster-autoscaler",
+        "fluentd",
+        "elasticsearch",
+        "kibana",
+        "redis",
+        "postgres",
+        "mysql",
+        "mongodb",
+        "rabbitmq",
+        "kafka",
+        "zookeeper",
+        "consul",
+        "vault",
+        "etcd",
+        "coredns",
+        "api-gateway",
+        "user-service",
+        "auth-service",
+        "payment-service",
+        "notification-service",
     ];
     for i in 0..num_deployments {
         let mut deployment = deployments[i % deployments.len()].to_string();
@@ -444,8 +489,16 @@ fn new_single_value_statistics() -> MockStatistics {
     m.insert(
         "__name__".to_string(),
         vmap(&[
-            ("a", 1), ("b", 1), ("c", 1), ("d", 1), ("e", 1),
-            ("f", 1), ("g", 1), ("h", 1), ("i", 1), ("j", 1),
+            ("a", 1),
+            ("b", 1),
+            ("c", 1),
+            ("d", 1),
+            ("e", 1),
+            ("f", 1),
+            ("g", 1),
+            ("h", 1),
+            ("i", 1),
+            ("j", 1),
         ]),
     );
     MockStatistics {
@@ -501,7 +554,9 @@ impl BlockIndexReader for MockIndexReader {
     fn postings_count(&self, name: &str, value: &str) -> Result<u64, String> {
         match (name, value) {
             ("__name__", "test_metric") => Ok(self.num_series),
-            ("instance", v) => Ok(u64::from(v.parse::<u64>().is_ok_and(|i| i < self.num_series))),
+            ("instance", v) => Ok(u64::from(
+                v.parse::<u64>().is_ok_and(|i| i < self.num_series),
+            )),
             _ => Ok(0),
         }
     }
@@ -541,13 +596,30 @@ fn test_planner_factory_create_planner() {
     const COST: &str = "CostBasedPlanner";
 
     let cases: Vec<(&str, u64, Box<dyn BlockIndexReader>, &str)> = vec![
-        ("small block returns NoopPlanner", 5000, Box::new(MockIndexReader { num_series: 5000 }), NOOP),
-        ("very small block returns NoopPlanner", 1, Box::new(MockIndexReader { num_series: 1 }), NOOP),
-        ("empty block returns NoopPlanner", 0, Box::new(MockIndexReader { num_series: 0 }), NOOP),
+        (
+            "small block returns NoopPlanner",
+            5000,
+            Box::new(MockIndexReader { num_series: 5000 }),
+            NOOP,
+        ),
+        (
+            "very small block returns NoopPlanner",
+            1,
+            Box::new(MockIndexReader { num_series: 1 }),
+            NOOP,
+        ),
+        (
+            "empty block returns NoopPlanner",
+            0,
+            Box::new(MockIndexReader { num_series: 0 }),
+            NOOP,
+        ),
         (
             "boundary case just below threshold returns NoopPlanner",
             min - 1,
-            Box::new(MockIndexReader { num_series: min - 1 }),
+            Box::new(MockIndexReader {
+                num_series: min - 1,
+            }),
             NOOP,
         ),
         (
@@ -583,7 +655,9 @@ fn test_planner_factory_create_planner() {
         (
             "very large block with working IndexReader returns CostBasedPlanner",
             1000000,
-            Box::new(MockIndexReader { num_series: 1000000 }),
+            Box::new(MockIndexReader {
+                num_series: 1000000,
+            }),
             COST,
         ),
     ];
@@ -635,7 +709,13 @@ fn new_planner(stats: MockStatistics) -> CostBasedPlanner {
 fn test_cost_based_planner_plan_index_lookup() {
     let records = parse_csv_test_cases(
         "planner_test_cases.csv",
-        &["queryShard", "testName", "inputMatchers", "expectedIndexMatchers", "expectedScanMatchers"],
+        &[
+            "queryShard",
+            "testName",
+            "inputMatchers",
+            "expectedIndexMatchers",
+            "expectedScanMatchers",
+        ],
     );
     let test_cases: Vec<PlannerTestCase> = records
         .iter()
@@ -707,8 +787,15 @@ fn test_cost_based_planner_with_many_matchers() {
 
     let mut all_result = matchers_strings(result.index_matchers());
     all_result.extend(matchers_strings(result.scan_matchers()));
-    assert_elements_match(matchers_strings(&matchers), all_result, "all matchers are preserved");
-    assert!(!result.index_matchers().is_empty(), "Result should have index matchers");
+    assert_elements_match(
+        matchers_strings(&matchers),
+        all_result,
+        "all matchers are preserved",
+    );
+    assert!(
+        !result.index_matchers().is_empty(),
+        "Result should have index matchers"
+    );
 }
 
 // Upstream: pkg/ingester/lookupplan/planner_test.go::TestCostBasedPlannerPreservesAllMatchers
@@ -740,7 +827,10 @@ fn test_cost_based_planner_preserves_all_matchers() {
             all_result,
             "Planner should preserve all matchers, just potentially repartition them",
         );
-        assert!(!result.index_matchers().is_empty(), "Result should have index matchers");
+        assert!(
+            !result.index_matchers().is_empty(),
+            "Result should have index matchers"
+        );
     }
 
     // scan_only_input_gets_optimized
@@ -910,10 +1000,24 @@ fn test_plan_costs() {
             p = p.use_index_for(i);
         }
 
-        assert_eq!(cardinality, p.final_cardinality(), "{name}: cardinality. {MSG}");
+        assert_eq!(
+            cardinality,
+            p.final_cardinality(),
+            "{name}: cardinality. {MSG}"
+        );
         in_delta(index_cost, p.index_lookup_cost(), "indexCost", name);
-        in_delta(intersection_cost, p.intersection_cost(), "intersectionCost", name);
-        in_delta(series_retrieval_cost, p.series_retrieval_cost(), "seriesRetrievalCost", name);
+        in_delta(
+            intersection_cost,
+            p.intersection_cost(),
+            "intersectionCost",
+            name,
+        );
+        in_delta(
+            series_retrieval_cost,
+            p.series_retrieval_cost(),
+            "seriesRetrievalCost",
+            name,
+        );
         in_delta(filter_cost, p.filter_cost(), "filterCost", name);
         in_delta(total_cost, p.total_cost(), "totalCost", name);
 
@@ -956,7 +1060,10 @@ fn test_filter_cost() {
 #[test]
 fn test_index_lookup_cost() {
     let stats = new_mock_statistics();
-    let records = parse_csv_test_cases("index_lookup_cost_test_cases.csv", &["matcher", "expectedCost"]);
+    let records = parse_csv_test_cases(
+        "index_lookup_cost_test_cases.csv",
+        &["matcher", "expectedCost"],
+    );
     assert_eq!(19, records.len());
 
     for r in &records {
@@ -1031,7 +1138,12 @@ fn same_planner(a: &Arc<dyn LookupPlanner>, b: &Arc<dyn LookupPlanner>) -> bool 
     std::ptr::eq(Arc::as_ptr(a) as *const (), Arc::as_ptr(b) as *const ())
 }
 
-fn provider_fixture() -> (PlannerProvider, Arc<dyn LookupPlanner>, Arc<AtomicUsize>, PlanningBlockMeta) {
+fn provider_fixture() -> (
+    PlannerProvider,
+    Arc<dyn LookupPlanner>,
+    Arc<AtomicUsize>,
+    PlanningBlockMeta,
+) {
     let block_meta = PlanningBlockMeta {
         ulid: Ulid::from_parts(1, 0),
         num_series: 15000,
@@ -1067,10 +1179,16 @@ fn test_planner_provider_get_planner_does_not_cache_planners() {
     let reader = ErrorIndexReader;
 
     let result = provider.get_planner(&block_meta, &reader);
-    assert!(same_planner(&expected, &result), "should return planner from factory");
+    assert!(
+        same_planner(&expected, &result),
+        "should return planner from factory"
+    );
 
     let result = provider.get_planner(&block_meta, &reader);
-    assert!(same_planner(&expected, &result), "should return planner from factory");
+    assert!(
+        same_planner(&expected, &result),
+        "should return planner from factory"
+    );
 
     assert_eq!(
         2,
@@ -1088,7 +1206,10 @@ fn test_planner_provider_generate_and_store_planner_caches_planners() {
     provider.generate_and_store_planner(&block_meta, &reader);
     let result = provider.get_planner(&block_meta, &reader);
 
-    assert!(same_planner(&expected, &result), "should return cached planner");
+    assert!(
+        same_planner(&expected, &result),
+        "should return cached planner"
+    );
     assert_eq!(
         1,
         call_count.load(Ordering::SeqCst),

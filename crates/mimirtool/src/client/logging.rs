@@ -38,8 +38,15 @@ pub fn go_transport_error(method: &str, url: &str, err: &reqwest::Error) -> Stri
         m
     };
     let parsed = reqwest::Url::parse(url).ok();
-    let host = parsed.as_ref().and_then(|u| u.host_str()).unwrap_or_default().to_string();
-    let port = parsed.as_ref().and_then(|u| u.port_or_known_default()).unwrap_or(80);
+    let host = parsed
+        .as_ref()
+        .and_then(|u| u.host_str())
+        .unwrap_or_default()
+        .to_string();
+    let port = parsed
+        .as_ref()
+        .and_then(|u| u.port_or_known_default())
+        .unwrap_or(80);
     let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
     let mut io_kind = None;
     let mut chain = Vec::new();
@@ -60,7 +67,9 @@ pub fn go_transport_error(method: &str, url: &str, err: &reqwest::Error) -> Stri
             .map(|a| a.to_string())
             .unwrap_or_else(|| format!("{host}:{port}"));
         format!("dial tcp {addr}: connect: connection refused")
-    } else if chain_text.contains("failed to lookup address") || chain_text.contains("Name or service not known") {
+    } else if chain_text.contains("failed to lookup address")
+        || chain_text.contains("Name or service not known")
+    {
         format!("dial tcp: lookup {host}: no such host")
     } else if !chain.is_empty() {
         chain.last().cloned().unwrap_or_default()

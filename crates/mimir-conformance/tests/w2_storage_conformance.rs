@@ -23,13 +23,13 @@ use mimir_storage::ingest::{
     SingleClusterPartitionReader, SingleClusterTopicOffsetsReader, ZeroCopyBatchConsumer,
     ZeroCopyRecordHandler, MAX_PRODUCER_RECORD_DATA_BYTES_LIMIT,
 };
+use mimir_storage::ulid::Ulid;
 use mimir_storage::{
     tenant_deletion_mark_exists, write_tenant_deletion_mark, BlockMeta, BlockMetaCompaction,
     BlockStats, BucketClient, Shipper, ShipperMeta, ShipperMetrics, SourceType, TenantDeletionMark,
     ThanosMeta, CHUNKS_DIRNAME, INDEX_FILENAME, META_FILENAME, OUT_OF_ORDER_EXTERNAL_LABEL,
     OUT_OF_ORDER_EXTERNAL_LABEL_VALUE, SHIPPER_META_FILENAME, SHIPPER_META_VERSION_1,
 };
-use mimir_storage::ulid::Ulid;
 
 fn lbl(name: &str, value: &str) -> LabelJson {
     LabelJson {
@@ -38,7 +38,12 @@ fn lbl(name: &str, value: &str) -> LabelJson {
     }
 }
 
-fn rich_write_request_json(metric: &str, tenant_tag: &str, ts_base: i64, val: f64) -> WriteRequestJson {
+fn rich_write_request_json(
+    metric: &str,
+    tenant_tag: &str,
+    ts_base: i64,
+    val: f64,
+) -> WriteRequestJson {
     WriteRequestJson {
         mode: String::new(),
         source: "API".to_string(),
@@ -164,21 +169,36 @@ fn test_kfake_live_kafka_v1_v2_all_compressions_and_partition_reader() {
             tenant: "tenant-a".to_string(),
             version: 1,
             compression: Some("none".to_string()),
-            write_request: rich_write_request_json("http_requests_total", "api-none", 1_700_000_000_000, 1.0),
+            write_request: rich_write_request_json(
+                "http_requests_total",
+                "api-none",
+                1_700_000_000_000,
+                1.0,
+            ),
         },
         KfakeRecordInput {
             partition: 0,
             tenant: "tenant-b".to_string(),
             version: 2,
             compression: Some("gzip".to_string()),
-            write_request: rich_write_request_json("http_requests_total", "api-gzip", 1_700_000_001_000, 2.0),
+            write_request: rich_write_request_json(
+                "http_requests_total",
+                "api-gzip",
+                1_700_000_001_000,
+                2.0,
+            ),
         },
         KfakeRecordInput {
             partition: 0,
             tenant: "tenant-a".to_string(),
             version: 2,
             compression: Some("snappy".to_string()),
-            write_request: rich_write_request_json("cortex_request_duration_seconds_bucket", "api-snappy", 1_700_000_002_000, 3.0),
+            write_request: rich_write_request_json(
+                "cortex_request_duration_seconds_bucket",
+                "api-snappy",
+                1_700_000_002_000,
+                3.0,
+            ),
         },
         KfakeRecordInput {
             partition: 0,
@@ -192,7 +212,12 @@ fn test_kfake_live_kafka_v1_v2_all_compressions_and_partition_reader() {
             tenant: "tenant-a".to_string(),
             version: 2,
             compression: Some("zstd".to_string()),
-            write_request: rich_write_request_json("storage_operation_duration_seconds_bucket", "api-zstd", 1_700_000_004_000, 5.0),
+            write_request: rich_write_request_json(
+                "storage_operation_duration_seconds_bucket",
+                "api-zstd",
+                1_700_000_004_000,
+                5.0,
+            ),
         },
     ];
     let p1_records = vec![KfakeRecordInput {
@@ -229,7 +254,10 @@ fn test_kfake_live_kafka_v1_v2_all_compressions_and_partition_reader() {
         let offset_client = PartitionOffsetClient::new(Arc::clone(&client), None);
 
         // b) Verify ListOffsets (-2 start, -1 end - 1 = last produced) & partition IDs match kfake 100%!
-        let pids = offset_client.list_topic_partition_ids(&topic).await.unwrap();
+        let pids = offset_client
+            .list_topic_partition_ids(&topic)
+            .await
+            .unwrap();
         assert_eq!(pids, vec![0, 1]);
 
         for exp in &expected_offsets {
@@ -296,7 +324,12 @@ fn test_kfake_live_kafka_v1_v2_all_compressions_and_partition_reader() {
             let got_labels: Vec<(&str, &str)> = ts0
                 .labels
                 .iter()
-                .map(|l| (std::str::from_utf8(&l.name).unwrap(), std::str::from_utf8(&l.value).unwrap()))
+                .map(|l| {
+                    (
+                        std::str::from_utf8(&l.name).unwrap(),
+                        std::str::from_utf8(&l.value).unwrap(),
+                    )
+                })
                 .collect();
             let exp_labels: Vec<(&str, &str)> = exp_ts0
                 .labels
@@ -312,7 +345,10 @@ fn test_kfake_live_kafka_v1_v2_all_compressions_and_partition_reader() {
 
             assert_eq!(ts0.exemplars.len(), 1);
             assert_eq!(ts0.exemplars[0].value, exp_ts0.exemplars[0].value);
-            assert_eq!(ts0.exemplars[0].timestamp_ms, exp_ts0.exemplars[0].timestamp_ms);
+            assert_eq!(
+                ts0.exemplars[0].timestamp_ms,
+                exp_ts0.exemplars[0].timestamp_ms
+            );
 
             assert_eq!(ts0.histograms.len(), 1);
             assert_eq!(ts0.histograms[0].sum, exp_ts0.histograms[0].sum);
@@ -338,10 +374,16 @@ fn test_kfake_live_kafka_v1_v2_all_compressions_and_partition_reader() {
             );
 
             let m = &got.write_request.metadata[0];
-            assert_eq!(m.metric_family_name, exp.write_request.metadata[0].metric_family_name);
+            assert_eq!(
+                m.metric_family_name,
+                exp.write_request.metadata[0].metric_family_name
+            );
             assert_eq!(m.help, exp.write_request.metadata[0].help);
             assert_eq!(m.unit, exp.write_request.metadata[0].unit);
-            assert_eq!(m.r#type, cortexpb::metric_metadata::MetricType::Counter as i32);
+            assert_eq!(
+                m.r#type,
+                cortexpb::metric_metadata::MetricType::Counter as i32
+            );
         }
 
         // Verify partition 1 reader as well.
@@ -425,7 +467,10 @@ fn test_kfake_rust_producer_v2_roundtrip_all_compressions() {
             let req = cortexpb::WriteRequest {
                 timeseries: vec![cortexpb::TimeSeries {
                     labels: vec![
-                        cortexpb::LabelPair::from_static("__name__", "cortex_request_duration_seconds_bucket"),
+                        cortexpb::LabelPair::from_static(
+                            "__name__",
+                            "cortex_request_duration_seconds_bucket",
+                        ),
                         cortexpb::LabelPair::from_static("job", "rust-producer"),
                         cortexpb::LabelPair {
                             name: Bytes::from_static(b"codec"),
@@ -598,11 +643,15 @@ fn test_bucket_client_and_shipper_sync_atomicity() {
             assert!(local_meta.thanos.labels.is_empty());
 
             // Verify TenantDeletionMark helpers.
-            assert!(!tenant_deletion_mark_exists(&bkt, "tenant-ship").await.unwrap());
+            assert!(!tenant_deletion_mark_exists(&bkt, "tenant-ship")
+                .await
+                .unwrap());
             write_tenant_deletion_mark(&bkt, "tenant-ship", &TenantDeletionMark::now())
                 .await
                 .unwrap();
-            assert!(tenant_deletion_mark_exists(&bkt, "tenant-ship").await.unwrap());
+            assert!(tenant_deletion_mark_exists(&bkt, "tenant-ship")
+                .await
+                .unwrap());
         }
 
         // Verify BucketClient::from_config for filesystem + storage_prefix.
@@ -675,7 +724,10 @@ fn test_kfake_multi_cluster_offset_readers_heap_merger_and_offset_catalogue() {
             Duration::from_millis(25),
         );
         sc_reader.start().await;
-        let sc_offsets = sc_reader.wait_next_fetch_last_produced_offset().await.unwrap();
+        let sc_offsets = sc_reader
+            .wait_next_fetch_last_produced_offset()
+            .await
+            .unwrap();
         assert_eq!(sc_offsets.get(&0), Some(&1));
         sc_reader.stop().await;
 

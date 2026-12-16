@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 
 use mimir_config::{KafkaConfig, StringSliceCSV};
-use mimir_proto::cortexpb::{write_request::SourceEnum, LabelPair, Sample, TimeSeries, WriteRequest};
+use mimir_proto::cortexpb::{
+    write_request::SourceEnum, LabelPair, Sample, TimeSeries, WriteRequest,
+};
 use mimir_proto::prost::Message;
 
 use super::writer::IngestWriter;
@@ -193,9 +195,7 @@ struct DeterministicRng {
 
 impl DeterministicRng {
     fn new(seed: i64) -> Self {
-        Self {
-            state: seed as u64,
-        }
+        Self { state: seed as u64 }
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -297,7 +297,9 @@ impl FixtureGenerator {
         }
 
         if cumulative == 0 {
-            return Err("configuration results in zero total timeseries across all tenants".to_string());
+            return Err(
+                "configuration results in zero total timeseries across all tenants".to_string(),
+            );
         }
 
         Ok(Self {

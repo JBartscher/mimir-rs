@@ -54,7 +54,9 @@ use mimir_querier::memory_tracking_queryable::{
 use mimir_querier::metadata_handler::{
     metadata_handler, MetadataResponse, MetadataSupplier, MetricMetadata as HandlerMetricMetadata,
 };
-use mimir_querier::multi_searcher::{clamp_search_hints_limit, metadata_for_metric, metric_type_name};
+use mimir_querier::multi_searcher::{
+    clamp_search_hints_limit, metadata_for_metric, metric_type_name,
+};
 use mimir_querier::search_handler::{
     parse_search_request, parse_search_time_ms, render_search_success, HandlerSearchResult,
     SearchOrdering, SearchRequest,
@@ -678,9 +680,7 @@ fn p1_16_dispatcher_nodes_histogram_uses_power_of_two_buckets() {
         .collect();
     assert_eq!(
         bounds,
-        vec![
-            1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0
-        ]
+        vec![1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0]
     );
 }
 
@@ -693,23 +693,35 @@ fn p1_17_multi_searcher_metric_type_enum_and_clamp_warning() {
         ..cortexpb::MetricMetadata::default()
     };
     let mut meta = BTreeMap::new();
-    meta.insert("http_requests_total".to_string(), typed(cortexpb::metric_metadata::MetricType::Counter));
-    meta.insert("latency".to_string(), typed(cortexpb::metric_metadata::MetricType::Histogram));
+    meta.insert(
+        "http_requests_total".to_string(),
+        typed(cortexpb::metric_metadata::MetricType::Counter),
+    );
+    meta.insert(
+        "latency".to_string(),
+        typed(cortexpb::metric_metadata::MetricType::Histogram),
+    );
     assert_eq!(
-        metadata_for_metric(&meta, "http_requests_total").unwrap().r#type,
+        metadata_for_metric(&meta, "http_requests_total")
+            .unwrap()
+            .r#type,
         cortexpb::metric_metadata::MetricType::Counter as i32
     );
     assert_eq!(
         metadata_for_metric(&meta, "latency_bucket").unwrap().r#type,
         cortexpb::metric_metadata::MetricType::Histogram as i32
     );
-    assert_eq!(metric_type_name(cortexpb::metric_metadata::MetricType::Gaugehistogram as i32), "gaugehistogram");
+    assert_eq!(
+        metric_type_name(cortexpb::metric_metadata::MetricType::Gaugehistogram as i32),
+        "gaugehistogram"
+    );
 
     let hints = SearchHints {
         limit: 500,
         ..SearchHints::default()
     };
-    let (clamped, warn) = clamp_search_hints_limit(Some(&hints), 100, "querier.max-label-values-limit");
+    let (clamped, warn) =
+        clamp_search_hints_limit(Some(&hints), 100, "querier.max-label-values-limit");
     assert_eq!(clamped.limit, 100);
     assert!(warn.as_strings()[0].contains("querier.max-label-values-limit"));
 }
@@ -1063,10 +1075,7 @@ fn p1_23_lbac_and_federation_and_error_propagation() {
         series: ErrPromqlSeries(Labels::from_pairs([("__name__", "up")])),
         pos: 0,
     });
-    let mut wrapped = AddLabelsSeriesSet::new(
-        bad_set,
-        vec![Label::new("__tenant_id__", "t1")],
-    );
+    let mut wrapped = AddLabelsSeriesSet::new(bad_set, vec![Label::new("__tenant_id__", "t1")]);
     assert!(PromqlSeriesSet::next(&mut wrapped));
     let mut it = PromqlSeriesSet::at(&wrapped).iterator();
     while it.next() != SampleValueKind::None {}
@@ -1149,14 +1158,8 @@ fn live_a3_bucket_index_finder_stamps_bucket_and_component_labels() {
 #[test]
 fn p2_9_consistency_headers_and_go_durations() {
     let mut headers = HashMap::new();
-    headers.insert(
-        "x-read-consistency".into(),
-        READ_CONSISTENCY_STRONG.into(),
-    );
-    headers.insert(
-        "x-read-consistency-max-delay".into(),
-        "+1m30s".into(),
-    );
+    headers.insert("x-read-consistency".into(), READ_CONSISTENCY_STRONG.into());
+    headers.insert("x-read-consistency-max-delay".into(), "+1m30s".into());
     let mut ctx = ReadConsistencyContext::default();
     consistency_extract(&mut ctx, &headers);
     assert_eq!(
@@ -1396,7 +1399,10 @@ fn test_chained_series_histogram_conflict_and_counter_reset_hints() {
         samples: vec![
             (200, mk_hist(9, 30.0, CounterResetHint::NotCounterReset)),
             (300, mk_hist(10, 35.0, CounterResetHint::NotCounterReset)),
-            (600, mk_hist(99, stale_nan, CounterResetHint::NotCounterReset)),
+            (
+                600,
+                mk_hist(99, stale_nan, CounterResetHint::NotCounterReset),
+            ),
         ],
     });
 

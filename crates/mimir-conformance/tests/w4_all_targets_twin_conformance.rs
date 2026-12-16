@@ -109,7 +109,6 @@ async fn get_json(client: &reqwest::Client, port: u16, path: &str) -> (u16, Valu
     (code, value)
 }
 
-
 async fn get_tenant_debug(
     client: &reqwest::Client,
     port: u16,
@@ -188,12 +187,21 @@ async fn boot(which: Impl, name: &str, dir: &Path, yaml: &str) -> (Proc, reqwest
 
 async fn stop(mut proc: Proc) {
     proc.sigterm();
-    let status = proc
-        .wait_exit(Duration::from_secs(30))
-        .unwrap_or_else(|| panic!("{} did not stop:
-{}", proc.name, proc.log()));
-    assert!(status.success(), "{} exit {status}:
-{}", proc.name, proc.log());
+    let status = proc.wait_exit(Duration::from_secs(30)).unwrap_or_else(|| {
+        panic!(
+            "{} did not stop:
+{}",
+            proc.name,
+            proc.log()
+        )
+    });
+    assert!(
+        status.success(),
+        "{} exit {status}:
+{}",
+        proc.name,
+        proc.log()
+    );
 }
 
 fn metric_names(body: &str, prefixes: &[&str]) -> Vec<String> {
@@ -416,7 +424,11 @@ fn w4_querier_twin() {
             assert_eq!(code, 200, "{} instant query: {body}", which.name());
             let parsed: Value = serde_json::from_str(&body).unwrap();
             assert_eq!(instant_value(&parsed), Some(42.0), "{body}");
-            assert_eq!(instant_metric(&parsed), Some(serde_json::json!({})), "{body}");
+            assert_eq!(
+                instant_metric(&parsed),
+                Some(serde_json::json!({})),
+                "{body}"
+            );
 
             let (code, body) = get_tenant(
                 &client,
@@ -441,13 +453,8 @@ fn w4_querier_twin() {
                 (code, normalized)
             };
             let labels = {
-                let (code, body) = get_tenant(
-                    &client,
-                    p.http,
-                    "/prometheus/api/v1/labels",
-                    "tenant-q",
-                )
-                .await;
+                let (code, body) =
+                    get_tenant(&client, p.http, "/prometheus/api/v1/labels", "tenant-q").await;
                 parse(code, &body)
             };
             let label_values = {
@@ -512,7 +519,6 @@ fn w4_querier_twin() {
         }
     });
 }
-
 
 #[test]
 fn w4_ruler_twin() {
@@ -718,17 +724,10 @@ limits:
 fn normalize_alerts(mut value: Value) -> Value {
     normalize_json(&mut value);
     if let Some(alerts) = value.as_array_mut() {
-        alerts.sort_by_key(|a| {
-            a["labels"]["alertname"]
-                .as_str()
-                .unwrap_or("")
-                .to_string()
-        });
+        alerts.sort_by_key(|a| a["labels"]["alertname"].as_str().unwrap_or("").to_string());
         for alert in alerts {
             if let Some(labels) = alert["labels"].as_object_mut() {
-                labels.retain(|k, _| {
-                    k != "__alert_rule_uid__" && k != "__alert_rule_namespace__"
-                });
+                labels.retain(|k, _| k != "__alert_rule_uid__" && k != "__alert_rule_namespace__");
             }
         }
     }
@@ -778,7 +777,8 @@ fn w4_all_full_stack_twin() {
             }
             for svc in &service_list {
                 assert_eq!(
-                    svc["status"], "Running",
+                    svc["status"],
+                    "Running",
                     "{} service {} not running: {svc}",
                     which.name(),
                     svc["name"]
@@ -944,8 +944,7 @@ fn w4_all_full_stack_twin() {
             let alert = found[0].clone();
             assert_eq!(alert["labels"]["severity"], "page", "{found}");
             assert_eq!(
-                alert["annotations"]["summary"],
-                "all stack alert",
+                alert["annotations"]["summary"], "all stack alert",
                 "{found}"
             );
             assert_eq!(alert["status"]["state"], "active", "{found}");

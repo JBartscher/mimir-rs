@@ -14,18 +14,16 @@ use mimir_ring::kv::inmemory::InMemoryKv;
 use mimir_ring::kv::KvClient;
 use mimir_ring::lifecycler::BasicLifecycler;
 use mimir_ring::ring::replication_set::has_replication_set_changed;
-use mimir_ring::ring::util::{
-    get_instance_addr, wait_instance_state, wait_ring_tokens_stability,
-};
+use mimir_ring::ring::util::{get_instance_addr, wait_instance_state, wait_ring_tokens_stability};
 use mimir_ring::ring::Ring;
 use prometheus::{CounterVec, Gauge, Opts, Registry};
 
+pub use crate::bucket::{BucketStore, BucketStoreStats};
+use crate::bucket_stores::AllowList;
+pub use crate::bucket_stores::BucketStores;
 use crate::dynamic_replication::{
     DynamicReplication, DynamicReplicationConfig, MaxTimeDynamicReplication, NopDynamicReplication,
 };
-pub use crate::bucket::{BucketStore, BucketStoreStats};
-pub use crate::bucket_stores::BucketStores;
-use crate::bucket_stores::AllowList;
 use crate::gateway_blocks_http::BlocksPageRequest;
 use crate::gateway_prepare_shutdown_http::PrepareShutdownState;
 use crate::gateway_ring::{

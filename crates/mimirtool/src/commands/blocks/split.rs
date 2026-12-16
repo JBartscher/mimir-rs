@@ -417,8 +417,8 @@ fn run_with_sink(
         };
         let block_ids = target_blocks(&bucket, &cfg).await?;
         for block_id in block_ids {
-            let logger =
-                PrefixedLogger::new(ctx, vec![("block", block_id.to_string())]).with_sink(sink.clone());
+            let logger = PrefixedLogger::new(ctx, vec![("block", block_id.to_string())])
+                .with_sink(sink.clone());
             let _ = &base_logger;
             let meta = match download_meta(&bucket, block_id).await {
                 Ok(meta) => meta,
@@ -533,7 +533,10 @@ mod tests {
             .lines()
             .find(|line| line.contains("block_min_time="))
             .unwrap_or_else(|| panic!("missing block_min_time/block_max_time log line: {logs}"));
-        assert!(time_line.contains(&format!("block={block_id}")), "{time_line}");
+        assert!(
+            time_line.contains(&format!("block={block_id}")),
+            "{time_line}"
+        );
         assert!(
             time_line.contains("block_min_time=2026-12-15T11:22:00.123Z"),
             "{time_line}"

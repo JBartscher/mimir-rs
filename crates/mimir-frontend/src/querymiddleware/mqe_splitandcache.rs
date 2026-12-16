@@ -45,7 +45,10 @@ impl TenantResultsCacheLimits {
 impl LimitsProvider for TenantResultsCacheLimits {
     fn get_min_results_cache_ttl(&self, ctx: Option<&QueryContext>) -> Result<Duration, String> {
         let tenants = tenant_ids(ctx)?;
-        let values: Vec<Duration> = tenants.iter().map(|t| self.limits.results_cache_ttl(t)).collect();
+        let values: Vec<Duration> = tenants
+            .iter()
+            .map(|t| self.limits.results_cache_ttl(t))
+            .collect();
         Ok(smallest_positive_non_zero_duration(&values))
     }
 
@@ -56,7 +59,10 @@ impl LimitsProvider for TenantResultsCacheLimits {
         let tenants = tenant_ids(ctx)?;
         let values: Vec<Duration> = tenants
             .iter()
-            .map(|t| self.limits.results_cache_ttl_for_out_of_order_time_window(t))
+            .map(|t| {
+                self.limits
+                    .results_cache_ttl_for_out_of_order_time_window(t)
+            })
             .collect();
         Ok(smallest_positive_non_zero_duration(&values))
     }
@@ -94,7 +100,10 @@ impl LimitsProvider for TenantResultsCacheLimits {
 impl mimir_streamingpromql::optimize::plan::rangevectorsplitting::planning::LimitsProvider
     for TenantResultsCacheLimits
 {
-    fn get_max_out_of_order_time_window(&self, ctx: Option<&QueryContext>) -> Result<Duration, String> {
+    fn get_max_out_of_order_time_window(
+        &self,
+        ctx: Option<&QueryContext>,
+    ) -> Result<Duration, String> {
         LimitsProvider::get_max_out_of_order_time_window(self, ctx)
     }
 
@@ -128,7 +137,10 @@ pub fn cache_prefix_generator(label_access_control_enabled: bool) -> CachePrefix
         if hash.is_empty() {
             return Ok(inner);
         }
-        Ok(format!("{hash}{}{inner}", crate::labelaccess::LABEL_POLICY_SEPARATOR))
+        Ok(format!(
+            "{hash}{}{inner}",
+            crate::labelaccess::LABEL_POLICY_SEPARATOR
+        ))
     })
 }
 
@@ -148,7 +160,9 @@ impl CacheBackend for ResultsCacheBackend {
         let cache = Arc::clone(&self.cache);
         let keys = keys.to_vec();
         Ok(super::tripperware::block_on(async move {
-            cache.get_multi(&CacheContext::background(), &keys, &[]).await
+            cache
+                .get_multi(&CacheContext::background(), &keys, &[])
+                .await
         }))
     }
 

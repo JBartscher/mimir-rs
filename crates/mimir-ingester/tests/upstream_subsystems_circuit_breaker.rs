@@ -5,9 +5,8 @@ use std::time::Duration;
 
 use mimir_common::errors::{
     EXEMPLAR_SERIES_MISSING, EXEMPLAR_TOO_FAR_IN_FUTURE, MAX_METADATA_PER_METRIC,
-    MAX_METADATA_PER_USER, MAX_SERIES_PER_METRIC, MAX_SERIES_PER_USER,
-    SAMPLE_DUPLICATE_TIMESTAMP, SAMPLE_OUT_OF_ORDER, SAMPLE_TIMESTAMP_TOO_OLD,
-    SAMPLE_TOO_FAR_IN_FUTURE,
+    MAX_METADATA_PER_USER, MAX_SERIES_PER_METRIC, MAX_SERIES_PER_USER, SAMPLE_DUPLICATE_TIMESTAMP,
+    SAMPLE_OUT_OF_ORDER, SAMPLE_TIMESTAMP_TOO_OLD, SAMPLE_TOO_FAR_IN_FUTURE,
 };
 use mimir_common::limiter::{ReactiveLimiter, ReactiveLimiterConfig as CommonRlCfg};
 use mimir_common::services::State;
@@ -17,8 +16,8 @@ use mimir_ingester::circuit_breaker::{
     OptionalCircuitBreakerExt,
 };
 use mimir_ingester::errors::{
-    format_labels_string, IngesterError, MAX_METADATA_PER_METRIC_FLAG,
-    MAX_METADATA_PER_USER_FLAG, MAX_SERIES_PER_METRIC_FLAG, MAX_SERIES_PER_USER_FLAG,
+    format_labels_string, IngesterError, MAX_METADATA_PER_METRIC_FLAG, MAX_METADATA_PER_USER_FLAG,
+    MAX_SERIES_PER_METRIC_FLAG, MAX_SERIES_PER_USER_FLAG,
 };
 use mimir_ingester::reactive_limiter::IngesterReactiveLimiter;
 use mimir_proto::cortexpb;
@@ -46,7 +45,9 @@ fn test_circuit_breaker_try_record_failure() {
         ..Default::default()
     };
     let reg = Registry::new();
-    let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false).unwrap().unwrap();
+    let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false)
+        .unwrap()
+        .unwrap();
 
     // no error
     assert!(!cb.try_record_failure(None));
@@ -111,7 +112,9 @@ fn test_circuit_breaker_is_active() {
         ..Default::default()
     };
     let reg = Registry::new();
-    let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false).unwrap().unwrap();
+    let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false)
+        .unwrap()
+        .unwrap();
 
     assert_eq!(cb.activation_state(), ActivationState::Inactive);
     assert!(!cb.is_active());
@@ -134,7 +137,9 @@ async fn test_circuit_breaker_is_active_with_delay() {
         ..Default::default()
     };
     let reg = Registry::new();
-    let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false).unwrap().unwrap();
+    let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false)
+        .unwrap()
+        .unwrap();
 
     assert_eq!(cb.activation_state(), ActivationState::Inactive);
     assert!(!cb.is_active());
@@ -175,7 +180,9 @@ async fn test_circuit_breaker_is_active_with_delay_cancel() {
         ..Default::default()
     };
     let reg = Registry::new();
-    let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false).unwrap().unwrap();
+    let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false)
+        .unwrap()
+        .unwrap();
 
     cb.activate();
     assert_eq!(cb.activation_state(), ActivationState::Pending);
@@ -210,7 +217,9 @@ async fn test_circuit_breaker_is_active_with_delay_cancel_then_restart() {
         ..Default::default()
     };
     let reg = Registry::new();
-    let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false).unwrap().unwrap();
+    let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false)
+        .unwrap()
+        .unwrap();
 
     cb.activate();
     assert!(cb.try_acquire_permit().is_ok());
@@ -253,7 +262,9 @@ fn test_circuit_breaker_try_acquire_permit() {
         let reg = Registry::new();
         let mut c = cfg.clone();
         c.initial_delay = GoDuration::from_secs(60);
-        let cb = CircuitBreaker::new(&c, Some(&reg), "test-request-type", true).unwrap().unwrap();
+        let cb = CircuitBreaker::new(&c, Some(&reg), "test-request-type", true)
+            .unwrap()
+            .unwrap();
         cb.deactivate();
         let permit = cb.try_acquire_permit().unwrap();
         assert!(permit.is_none());
@@ -262,7 +273,9 @@ fn test_circuit_breaker_try_acquire_permit() {
     // 2) closed
     {
         let reg = Registry::new();
-        let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", true).unwrap().unwrap();
+        let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", true)
+            .unwrap()
+            .unwrap();
         cb.activate();
         cb.force_close();
         let permit = cb.try_acquire_permit().unwrap();
@@ -272,7 +285,9 @@ fn test_circuit_breaker_try_acquire_permit() {
     // 3) open
     {
         let reg = Registry::new();
-        let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", true).unwrap().unwrap();
+        let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", true)
+            .unwrap()
+            .unwrap();
         cb.activate();
         cb.force_open();
         let err = cb.try_acquire_permit().err().unwrap();
@@ -281,7 +296,10 @@ fn test_circuit_breaker_try_acquire_permit() {
             metric_value(
                 &reg,
                 "cortex_ingester_circuit_breaker_results_total",
-                &[("request_type", "test-request-type"), ("result", "circuit_breaker_open")]
+                &[
+                    ("request_type", "test-request-type"),
+                    ("result", "circuit_breaker_open")
+                ]
             ),
             Some(1.0)
         );
@@ -314,7 +332,9 @@ fn test_circuit_breaker_try_acquire_permit() {
     // 4) half-open
     {
         let reg = Registry::new();
-        let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", true).unwrap().unwrap();
+        let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", true)
+            .unwrap()
+            .unwrap();
         cb.activate();
         cb.force_half_open();
         let permit = cb.try_acquire_permit().unwrap();
@@ -331,7 +351,14 @@ fn test_circuit_breaker_record_result() {
         ..Default::default()
     };
 
-    type Case<'a> = (&'a str, &'a [BreakerError], Option<BreakerError>, f64, f64, f64);
+    type Case<'a> = (
+        &'a str,
+        &'a [BreakerError],
+        Option<BreakerError>,
+        f64,
+        f64,
+        f64,
+    );
     let cases: &[Case<'_>] = &[
         ("success", &[], None, 1.0, 0.0, 0.0),
         (
@@ -362,7 +389,9 @@ fn test_circuit_breaker_record_result() {
 
     for (name, errs, exp_err, exp_success, exp_error, exp_timeouts) in cases {
         let reg = Registry::new();
-        let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false).unwrap().unwrap();
+        let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false)
+            .unwrap()
+            .unwrap();
         cb.activate();
         let got = cb.record_result(errs);
         assert_eq!(got, *exp_err, "{name}");
@@ -417,8 +446,26 @@ fn test_circuit_breaker_finish_request() {
         f64,
     );
     let cases: &[Case<'_>] = &[
-        ("active within timeout", Duration::from_secs(1), true, None, None, 1.0, 0.0, 0.0),
-        ("inactive within timeout", Duration::from_secs(1), false, None, None, 0.0, 0.0, 0.0),
+        (
+            "active within timeout",
+            Duration::from_secs(1),
+            true,
+            None,
+            None,
+            1.0,
+            0.0,
+            0.0,
+        ),
+        (
+            "inactive within timeout",
+            Duration::from_secs(1),
+            false,
+            None,
+            None,
+            0.0,
+            0.0,
+            0.0,
+        ),
         (
             "active exceeds timeout",
             Duration::from_secs(3),
@@ -429,7 +476,16 @@ fn test_circuit_breaker_finish_request() {
             1.0,
             1.0,
         ),
-        ("inactive exceeds timeout", Duration::from_secs(3), false, None, None, 0.0, 0.0, 0.0),
+        (
+            "inactive exceeds timeout",
+            Duration::from_secs(3),
+            false,
+            None,
+            None,
+            0.0,
+            0.0,
+            0.0,
+        ),
         (
             "inactive exceeds timeout with relevant err",
             Duration::from_secs(3),
@@ -454,7 +510,9 @@ fn test_circuit_breaker_finish_request() {
             "active exceeds timeout with irrelevant err",
             Duration::from_secs(3),
             true,
-            Some(BreakerError::Ingester(IngesterError::max_inflight_requests_reached())),
+            Some(BreakerError::Ingester(
+                IngesterError::max_inflight_requests_reached(),
+            )),
             Some(BreakerError::DeadlineExceeded),
             0.0,
             1.0,
@@ -464,7 +522,9 @@ fn test_circuit_breaker_finish_request() {
 
     for (name, dur, is_active, err, exp_err, exp_s, exp_e, exp_to) in cases {
         let reg = Registry::new();
-        let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false).unwrap().unwrap();
+        let cb = CircuitBreaker::new(&cfg, Some(&reg), "test-request-type", false)
+            .unwrap()
+            .unwrap();
         if *is_active {
             cb.activate();
         }
@@ -534,7 +594,11 @@ async fn test_ingester_ingest_storage_push_to_storage_and_release_request_circui
             default_limits_test_config(),
             Some(&reg),
         );
-        ing.circuit_breaker.push.as_ref().unwrap().enable_test_mode();
+        ing.circuit_breaker
+            .push
+            .as_ref()
+            .unwrap()
+            .enable_test_mode();
         start_and_wait_healthy(&ing).await;
 
         let lbls = Labels::from_pairs([("__name__", "test")]);
@@ -692,12 +756,52 @@ async fn test_ingester_start_push_request_circuit_breaker_open() {
 // Upstream: pkg/ingester/circuitbreaker_test.go::TestIngester_FinishPushRequest
 #[tokio::test]
 async fn test_ingester_finish_push_request() {
-    type Case<'a> = (&'a str, Duration, bool, Option<IngesterError>, f64, f64, f64);
+    type Case<'a> = (
+        &'a str,
+        Duration,
+        bool,
+        Option<IngesterError>,
+        f64,
+        f64,
+        f64,
+    );
     let cases: &[Case<'_>] = &[
-        ("permit within timeout no err", Duration::from_secs(1), true, None, 1.0, 0.0, 0.0),
-        ("no permit within timeout no err", Duration::from_secs(1), false, None, 0.0, 0.0, 0.0),
-        ("permit exceeds timeout no err", Duration::from_secs(3), true, None, 0.0, 1.0, 1.0),
-        ("no permit exceeds timeout no err", Duration::from_secs(3), false, None, 0.0, 0.0, 0.0),
+        (
+            "permit within timeout no err",
+            Duration::from_secs(1),
+            true,
+            None,
+            1.0,
+            0.0,
+            0.0,
+        ),
+        (
+            "no permit within timeout no err",
+            Duration::from_secs(1),
+            false,
+            None,
+            0.0,
+            0.0,
+            0.0,
+        ),
+        (
+            "permit exceeds timeout no err",
+            Duration::from_secs(3),
+            true,
+            None,
+            0.0,
+            1.0,
+            1.0,
+        ),
+        (
+            "no permit exceeds timeout no err",
+            Duration::from_secs(3),
+            false,
+            None,
+            0.0,
+            0.0,
+            0.0,
+        ),
         (
             "permit exceeds timeout instance limit err",
             Duration::from_secs(3),
@@ -803,7 +907,11 @@ async fn test_ingester_push_circuit_breaker_deadline_exceeded() {
             default_limits_test_config(),
             Some(&reg),
         );
-        ing.circuit_breaker.push.as_ref().unwrap().enable_test_mode();
+        ing.circuit_breaker
+            .push
+            .as_ref()
+            .unwrap()
+            .enable_test_mode();
         start_and_wait_healthy(&ing).await;
 
         let lbls = Labels::from_pairs([("__name__", "test")]);
@@ -890,7 +998,8 @@ fn test_pr_circuit_breaker_new_pr_circuit_breaker() {
     };
     let read_cfg = push_cfg.clone();
     let reg = Registry::new();
-    let pr_cb = IngesterCircuitBreaker::new_with_test_mode(&push_cfg, &read_cfg, Some(&reg), true).unwrap();
+    let pr_cb =
+        IngesterCircuitBreaker::new_with_test_mode(&push_cfg, &read_cfg, Some(&reg), true).unwrap();
     assert!(pr_cb.push.is_some());
     assert!(pr_cb.read.is_some());
 
@@ -1108,7 +1217,8 @@ fn test_pr_circuit_breaker_try_read_acquire_permit() {
 
     for (read_st, push_st, expect_err) in matrix {
         let reg = Registry::new();
-        let cb = IngesterCircuitBreaker::new_with_test_mode(&push_cfg, &read_cfg, Some(&reg), true).unwrap();
+        let cb = IngesterCircuitBreaker::new_with_test_mode(&push_cfg, &read_cfg, Some(&reg), true)
+            .unwrap();
         apply(cb.read.as_ref().unwrap(), read_st);
         apply(cb.push.as_ref().unwrap(), push_st);
         let res = cb.try_acquire_read_permit();
@@ -1146,10 +1256,7 @@ fn check_ingester_error(
     assert_eq!(err.is_soft(), expected_soft);
 }
 
-fn check_status_details(
-    status: &tonic::Status,
-    expected: Option<cortexpb::ErrorDetails>,
-) {
+fn check_status_details(status: &tonic::Status, expected: Option<cortexpb::ErrorDetails>) {
     let details = grpcutilpb::extract_cortex_error_details(status);
     assert_eq!(details, expected);
 }
@@ -1160,7 +1267,10 @@ fn test_unavailable_error() {
     let err = IngesterError::Unavailable {
         state: State::Starting,
     };
-    assert_eq!(err.to_string(), "ingester is unavailable (current state: Starting)");
+    assert_eq!(
+        err.to_string(),
+        "ingester is unavailable (current state: Starting)"
+    );
     check_ingester_error(&err, cortexpb::ErrorCause::ServiceUnavailable, false);
 
     let wrapped = err.with_user(TEST_USER_ID, 0);
@@ -1464,7 +1574,12 @@ fn test_map_push_error_to_error_with_status() {
     let series = format_labels_string([("__name__", "testmetric"), ("foo", "biz")]);
     let exemplar = format_labels_string([("traceID", "123")]);
 
-    let cases: Vec<(IngesterError, tonic::Code, bool, Option<cortexpb::ErrorDetails>)> = vec![
+    let cases: Vec<(
+        IngesterError,
+        tonic::Code,
+        bool,
+        Option<cortexpb::ErrorDetails>,
+    )> = vec![
         (
             IngesterError::Internal {
                 message: "this is an error".into(),

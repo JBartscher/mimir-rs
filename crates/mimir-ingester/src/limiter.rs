@@ -121,7 +121,8 @@ impl LimiterRingStrategy for IngesterRingLimiterStrategy {
             return 0;
         }
 
-        (((global_limit * self.replication_factor) as f64) / (zones_count as f64)
+        (((global_limit * self.replication_factor) as f64)
+            / (zones_count as f64)
             / (ingesters_in_zone_count as f64)) as usize
     }
 
@@ -138,10 +139,7 @@ pub struct PartitionRingLimiterStrategy {
 }
 
 impl PartitionRingLimiterStrategy {
-    pub fn new<P: PartitionRingProvider + 'static>(
-        watcher: Arc<P>,
-        overrides: Overrides,
-    ) -> Self {
+    pub fn new<P: PartitionRingProvider + 'static>(watcher: Arc<P>, overrides: Overrides) -> Self {
         Self { watcher, overrides }
     }
 }
@@ -162,7 +160,8 @@ impl LimiterRingStrategy for PartitionRingLimiterStrategy {
 
     fn get_shard_size(&self, user_id: &str) -> usize {
         let l = self.overrides.for_tenant(user_id);
-        l.effective_ingestion_partitions_tenant_write_shard_size().max(0) as usize
+        l.effective_ingestion_partitions_tenant_write_shard_size()
+            .max(0) as usize
     }
 }
 

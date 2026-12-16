@@ -212,11 +212,23 @@ fn test_day_value_yaml() {
 #[test]
 fn test_flag_to_env_var() {
     let tests = [
-        ("MYAPP", "server.http-listen-port", "MYAPP_SERVER_HTTP_LISTEN_PORT"),
-        ("myApp.Name", "server.http-listen-port", "MYAPP_NAME_SERVER_HTTP_LISTEN_PORT"),
+        (
+            "MYAPP",
+            "server.http-listen-port",
+            "MYAPP_SERVER_HTTP_LISTEN_PORT",
+        ),
+        (
+            "myApp.Name",
+            "server.http-listen-port",
+            "MYAPP_NAME_SERVER_HTTP_LISTEN_PORT",
+        ),
         ("", "server.http-listen-port", "SERVER_HTTP_LISTEN_PORT"),
         ("APP", "verbose", "APP_VERBOSE"),
-        ("MIMIR", "store.engine-config.max-retries", "MIMIR_STORE_ENGINE_CONFIG_MAX_RETRIES"),
+        (
+            "MIMIR",
+            "store.engine-config.max-retries",
+            "MIMIR_STORE_ENGINE_CONFIG_MAX_RETRIES",
+        ),
         ("APP", "TLS", "APP_TLS"),
         ("APP", "my_flag", "APP_MY_FLAG"),
         ("", "", ""),
@@ -239,7 +251,13 @@ fn test_set_flags_from_env_basic() {
     }
     let mut t = Target { port: 80 };
     let mut fs = FlagSet::<Target>::new();
-    fs.i64_var("server.http-listen-port", 80, "", |x| &x.port, |x| &mut x.port);
+    fs.i64_var(
+        "server.http-listen-port",
+        80,
+        "",
+        |x| &x.port,
+        |x| &mut x.port,
+    );
     fs.parse(&mut t, &[]).unwrap();
 
     let env = HashMap::from([("MYAPP_SERVER_HTTP_LISTEN_PORT", "9090")]);
@@ -257,7 +275,13 @@ fn test_set_flags_from_env_cli_precedence() {
     }
     let mut t = Target { port: 80 };
     let mut fs = FlagSet::<Target>::new();
-    fs.i64_var("server.http-listen-port", 80, "", |x| &x.port, |x| &mut x.port);
+    fs.i64_var(
+        "server.http-listen-port",
+        80,
+        "",
+        |x| &x.port,
+        |x| &mut x.port,
+    );
     let args = vec!["-server.http-listen-port".into(), "3000".into()];
     fs.parse(&mut t, &args).unwrap();
 
@@ -294,7 +318,13 @@ fn test_set_flags_from_env_no_env_var() {
     }
     let mut t = Target { port: 80 };
     let mut fs = FlagSet::<Target>::new();
-    fs.i64_var("server.http-listen-port", 80, "", |x| &x.port, |x| &mut x.port);
+    fs.i64_var(
+        "server.http-listen-port",
+        80,
+        "",
+        |x| &x.port,
+        |x| &mut x.port,
+    );
     fs.parse(&mut t, &[]).unwrap();
 
     fs.set_flags_from_env_with_lookup(&mut t, "MYAPP", map_lookup(HashMap::new()))
@@ -310,7 +340,13 @@ fn test_set_flags_from_env_invalid_value() {
     }
     let mut t = Target { port: 80 };
     let mut fs = FlagSet::<Target>::new();
-    fs.i64_var("server.http-listen-port", 80, "", |x| &x.port, |x| &mut x.port);
+    fs.i64_var(
+        "server.http-listen-port",
+        80,
+        "",
+        |x| &x.port,
+        |x| &mut x.port,
+    );
     fs.parse(&mut t, &[]).unwrap();
 
     let env = HashMap::from([("MYAPP_SERVER_HTTP_LISTEN_PORT", "not-a-number")]);
@@ -420,7 +456,10 @@ fn test_set_flags_from_env_custom_flag_types() {
             .unwrap();
         assert_eq!(
             t.csv.0,
-            vec!["http://localhost".to_string(), "http://example.com".to_string()]
+            vec![
+                "http://localhost".to_string(),
+                "http://example.com".to_string()
+            ]
         );
     }
 
@@ -432,7 +471,13 @@ fn test_set_flags_from_env_custom_flag_types() {
         }
         let mut t = Target::default();
         let mut fs = FlagSet::<Target>::new();
-        fs.secret_var("auth.token", &Secret::default(), "", |x| &x.secret, |x| &mut x.secret);
+        fs.secret_var(
+            "auth.token",
+            &Secret::default(),
+            "",
+            |x| &x.secret,
+            |x| &mut x.secret,
+        );
         fs.parse(&mut t, &[]).unwrap();
 
         let env = HashMap::from([("APP_AUTH_TOKEN", "super-secret")]);
@@ -573,17 +618,17 @@ fn test_new_limits_map() {
     assert_eq!(lm_i.read().unwrap().len(), 1);
 
     let mut lm_s = ValidatedLimitsMap::new(Some(str_validator()));
-    lm_s.read_mut().unwrap().insert("key1".into(), "test".into());
+    lm_s.read_mut()
+        .unwrap()
+        .insert("key1".into(), "test".into());
     assert_eq!(lm_s.read().unwrap().len(), 1);
 }
 
 // Upstream: github.com/grafana/dskit/flagext/map_test.go::TestLimitsMap_IsNil
 #[test]
 fn test_limits_map_is_nil() {
-    let init = ValidatedLimitsMap::new_with_data(
-        Some(BTreeMap::from([("key1".into(), 10.0)])),
-        None,
-    );
+    let init =
+        ValidatedLimitsMap::new_with_data(Some(BTreeMap::from([("key1".into(), 10.0)])), None);
     assert!(init.is_initialized());
 
     let uninit = ValidatedLimitsMap::<f64>::uninitialized();
@@ -924,12 +969,7 @@ fn test_parse_flags_and_arguments_with_env_returns_positional_args() {
     let mut fs = FlagSet::<Target>::new();
     fs.i64_var("port", 80, "", |x| &x.port, |x| &mut x.port);
 
-    let args = vec![
-        "-port".into(),
-        "3000".into(),
-        "arg1".into(),
-        "arg2".into(),
-    ];
+    let args = vec!["-port".into(), "3000".into(), "arg1".into(), "arg2".into()];
     let rest = parse_flags_and_arguments_with_env(&mut fs, &mut t, &args, "APP").unwrap();
     assert_eq!(rest, &["arg1".to_string(), "arg2".to_string()]);
     assert_eq!(t.port, 3000);

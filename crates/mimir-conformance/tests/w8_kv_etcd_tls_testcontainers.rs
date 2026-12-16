@@ -39,7 +39,9 @@ use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 
 use mimir_common::block_on_for_tests;
 use mimir_conformance::free_test_port;
-use mimir_conformance::oracle::{ensure_go_oracle_built, go_mimir_bin, rust_mimir_release_bin, workspace_root};
+use mimir_conformance::oracle::{
+    ensure_go_oracle_built, go_mimir_bin, rust_mimir_release_bin, workspace_root,
+};
 
 const ETCD_IMAGE: &str = "quay.io/coreos/etcd";
 const ETCD_TAG: &str = "v3.5.17";
@@ -78,14 +80,22 @@ fn ensure_fresh_binaries() -> (PathBuf, PathBuf) {
             .status()
             .map_err(|e| format!("spawn cargo build: {e}"))?;
         if !status.success() {
-            return Err(format!("cargo build --release -p mimir-cmd exited with {status}"));
+            return Err(format!(
+                "cargo build --release -p mimir-cmd exited with {status}"
+            ));
         }
         Ok(())
     });
     if let Err(e) = res {
         panic!("building conformance binaries failed: {e}");
     }
-    let abs = |p: PathBuf| if p.is_absolute() { p } else { workspace_root().join(p) };
+    let abs = |p: PathBuf| {
+        if p.is_absolute() {
+            p
+        } else {
+            workspace_root().join(p)
+        }
+    };
     (
         abs(go_mimir_bin()),
         abs(rust_bin_override().unwrap_or_else(rust_mimir_release_bin)),
@@ -107,8 +117,16 @@ impl Pki {
     fn new() -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let sh = |cmd: &str| -> Result<()> {
-            let out = Command::new("sh").arg("-c").arg(cmd).current_dir(dir.path()).output()?;
-            ensure!(out.status.success(), "{cmd}: {}", String::from_utf8_lossy(&out.stderr));
+            let out = Command::new("sh")
+                .arg("-c")
+                .arg(cmd)
+                .current_dir(dir.path())
+                .output()?;
+            ensure!(
+                out.status.success(),
+                "{cmd}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             Ok(())
         };
         for ca in ["ca", "other-ca"] {
@@ -154,7 +172,9 @@ impl Etcd {
     async fn start(pki: &Pki) -> Result<Self> {
         let port = free_test_port();
         let container = GenericImage::new(ETCD_IMAGE, ETCD_TAG)
-            .with_wait_for(WaitFor::message_on_either_std("ready to serve client requests"))
+            .with_wait_for(WaitFor::message_on_either_std(
+                "ready to serve client requests",
+            ))
             .with_entrypoint("etcd")
             .with_cmd([
                 "--name=w8",
@@ -198,7 +218,13 @@ struct Proc {
 }
 
 impl Proc {
-    fn spawn(name: &str, bin: &Path, etcd_port: u16, instance_id: &str, etcd_tls_yaml: &str) -> Result<Self> {
+    fn spawn(
+        name: &str,
+        bin: &Path,
+        etcd_port: u16,
+        instance_id: &str,
+        etcd_tls_yaml: &str,
+    ) -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let http_port = free_test_port();
         let grpc_port = free_test_port();
@@ -268,7 +294,8 @@ activity_tracker:
     }
 
     fn stderr(&self) -> String {
-        let s = String::from_utf8_lossy(&self.stderr.lock().map(|b| b.clone()).unwrap_or_default()).into_owned();
+        let s = String::from_utf8_lossy(&self.stderr.lock().map(|b| b.clone()).unwrap_or_default())
+            .into_owned();
         let lines: Vec<&str> = s.lines().collect();
         lines[lines.len().saturating_sub(15)..].join("\n")
     }
@@ -312,7 +339,11 @@ activity_tracker:
     /// Instance IDs and states in `/ingester/ring` (JSON).
     async fn ring(&self) -> Result<Vec<(String, String)>> {
         let (status, body) = self.get("/ingester/ring").await?;
-        ensure!(status == 200, "{}: GET /ingester/ring: {status}: {body}", self.name);
+        ensure!(
+            status == 200,
+            "{}: GET /ingester/ring: {status}: {body}",
+            self.name
+        );
         let v: serde_json::Value = serde_json::from_str(&body)?;
         let mut out: Vec<(String, String)> = v["shards"]
             .as_array()
@@ -365,7 +396,13 @@ async fn run_pair(
     tls_yaml: &str,
     timeout: Duration,
 ) -> Result<[(Proc, Outcome); 2]> {
-    let mut go = Proc::spawn(&format!("go/{scenario}"), &bins.0, etcd.port, &format!("go-{scenario}"), tls_yaml)?;
+    let mut go = Proc::spawn(
+        &format!("go/{scenario}"),
+        &bins.0,
+        etcd.port,
+        &format!("go-{scenario}"),
+        tls_yaml,
+    )?;
     let go_outcome = go.outcome(timeout).await;
     let mut cand = Proc::spawn(
         &format!("candidate/{scenario}"),
@@ -387,10 +424,20 @@ fn ok_yaml(pki: &Pki, extra: &str) -> String {
     )
 }
 
-async fn scenario_ready_and_shared_ring(bins: &(PathBuf, PathBuf), etcd: &Etcd, name: &str, tls_yaml: &str) -> Result<()> {
-    let [(go, g), (cand, c)] = run_pair(bins, etcd, name, tls_yaml, Duration::from_secs(60)).await?;
+async fn scenario_ready_and_shared_ring(
+    bins: &(PathBuf, PathBuf),
+    etcd: &Etcd,
+    name: &str,
+    tls_yaml: &str,
+) -> Result<()> {
+    let [(go, g), (cand, c)] =
+        run_pair(bins, etcd, name, tls_yaml, Duration::from_secs(60)).await?;
     ensure!(g == Outcome::Ready, "go: {g:?}\n{}", go.stderr());
-    ensure!(c == Outcome::Ready, "candidate: {c:?} (go: {g:?})\n{}", cand.stderr());
+    ensure!(
+        c == Outcome::Ready,
+        "candidate: {c:?} (go: {g:?})\n{}",
+        cand.stderr()
+    );
     let want = [
         (format!("candidate-{name}"), "ACTIVE".to_string()),
         (format!("go-{name}"), "ACTIVE".to_string()),
@@ -410,8 +457,14 @@ async fn scenario_ready_and_shared_ring(bins: &(PathBuf, PathBuf), etcd: &Etcd, 
     }
 }
 
-async fn scenario_never_ready(bins: &(PathBuf, PathBuf), etcd: &Etcd, name: &str, tls_yaml: &str) -> Result<()> {
-    let [(go, g), (cand, c)] = run_pair(bins, etcd, name, tls_yaml, Duration::from_secs(15)).await?;
+async fn scenario_never_ready(
+    bins: &(PathBuf, PathBuf),
+    etcd: &Etcd,
+    name: &str,
+    tls_yaml: &str,
+) -> Result<()> {
+    let [(go, g), (cand, c)] =
+        run_pair(bins, etcd, name, tls_yaml, Duration::from_secs(15)).await?;
     ensure!(g == Outcome::NotReady, "go: {g:?}\n{}", go.stderr());
     ensure!(c == g, "candidate: {c:?}, go: {g:?}\n{}", cand.stderr());
     Ok(())
@@ -424,7 +477,8 @@ async fn scenario_startup_error(
     tls_yaml: &str,
     cause: &str,
 ) -> Result<()> {
-    let [(go, g), (cand, c)] = run_pair(bins, etcd, name, tls_yaml, Duration::from_secs(30)).await?;
+    let [(go, g), (cand, c)] =
+        run_pair(bins, etcd, name, tls_yaml, Duration::from_secs(30)).await?;
     ensure!(g == Outcome::Exited(1), "go: {g:?}\n{}", go.stderr());
     ensure!(c == g, "candidate: {c:?}, go: {g:?}\n{}", cand.stderr());
     for p in [&go, &cand] {
@@ -457,7 +511,10 @@ fn w8_kv_etcd_tls_go_rust_parity() {
             }
         };
 
-        record("mtls", scenario_ready_and_shared_ring(&bins, &etcd, "mtls", &ok_yaml(&pki, "")).await);
+        record(
+            "mtls",
+            scenario_ready_and_shared_ring(&bins, &etcd, "mtls", &ok_yaml(&pki, "")).await,
+        );
         // Go's etcd client never applies these (see etcd_tls.rs): accepted, without effect.
         record(
             "mtls_ignored_server_name_min_version_cipher_suites",
@@ -488,7 +545,13 @@ fn w8_kv_etcd_tls_go_rust_parity() {
         );
         record(
             "no_client_certificate",
-            scenario_never_ready(&bins, &etcd, "nocert", &format!("        tls_ca_path: {}\n", pki.path("ca.crt"))).await,
+            scenario_never_ready(
+                &bins,
+                &etcd,
+                "nocert",
+                &format!("        tls_ca_path: {}\n", pki.path("ca.crt")),
+            )
+            .await,
         );
         record(
             "untrusted_server_ca",
@@ -512,7 +575,10 @@ fn w8_kv_etcd_tls_go_rust_parity() {
                 &etcd,
                 "nokey",
                 &format!("        tls_cert_path: {}\n", pki.path("client.crt")),
-                &format!("KeyFile and CertFile must both be present[key: , cert: {}]", pki.path("client.crt")),
+                &format!(
+                    "KeyFile and CertFile must both be present[key: , cert: {}]",
+                    pki.path("client.crt")
+                ),
             )
             .await,
         );

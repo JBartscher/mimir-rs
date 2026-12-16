@@ -520,7 +520,11 @@ fn test_shard_active_series_middleware_dispatches_shards_concurrently_up_to_the_
         let elapsed = start.elapsed();
         let decoded: serde_json::Value = serde_json::from_slice(response.body()).expect("json");
         assert_eq!(decoded["data"].as_array().map(Vec::len), Some(shard_count));
-        assert_eq!(peak.load(Ordering::SeqCst), want_peak, "max_concurrency={max_concurrency}");
+        assert_eq!(
+            peak.load(Ordering::SeqCst),
+            want_peak,
+            "max_concurrency={max_concurrency}"
+        );
         let rounds = shard_count.div_ceil(want_peak) as u32;
         assert!(
             elapsed < std::time::Duration::from_millis(100) * (rounds + 3),
@@ -531,7 +535,11 @@ fn test_shard_active_series_middleware_dispatches_shards_concurrently_up_to_the_
 
 #[test]
 fn test_shard_active_series_middleware_propagates_read_consistency_headers() {
-    let seen = Arc::new(std::sync::Mutex::new(Vec::<(Option<String>, Option<String>, Option<String>)>::new()));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )>::new()));
     let upstream: Arc<dyn RoundTripper> = Arc::new({
         let seen = seen.clone();
         move |req: &http::Request<Vec<u8>>| {

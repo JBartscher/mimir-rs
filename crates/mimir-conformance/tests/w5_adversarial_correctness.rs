@@ -91,7 +91,9 @@ impl ProcessGuard {
     }
 
     fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
-        self.child.as_mut().and_then(|c| c.try_wait().ok().flatten())
+        self.child
+            .as_mut()
+            .and_then(|c| c.try_wait().ok().flatten())
     }
 
     fn send_sigterm(&self) {
@@ -602,7 +604,9 @@ fn real_go_httpgrpc_client_against_rust_mimir_2xx_4xx_5xx() {
 
         // 4) 503 Service Unavailable after POST /ingester/shutdown (while HTTP/gRPC stays up)
         let sd = http
-            .post(format!("http://127.0.0.1:{rust_http_port}/ingester/shutdown"))
+            .post(format!(
+                "http://127.0.0.1:{rust_http_port}/ingester/shutdown"
+            ))
             .send()
             .await
             .unwrap();
@@ -694,7 +698,9 @@ fn generate_malformed_protobuf_frames() -> Vec<Vec<u8>> {
             }
         }
         while buf.len() < len {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             buf.push((state >> 32) as u8);
         }
         cases.push(buf);
@@ -835,8 +841,9 @@ fn malformed_raw_protobuf_frames_neither_panic_nor_leak_inflight() {
             .await
             .unwrap();
 
-        let go_inflight = parse_prometheus_gauge(&go_metrics, "cortex_ingester_inflight_push_requests")
-            .expect("go cortex_ingester_inflight_push_requests present");
+        let go_inflight =
+            parse_prometheus_gauge(&go_metrics, "cortex_ingester_inflight_push_requests")
+                .expect("go cortex_ingester_inflight_push_requests present");
         let rust_inflight =
             parse_prometheus_gauge(&rust_metrics, "cortex_ingester_inflight_push_requests")
                 .expect("rust cortex_ingester_inflight_push_requests present");
@@ -875,8 +882,16 @@ fn malformed_raw_protobuf_frames_neither_panic_nor_leak_inflight() {
             name: "__name__".to_string(),
             value: "after_malformed_ok".to_string(),
         }];
-        let go_q = run_query_stream(&mut go_client, tenant, ts - 1000, ts + 1000, matcher.clone()).await;
-        let rust_q = run_query_stream(&mut rust_client, tenant, ts - 1000, ts + 1000, matcher).await;
+        let go_q = run_query_stream(
+            &mut go_client,
+            tenant,
+            ts - 1000,
+            ts + 1000,
+            matcher.clone(),
+        )
+        .await;
+        let rust_q =
+            run_query_stream(&mut rust_client, tenant, ts - 1000, ts + 1000, matcher).await;
         assert_eq!(rust_q, go_q);
         assert_eq!(rust_q.len(), 1);
         assert_eq!(rust_q[0].values, vec![DecodedVal::Float(ts, 99.5)]);
@@ -1361,7 +1376,9 @@ fn twin_process_adversarial_edge_cases_parity() {
         .await
         .unwrap();
         assert!(
-            go_meta_raw.windows(b"non_utf8_meta".len()).any(|w| w == b"non_utf8_meta"),
+            go_meta_raw
+                .windows(b"non_utf8_meta".len())
+                .any(|w| w == b"non_utf8_meta"),
             "go MetricsMetadataResponse missing non_utf8_meta"
         );
 

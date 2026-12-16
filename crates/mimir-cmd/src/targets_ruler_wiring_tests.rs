@@ -26,7 +26,12 @@ fn cfg_from_yaml(yaml: &str) -> MimirConfig {
     cfg
 }
 
-fn ruler_yaml(dir: &std::path::Path, remote_query: bool, remote_write: bool, write_enabled: bool) -> String {
+fn ruler_yaml(
+    dir: &std::path::Path,
+    remote_query: bool,
+    remote_write: bool,
+    write_enabled: bool,
+) -> String {
     let mut ruler = format!(
         "  enable_api: true
   rule_path: {}
@@ -155,7 +160,8 @@ async fn remote_query_frontend_with_local_writes_requires_the_distributor() {
     assert!(crate::app::needs_ingester_rings(&cfg));
     let err = build_ruler(&cfg).await.err().expect("distributor required");
     assert!(
-        err.to_string().contains("distributor requires the ingester ring"),
+        err.to_string()
+            .contains("distributor requires the ingester ring"),
         "{err:#}"
     );
 }
@@ -178,7 +184,8 @@ async fn local_query_ruler_requires_distributor_and_store_queryable() {
     assert!(ruler_needs_store_queryable(&cfg));
     let err = build_ruler(&cfg).await.err().expect("distributor required");
     assert!(
-        err.to_string().contains("distributor requires the ingester ring"),
+        err.to_string()
+            .contains("distributor requires the ingester ring"),
         "{err:#}"
     );
 
@@ -249,18 +256,47 @@ async fn ruler_routes_reject_missing_org_with_401_and_unmatched_routes_keep_thei
                 "text/plain; charset=utf-8",
                 "{uri}"
             );
-            assert!(vary(&resp).iter().any(|v| v.contains("Accept-Encoding")), "{uri}");
-            let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            assert!(
+                vary(&resp).iter().any(|v| v.contains("Accept-Encoding")),
+                "{uri}"
+            );
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
             assert_eq!(&body[..], b"no org id\n", "{uri}");
         }
     }
 
     // Authentication only applies once a route and method matched.
-    let resp = send(&app, "PUT", "/prometheus/config/v1/rules/ns", None, None, String::new()).await;
+    let resp = send(
+        &app,
+        "PUT",
+        "/prometheus/config/v1/rules/ns",
+        None,
+        None,
+        String::new(),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
-    let resp = send(&app, "GET", "/prometheus/config/v1/rules/a/b/c", None, None, String::new()).await;
+    let resp = send(
+        &app,
+        "GET",
+        "/prometheus/config/v1/rules/a/b/c",
+        None,
+        None,
+        String::new(),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    let resp = send(&app, "POST", "/prometheus/api/v1/rules", None, None, String::new()).await;
+    let resp = send(
+        &app,
+        "POST",
+        "/prometheus/api/v1/rules",
+        None,
+        None,
+        String::new(),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
 
@@ -271,9 +307,21 @@ async fn unmatched_config_requests_do_not_read_an_unbounded_body() {
     let app = remote_ruler_router(dir.path()).await;
 
     for (method, uri, status) in [
-        ("PUT", "/prometheus/config/v1/rules/ns", StatusCode::METHOD_NOT_ALLOWED),
-        ("POST", "/prometheus/config/v1/rules", StatusCode::METHOD_NOT_ALLOWED),
-        ("GET", "/prometheus/config/v1/rules/a/b/c", StatusCode::NOT_FOUND),
+        (
+            "PUT",
+            "/prometheus/config/v1/rules/ns",
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+        (
+            "POST",
+            "/prometheus/config/v1/rules",
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+        (
+            "GET",
+            "/prometheus/config/v1/rules/a/b/c",
+            StatusCode::NOT_FOUND,
+        ),
     ] {
         let endless = futures::stream::repeat_with(|| {
             Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(&[b'x'; 1024]))
@@ -283,13 +331,11 @@ async fn unmatched_config_requests_do_not_read_an_unbounded_body() {
             .uri(uri)
             .body(Body::from_stream(endless))
             .unwrap();
-        let resp = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            app.clone().oneshot(req),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("{method} {uri} waited for its body"))
-        .unwrap();
+        let resp =
+            tokio::time::timeout(std::time::Duration::from_secs(10), app.clone().oneshot(req))
+                .await
+                .unwrap_or_else(|_| panic!("{method} {uri} waited for its body"))
+                .unwrap();
         assert_eq!(resp.status(), status, "{method} {uri}");
     }
 }
@@ -316,8 +362,15 @@ async fn ruler_routes_are_gzip_wrapped_and_vary_on_accept_encoding() {
         )
         .await;
         let status = resp.status();
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(status, StatusCode::ACCEPTED, "{}", String::from_utf8_lossy(&body));
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            StatusCode::ACCEPTED,
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
     }
 
     for uri in [
@@ -327,8 +380,14 @@ async fn ruler_routes_are_gzip_wrapped_and_vary_on_accept_encoding() {
     ] {
         let resp = send(&app, "GET", uri, Some("tenant"), None, String::new()).await;
         assert_eq!(resp.status(), StatusCode::OK, "{uri}");
-        assert!(vary(&resp).iter().any(|v| v.contains("Accept-Encoding")), "{uri}");
-        assert!(resp.headers().get(header::CONTENT_ENCODING).is_none(), "{uri}");
+        assert!(
+            vary(&resp).iter().any(|v| v.contains("Accept-Encoding")),
+            "{uri}"
+        );
+        assert!(
+            resp.headers().get(header::CONTENT_ENCODING).is_none(),
+            "{uri}"
+        );
     }
 
     let resp = send(
@@ -341,7 +400,10 @@ async fn ruler_routes_are_gzip_wrapped_and_vary_on_accept_encoding() {
     )
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(resp.headers().get(header::CONTENT_ENCODING).unwrap(), "gzip");
+    assert_eq!(
+        resp.headers().get(header::CONTENT_ENCODING).unwrap(),
+        "gzip"
+    );
     assert!(vary(&resp).iter().any(|v| v.contains("Accept-Encoding")));
 }
 
@@ -363,13 +425,34 @@ fn ruler_limits_resolve_unset_tenant_scheme_through_the_global_scheme() {
     };
     use mimir_tsdb::labels::ValidationScheme::{Legacy, Utf8};
     use NameValidationScheme as S;
-    assert_eq!(limits(S::Utf8, S::Unset).name_validation_scheme("tenant"), Utf8);
-    assert_eq!(limits(S::Utf8, S::Utf8).name_validation_scheme("tenant"), Utf8);
-    assert_eq!(limits(S::Utf8, S::Legacy).name_validation_scheme("tenant"), Legacy);
-    assert_eq!(limits(S::Legacy, S::Unset).name_validation_scheme("tenant"), Legacy);
-    assert_eq!(limits(S::Unset, S::Unset).name_validation_scheme("tenant"), Legacy);
-    assert_eq!(limits(S::Legacy, S::Utf8).name_validation_scheme("tenant"), Utf8);
-    assert_eq!(limits(S::Utf8, S::Legacy).name_validation_scheme("other"), Utf8);
+    assert_eq!(
+        limits(S::Utf8, S::Unset).name_validation_scheme("tenant"),
+        Utf8
+    );
+    assert_eq!(
+        limits(S::Utf8, S::Utf8).name_validation_scheme("tenant"),
+        Utf8
+    );
+    assert_eq!(
+        limits(S::Utf8, S::Legacy).name_validation_scheme("tenant"),
+        Legacy
+    );
+    assert_eq!(
+        limits(S::Legacy, S::Unset).name_validation_scheme("tenant"),
+        Legacy
+    );
+    assert_eq!(
+        limits(S::Unset, S::Unset).name_validation_scheme("tenant"),
+        Legacy
+    );
+    assert_eq!(
+        limits(S::Legacy, S::Utf8).name_validation_scheme("tenant"),
+        Utf8
+    );
+    assert_eq!(
+        limits(S::Utf8, S::Legacy).name_validation_scheme("other"),
+        Utf8
+    );
 }
 
 #[derive(Default)]
@@ -415,7 +498,11 @@ fn s3_list_response(state: &mut FakeS3, target: &str, keys: &[&str]) -> String {
     if q.contains_key("location") {
         return xml("<?xml version=\"1.0\" encoding=\"UTF-8\"?><LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">test</LocationConstraint>");
     }
-    let key = path.trim_start_matches('/').split_once('/').map(|x| x.1).unwrap_or("");
+    let key = path
+        .trim_start_matches('/')
+        .split_once('/')
+        .map(|x| x.1)
+        .unwrap_or("");
     if !key.is_empty() {
         state.other.push(target.to_string());
         return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_string();
@@ -516,13 +603,27 @@ ruler_storage:
     let registry = Registry::new();
     let store = rule_store(&cfg, &registry).unwrap();
     let users = store
-        .list_all_users(Options { disable_cache: true })
+        .list_all_users(Options {
+            disable_cache: true,
+        })
         .await
         .unwrap();
-    assert_eq!(users, vec!["foo".to_string(), "user-a".to_string(), "user-b".to_string()]);
+    assert_eq!(
+        users,
+        vec![
+            "foo".to_string(),
+            "user-a".to_string(),
+            "user-b".to_string()
+        ]
+    );
 
     let state = state.lock().unwrap();
-    assert_eq!(state.lists, vec![("rules/".to_string(), "/".to_string())], "{:?}", state.other);
+    assert_eq!(
+        state.lists,
+        vec![("rules/".to_string(), "/".to_string())],
+        "{:?}",
+        state.other
+    );
 
     let families = registry.gather();
     let ops = families

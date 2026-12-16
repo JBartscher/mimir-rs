@@ -26,7 +26,9 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::server::{ResolvesServerCert, WebPkiClientVerifier};
-use rustls::{DigitallySignedStruct, DistinguishedName, RootCertStore, SignatureScheme, SupportedCipherSuite};
+use rustls::{
+    DigitallySignedStruct, DistinguishedName, RootCertStore, SignatureScheme, SupportedCipherSuite,
+};
 
 /// Server-wide TLS options (`-server.tls-cipher-suites`, `-server.tls-min-version`,
 /// `-server.tls-curve-preferences`).
@@ -86,8 +88,12 @@ fn tls12_suite(name: &str) -> Option<SupportedCipherSuite> {
         "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384" => cs::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
         "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" => cs::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
         "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" => cs::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-        "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256" => cs::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
-        "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256" => cs::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+        "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256" => {
+            cs::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+        }
+        "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256" => {
+            cs::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+        }
         _ => return None,
     })
 }
@@ -103,7 +109,9 @@ pub fn string_to_curve_preferences(s: &str) -> Result<Option<Vec<&'static dyn Su
 }
 
 /// Ported from `dskit/server/tls_config.go` (`stringToTLSVersion`).
-pub fn string_to_tls_version(min: &str) -> Result<&'static [&'static rustls::SupportedProtocolVersion]> {
+pub fn string_to_tls_version(
+    min: &str,
+) -> Result<&'static [&'static rustls::SupportedProtocolVersion]> {
     protocol_versions(min)
 }
 
@@ -175,8 +183,6 @@ fn kx_groups(s: &str) -> Result<Option<Vec<&'static dyn SupportedKxGroup>>> {
     }
     Ok(Some(out))
 }
-
-
 
 /// Go `tls.RequestClientCert` / `tls.RequireAnyClientCert`: a client certificate is requested
 /// (optionally required) but never verified against a CA, while still advertising any
@@ -291,7 +297,10 @@ impl ClientCertVerifier for EmptyPoolClientCertVerifier {
 
 fn client_ca_pool(cfg: &TLSConfig) -> Result<Option<RootCertStore>> {
     let pem = if !cfg.client_ca_file.is_empty() {
-        Some(std::fs::read(&cfg.client_ca_file).map_err(|e| anyhow!(go_read_err(&cfg.client_ca_file, &e)))?)
+        Some(
+            std::fs::read(&cfg.client_ca_file)
+                .map_err(|e| anyhow!(go_read_err(&cfg.client_ca_file, &e)))?,
+        )
     } else if !cfg.client_ca.is_empty() {
         Some(cfg.client_ca.as_bytes().to_vec())
     } else {
@@ -339,7 +348,10 @@ impl ClientCertVerifier for PinnedSelfSignedFallbackVerifier {
         intermediates: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> Result<ClientCertVerified, rustls::Error> {
-        match self.inner.verify_client_cert(end_entity, intermediates, now) {
+        match self
+            .inner
+            .verify_client_cert(end_entity, intermediates, now)
+        {
             Ok(v) => Ok(v),
             Err(err) => {
                 let is_ca_used_as_ee = matches!(
@@ -416,7 +428,8 @@ fn build_client_cert_verifier(
                     algs,
                 })
             } else {
-                let mut b = WebPkiClientVerifier::builder_with_provider(roots, Arc::clone(provider));
+                let mut b =
+                    WebPkiClientVerifier::builder_with_provider(roots, Arc::clone(provider));
                 if mode == "VerifyClientCertIfGiven" {
                     b = b.allow_unauthenticated();
                 }
@@ -424,10 +437,7 @@ fn build_client_cert_verifier(
                 if pinned_ders.is_empty() {
                     inner
                 } else {
-                    Arc::new(PinnedSelfSignedFallbackVerifier {
-                        inner,
-                        pinned_ders,
-                    })
+                    Arc::new(PinnedSelfSignedFallbackVerifier { inner, pinned_ders })
                 }
             }
         }
@@ -488,7 +498,9 @@ impl CachedReloadingClientCaVerifier {
 
     fn current(&self) -> Arc<dyn ClientCertVerifier> {
         let now = monotonic_ms();
-        let last = self.last_check_ms.load(std::sync::atomic::Ordering::Relaxed);
+        let last = self
+            .last_check_ms
+            .load(std::sync::atomic::Ordering::Relaxed);
         if now.saturating_sub(last) >= 200
             && self
                 .last_check_ms
@@ -516,9 +528,14 @@ impl CachedReloadingClientCaVerifier {
                                 path = %self.path,
                                 "reloaded client_ca_file parsed to 0 certificates; retaining last good verifier"
                             );
-                        } else if let Ok(v) = build_client_cert_verifier(&self.mode, Some((roots, pinned_ders)), &self.provider) {
+                        } else if let Ok(v) = build_client_cert_verifier(
+                            &self.mode,
+                            Some((roots, pinned_ders)),
+                            &self.provider,
+                        ) {
                             *self.state.write() = (pem, v);
-                            self.rotated.store(true, std::sync::atomic::Ordering::Release);
+                            self.rotated
+                                .store(true, std::sync::atomic::Ordering::Release);
                         }
                     }
                 }
@@ -583,7 +600,11 @@ impl ClientCertVerifier for CachedReloadingClientCaVerifier {
 
 /// Builds the rustls server config for one listener (`alpn`: `["h2", "http/1.1"]` for HTTP like
 /// Go's `http.Server`, `["h2"]` for gRPC like grpc-go's TLS credentials).
-pub fn server_config(cfg: &TLSConfig, opts: &TlsOptions, alpn: &[&[u8]]) -> Result<Arc<rustls::ServerConfig>> {
+pub fn server_config(
+    cfg: &TLSConfig,
+    opts: &TlsOptions,
+    alpn: &[&[u8]],
+) -> Result<Arc<rustls::ServerConfig>> {
     server_config_with_max_version(cfg, opts, alpn, None)
 }
 
@@ -610,9 +631,14 @@ impl ClientCertVerifier for SanCheckingClientCertVerifier {
         intermediates: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> Result<ClientCertVerified, rustls::Error> {
-        let verified = self.inner.verify_client_cert(end_entity, intermediates, now)?;
+        let verified = self
+            .inner
+            .verify_client_cert(end_entity, intermediates, now)?;
         let sans = extract_cert_sans(end_entity.as_ref());
-        if sans.iter().any(|s| self.allowed_sans.iter().any(|a| a == s)) {
+        if sans
+            .iter()
+            .any(|s| self.allowed_sans.iter().any(|a| a == s))
+        {
             Ok(verified)
         } else {
             Err(rustls::Error::InvalidCertificate(
@@ -644,10 +670,7 @@ impl ClientCertVerifier for SanCheckingClientCertVerifier {
 /// Validates X.509 DER `Validity` (`notBefore <= now <= notAfter`) and optional EKU
 /// extension (`id-kp-clientAuth` or `anyExtendedKeyUsage`) for pinned self-signed CA certs
 /// rejected by `rustls-webpki` with `CaUsedAsEndEntity`.
-fn verify_der_cert_validity_and_client_eku(
-    der: &[u8],
-    now: UnixTime,
-) -> Result<(), rustls::Error> {
+fn verify_der_cert_validity_and_client_eku(der: &[u8], now: UnixTime) -> Result<(), rustls::Error> {
     let parse_err = || rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding);
     let (tag, cert_seq, _) = read_der_tlv(der).ok_or_else(parse_err)?;
     if tag != 0x30 {
@@ -759,8 +782,7 @@ fn parse_x509_time(tag: u8, bytes: &[u8]) -> Option<u64> {
     let hour: u32 = rest[4..6].parse().ok()?;
     let min: u32 = rest[6..8].parse().ok()?;
     let sec: u32 = rest[8..10].parse().ok()?;
-    let dt = chrono::NaiveDate::from_ymd_opt(year, month, day)?
-        .and_hms_opt(hour, min, sec)?;
+    let dt = chrono::NaiveDate::from_ymd_opt(year, month, day)?.and_hms_opt(hour, min, sec)?;
     u64::try_from(dt.and_utc().timestamp()).ok()
 }
 
@@ -791,8 +813,12 @@ fn read_der_tlv(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
 fn extract_cert_sans(cert_der: &[u8]) -> Vec<String> {
     const SAN_OID: &[u8] = &[0x55, 0x1d, 0x11]; // 2.5.29.17
     let mut out = Vec::new();
-    let Some((0x30, cert_seq, _)) = read_der_tlv(cert_der) else { return out };
-    let Some((0x30, mut tbs, _)) = read_der_tlv(cert_seq) else { return out };
+    let Some((0x30, cert_seq, _)) = read_der_tlv(cert_der) else {
+        return out;
+    };
+    let Some((0x30, mut tbs, _)) = read_der_tlv(cert_seq) else {
+        return out;
+    };
     while let Some((tag, val, rest)) = read_der_tlv(tbs) {
         if tag == 0xa3 {
             // [3] EXPLICIT Extensions ::= SEQUENCE OF Extension
@@ -955,12 +981,28 @@ mod tests {
 
     #[test]
     fn option_parsing_errors_match_go() {
-        assert_eq!(cipher_suites("FOO").unwrap_err().to_string(), "cipher suite \"FOO\" not recognized");
-        assert!(cipher_suites("TLS_RSA_WITH_AES_128_CBC_SHA").unwrap_err().to_string().contains("not supported"));
-        assert!(cipher_suites("TLS_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256").unwrap().is_some());
-        assert_eq!(protocol_versions("x").unwrap_err().to_string(), "TLS version \"x\" not recognized");
+        assert_eq!(
+            cipher_suites("FOO").unwrap_err().to_string(),
+            "cipher suite \"FOO\" not recognized"
+        );
+        assert!(cipher_suites("TLS_RSA_WITH_AES_128_CBC_SHA")
+            .unwrap_err()
+            .to_string()
+            .contains("not supported"));
+        assert!(
+            cipher_suites("TLS_AES_128_GCM_SHA256,TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            protocol_versions("x").unwrap_err().to_string(),
+            "TLS version \"x\" not recognized"
+        );
         assert!(protocol_versions("VersionTLS13").is_ok());
-        assert_eq!(kx_groups("Foo").unwrap_err().to_string(), "curve \"Foo\" not recognized");
+        assert_eq!(
+            kx_groups("Foo").unwrap_err().to_string(),
+            "curve \"Foo\" not recognized"
+        );
         assert!(kx_groups("X25519,CurveP256").unwrap().is_some());
     }
 
@@ -981,7 +1023,9 @@ mod tests {
             key_file: "/nonexistent/key.pem".into(),
             ..Default::default()
         };
-        let err = server_config(&c, &TlsOptions::default(), &[b"h2"]).unwrap_err().to_string();
+        let err = server_config(&c, &TlsOptions::default(), &[b"h2"])
+            .unwrap_err()
+            .to_string();
         assert_eq!(
             err,
             "failed to read cert_file (/nonexistent/cert.pem): open /nonexistent/cert.pem: no such file or directory"
@@ -997,7 +1041,10 @@ mod tests {
 
     #[test]
     fn d_tls_06_kx_groups_filters_pq_and_p521_when_fallback_curves_remain() {
-        assert_eq!(kx_groups("X25519MLKEM768,X25519").unwrap().unwrap().len(), 1);
+        assert_eq!(
+            kx_groups("X25519MLKEM768,X25519").unwrap().unwrap().len(),
+            1
+        );
         assert_eq!(
             kx_groups("CurveP521,SecP256r1MLKEM768,SecP384r1MLKEM1024,CurveP256,CurveP384")
                 .unwrap()
@@ -1034,7 +1081,8 @@ mod tests {
             key_file: tls_fixture("server.key"),
             client_auth_type: "VerifyClientCertIfGiven".into(),
             client_ca: "# comments only
-".into(),
+"
+            .into(),
             ..Default::default()
         };
         let sc = server_config(&cfg_if_given, &TlsOptions::default(), &[b"http/1.1"]).unwrap();
@@ -1061,7 +1109,10 @@ mod tests {
         let connector_no_cert = tokio_rustls::TlsConnector::from(Arc::new(client_no_cert));
         let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
         let mut tls = connector_no_cert
-            .connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), tcp)
+            .connect(
+                rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+                tcp,
+            )
             .await
             .unwrap();
         let mut buf = [0u8; 2];
@@ -1085,7 +1136,10 @@ mod tests {
         let connector_with_cert = tokio_rustls::TlsConnector::from(Arc::new(client_with_cert));
         let tcp2 = tokio::net::TcpStream::connect(addr).await.unwrap();
         let mut tls2 = connector_with_cert
-            .connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), tcp2)
+            .connect(
+                rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+                tcp2,
+            )
             .await
             .unwrap();
         let mut buf2 = [0u8; 2];
@@ -1099,7 +1153,8 @@ mod tests {
             key_file: tls_fixture("server.key"),
             client_auth_type: "RequireAndVerifyClientCert".into(),
             client_ca: "# comments only
-".into(),
+"
+            .into(),
             ..Default::default()
         };
         let sc_req = server_config(&cfg_req, &TlsOptions::default(), &[b"http/1.1"]).unwrap();
@@ -1116,7 +1171,10 @@ mod tests {
         });
         let tcp3 = tokio::net::TcpStream::connect(addr_req).await.unwrap();
         let mut tls3 = connector_no_cert
-            .connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), tcp3)
+            .connect(
+                rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+                tcp3,
+            )
             .await
             .unwrap();
         let mut buf3 = [0u8; 2];
@@ -1168,7 +1226,11 @@ mod tests {
         );
         let ca_roots = Arc::new(ca_roots);
 
-        for policy in ["RequestClientCert", "RequireAnyClientCert", "RequireClientCert"] {
+        for policy in [
+            "RequestClientCert",
+            "RequireAnyClientCert",
+            "RequireClientCert",
+        ] {
             let cfg = TLSConfig {
                 cert_file: tls_fixture("server.crt"),
                 key_file: tls_fixture("server.key"),
@@ -1198,7 +1260,10 @@ mod tests {
             let connector = tokio_rustls::TlsConnector::from(Arc::new(client_cfg));
             let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
             let _ = connector
-                .connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), tcp)
+                .connect(
+                    rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+                    tcp,
+                )
                 .await
                 .unwrap();
 

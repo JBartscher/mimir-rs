@@ -1,9 +1,9 @@
 use mimir_common::errors::{Code, ContextError, ErrorCause, ErrorDetails, ErrorWithStatus};
+use mimir_distributor::otel::RetryConfig;
 use mimir_distributor::otel::{
     self, influx_handler, InfluxHandlerConfig, InfluxReadLimitExceeded, NameValidationScheme,
     OtlpHandlerConfig, OtlpLimits, OtlpPushRequest, TranslationStrategy,
 };
-use mimir_distributor::otel::RetryConfig;
 use prost::Message as _;
 
 type PushErr = Box<dyn std::error::Error + Send + Sync>;
@@ -115,30 +115,62 @@ fn run_influx(err: PushErr) -> http::Response<Vec<u8>> {
 
 #[test]
 fn otlp_error_with_status_maps_to_http_status() {
-    let r = run_otlp(Box::new(ews(Code::InvalidArgument, ErrorCause::BadData, false, 0).with_http_status(400)));
+    let r = run_otlp(Box::new(
+        ews(Code::InvalidArgument, ErrorCause::BadData, false, 0).with_http_status(400),
+    ));
     assert_eq!(r.status(), 400);
     assert!(r.headers().get("Retry-After").is_none());
 
-    let r = run_otlp(Box::new(ews(Code::InvalidArgument, ErrorCause::BadData, false, 0)));
+    let r = run_otlp(Box::new(ews(
+        Code::InvalidArgument,
+        ErrorCause::BadData,
+        false,
+        0,
+    )));
     assert_eq!(r.status(), 400);
 
-    let r = run_otlp(Box::new(ews(Code::ResourceExhausted, ErrorCause::IngestionRateLimited, false, 0)));
+    let r = run_otlp(Box::new(ews(
+        Code::ResourceExhausted,
+        ErrorCause::IngestionRateLimited,
+        false,
+        0,
+    )));
     assert_eq!(r.status(), 429);
     assert!(r.headers().get("Retry-After").is_some());
 
-    let r = run_otlp(Box::new(ews(Code::ResourceExhausted, ErrorCause::RequestRateLimited, false, 0)));
+    let r = run_otlp(Box::new(ews(
+        Code::ResourceExhausted,
+        ErrorCause::RequestRateLimited,
+        false,
+        0,
+    )));
     assert_eq!(r.status(), 429);
 
-    let r = run_otlp(Box::new(ews(Code::AlreadyExists, ErrorCause::ReplicasDidNotMatch, false, 0)));
+    let r = run_otlp(Box::new(ews(
+        Code::AlreadyExists,
+        ErrorCause::ReplicasDidNotMatch,
+        false,
+        0,
+    )));
     assert_eq!(r.status(), 202);
 
-    let r = run_otlp(Box::new(ews(Code::FailedPrecondition, ErrorCause::TooManyClusters, false, 0)));
+    let r = run_otlp(Box::new(ews(
+        Code::FailedPrecondition,
+        ErrorCause::TooManyClusters,
+        false,
+        0,
+    )));
     assert_eq!(r.status(), 400);
 }
 
 #[test]
 fn otlp_soft_error_with_status_is_partial_success() {
-    let r = run_otlp(Box::new(ews(Code::InvalidArgument, ErrorCause::BadData, true, 3)));
+    let r = run_otlp(Box::new(ews(
+        Code::InvalidArgument,
+        ErrorCause::BadData,
+        true,
+        3,
+    )));
     assert_eq!(r.status(), 200);
     let parsed = otel::otlp::ExportMetricsServiceResponse::decode(r.body().as_slice()).unwrap();
     assert_eq!(parsed.partial_success.unwrap().rejected_data_points, 3);
@@ -159,14 +191,29 @@ fn otlp_context_errors() {
 
 #[test]
 fn influx_error_with_status_maps_to_http_status() {
-    let r = run_influx(Box::new(ews(Code::InvalidArgument, ErrorCause::BadData, false, 0)));
+    let r = run_influx(Box::new(ews(
+        Code::InvalidArgument,
+        ErrorCause::BadData,
+        false,
+        0,
+    )));
     assert_eq!(r.status(), 400);
 
-    let r = run_influx(Box::new(ews(Code::ResourceExhausted, ErrorCause::IngestionRateLimited, false, 0)));
+    let r = run_influx(Box::new(ews(
+        Code::ResourceExhausted,
+        ErrorCause::IngestionRateLimited,
+        false,
+        0,
+    )));
     assert_eq!(r.status(), 429);
     assert!(r.headers().get("Retry-After").is_some());
 
-    let r = run_influx(Box::new(ews(Code::AlreadyExists, ErrorCause::ReplicasDidNotMatch, false, 0)));
+    let r = run_influx(Box::new(ews(
+        Code::AlreadyExists,
+        ErrorCause::ReplicasDidNotMatch,
+        false,
+        0,
+    )));
     assert_eq!(r.status(), 202);
 
     let r = run_influx(Box::new(ctx_ews(ContextError::Canceled)));

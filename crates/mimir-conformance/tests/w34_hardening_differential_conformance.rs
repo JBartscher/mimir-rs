@@ -20,7 +20,9 @@ use mimir_conformance::oracle::{
     ensure_go_oracle_built, invoke_oracle, VerifyTsdbDirRequest, VerifyTsdbDirResponse,
 };
 use mimir_proto::prost::Message as _;
-use mimir_proto::ringpb::{OwnerDesc, OwnerState, PartitionDesc, PartitionRingDesc, PartitionState};
+use mimir_proto::ringpb::{
+    OwnerDesc, OwnerState, PartitionDesc, PartitionRingDesc, PartitionState,
+};
 use mimir_ring::partition_ring::model::PartitionRingDescExt;
 use mimir_tsdb::compact::SampleValue;
 use mimir_tsdb::db::{Tsdb, TsdbExtraOptions, TsdbOptions};
@@ -57,35 +59,8 @@ fn w34_oracle_fast_regex_matcher_differential() {
     ensure_go_oracle_built().expect("build go-oracle");
 
     let probe_inputs: &[&str] = &[
-        "",
-        "0",
-        "9",
-        "a",
-        "Z",
-        "f",
-        "F",
-        "g",
-        "_",
-        "-",
-        "!",
-        " ",
-        "\t",
-        "\n",
-        "\x07",
-        "aa",
-        "a{02}",
-        "{01}",
-        "{00}",
-        "p",
-        "L",
-        "{",
-        "}",
-        "é",
-        "α",
-        "中",
-        "٣",
-        "foo",
-        "foo\nbar",
+        "", "0", "9", "a", "Z", "f", "F", "g", "_", "-", "!", " ", "\t", "\n", "\x07", "aa",
+        "a{02}", "{01}", "{00}", "p", "L", "{", "}", "é", "α", "中", "٣", "foo", "foo\nbar",
         "\u{E000}",
     ];
 
@@ -244,11 +219,9 @@ fn w34_oracle_yaml_v3_adversarial_differential() {
     let deep_nesting = format!("{}1{}", "[".repeat(300), "]".repeat(300));
 
     let docs = vec![valid_alias, billion_laughs, direct_cycle];
-    let go_out: YamlV3CheckOut = invoke_oracle(
-        "yaml-v3-check",
-        &YamlV3CheckIn { docs: docs.clone() },
-    )
-    .expect("yaml-v3-check oracle");
+    let go_out: YamlV3CheckOut =
+        invoke_oracle("yaml-v3-check", &YamlV3CheckIn { docs: docs.clone() })
+            .expect("yaml-v3-check oracle");
     assert_eq!(go_out.docs.len(), docs.len());
 
     for (i, doc) in docs.iter().enumerate() {
@@ -336,7 +309,10 @@ fn w34_oracle_w3c_traceparent_all_256_flags_differential() {
             let sid: String = ctx.span_id.iter().map(|b| format!("{b:02x}")).collect();
             assert_eq!(tid, g.trace_id, "trace_id mismatch for {h:?}");
             assert_eq!(sid, g.span_id, "span_id mismatch for {h:?}");
-            assert_eq!(ctx.trace_flags, g.trace_flags, "trace_flags mismatch for {h:?}");
+            assert_eq!(
+                ctx.trace_flags, g.trace_flags,
+                "trace_flags mismatch for {h:?}"
+            );
             assert_eq!(ctx.sampled, g.sampled, "sampled mismatch for {h:?}");
         }
     }
@@ -442,21 +418,38 @@ fn w34_oracle_partition_ring_merge_differential() {
         let go_out: RingMergeCheckOut =
             invoke_oracle("ring-merge-check", &req).expect("ring-merge-check oracle");
         let go_merged = PartitionRingDesc::decode(
-            B64.decode(&go_out.merged_b64).expect("decode merged_b64").as_slice(),
+            B64.decode(&go_out.merged_b64)
+                .expect("decode merged_b64")
+                .as_slice(),
         )
         .expect("decode go PartitionRingDesc");
 
         let mut rust_merged = local.clone();
         let rust_change = rust_merged.merge_with_time(&remote, local_cas, now);
-        assert_eq!(rust_change.is_some(), go_out.changed, "local_cas={local_cas}");
         assert_eq!(
-            rust_merged.partitions.keys().copied().collect::<BTreeSet<_>>(),
-            go_merged.partitions.keys().copied().collect::<BTreeSet<_>>(),
+            rust_change.is_some(),
+            go_out.changed,
+            "local_cas={local_cas}"
+        );
+        assert_eq!(
+            rust_merged
+                .partitions
+                .keys()
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            go_merged
+                .partitions
+                .keys()
+                .copied()
+                .collect::<BTreeSet<_>>(),
             "partition keys mismatch (local_cas={local_cas})"
         );
         for (&pid, gp) in &go_merged.partitions {
             let rp = &rust_merged.partitions[&pid];
-            assert_eq!(rp.state, gp.state, "pid={pid} state (local_cas={local_cas})");
+            assert_eq!(
+                rp.state, gp.state,
+                "pid={pid} state (local_cas={local_cas})"
+            );
             assert_eq!(
                 rp.state_timestamp, gp.state_timestamp,
                 "pid={pid} state_timestamp (local_cas={local_cas})"
@@ -469,7 +462,10 @@ fn w34_oracle_partition_ring_merge_differential() {
                 rp.state_change_locked_timestamp, gp.state_change_locked_timestamp,
                 "pid={pid} state_change_locked_timestamp (local_cas={local_cas})"
             );
-            assert_eq!(rp.tokens, gp.tokens, "pid={pid} tokens (local_cas={local_cas})");
+            assert_eq!(
+                rp.tokens, gp.tokens,
+                "pid={pid} tokens (local_cas={local_cas})"
+            );
         }
         assert_eq!(
             rust_merged.owners, go_merged.owners,
@@ -521,8 +517,13 @@ fn w34_oracle_chunk_snapshot_plus_mmapped_cross_engine_reopen() {
             let t = base_t + i * 1_000;
             let v = (i as f64) * 1.25;
             let mut app = db.appender();
-            app.append_float(None, &[("__name__", "snap_ino_metric"), ("job", "w34")], t, v)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "snap_ino_metric"), ("job", "w34")],
+                t,
+                v,
+            )
+            .unwrap();
             app.commit().unwrap();
             expected_ino.insert(t, v);
         }
@@ -546,8 +547,13 @@ fn w34_oracle_chunk_snapshot_plus_mmapped_cross_engine_reopen() {
             let t = base_t + 10_000 + i * 1_000;
             let v = (i as f64) + 0.5;
             let mut app = db.appender();
-            app.append_float(None, &[("__name__", "snap_ooo_metric"), ("job", "w34")], t, v)
-                .unwrap();
+            app.append_float(
+                None,
+                &[("__name__", "snap_ooo_metric"), ("job", "w34")],
+                t,
+                v,
+            )
+            .unwrap();
             app.commit().unwrap();
             expected_ooo.insert(t, v);
         }
@@ -562,7 +568,11 @@ fn w34_oracle_chunk_snapshot_plus_mmapped_cross_engine_reopen() {
     let has_snapshot = fs::read_dir(src_dir.path())
         .unwrap()
         .filter_map(|e| e.ok())
-        .any(|e| e.file_name().to_string_lossy().starts_with("chunk_snapshot."));
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("chunk_snapshot.")
+        });
     assert!(has_snapshot, "expected chunk_snapshot.* on shutdown");
 
     // Copy directory so both Rust and Go reopen the exact same snapshot + chunks_head + WAL/WBL.
@@ -580,7 +590,10 @@ fn w34_oracle_chunk_snapshot_plus_mmapped_cross_engine_reopen() {
     let rust_db = Tsdb::open(src_dir.path(), rust_opts).expect("reopen Rust TSDB from snapshot");
     let q = rust_db.querier(i64::MIN, i64::MAX);
     let rust_series = q
-        .select(true, &[LabelMatcher::new(MatchType::Equal, "job", "w34").unwrap()])
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::Equal, "job", "w34").unwrap()],
+        )
         .expect("select after Rust snapshot reopen");
     let mut rust_map: BTreeMap<String, BTreeMap<i64, f64>> = BTreeMap::new();
     for s in rust_series {

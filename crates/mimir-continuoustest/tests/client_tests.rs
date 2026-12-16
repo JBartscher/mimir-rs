@@ -560,7 +560,10 @@ async fn test_read_client_keeps_base_path_and_methods() {
     assert_eq!("gauge", md.r#type);
     let reqs = server.wait_for_requests(1);
     assert_eq!("GET", reqs[0].method);
-    assert_eq!("/prometheus/api/v1/metadata?limit=1&metric=up", reqs[0].path);
+    assert_eq!(
+        "/prometheus/api/v1/metadata?limit=1&metric=up",
+        reqs[0].path
+    );
     assert_tenant_headers(&reqs[0]);
 }
 
@@ -592,7 +595,10 @@ async fn test_query_get_fallback_merges_base_query_and_cleans_path() {
         )
         .unwrap();
 
-        let v = c.query("up{a=\"b c\"}", 1_700_000_000_000, &[]).await.unwrap();
+        let v = c
+            .query("up{a=\"b c\"}", 1_700_000_000_000, &[])
+            .await
+            .unwrap();
         assert_eq!(1, v.len(), "status {status}");
 
         let reqs = server.wait_for_requests(2);
@@ -640,7 +646,10 @@ async fn test_query_range_get_fallback_and_non_fallback_error() {
         None,
     )
     .unwrap();
-    let m = c.query_range("up", 0, 1_000_000, 20_000, &[]).await.unwrap();
+    let m = c
+        .query_range("up", 0, 1_000_000, 20_000, &[])
+        .await
+        .unwrap();
     assert!(m.is_empty());
     let reqs = server.wait_for_requests(2);
     assert_eq!(2, reqs.len());
@@ -721,7 +730,11 @@ async fn test_query_fallback_waits_for_rejected_post_body_under_the_deadline() {
     let err = c.query("up", 0, &[]).await.unwrap_err();
     assert!(err.contains("deadline exceeded"), "{err}");
     let reqs = server.wait_for_requests(1);
-    assert_eq!(1, reqs.len(), "no GET fallback before the POST body arrived");
+    assert_eq!(
+        1,
+        reqs.len(),
+        "no GET fallback before the POST body arrived"
+    );
     tokio::time::sleep(Duration::from_millis(1700)).await;
     assert_eq!(1, server.requests().len());
     assert_eq!("POST", server.requests()[0].method);

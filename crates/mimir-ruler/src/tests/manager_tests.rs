@@ -143,7 +143,11 @@ impl RuleQueryable for FixedQueryable {
             return Err("rpc error: code = Code(400) desc = bad query".into());
         }
         Ok(QueryResult {
-            samples: vec![RuleSample::float(labels(&[("job", "a")]), 1.0, timestamp_ms)],
+            samples: vec![RuleSample::float(
+                labels(&[("job", "a")]),
+                1.0,
+                timestamp_ms,
+            )],
             ..Default::default()
         })
     }
@@ -177,9 +181,7 @@ fn single_user(user: &str, groups: Vec<RuleGroupDesc>) -> RuleGroupsByUser {
     out
 }
 
-fn families(
-    registry: &prometheus::Registry,
-) -> HashMap<String, prometheus::proto::MetricFamily> {
+fn families(registry: &prometheus::Registry) -> HashMap<String, prometheus::proto::MetricFamily> {
     registry
         .gather()
         .into_iter()
@@ -298,10 +300,7 @@ async fn failed_stale_marker_push_is_counted_in_write_requests_failed() {
     let pending = manager.user_managers.read()["u"].pending_stale.clone();
     assert_eq!(pending.len(), 1);
 
-    fn series(
-        registry: &prometheus::Registry,
-        name: &str,
-    ) -> HashMap<Vec<(String, String)>, f64> {
+    fn series(registry: &prometheus::Registry, name: &str) -> HashMap<Vec<(String, String)>, f64> {
         families(registry)
             .get(name)
             .map(|family| {
@@ -364,14 +363,22 @@ fn manager_metrics_export_all_aggregated_families_per_user() {
     gm.iteration_duration.observe(2.0);
     for (key, restore) in [("f;g1", 1.0), ("f;g2", 2.0)] {
         gm.iterations_missed.with_label_values(&[key]).inc();
-        gm.iterations_scheduled.with_label_values(&[key]).inc_by(3.0);
+        gm.iterations_scheduled
+            .with_label_values(&[key])
+            .inc_by(3.0);
         gm.eval_total.with_label_values(&[key]).inc_by(4.0);
         gm.eval_failures.with_label_values(&[key, "user"]).inc();
         gm.group_interval.with_label_values(&[key]).set(10.0);
-        gm.group_last_eval_time.with_label_values(&[key]).set(1_700_000_000.0);
+        gm.group_last_eval_time
+            .with_label_values(&[key])
+            .set(1_700_000_000.0);
         gm.group_last_duration.with_label_values(&[key]).set(0.25);
-        gm.group_last_rule_duration_sum.with_label_values(&[key]).set(0.5);
-        gm.group_last_restore_duration.with_label_values(&[key]).set(restore);
+        gm.group_last_rule_duration_sum
+            .with_label_values(&[key])
+            .set(0.5);
+        gm.group_last_restore_duration
+            .with_label_values(&[key])
+            .set(restore);
         gm.group_rules.with_label_values(&[key]).set(2.0);
         gm.group_samples.with_label_values(&[key]).set(7.0);
     }
@@ -391,8 +398,8 @@ fn manager_metrics_export_all_aggregated_families_per_user() {
     assert_eq!(summary.get_sample_count(), 2);
     assert_eq!(summary.get_sample_sum(), 2.0);
     assert_eq!(summary.get_quantile().len(), 3);
-    let group_summary = exported["cortex_prometheus_rule_group_duration_seconds"].get_metric()[0]
-        .get_summary();
+    let group_summary =
+        exported["cortex_prometheus_rule_group_duration_seconds"].get_metric()[0].get_summary();
     assert_eq!(group_summary.get_sample_count(), 1);
     assert_eq!(group_summary.get_quantile().len(), 5);
 
@@ -418,16 +425,27 @@ fn manager_metrics_export_all_aggregated_families_per_user() {
 
     gm.delete_group("f;g1");
     let after_delete = families(&registry);
-    assert_eq!(after_delete["cortex_prometheus_rule_group_rules"].get_metric().len(), 1);
     assert_eq!(
-        label_value(&after_delete["cortex_prometheus_rule_group_rules"].get_metric()[0], "rule_group"),
+        after_delete["cortex_prometheus_rule_group_rules"]
+            .get_metric()
+            .len(),
+        1
+    );
+    assert_eq!(
+        label_value(
+            &after_delete["cortex_prometheus_rule_group_rules"].get_metric()[0],
+            "rule_group"
+        ),
         Some("f;g2")
     );
 
     metrics.remove_user_registry("u1");
     let removed = families(&registry);
     for name in AGGREGATED_NAMES {
-        assert!(!removed.contains_key(name), "{name} must disappear with the tenant");
+        assert!(
+            !removed.contains_key(name),
+            "{name} must disappear with the tenant"
+        );
     }
 }
 
@@ -436,7 +454,11 @@ async fn scheduled_evaluation_exports_cortex_prometheus_metrics() {
     let dir = tempfile::tempdir().unwrap();
     let registry = prometheus::Registry::new();
     let manager = manager_for(config_for(dir.path()), Some(&registry), None);
-    let mut desc = group("g1", "u", vec![rule("r", "", "up"), rule("bad_r", "", "bad")]);
+    let mut desc = group(
+        "g1",
+        "u",
+        vec![rule("r", "", "up"), rule("bad_r", "", "bad")],
+    );
     desc.interval = GoDuration(1_000_000_000);
     manager.sync_full_rule_groups(&single_user("u", vec![desc]));
 
@@ -450,7 +472,10 @@ async fn scheduled_evaluation_exports_cortex_prometheus_metrics() {
         {
             break;
         }
-        assert!(Instant::now() < deadline, "evaluation metrics never exported");
+        assert!(
+            Instant::now() < deadline,
+            "evaluation metrics never exported"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     scheduler.stop();
@@ -471,7 +496,11 @@ async fn scheduled_evaluation_exports_cortex_prometheus_metrics() {
                         | "cortex_prometheus_rule_group_duration_seconds"
                 )
             {
-                assert_eq!(label_value(metric, "rule_group"), Some(key.as_str()), "{name}");
+                assert_eq!(
+                    label_value(metric, "rule_group"),
+                    Some(key.as_str()),
+                    "{name}"
+                );
             }
         }
     }
@@ -508,16 +537,28 @@ async fn scheduled_evaluation_exports_cortex_prometheus_metrics() {
     let after_removal = families(&registry);
     let rules = &after_removal["cortex_prometheus_rule_group_rules"];
     assert_eq!(rules.get_metric().len(), 1);
-    assert_ne!(label_value(&rules.get_metric()[0], "rule_group"), Some(key.as_str()));
+    assert_ne!(
+        label_value(&rules.get_metric()[0], "rule_group"),
+        Some(key.as_str())
+    );
     let evaluations_after = &after_removal["cortex_prometheus_rule_evaluations_total"];
     assert_eq!(evaluations_after.get_metric().len(), 1);
-    assert_ne!(label_value(&evaluations_after.get_metric()[0], "rule_group"), Some(key.as_str()));
-    assert_eq!(evaluations_after.get_metric()[0].get_counter().get_value(), 0.0);
+    assert_ne!(
+        label_value(&evaluations_after.get_metric()[0], "rule_group"),
+        Some(key.as_str())
+    );
+    assert_eq!(
+        evaluations_after.get_metric()[0].get_counter().get_value(),
+        0.0
+    );
 
     manager.sync_full_rule_groups(&RuleGroupsByUser::new());
     let gone = families(&registry);
     for name in AGGREGATED_NAMES {
-        assert!(!gone.contains_key(name), "{name} must disappear with the tenant");
+        assert!(
+            !gone.contains_key(name),
+            "{name} must disappear with the tenant"
+        );
     }
 }
 
@@ -538,7 +579,12 @@ async fn failing_tenant_mapping_does_not_fail_sync_or_other_tenants() {
     groups.insert("good-user".into(), vec![good]);
 
     let store = Arc::new(MemoryRuleStore::with_groups(groups));
-    let ruler = Ruler::new(cfg, Arc::clone(&manager), store, Arc::new(TestLimits::new()));
+    let ruler = Ruler::new(
+        cfg,
+        Arc::clone(&manager),
+        store,
+        Arc::new(TestLimits::new()),
+    );
     ruler
         .initial_sync()
         .await

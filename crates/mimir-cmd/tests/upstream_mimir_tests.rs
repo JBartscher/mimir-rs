@@ -33,10 +33,9 @@ use mimir_common::logging::{LogLevel, Logger};
 use mimir_common::services::{Service, ServiceContext, State};
 use mimir_config::limits::set_active_series_custom_trackers_validator;
 use mimir_config::{
-    parse_runtime_config_yaml, parse_runtime_config_yaml_with_defaults,
-    runtime_config_source_ids, GoDuration, LimitsConfig, MimirConfig, ModelDuration, Overrides,
-    RuntimeConfigConfig, RuntimeConfigManager, RuntimeConfigManagerOptions, ServerConfig,
-    StringSliceCSV,
+    parse_runtime_config_yaml, parse_runtime_config_yaml_with_defaults, runtime_config_source_ids,
+    GoDuration, LimitsConfig, MimirConfig, ModelDuration, Overrides, RuntimeConfigConfig,
+    RuntimeConfigManager, RuntimeConfigManagerOptions, ServerConfig, StringSliceCSV,
 };
 use mimir_ingester::active_series::{
     build_custom_trackers_config, merged_custom_trackers, validate_custom_trackers,
@@ -121,7 +120,11 @@ fn valid_compartments_config() -> MimirConfig {
     cfg.blocks_storage.bucket.backend_cfg.backend = "filesystem".to_string();
     cfg.blocks_storage.bucket.backend_cfg.filesystem.dir =
         "/data/blocks-rc-<read-compartment-id>".to_string();
-    set_extra(&mut cfg, &["distributor", "write_compartment_id"], Value::from(1));
+    set_extra(
+        &mut cfg,
+        &["distributor", "write_compartment_id"],
+        Value::from(1),
+    );
     cfg
 }
 
@@ -170,17 +173,70 @@ fn parse_with_flags(args: &[&str], yaml: Option<&str>) -> MimirConfig {
 fn assert_all_ccv_labels(cfg: &MimirConfig, expected: &str) {
     let eff = effective_config_yaml(cfg);
     let paths: &[&[&str]] = &[
-        &["ingester_client", "grpc_client_config", "cluster_validation", "label"],
-        &["frontend_worker", "grpc_client_config", "cluster_validation", "label"],
-        &["frontend_worker", "query_scheduler_grpc_client_config", "cluster_validation", "label"],
-        &["block_builder", "scheduler_config", "grpc_client_config", "cluster_validation", "label"],
-        &["frontend", "grpc_client_config", "cluster_validation", "label"],
-        &["querier", "store_gateway_client", "cluster_validation", "label"],
-        &["query_scheduler", "grpc_client_config", "cluster_validation", "label"],
+        &[
+            "ingester_client",
+            "grpc_client_config",
+            "cluster_validation",
+            "label",
+        ],
+        &[
+            "frontend_worker",
+            "grpc_client_config",
+            "cluster_validation",
+            "label",
+        ],
+        &[
+            "frontend_worker",
+            "query_scheduler_grpc_client_config",
+            "cluster_validation",
+            "label",
+        ],
+        &[
+            "block_builder",
+            "scheduler_config",
+            "grpc_client_config",
+            "cluster_validation",
+            "label",
+        ],
+        &[
+            "frontend",
+            "grpc_client_config",
+            "cluster_validation",
+            "label",
+        ],
+        &[
+            "querier",
+            "store_gateway_client",
+            "cluster_validation",
+            "label",
+        ],
+        &[
+            "query_scheduler",
+            "grpc_client_config",
+            "cluster_validation",
+            "label",
+        ],
         &["ruler", "ruler_client", "cluster_validation", "label"],
-        &["ruler", "distributor", "grpc_client_config", "cluster_validation", "label"],
-        &["ruler", "query_frontend", "grpc_client_config", "cluster_validation", "label"],
-        &["alertmanager", "alertmanager_client", "cluster_validation", "label"],
+        &[
+            "ruler",
+            "distributor",
+            "grpc_client_config",
+            "cluster_validation",
+            "label",
+        ],
+        &[
+            "ruler",
+            "query_frontend",
+            "grpc_client_config",
+            "cluster_validation",
+            "label",
+        ],
+        &[
+            "alertmanager",
+            "alertmanager_client",
+            "cluster_validation",
+            "label",
+        ],
         &["runtime_config", "http_client_cluster_validation", "label"],
     ];
     for p in paths {
@@ -218,7 +274,8 @@ impl PushReceiver for MockIngesterReceiver {
     fn start_push_request(&self, request_size: i64) -> Result<(), String> {
         self.last_request_size.store(request_size, Ordering::SeqCst);
         self.start_push_calls.fetch_add(1, Ordering::SeqCst);
-        self.start_push_bytes.fetch_add(request_size, Ordering::SeqCst);
+        self.start_push_bytes
+            .fetch_add(request_size, Ordering::SeqCst);
         if let Some(ref e) = *self.return_error.lock() {
             return Err(e.clone());
         }
@@ -291,10 +348,7 @@ fn test_grpc_inflight_method_limiter() {
     use mimir_cmd::grpc_call_check::{CallContext, RpcCallKind};
 
     {
-        let l = GrpcInflightMethodLimiter::new(
-            Some(Arc::new(|| None)),
-            Some(Arc::new(|| None)),
-        );
+        let l = GrpcInflightMethodLimiter::new(Some(Arc::new(|| None)), Some(Arc::new(|| None)));
         let ctx = l.rpc_call_starting("test", None).unwrap();
         l.rpc_call_finished(ctx);
 
@@ -304,8 +358,13 @@ fn test_grpc_inflight_method_limiter() {
 
         let mut md = MetadataMap::new();
         md.insert(HTTPGRPC_METADATA_METHOD, "POST".parse().unwrap());
-        md.insert(HTTPGRPC_METADATA_URL, PROMETHEUS_PUSH_ENDPOINT.parse().unwrap());
-        let err = l.rpc_call_starting(HTTPGRPC_HANDLE_METHOD, Some(&md)).unwrap_err();
+        md.insert(
+            HTTPGRPC_METADATA_URL,
+            PROMETHEUS_PUSH_ENDPOINT.parse().unwrap(),
+        );
+        let err = l
+            .rpc_call_starting(HTTPGRPC_HANDLE_METHOD, Some(&md))
+            .unwrap_err();
         assert_eq!(err.code(), Code::Unavailable);
         assert_eq!(err.message(), "no distributor");
 
@@ -328,7 +387,9 @@ fn test_grpc_inflight_method_limiter() {
         let m = Arc::new(MockIngesterReceiver::default());
         let mc = Arc::clone(&m);
         let l = GrpcInflightMethodLimiter::new(
-            Some(Arc::new(move || Some(mc.clone() as Arc<dyn IngesterReceiver>))),
+            Some(Arc::new(move || {
+                Some(mc.clone() as Arc<dyn IngesterReceiver>)
+            })),
             None,
         );
         let ctx = l.rpc_call_starting("test", None).unwrap();
@@ -343,7 +404,9 @@ fn test_grpc_inflight_method_limiter() {
         *m.return_error.lock() = Some("hello there".to_string());
         let mc = Arc::clone(&m);
         let l = GrpcInflightMethodLimiter::new(
-            Some(Arc::new(move || Some(mc.clone() as Arc<dyn IngesterReceiver>))),
+            Some(Arc::new(move || {
+                Some(mc.clone() as Arc<dyn IngesterReceiver>)
+            })),
             None,
         );
         let err = l.rpc_call_starting(INGESTER_PUSH_METHOD, None).unwrap_err();
@@ -354,7 +417,9 @@ fn test_grpc_inflight_method_limiter() {
         let m = Arc::new(MockIngesterReceiver::default());
         let mc = Arc::clone(&m);
         let l = GrpcInflightMethodLimiter::new(
-            Some(Arc::new(move || Some(mc.clone() as Arc<dyn IngesterReceiver>))),
+            Some(Arc::new(move || {
+                Some(mc.clone() as Arc<dyn IngesterReceiver>)
+            })),
             None,
         );
         let ctx = l.rpc_call_starting(INGESTER_PUSH_METHOD, None).unwrap();
@@ -373,12 +438,16 @@ fn test_grpc_inflight_method_limiter() {
         let m = Arc::new(MockIngesterReceiver::default());
         let mc = Arc::clone(&m);
         let l = GrpcInflightMethodLimiter::new(
-            Some(Arc::new(move || Some(mc.clone() as Arc<dyn IngesterReceiver>))),
+            Some(Arc::new(move || {
+                Some(mc.clone() as Arc<dyn IngesterReceiver>)
+            })),
             None,
         );
         let mut md = MetadataMap::new();
         md.insert(METADATA_MESSAGE_SIZE, "123456".parse().unwrap());
-        let ctx = l.rpc_call_starting(INGESTER_PUSH_METHOD, Some(&md)).unwrap();
+        let ctx = l
+            .rpc_call_starting(INGESTER_PUSH_METHOD, Some(&md))
+            .unwrap();
         assert_eq!(m.start_push_calls.load(Ordering::SeqCst), 1);
         assert_eq!(m.start_push_bytes.load(Ordering::SeqCst), 123456);
         l.rpc_call_processing(ctx, INGESTER_PUSH_METHOD).unwrap();
@@ -392,12 +461,16 @@ fn test_grpc_inflight_method_limiter() {
         let m = Arc::new(MockIngesterReceiver::default());
         let mc = Arc::clone(&m);
         let l = GrpcInflightMethodLimiter::new(
-            Some(Arc::new(move || Some(mc.clone() as Arc<dyn IngesterReceiver>))),
+            Some(Arc::new(move || {
+                Some(mc.clone() as Arc<dyn IngesterReceiver>)
+            })),
             None,
         );
         let mut md = MetadataMap::new();
         md.insert(METADATA_MESSAGE_SIZE, "wrong".parse().unwrap());
-        let ctx = l.rpc_call_starting(INGESTER_PUSH_METHOD, Some(&md)).unwrap();
+        let ctx = l
+            .rpc_call_starting(INGESTER_PUSH_METHOD, Some(&md))
+            .unwrap();
         assert_eq!(m.start_push_calls.load(Ordering::SeqCst), 1);
         assert_eq!(m.start_push_bytes.load(Ordering::SeqCst), 0);
         l.rpc_call_processing(ctx, INGESTER_PUSH_METHOD).unwrap();
@@ -412,10 +485,14 @@ fn test_grpc_inflight_method_limiter() {
         *m.return_error.lock() = Some("hello there".to_string());
         let mc = Arc::clone(&m);
         let l = GrpcInflightMethodLimiter::new(
-            Some(Arc::new(move || Some(mc.clone() as Arc<dyn IngesterReceiver>))),
+            Some(Arc::new(move || {
+                Some(mc.clone() as Arc<dyn IngesterReceiver>)
+            })),
             None,
         );
-        let err = l.rpc_call_starting(INGESTER_METHOD_PREFIX, None).unwrap_err();
+        let err = l
+            .rpc_call_starting(INGESTER_METHOD_PREFIX, None)
+            .unwrap_err();
         assert_eq!(err.code(), Code::Unavailable);
     }
 
@@ -423,7 +500,9 @@ fn test_grpc_inflight_method_limiter() {
         let m = Arc::new(MockIngesterReceiver::default());
         let mc = Arc::clone(&m);
         let l = GrpcInflightMethodLimiter::new(
-            Some(Arc::new(move || Some(mc.clone() as Arc<dyn IngesterReceiver>))),
+            Some(Arc::new(move || {
+                Some(mc.clone() as Arc<dyn IngesterReceiver>)
+            })),
             None,
         );
         let ctx = l.rpc_call_starting(INGESTER_METHOD_PREFIX, None).unwrap();
@@ -448,9 +527,14 @@ fn test_grpc_inflight_method_limiter() {
 
         let mut md = MetadataMap::new();
         md.insert(HTTPGRPC_METADATA_METHOD, "POST".parse().unwrap());
-        md.insert(HTTPGRPC_METADATA_URL, PROMETHEUS_PUSH_ENDPOINT.parse().unwrap());
+        md.insert(
+            HTTPGRPC_METADATA_URL,
+            PROMETHEUS_PUSH_ENDPOINT.parse().unwrap(),
+        );
         md.insert(METADATA_MESSAGE_SIZE, "123456".parse().unwrap());
-        let ctx = l.rpc_call_starting(HTTPGRPC_HANDLE_METHOD, Some(&md)).unwrap();
+        let ctx = l
+            .rpc_call_starting(HTTPGRPC_HANDLE_METHOD, Some(&md))
+            .unwrap();
         assert_eq!(m.start_calls.load(Ordering::SeqCst), 1);
         assert_eq!(m.finish_calls.load(Ordering::SeqCst), 0);
         assert_eq!(m.last_request_size.load(Ordering::SeqCst), 123456);
@@ -462,7 +546,9 @@ fn test_grpc_inflight_method_limiter() {
         assert_eq!(m.finish_calls.load(Ordering::SeqCst), 1);
 
         *m.return_error.lock() = Some("hello there".to_string());
-        let err = l.rpc_call_starting(HTTPGRPC_HANDLE_METHOD, Some(&md)).unwrap_err();
+        let err = l
+            .rpc_call_starting(HTTPGRPC_HANDLE_METHOD, Some(&md))
+            .unwrap_err();
         assert_eq!(err.code(), Code::Unavailable);
     }
 
@@ -481,14 +567,16 @@ fn test_grpc_inflight_method_limiter() {
             format!("prefix{PROMETHEUS_PUSH_ENDPOINT}").parse().unwrap(),
         );
         md.insert(METADATA_MESSAGE_SIZE, "123456".parse().unwrap());
-        l.rpc_call_starting(HTTPGRPC_HANDLE_METHOD, Some(&md)).unwrap();
+        l.rpc_call_starting(HTTPGRPC_HANDLE_METHOD, Some(&md))
+            .unwrap();
         assert_eq!(m.start_calls.load(Ordering::SeqCst), 0);
 
         let mut md2 = MetadataMap::new();
         md2.insert(HTTPGRPC_METADATA_METHOD, "POST".parse().unwrap());
         md2.insert(HTTPGRPC_METADATA_URL, "/hello".parse().unwrap());
         md2.insert(METADATA_MESSAGE_SIZE, "123456".parse().unwrap());
-        l.rpc_call_starting(HTTPGRPC_HANDLE_METHOD, Some(&md2)).unwrap();
+        l.rpc_call_starting(HTTPGRPC_HANDLE_METHOD, Some(&md2))
+            .unwrap();
         assert_eq!(m.start_calls.load(Ordering::SeqCst), 0);
 
         let mut md3 = MetadataMap::new();
@@ -498,7 +586,8 @@ fn test_grpc_inflight_method_limiter() {
             format!("prefix{OTLP_PUSH_ENDPOINT}").parse().unwrap(),
         );
         md3.insert(METADATA_MESSAGE_SIZE, "one-two-three".parse().unwrap());
-        l.rpc_call_starting(HTTPGRPC_HANDLE_METHOD, Some(&md3)).unwrap();
+        l.rpc_call_starting(HTTPGRPC_HANDLE_METHOD, Some(&md3))
+            .unwrap();
         assert_eq!(m.start_calls.load(Ordering::SeqCst), 1);
         assert_eq!(m.last_request_size.load(Ordering::SeqCst), 0);
     }
@@ -772,12 +861,18 @@ limits:
     )
     .unwrap();
     cfg.validate().unwrap();
-    assert_eq!(cfg.limits.ha_tracker_update_timeout, ModelDuration::from_secs(13));
+    assert_eq!(
+        cfg.limits.ha_tracker_update_timeout,
+        ModelDuration::from_secs(13)
+    );
     assert_eq!(
         cfg.limits.ha_tracker_update_timeout_jitter_max,
         ModelDuration::from_secs(3)
     );
-    assert_eq!(cfg.limits.ha_tracker_failover_timeout, ModelDuration::from_secs(26));
+    assert_eq!(
+        cfg.limits.ha_tracker_failover_timeout,
+        ModelDuration::from_secs(26)
+    );
 
     // In strict KnownFields(true) mode (MimirConfig::load_config_from_bytes), removed keys under
     // distributor.ha_tracker are rejected cleanly without corrupting limits.
@@ -966,7 +1061,11 @@ activity_tracker:
     #[cfg(unix)]
     {
         let pid = child.id().to_string();
-        assert!(Command::new("kill").args(["-INT", &pid]).status().unwrap().success());
+        assert!(Command::new("kill")
+            .args(["-INT", &pid])
+            .status()
+            .unwrap()
+            .success());
     }
 
     let out = tokio::task::spawn_blocking(move || child.wait_with_output())
@@ -1039,7 +1138,10 @@ activity_tracker:
                 }
             }
         }
-        assert!(Instant::now() < deadline, "server did not reach Starting phase");
+        assert!(
+            Instant::now() < deadline,
+            "server did not reach Starting phase"
+        );
         if let Some(status) = child.try_wait().unwrap() {
             panic!("mimir exited early: {status}");
         }
@@ -1049,7 +1151,11 @@ activity_tracker:
     #[cfg(unix)]
     {
         let pid = child.id().to_string();
-        assert!(Command::new("kill").args(["-INT", &pid]).status().unwrap().success());
+        assert!(Command::new("kill")
+            .args(["-INT", &pid])
+            .status()
+            .unwrap()
+            .success());
     }
 
     let out = tokio::task::spawn_blocking(move || child.wait_with_output())
@@ -1070,7 +1176,11 @@ async fn test_metrics_endpoint_supports_metric_filtering() {
     let reg = Registry::new();
     let m1 = Counter::with_opts(Opts::new("go_info", "Information about Go")).unwrap();
     m1.inc();
-    let m2 = Counter::with_opts(Opts::new("deprecated_flags_inuse_total", "Deprecated flags")).unwrap();
+    let m2 = Counter::with_opts(Opts::new(
+        "deprecated_flags_inuse_total",
+        "Deprecated flags",
+    ))
+    .unwrap();
     m2.inc();
     let m3 = Counter::with_opts(Opts::new("go_gc_duration_seconds", "GC duration")).unwrap();
     m3.inc();
@@ -1092,7 +1202,15 @@ async fn test_metrics_endpoint_supports_metric_filtering() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let body = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let body = String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
     assert!(body.contains("go_info"));
     assert!(!body.contains("deprecated_flags_inuse_total"));
     assert_eq!(body.matches("HELP").count(), 1);
@@ -1108,7 +1226,15 @@ async fn test_metrics_endpoint_supports_metric_filtering() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let body = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let body = String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
     assert!(body.contains("go_info"));
     assert!(body.contains("deprecated_flags_inuse_total"));
     assert!(!body.contains("go_gc_duration_seconds"));
@@ -1119,8 +1245,20 @@ async fn test_metrics_endpoint_supports_metric_filtering() {
 #[tokio::test]
 async fn test_metrics_endpoint_openmetrics_text_created_samples() {
     let cases = [
-        ("default openmetrics", false, "application/openmetrics-text", "1.0.0", false),
-        ("enabled openmetrics", true, "application/openmetrics-text", "1.0.0", true),
+        (
+            "default openmetrics",
+            false,
+            "application/openmetrics-text",
+            "1.0.0",
+            false,
+        ),
+        (
+            "enabled openmetrics",
+            true,
+            "application/openmetrics-text",
+            "1.0.0",
+            true,
+        ),
         ("default prometheus", false, "text/plain", "0.0.4", false),
         ("enabled prometheus", true, "text/plain", "0.0.4", false),
     ];
@@ -1153,11 +1291,28 @@ async fn test_metrics_endpoint_openmetrics_text_created_samples() {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "{name}");
-        let ct = resp.headers().get(header::CONTENT_TYPE).unwrap().to_str().unwrap().to_string();
+        let ct = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
         assert!(ct.starts_with(media_type), "{name}: got {ct}");
-        assert!(ct.contains(&format!("version={version}")), "{name}: got {ct}");
+        assert!(
+            ct.contains(&format!("version={version}")),
+            "{name}: got {ct}"
+        );
 
-        let body = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        let body = String::from_utf8(
+            resp.into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
         let mut samples = HashMap::new();
         for line in body.lines() {
             let fields: Vec<&str> = line.split_whitespace().collect();
@@ -1168,11 +1323,23 @@ async fn test_metrics_endpoint_openmetrics_text_created_samples() {
             }
             assert_eq!(fields.len(), 2, "{name}: line={line}");
             let v: f64 = fields[1].parse().unwrap();
-            assert!(!samples.contains_key(fields[0]), "{name}: duplicate {}", fields[0]);
+            assert!(
+                !samples.contains_key(fields[0]),
+                "{name}: duplicate {}",
+                fields[0]
+            );
             samples.insert(fields[0].to_string(), v);
         }
-        assert_eq!(samples.get("test_requests_total").copied(), Some(7.0), "{name}");
-        assert_eq!(samples.contains_key("test_requests_created"), want_created, "{name}");
+        assert_eq!(
+            samples.get("test_requests_total").copied(),
+            Some(7.0),
+            "{name}"
+        );
+        assert_eq!(
+            samples.contains_key("test_requests_created"),
+            want_created,
+            "{name}"
+        );
         if want_created {
             assert!(samples["test_requests_created"] > 0.0, "{name}");
         }
@@ -1191,10 +1358,26 @@ fn test_config_validation() {
         c.blocks_storage.bucket.backend_cfg.backend = "s3".into();
         c.blocks_storage.bucket.backend_cfg.s3.bucket_name = "b1".into();
         c.blocks_storage.bucket.backend_cfg.s3.region = "r1".into();
-        set_extra(&mut c, &["alertmanager_storage", "backend"], Value::from("s3"));
-        set_extra(&mut c, &["alertmanager_storage", "s3", "bucket_name"], Value::from("b1"));
-        set_extra(&mut c, &["alertmanager_storage", "s3", "region"], Value::from("r1"));
-        assert!(c.validate().unwrap_err().to_string().contains("invalid bucket config"));
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "backend"],
+            Value::from("s3"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "s3", "bucket_name"],
+            Value::from("b1"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "s3", "region"],
+            Value::from("r1"),
+        );
+        assert!(c
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("invalid bucket config"));
     }
 
     {
@@ -1202,9 +1385,21 @@ fn test_config_validation() {
         c.target = StringSliceCSV(vec!["all".into(), "alertmanager".into()]);
         c.blocks_storage.bucket.backend_cfg.backend = "gcs".into();
         c.blocks_storage.bucket.backend_cfg.gcs.bucket_name = "b1".into();
-        set_extra(&mut c, &["alertmanager_storage", "backend"], Value::from("gcs"));
-        set_extra(&mut c, &["alertmanager_storage", "gcs", "bucket_name"], Value::from("b1"));
-        assert!(c.validate().unwrap_err().to_string().contains("invalid bucket config"));
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "backend"],
+            Value::from("gcs"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "gcs", "bucket_name"],
+            Value::from("b1"),
+        );
+        assert!(c
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("invalid bucket config"));
     }
 
     {
@@ -1213,12 +1408,32 @@ fn test_config_validation() {
         c.blocks_storage.bucket.backend_cfg.backend = "azure".into();
         c.blocks_storage.bucket.backend_cfg.azure.container_name = "c1".into();
         c.blocks_storage.bucket.backend_cfg.azure.account_name = "sa1".into();
-        set_extra(&mut c, &["alertmanager_storage", "backend"], Value::from("azure"));
-        set_extra(&mut c, &["alertmanager_storage", "azure", "container_name"], Value::from("c1"));
-        set_extra(&mut c, &["alertmanager_storage", "azure", "account_name"], Value::from("sa1"));
-        assert!(c.validate().unwrap_err().to_string().contains("invalid bucket config"));
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "backend"],
+            Value::from("azure"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "azure", "container_name"],
+            Value::from("c1"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "azure", "account_name"],
+            Value::from("sa1"),
+        );
+        assert!(c
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("invalid bucket config"));
 
-        set_extra(&mut c, &["alertmanager_storage", "azure", "account_name"], Value::from("sa2"));
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "azure", "account_name"],
+            Value::from("sa2"),
+        );
         assert!(c.validate().is_ok());
     }
 
@@ -1228,19 +1443,47 @@ fn test_config_validation() {
         c.blocks_storage.bucket.backend_cfg.backend = "swift".into();
         c.blocks_storage.bucket.backend_cfg.swift.container_name = "c1".into();
         c.blocks_storage.bucket.backend_cfg.swift.project_name = "p1".into();
-        set_extra(&mut c, &["alertmanager_storage", "backend"], Value::from("swift"));
-        set_extra(&mut c, &["alertmanager_storage", "swift", "container_name"], Value::from("c1"));
-        set_extra(&mut c, &["alertmanager_storage", "swift", "project_name"], Value::from("p1"));
-        assert!(c.validate().unwrap_err().to_string().contains("invalid bucket config"));
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "backend"],
+            Value::from("swift"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "swift", "container_name"],
+            Value::from("c1"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "swift", "project_name"],
+            Value::from("p1"),
+        );
+        assert!(c
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("invalid bucket config"));
 
         let mut c2 = MimirConfig::default();
         c2.target = StringSliceCSV(vec!["all".into(), "alertmanager".into()]);
         c2.blocks_storage.bucket.backend_cfg.backend = "s3".into();
         c2.blocks_storage.bucket.backend_cfg.s3.bucket_name = "b-blocks".into();
         c2.blocks_storage.bucket.backend_cfg.s3.region = "r1".into();
-        set_extra(&mut c2, &["alertmanager_storage", "backend"], Value::from("s3"));
-        set_extra(&mut c2, &["alertmanager_storage", "s3", "bucket_name"], Value::from("b-am"));
-        set_extra(&mut c2, &["alertmanager_storage", "s3", "region"], Value::from("r1"));
+        set_extra(
+            &mut c2,
+            &["alertmanager_storage", "backend"],
+            Value::from("s3"),
+        );
+        set_extra(
+            &mut c2,
+            &["alertmanager_storage", "s3", "bucket_name"],
+            Value::from("b-am"),
+        );
+        set_extra(
+            &mut c2,
+            &["alertmanager_storage", "s3", "region"],
+            Value::from("r1"),
+        );
         assert!(c2.validate().is_ok());
     }
 
@@ -1248,11 +1491,31 @@ fn test_config_validation() {
         let mut c = MimirConfig::default();
         c.target = StringSliceCSV(vec!["all".into(), "alertmanager".into()]);
         set_extra(&mut c, &["ruler_storage", "backend"], Value::from("s3"));
-        set_extra(&mut c, &["ruler_storage", "s3", "bucket_name"], Value::from("b1"));
-        set_extra(&mut c, &["ruler_storage", "s3", "region"], Value::from("r1"));
-        set_extra(&mut c, &["alertmanager_storage", "backend"], Value::from("s3"));
-        set_extra(&mut c, &["alertmanager_storage", "s3", "bucket_name"], Value::from("b1"));
-        set_extra(&mut c, &["alertmanager_storage", "s3", "region"], Value::from("r1"));
+        set_extra(
+            &mut c,
+            &["ruler_storage", "s3", "bucket_name"],
+            Value::from("b1"),
+        );
+        set_extra(
+            &mut c,
+            &["ruler_storage", "s3", "region"],
+            Value::from("r1"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "backend"],
+            Value::from("s3"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "s3", "bucket_name"],
+            Value::from("b1"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "s3", "region"],
+            Value::from("r1"),
+        );
         assert!(c.validate().is_ok());
     }
 
@@ -1260,7 +1523,11 @@ fn test_config_validation() {
         let mut c = MimirConfig::default();
         c.target = StringSliceCSV(vec!["all".into(), "alertmanager".into()]);
         let bigger = GoDuration(c.server.http_server_write_timeout.0 + 1_000_000_000);
-        set_extra(&mut c, &["querier", "timeout"], Value::from(bigger.to_string()));
+        set_extra(
+            &mut c,
+            &["querier", "timeout"],
+            Value::from(bigger.to_string()),
+        );
         assert!(c.validate().is_err());
     }
 
@@ -1277,7 +1544,8 @@ fn test_config_validation() {
         c.target = StringSliceCSV(vec!["ingester".into()]);
         c.ingester.ring.instance_id = String::new();
         c.ingester.ring.instance_availability_zone = "zone-1".into();
-        c.ingester.ring.spread_minimizing_zones = StringSliceCSV(vec!["zone-1".into(), "zone-2".into()]);
+        c.ingester.ring.spread_minimizing_zones =
+            StringSliceCSV(vec!["zone-1".into(), "zone-2".into()]);
         c.ingester.ring.token_generation_strategy = "spread-minimizing".into();
         assert!(c.validate().is_err());
 
@@ -1296,7 +1564,9 @@ fn test_config_validation() {
 
         let mut c = MimirConfig::default();
         c.ingest_storage.enabled = true;
-        c.ingest_storage.migration.distributor_send_to_ingesters_enabled = true;
+        c.ingest_storage
+            .migration
+            .distributor_send_to_ingesters_enabled = true;
         c.compartments.enabled = true;
         c.compartments.read.num_compartments = 2;
         c.compartments.write.num_compartments = 2;
@@ -1332,7 +1602,11 @@ fn test_config_validation() {
 
         let mut c = valid_compartments_config();
         c.compartments.write.num_compartments = 1;
-        set_extra(&mut c, &["distributor", "write_compartment_id"], Value::from(0));
+        set_extra(
+            &mut c,
+            &["distributor", "write_compartment_id"],
+            Value::from(0),
+        );
         c.ingest_storage.kafka.address = StringSliceCSV(vec!["localhost:9092".into()]);
         assert!(c.validate().is_ok());
 
@@ -1366,7 +1640,11 @@ fn test_config_validation() {
 
         let mut c = valid_compartments_config();
         c.target = StringSliceCSV(vec!["ruler".into()]);
-        set_extra(&mut c, &["ruler", "query_frontend", "address"], Value::from("dns:///query-frontend:9095"));
+        set_extra(
+            &mut c,
+            &["ruler", "query_frontend", "address"],
+            Value::from("dns:///query-frontend:9095"),
+        );
         c.blocks_storage.bucket.backend_cfg.filesystem.dir = "/data/blocks".into();
         assert!(c.validate().is_ok());
 
@@ -1377,7 +1655,11 @@ fn test_config_validation() {
 
         let mut c = valid_compartments_config();
         c.compartments.write.num_compartments = 1;
-        set_extra(&mut c, &["distributor", "write_compartment_id"], Value::from(0));
+        set_extra(
+            &mut c,
+            &["distributor", "write_compartment_id"],
+            Value::from(0),
+        );
         c.blocks_storage.tsdb.offset_catalogue.enabled = true;
         assert!(c.validate().is_ok());
 
@@ -1385,7 +1667,11 @@ fn test_config_validation() {
         // compartments/kafka/blocks rules; distributor.write_compartment_id bounds checking
         // lives in distributor-specific validation (distributor is not yet implemented).
         let mut c = valid_compartments_config();
-        set_extra(&mut c, &["distributor", "write_compartment_id"], Value::from(2));
+        set_extra(
+            &mut c,
+            &["distributor", "write_compartment_id"],
+            Value::from(2),
+        );
         assert!(c.is_distributor_enabled());
     }
 
@@ -1418,7 +1704,11 @@ fn test_config_validate_limits() {
     assert!(cfg.validate_limits(&cfg.limits).is_ok());
 
     let mut cfg2 = MimirConfig::default();
-    set_extra(&mut cfg2, &["querier", "query_store_after"], Value::from("1h"));
+    set_extra(
+        &mut cfg2,
+        &["querier", "query_store_after"],
+        Value::from("1h"),
+    );
     let mut lim2 = cfg2.limits.clone();
     lim2.query_ingesters_within = ModelDuration::from_secs(60);
     assert!(cfg2.validate_limits(&lim2).is_err());
@@ -1435,9 +1725,21 @@ fn test_config_validate_filesystem_paths() {
     {
         let mut c = MimirConfig::default();
         c.target = StringSliceCSV(vec!["alertmanager".into()]);
-        set_extra(&mut c, &["alertmanager", "data_dir"], Value::from("/path/to/alertmanager"));
-        set_extra(&mut c, &["alertmanager_storage", "backend"], Value::from("filesystem"));
-        set_extra(&mut c, &["alertmanager_storage", "filesystem", "dir"], Value::from("/path/to/alertmanager/"));
+        set_extra(
+            &mut c,
+            &["alertmanager", "data_dir"],
+            Value::from("/path/to/alertmanager"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "backend"],
+            Value::from("filesystem"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "filesystem", "dir"],
+            Value::from("/path/to/alertmanager/"),
+        );
         let err = c.validate().unwrap_err().to_string();
         assert!(err.contains(r#"the configured alertmanager data directory "/path/to/alertmanager" cannot overlap with the configured alertmanager storage filesystem directory "/path/to/alertmanager/""#), "{err}");
     }
@@ -1445,9 +1747,21 @@ fn test_config_validate_filesystem_paths() {
     {
         let mut c = MimirConfig::default();
         c.target = StringSliceCSV(vec!["alertmanager".into()]);
-        set_extra(&mut c, &["alertmanager", "data_dir"], Value::from("/path/to/alertmanager"));
-        set_extra(&mut c, &["alertmanager_storage", "backend"], Value::from("filesystem"));
-        set_extra(&mut c, &["alertmanager_storage", "filesystem", "dir"], Value::from("/path/to/alertmanager/subdir"));
+        set_extra(
+            &mut c,
+            &["alertmanager", "data_dir"],
+            Value::from("/path/to/alertmanager"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "backend"],
+            Value::from("filesystem"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "filesystem", "dir"],
+            Value::from("/path/to/alertmanager/subdir"),
+        );
         let err = c.validate().unwrap_err().to_string();
         assert!(err.contains(r#"the configured alertmanager data directory "/path/to/alertmanager" cannot overlap with the configured alertmanager storage filesystem directory "/path/to/alertmanager/subdir""#), "{err}");
     }
@@ -1455,9 +1769,21 @@ fn test_config_validate_filesystem_paths() {
     {
         let mut c = MimirConfig::default();
         c.target = StringSliceCSV(vec!["alertmanager".into()]);
-        set_extra(&mut c, &["alertmanager", "data_dir"], Value::from("/path/to/alertmanager/alerts"));
-        set_extra(&mut c, &["alertmanager_storage", "backend"], Value::from("filesystem"));
-        set_extra(&mut c, &["alertmanager_storage", "filesystem", "dir"], Value::from("/path/to/alertmanager"));
+        set_extra(
+            &mut c,
+            &["alertmanager", "data_dir"],
+            Value::from("/path/to/alertmanager/alerts"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "backend"],
+            Value::from("filesystem"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "filesystem", "dir"],
+            Value::from("/path/to/alertmanager"),
+        );
         let err = c.validate().unwrap_err().to_string();
         assert!(err.contains(r#"the configured alertmanager data directory "/path/to/alertmanager/alerts" cannot overlap with the configured alertmanager storage filesystem directory "/path/to/alertmanager""#), "{err}");
     }
@@ -1465,19 +1791,43 @@ fn test_config_validate_filesystem_paths() {
     {
         let mut c = MimirConfig::default();
         c.target = StringSliceCSV(vec!["alertmanager".into()]);
-        set_extra(&mut c, &["alertmanager", "data_dir"], Value::from("/path/to/alertmanager/data"));
-        set_extra(&mut c, &["alertmanager_storage", "backend"], Value::from("filesystem"));
-        set_extra(&mut c, &["alertmanager_storage", "filesystem", "dir"], Value::from("/path/to/alertmanager"));
+        set_extra(
+            &mut c,
+            &["alertmanager", "data_dir"],
+            Value::from("/path/to/alertmanager/data"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "backend"],
+            Value::from("filesystem"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "filesystem", "dir"],
+            Value::from("/path/to/alertmanager"),
+        );
         assert!(c.validate().is_ok());
     }
 
     {
         let mut c = MimirConfig::default();
         c.target = StringSliceCSV(vec!["alertmanager".into()]);
-        set_extra(&mut c, &["alertmanager", "data_dir"], Value::from("./data/alertmanager"));
-        set_extra(&mut c, &["alertmanager_storage", "backend"], Value::from("filesystem"));
+        set_extra(
+            &mut c,
+            &["alertmanager", "data_dir"],
+            Value::from("./data/alertmanager"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "backend"],
+            Value::from("filesystem"),
+        );
         let data_dir = cwd.join("data").to_string_lossy().into_owned();
-        set_extra(&mut c, &["alertmanager_storage", "filesystem", "dir"], Value::from(data_dir.clone()));
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "filesystem", "dir"],
+            Value::from(data_dir.clone()),
+        );
         let err = c.validate().unwrap_err().to_string();
         assert!(err.contains(&format!(r#"the configured alertmanager data directory "./data/alertmanager" cannot overlap with the configured alertmanager storage filesystem directory "{data_dir}""#)), "{err}");
     }
@@ -1485,9 +1835,21 @@ fn test_config_validate_filesystem_paths() {
     {
         let mut c = MimirConfig::default();
         c.target = StringSliceCSV(vec!["ruler".into()]);
-        set_extra(&mut c, &["ruler", "rule_path"], Value::from("/path/to/ruler"));
-        set_extra(&mut c, &["ruler_storage", "backend"], Value::from("filesystem"));
-        set_extra(&mut c, &["ruler_storage", "filesystem", "dir"], Value::from("/path/to/ruler/"));
+        set_extra(
+            &mut c,
+            &["ruler", "rule_path"],
+            Value::from("/path/to/ruler"),
+        );
+        set_extra(
+            &mut c,
+            &["ruler_storage", "backend"],
+            Value::from("filesystem"),
+        );
+        set_extra(
+            &mut c,
+            &["ruler_storage", "filesystem", "dir"],
+            Value::from("/path/to/ruler/"),
+        );
         let err = c.validate().unwrap_err().to_string();
         assert!(err.contains(r#"the configured ruler data directory "/path/to/ruler" cannot overlap with the configured ruler storage filesystem directory "/path/to/ruler/""#), "{err}");
     }
@@ -1496,7 +1858,11 @@ fn test_config_validate_filesystem_paths() {
         let mut c = MimirConfig::default();
         c.target = StringSliceCSV(vec!["store-gateway".into(), "compactor".into()]);
         c.blocks_storage.bucket_store.sync_dir = "/path/to/data".into();
-        set_extra(&mut c, &["compactor", "data_dir"], Value::from("/path/to/data/compactor"));
+        set_extra(
+            &mut c,
+            &["compactor", "data_dir"],
+            Value::from("/path/to/data/compactor"),
+        );
         let err = c.validate().unwrap_err().to_string();
         assert!(err.contains(r#"the configured bucket store sync directory "/path/to/data" cannot overlap with the configured compactor data directory "/path/to/data/compactor""#), "{err}");
 
@@ -1543,9 +1909,21 @@ fn test_config_validate_filesystem_paths() {
         c.target = StringSliceCSV(vec!["alertmanager".into()]);
         c.blocks_storage.bucket.backend_cfg.backend = "filesystem".into();
         c.blocks_storage.bucket.backend_cfg.filesystem.dir = "blocks".into();
-        set_extra(&mut c, &["alertmanager_storage", "backend"], Value::from("filesystem"));
-        set_extra(&mut c, &["alertmanager_storage", "filesystem", "dir"], Value::from("/data/alertmanager"));
-        set_extra(&mut c, &["alertmanager", "data_dir"], Value::from(cwd_s.clone()));
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "backend"],
+            Value::from("filesystem"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager_storage", "filesystem", "dir"],
+            Value::from("/data/alertmanager"),
+        );
+        set_extra(
+            &mut c,
+            &["alertmanager", "data_dir"],
+            Value::from(cwd_s.clone()),
+        );
         assert!(c.validate().is_ok());
     }
 
@@ -1694,7 +2072,11 @@ async fn test_grpc_auth_middleware() {
             )
             .await
             .unwrap_err();
-        assert_ne!(err.message(), "no org id", "{exempt_path} must be exempt from gRPC auth");
+        assert_ne!(
+            err.message(),
+            "no org id",
+            "{exempt_path} must be exempt from gRPC auth"
+        );
         assert_eq!(err.code(), Code::Unimplemented, "{exempt_path}");
     }
 
@@ -1747,14 +2129,16 @@ fn test_only_valid_runtime_config_is_loaded() {
     let mut cfg = MimirConfig::default();
     cfg.runtime_config.file = StringSliceCSV(vec![load_path.to_string_lossy().into_owned()]);
     cfg.runtime_config.period = GoDuration::from_millis(100);
-    set_extra(&mut cfg, &["querier", "query_store_after"], Value::from("12h"));
+    set_extra(
+        &mut cfg,
+        &["querier", "query_store_after"],
+        Value::from("12h"),
+    );
     cfg.limits.query_ingesters_within = ModelDuration::from_hours(13);
 
     let reg = Registry::new();
     let sources = runtime_config_source_ids(&cfg.runtime_config).unwrap();
-    let obs = Arc::new(
-        RuntimeConfigMetrics::new(&reg, Arc::new(NoopLogger), &sources).unwrap(),
-    );
+    let obs = Arc::new(RuntimeConfigMetrics::new(&reg, Arc::new(NoopLogger), &sources).unwrap());
     let mgr = RuntimeConfigManager::new_with_options(RuntimeConfigManagerOptions {
         cfg: cfg.runtime_config.clone(),
         default_limits: cfg.limits.clone(),
@@ -1777,7 +2161,10 @@ fn test_only_valid_runtime_config_is_loaded() {
             .get_value()
     };
 
-    assert_eq!(overrides.for_tenant(user_id).query_ingesters_within, ModelDuration::from_hours(15));
+    assert_eq!(
+        overrides.for_tenant(user_id).query_ingesters_within,
+        ModelDuration::from_hours(15)
+    );
     assert_eq!(get_reload_gauge(&reg), 1.0);
 
     mgr.start_reloader();
@@ -1789,10 +2176,16 @@ fn test_only_valid_runtime_config_is_loaded() {
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while get_reload_gauge(&reg) != 0.0 {
-        assert!(Instant::now() < deadline, "reload failure gauge never became 0");
+        assert!(
+            Instant::now() < deadline,
+            "reload failure gauge never became 0"
+        );
         std::thread::sleep(Duration::from_millis(25));
     }
-    assert_eq!(overrides.for_tenant(user_id).query_ingesters_within, ModelDuration::from_hours(15));
+    assert_eq!(
+        overrides.for_tenant(user_id).query_ingesters_within,
+        ModelDuration::from_hours(15)
+    );
 
     fs::write(
         &load_path,
@@ -1801,10 +2194,16 @@ fn test_only_valid_runtime_config_is_loaded() {
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while get_reload_gauge(&reg) != 1.0 {
-        assert!(Instant::now() < deadline, "reload success gauge never became 1");
+        assert!(
+            Instant::now() < deadline,
+            "reload success gauge never became 1"
+        );
         std::thread::sleep(Duration::from_millis(25));
     }
-    assert_eq!(overrides.for_tenant(user_id).query_ingesters_within, ModelDuration::from_hours(20));
+    assert_eq!(
+        overrides.for_tenant(user_id).query_ingesters_within,
+        ModelDuration::from_hours(20)
+    );
 
     mgr.stop();
 }
@@ -1814,7 +2213,10 @@ fn test_only_valid_runtime_config_is_loaded() {
 async fn test_new_returns_error_on_empty_target() {
     let outcome = parse_cli_for_run("./mimir", &["-target=".to_string()]);
     let err = run_mimir(outcome).await.unwrap_err();
-    assert!(err.to_string().contains("no target module specified"), "{err}");
+    assert!(
+        err.to_string().contains("no target module specified"),
+        "{err}"
+    );
 }
 
 // ============================================================================
@@ -1828,23 +2230,73 @@ async fn test_api_config() {
     changed_cfg.target = StringSliceCSV(vec!["all".into(), "ruler".into()]);
 
     let cases: Vec<(&str, &str, Option<MimirConfig>, &str, bool)> = vec![
-        ("running with default config", "/config", None, "target: all\n", false),
-        ("defaults with default config", "/config?mode=defaults", None, "target: all\n", false),
-        ("diff with default config", "/config?mode=diff", None, "{}\n", true),
-        ("running with changed target config", "/config", Some(changed_cfg.clone()), "target: all,ruler\n", false),
-        ("defaults with changed target config", "/config?mode=defaults", Some(changed_cfg.clone()), "target: all\n", false),
-        ("diff with changed target config", "/config?mode=diff", Some(changed_cfg), "target: all,ruler\n", true),
+        (
+            "running with default config",
+            "/config",
+            None,
+            "target: all\n",
+            false,
+        ),
+        (
+            "defaults with default config",
+            "/config?mode=defaults",
+            None,
+            "target: all\n",
+            false,
+        ),
+        (
+            "diff with default config",
+            "/config?mode=diff",
+            None,
+            "{}\n",
+            true,
+        ),
+        (
+            "running with changed target config",
+            "/config",
+            Some(changed_cfg.clone()),
+            "target: all,ruler\n",
+            false,
+        ),
+        (
+            "defaults with changed target config",
+            "/config?mode=defaults",
+            Some(changed_cfg.clone()),
+            "target: all\n",
+            false,
+        ),
+        (
+            "diff with changed target config",
+            "/config?mode=diff",
+            Some(changed_cfg),
+            "target: all,ruler\n",
+            true,
+        ),
     ];
 
     for (name, path, cfg_opt, expected, exact) in cases {
         let cfg = cfg_opt.unwrap_or_default();
         let app = build_http_router(test_http_state(cfg, Registry::new()));
         let resp = app
-            .oneshot(Request::builder().method(Method::GET).uri(path).body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "{name}");
-        let body = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        let body = String::from_utf8(
+            resp.into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
         if exact {
             assert_eq!(body, expected, "{name}");
         } else {
@@ -1863,8 +2315,16 @@ fn test_mimir_init_ruler_storage() {
 
     let mut cfg1 = MimirConfig::default();
     cfg1.target = StringSliceCSV(vec!["ruler".into()]);
-    set_extra(&mut cfg1, &["ruler_storage", "backend"], Value::from("local"));
-    set_extra(&mut cfg1, &["ruler_storage", "local", "directory"], Value::from(dir_s.clone()));
+    set_extra(
+        &mut cfg1,
+        &["ruler_storage", "backend"],
+        Value::from("local"),
+    );
+    set_extra(
+        &mut cfg1,
+        &["ruler_storage", "local", "directory"],
+        Value::from(dir_s.clone()),
+    );
     assert!(cfg1.is_ruler_enabled());
     assert!(cfg1.validate().is_ok());
 
@@ -1873,8 +2333,16 @@ fn test_mimir_init_ruler_storage() {
     assert!(cfg2.validate().is_ok());
 
     let mut cfg3 = MimirConfig::default();
-    set_extra(&mut cfg3, &["ruler_storage", "backend"], Value::from("local"));
-    set_extra(&mut cfg3, &["ruler_storage", "local", "directory"], Value::from(dir_s));
+    set_extra(
+        &mut cfg3,
+        &["ruler_storage", "backend"],
+        Value::from("local"),
+    );
+    set_extra(
+        &mut cfg3,
+        &["ruler_storage", "local", "directory"],
+        Value::from(dir_s),
+    );
     assert!(cfg3.validate().is_ok());
 }
 
@@ -1938,12 +2406,19 @@ fn test_init_vault() {
     cfg.server.grpc_tls_config.key_file = "test/secret2".into();
     cfg.server.grpc_tls_config.client_ca_file = "test/secret3".into();
     set_extra(&mut cfg, &["vault", "enabled"], Value::from(true));
-    set_extra(&mut cfg, &["vault", "url"], Value::from("http://127.0.0.1:8200"));
+    set_extra(
+        &mut cfg,
+        &["vault", "url"],
+        Value::from("http://127.0.0.1:8200"),
+    );
     set_extra(&mut cfg, &["vault", "mount_path"], Value::from("secret"));
     set_extra(&mut cfg, &["vault", "auth", "type"], Value::from("token"));
 
     let err = cfg.validate().unwrap_err().to_string();
-    assert!(err.contains("vault integration (-vault.enabled) is not supported by mimir-rs"), "{err}");
+    assert!(
+        err.contains("vault integration (-vault.enabled) is not supported by mimir-rs"),
+        "{err}"
+    );
 }
 
 // Upstream: pkg/mimir/modules_test.go::TestRulerModuleDependencies
@@ -1952,7 +2427,11 @@ fn test_ruler_module_dependencies() {
     let dir = tempdir().unwrap();
     let mut cfg = MimirConfig::default();
     cfg.target = StringSliceCSV(vec!["ruler".into()]);
-    set_extra(&mut cfg, &["ruler_storage", "backend"], Value::from("local"));
+    set_extra(
+        &mut cfg,
+        &["ruler_storage", "backend"],
+        Value::from("local"),
+    );
     set_extra(
         &mut cfg,
         &["ruler_storage", "local", "directory"],
@@ -1988,9 +2467,21 @@ fn test_mimir_init_querier_ring() {
     for (remote_exec, wait_enabled) in [(true, true), (false, true), (true, false)] {
         let mut cfg = MimirConfig::default();
         cfg.target = StringSliceCSV(vec!["querier".into()]);
-        set_extra(&mut cfg, &["frontend", "query_middleware", "enable_remote_execution"], Value::from(remote_exec));
-        set_extra(&mut cfg, &["frontend", "wait_for_querier_ring_on_startup"], Value::from(wait_enabled));
-        set_extra(&mut cfg, &["querier", "ring", "kvstore", "store"], Value::from("inmemory"));
+        set_extra(
+            &mut cfg,
+            &["frontend", "query_middleware", "enable_remote_execution"],
+            Value::from(remote_exec),
+        );
+        set_extra(
+            &mut cfg,
+            &["frontend", "wait_for_querier_ring_on_startup"],
+            Value::from(wait_enabled),
+        );
+        set_extra(
+            &mut cfg,
+            &["querier", "ring", "kvstore", "store"],
+            Value::from("inmemory"),
+        );
         assert!(cfg.is_querier_enabled());
         assert!(cfg.validate().is_ok());
     }
@@ -1998,20 +2489,29 @@ fn test_mimir_init_querier_ring() {
 
 // Upstream: pkg/mimir/modules_test.go::TestMimir_InitIngesterPartitionRing_ResolvesDerivedTokensInEveryReadCompartment
 #[tokio::test]
-async fn test_mimir_init_ingester_partition_ring_resolves_derived_tokens_in_every_read_compartment() {
+async fn test_mimir_init_ingester_partition_ring_resolves_derived_tokens_in_every_read_compartment()
+{
     const NUM_COMPARTMENTS: usize = 2;
     let partition_ids = [0i32, 1i32];
 
-    let kv: Arc<dyn mimir_ring::kv::KvClient> = Arc::new(InMemoryKv::new(partition_ring_desc_codec()));
+    let kv: Arc<dyn mimir_ring::kv::KvClient> =
+        Arc::new(InMemoryKv::new(partition_ring_desc_codec()));
     for c in 0..NUM_COMPARTMENTS {
         let key = format!("ingester-partitions-rc-{c}");
-        kv.cas(&key, Box::new(move |_| {
-            let mut desc = PartitionRingDesc::default();
-            for id in partition_ids {
-                desc.add_partition_with_derived_tokens(id, PartitionState::PartitionActive, SystemTime::now());
-            }
-            Ok(CasOutcome::Update(Box::new(desc)))
-        }))
+        kv.cas(
+            &key,
+            Box::new(move |_| {
+                let mut desc = PartitionRingDesc::default();
+                for id in partition_ids {
+                    desc.add_partition_with_derived_tokens(
+                        id,
+                        PartitionState::PartitionActive,
+                        SystemTime::now(),
+                    );
+                }
+                Ok(CasOutcome::Update(Box::new(desc)))
+            }),
+        )
         .await
         .unwrap();
     }
@@ -2020,7 +2520,11 @@ async fn test_mimir_init_ingester_partition_ring_resolves_derived_tokens_in_ever
     let base_reg = RingRegisterer::new(&reg);
     let cortex_reg = base_reg.wrap_with_prefix("cortex_");
     let token_table = Arc::new(
-        PartitionTokenTable::new(partition_ids.len() as i32, Some(&cortex_reg as &dyn AsRegisterer)).unwrap(),
+        PartitionTokenTable::new(
+            partition_ids.len() as i32,
+            Some(&cortex_reg as &dyn AsRegisterer),
+        )
+        .unwrap(),
     );
     let opts = PartitionRingOptions {
         token_generator: Some(token_table),
@@ -2030,7 +2534,13 @@ async fn test_mimir_init_ingester_partition_ring_resolves_derived_tokens_in_ever
     let watchers: Vec<_> = (0..NUM_COMPARTMENTS)
         .map(|c| {
             let name = format!("ingester-partitions-rc-{c}");
-            PartitionRingWatcher::new(&name, &name, Arc::clone(&kv), opts.clone(), Some(&cortex_reg as &dyn AsRegisterer))
+            PartitionRingWatcher::new(
+                &name,
+                &name,
+                Arc::clone(&kv),
+                opts.clone(),
+                Some(&cortex_reg as &dyn AsRegisterer),
+            )
         })
         .collect();
     let group = PartitionRingWatchers::new(watchers).unwrap();
@@ -2041,7 +2551,10 @@ async fn test_mimir_init_ingester_partition_ring_resolves_derived_tokens_in_ever
     for c in 0..NUM_COMPARTMENTS {
         let ring = group.watcher(c).unwrap();
         for id in partition_ids {
-            let ranges = ring.partition_ring().get_token_ranges_for_partition(id).unwrap();
+            let ranges = ring
+                .partition_ring()
+                .get_token_ranges_for_partition(id)
+                .unwrap();
             assert!(!ranges.is_empty(), "compartment {c}, partition {id}");
         }
     }
@@ -2059,7 +2572,8 @@ async fn test_mimir_init_ingester_partition_ring_resolves_derived_tokens_in_ever
 
 // Upstream: pkg/mimir/modules_test.go::TestMimir_CreateQueryFrontendPromQLEngineOptions_CardinalityEstimationUsesCardinalityCache
 #[test]
-fn test_mimir_create_query_frontend_promql_engine_options_cardinality_estimation_uses_cardinality_cache() {
+fn test_mimir_create_query_frontend_promql_engine_options_cardinality_estimation_uses_cardinality_cache(
+) {
     let cfg = parse_with_flags(
         &[
             "-querier.mimir-query-engine.cardinality-estimation.bucket-size=1h",
@@ -2085,16 +2599,32 @@ fn test_runtime_config_loader_yaml_and_map_loaders_are_equivalent() {
     let rt_path = dir.path().join("rt.yaml");
 
     let mut defaults = LimitsConfig {
-        enabled_promql_experimental_functions: StringSliceCSV(vec!["info".into(), "sort_by_label".into()]),
+        enabled_promql_experimental_functions: StringSliceCSV(vec![
+            "info".into(),
+            "sort_by_label".into(),
+        ]),
         enabled_promql_extended_range_selectors: StringSliceCSV(vec!["smoothed".into()]),
-        enabled_promql_binop_fill_modifiers: StringSliceCSV(vec!["fill".into(), "fill_left".into()]),
-        ruler_protected_namespaces: StringSliceCSV(vec!["protected-1".into(), "protected-2".into()]),
-        promote_otel_resource_attributes: StringSliceCSV(vec!["k8s.cluster.name".into(), "host.name".into()]),
+        enabled_promql_binop_fill_modifiers: StringSliceCSV(vec![
+            "fill".into(),
+            "fill_left".into(),
+        ]),
+        ruler_protected_namespaces: StringSliceCSV(vec![
+            "protected-1".into(),
+            "protected-2".into(),
+        ]),
+        promote_otel_resource_attributes: StringSliceCSV(vec![
+            "k8s.cluster.name".into(),
+            "host.name".into(),
+        ]),
         drop_labels: vec!["dropped-1".into(), "dropped-2".into()],
         ..Default::default()
     };
-    defaults.ruler_max_rules_per_rule_group_by_namespace.insert("ns-1".into(), 10);
-    defaults.ruler_max_rules_per_rule_group_by_namespace.insert("ns-2".into(), 20);
+    defaults
+        .ruler_max_rules_per_rule_group_by_namespace
+        .insert("ns-1".into(), 10);
+    defaults
+        .ruler_max_rules_per_rule_group_by_namespace
+        .insert("ns-2".into(), 20);
 
     let payloads = [
         r#"
@@ -2217,11 +2747,17 @@ fn test_runtime_config_loader_loads_metadata_tenant_overrides() {
     .unwrap();
     assert_eq!(cfg2.overrides.len(), 2);
     assert_eq!(
-        cfg2.overrides[":source=test-run"].as_ref().unwrap().otel_metric_suffixes_enabled,
+        cfg2.overrides[":source=test-run"]
+            .as_ref()
+            .unwrap()
+            .otel_metric_suffixes_enabled,
         Some(false)
     );
     assert_eq!(
-        cfg2.overrides["tenant-a:source=load-test"].as_ref().unwrap().otel_metric_suffixes_enabled,
+        cfg2.overrides["tenant-a:source=load-test"]
+            .as_ref()
+            .unwrap()
+            .otel_metric_suffixes_enabled,
         Some(true)
     );
 }
@@ -2261,12 +2797,9 @@ fn test_runtime_config_loader_should_return_error_on_multiple_documents_in_the_c
         "\n---\noverrides:\n  '1234':\n    ingestion_burst_size: 123\n---\n# This is an empty YAML.\n",
     ];
     for tc in cases {
-        let err = parse_runtime_config_yaml(
-            tc.as_bytes(),
-            &LimitsConfig::default(),
-            &Default::default(),
-        )
-        .unwrap_err();
+        let err =
+            parse_runtime_config_yaml(tc.as_bytes(), &LimitsConfig::default(), &Default::default())
+                .unwrap_err();
         assert!(err.to_string().contains("multiple documents"), "{err}");
     }
 }
@@ -2297,7 +2830,8 @@ fn test_runtime_config_loader_runs_validation() {
 
 // Upstream: pkg/mimir/runtime_config_test.go::TestRuntimeConfigLoader_ActiveSeriesCustomTrackersMergingShouldNotInterfereBetweenTenants
 #[test]
-fn test_runtime_config_loader_active_series_custom_trackers_merging_should_not_interfere_between_tenants() {
+fn test_runtime_config_loader_active_series_custom_trackers_merging_should_not_interfere_between_tenants(
+) {
     set_active_series_custom_trackers_validator(validate_custom_trackers);
     let dir = tempdir().unwrap();
     let rt_path = dir.path().join("runtime-config");
@@ -2395,10 +2929,9 @@ overrides:
 async fn test_runtime_config_http_client_cluster_validation() {
     const MINIMAL: &str = "overrides: {}\n";
 
-    for (label, expect_present, expected_val) in [
-        ("test-cluster", true, "test-cluster"),
-        ("", false, ""),
-    ] {
+    for (label, expect_present, expected_val) in
+        [("test-cluster", true, "test-cluster"), ("", false, "")]
+    {
         let got_header = Arc::new(Mutex::new(None::<String>));
         let got_header_c = Arc::clone(&got_header);
         let app = Router::new().route(
@@ -2427,12 +2960,8 @@ async fn test_runtime_config_http_client_cluster_validation() {
         cfg.runtime_config.http_client_cluster_validation.label = label.to_string();
 
         let mgr = tokio::task::spawn_blocking(move || {
-            RuntimeConfigManager::new(
-                cfg.runtime_config,
-                cfg.limits,
-                cfg.ingester.instance_limits,
-            )
-            .unwrap()
+            RuntimeConfigManager::new(cfg.runtime_config, cfg.limits, cfg.ingester.instance_limits)
+                .unwrap()
         })
         .await
         .unwrap();
@@ -2441,7 +2970,10 @@ async fn test_runtime_config_http_client_cluster_validation() {
         if expect_present {
             assert_eq!(captured.as_deref(), Some(expected_val));
         } else {
-            assert!(captured.is_none(), "expected no X-Cluster header, got {captured:?}");
+            assert!(
+                captured.is_none(),
+                "expected no X-Cluster header, got {captured:?}"
+            );
         }
         mgr.stop();
         srv_handle.abort();
@@ -2474,10 +3006,26 @@ async fn test_check_object_stores_config() {
         cfg.blocks_storage.bucket.backend_cfg.backend = "filesystem".into();
         cfg.blocks_storage.bucket.backend_cfg.filesystem.dir = "/does/not/exists".into();
         cfg.blocks_storage.bucket.storage_prefix = "blocks".into();
-        set_extra(&mut cfg, &["alertmanager_storage", "backend"], Value::from("filesystem"));
-        set_extra(&mut cfg, &["alertmanager_storage", "filesystem", "dir"], Value::from("/does/not/exists"));
-        set_extra(&mut cfg, &["ruler_storage", "backend"], Value::from("filesystem"));
-        set_extra(&mut cfg, &["ruler_storage", "filesystem", "dir"], Value::from("/does/not/exists"));
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "backend"],
+            Value::from("filesystem"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "filesystem", "dir"],
+            Value::from("/does/not/exists"),
+        );
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "backend"],
+            Value::from("filesystem"),
+        );
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "filesystem", "dir"],
+            Value::from("/does/not/exists"),
+        );
         cfg.validate().unwrap();
         check_object_stores_config(&cfg).await.unwrap();
     }
@@ -2485,10 +3033,22 @@ async fn test_check_object_stores_config() {
     {
         let mut cfg = MimirConfig::default();
         cfg.target = StringSliceCSV(vec!["ingester".into()]);
-        set_extra(&mut cfg, &["alertmanager_storage", "backend"], Value::from("gcs"));
-        set_extra(&mut cfg, &["alertmanager_storage", "gcs", "bucket_name"], Value::from("invalid"));
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "backend"],
+            Value::from("gcs"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "gcs", "bucket_name"],
+            Value::from("invalid"),
+        );
         set_extra(&mut cfg, &["ruler_storage", "backend"], Value::from("gcs"));
-        set_extra(&mut cfg, &["ruler_storage", "gcs", "bucket_name"], Value::from("invalid"));
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "gcs", "bucket_name"],
+            Value::from("invalid"),
+        );
         cfg.validate().unwrap();
         check_object_stores_config(&cfg).await.unwrap();
     }
@@ -2499,7 +3059,11 @@ async fn test_check_object_stores_config() {
         cfg.blocks_storage.bucket.backend_cfg.backend = "gcs".into();
         cfg.blocks_storage.bucket.backend_cfg.gcs.bucket_name = "invalid".into();
         set_extra(&mut cfg, &["ruler_storage", "backend"], Value::from("gcs"));
-        set_extra(&mut cfg, &["ruler_storage", "gcs", "bucket_name"], Value::from("invalid"));
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "gcs", "bucket_name"],
+            Value::from("invalid"),
+        );
         cfg.validate().unwrap();
         check_object_stores_config(&cfg).await.unwrap();
     }
@@ -2507,8 +3071,16 @@ async fn test_check_object_stores_config() {
     {
         let mut cfg = MimirConfig::default();
         cfg.target = StringSliceCSV(vec!["ruler".into()]);
-        set_extra(&mut cfg, &["alertmanager_storage", "backend"], Value::from("gcs"));
-        set_extra(&mut cfg, &["alertmanager_storage", "gcs", "bucket_name"], Value::from("invalid"));
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "backend"],
+            Value::from("gcs"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "gcs", "bucket_name"],
+            Value::from("invalid"),
+        );
         cfg.validate().unwrap();
         check_object_stores_config(&cfg).await.unwrap();
     }
@@ -2523,20 +3095,72 @@ async fn test_check_object_stores_config() {
         cfg.blocks_storage.bucket.backend_cfg.s3.access_key_id = "xxx".into();
         cfg.blocks_storage.bucket.backend_cfg.s3.secret_access_key = "yyy".into();
         cfg.blocks_storage.bucket.backend_cfg.s3.insecure = true;
-        set_extra(&mut cfg, &["alertmanager_storage", "backend"], Value::from("s3"));
-        set_extra(&mut cfg, &["alertmanager_storage", "s3", "region"], Value::from("us-east-1"));
-        set_extra(&mut cfg, &["alertmanager_storage", "s3", "endpoint"], Value::from("127.0.0.1:1"));
-        set_extra(&mut cfg, &["alertmanager_storage", "s3", "bucket_name"], Value::from("invalid-1"));
-        set_extra(&mut cfg, &["alertmanager_storage", "s3", "access_key_id"], Value::from("xxx"));
-        set_extra(&mut cfg, &["alertmanager_storage", "s3", "secret_access_key"], Value::from("yyy"));
-        set_extra(&mut cfg, &["alertmanager_storage", "s3", "insecure"], Value::from(true));
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "backend"],
+            Value::from("s3"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "s3", "region"],
+            Value::from("us-east-1"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "s3", "endpoint"],
+            Value::from("127.0.0.1:1"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "s3", "bucket_name"],
+            Value::from("invalid-1"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "s3", "access_key_id"],
+            Value::from("xxx"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "s3", "secret_access_key"],
+            Value::from("yyy"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "s3", "insecure"],
+            Value::from(true),
+        );
         set_extra(&mut cfg, &["ruler_storage", "backend"], Value::from("s3"));
-        set_extra(&mut cfg, &["ruler_storage", "s3", "region"], Value::from("us-east-1"));
-        set_extra(&mut cfg, &["ruler_storage", "s3", "endpoint"], Value::from("127.0.0.1:1"));
-        set_extra(&mut cfg, &["ruler_storage", "s3", "bucket_name"], Value::from("invalid-1"));
-        set_extra(&mut cfg, &["ruler_storage", "s3", "access_key_id"], Value::from("xxx"));
-        set_extra(&mut cfg, &["ruler_storage", "s3", "secret_access_key"], Value::from("yyy"));
-        set_extra(&mut cfg, &["ruler_storage", "s3", "insecure"], Value::from(true));
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "s3", "region"],
+            Value::from("us-east-1"),
+        );
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "s3", "endpoint"],
+            Value::from("127.0.0.1:1"),
+        );
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "s3", "bucket_name"],
+            Value::from("invalid-1"),
+        );
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "s3", "access_key_id"],
+            Value::from("xxx"),
+        );
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "s3", "secret_access_key"],
+            Value::from("yyy"),
+        );
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "s3", "insecure"],
+            Value::from(true),
+        );
         cfg.validate().unwrap();
         let err = check_object_stores_config(&cfg).await.unwrap_err();
         assert!(err.contains(ERR_OBJECT_STORAGE), "{err}");
@@ -2547,10 +3171,22 @@ async fn test_check_object_stores_config() {
         cfg.target = StringSliceCSV(vec!["all".into(), "alertmanager".into()]);
         cfg.blocks_storage.bucket.backend_cfg.backend = "gcs".into();
         cfg.blocks_storage.bucket.backend_cfg.gcs.bucket_name = "invalid".into();
-        set_extra(&mut cfg, &["alertmanager_storage", "backend"], Value::from("gcs"));
-        set_extra(&mut cfg, &["alertmanager_storage", "gcs", "bucket_name"], Value::from("invalid-1"));
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "backend"],
+            Value::from("gcs"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "gcs", "bucket_name"],
+            Value::from("invalid-1"),
+        );
         set_extra(&mut cfg, &["ruler_storage", "backend"], Value::from("gcs"));
-        set_extra(&mut cfg, &["ruler_storage", "gcs", "bucket_name"], Value::from("invalid-1"));
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "gcs", "bucket_name"],
+            Value::from("invalid-1"),
+        );
         cfg.validate().unwrap();
         let err = check_object_stores_config(&cfg).await.unwrap_err();
         assert!(err.contains(ERR_OBJECT_STORAGE), "{err}");
@@ -2562,12 +3198,36 @@ async fn test_check_object_stores_config() {
         cfg.blocks_storage.bucket.backend_cfg.backend = "azure".into();
         cfg.blocks_storage.bucket.backend_cfg.azure.container_name = "invalid".into();
         cfg.blocks_storage.bucket.backend_cfg.azure.account_key = "eHh4".into();
-        set_extra(&mut cfg, &["alertmanager_storage", "backend"], Value::from("azure"));
-        set_extra(&mut cfg, &["alertmanager_storage", "azure", "container_name"], Value::from("invalid-1"));
-        set_extra(&mut cfg, &["alertmanager_storage", "azure", "account_key"], Value::from("eHh4"));
-        set_extra(&mut cfg, &["ruler_storage", "backend"], Value::from("azure"));
-        set_extra(&mut cfg, &["ruler_storage", "azure", "container_name"], Value::from("invalid-1"));
-        set_extra(&mut cfg, &["ruler_storage", "azure", "account_key"], Value::from("eHh4"));
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "backend"],
+            Value::from("azure"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "azure", "container_name"],
+            Value::from("invalid-1"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "azure", "account_key"],
+            Value::from("eHh4"),
+        );
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "backend"],
+            Value::from("azure"),
+        );
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "azure", "container_name"],
+            Value::from("invalid-1"),
+        );
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "azure", "account_key"],
+            Value::from("eHh4"),
+        );
         cfg.validate().unwrap();
         let err = check_object_stores_config(&cfg).await.unwrap_err();
         assert!(err.contains(ERR_OBJECT_STORAGE), "{err}");
@@ -2579,12 +3239,36 @@ async fn test_check_object_stores_config() {
         cfg.blocks_storage.bucket.backend_cfg.backend = "swift".into();
         cfg.blocks_storage.bucket.backend_cfg.swift.auth_url = "http://127.0.0.1/".into();
         cfg.blocks_storage.bucket.backend_cfg.swift.project_name = "invalid".into();
-        set_extra(&mut cfg, &["alertmanager_storage", "backend"], Value::from("swift"));
-        set_extra(&mut cfg, &["alertmanager_storage", "swift", "auth_url"], Value::from("http://127.0.0.1/"));
-        set_extra(&mut cfg, &["alertmanager_storage", "swift", "project_name"], Value::from("invalid-1"));
-        set_extra(&mut cfg, &["ruler_storage", "backend"], Value::from("swift"));
-        set_extra(&mut cfg, &["ruler_storage", "swift", "auth_url"], Value::from("http://127.0.0.1/"));
-        set_extra(&mut cfg, &["ruler_storage", "swift", "project_name"], Value::from("invalid-1"));
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "backend"],
+            Value::from("swift"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "swift", "auth_url"],
+            Value::from("http://127.0.0.1/"),
+        );
+        set_extra(
+            &mut cfg,
+            &["alertmanager_storage", "swift", "project_name"],
+            Value::from("invalid-1"),
+        );
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "backend"],
+            Value::from("swift"),
+        );
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "swift", "auth_url"],
+            Value::from("http://127.0.0.1/"),
+        );
+        set_extra(
+            &mut cfg,
+            &["ruler_storage", "swift", "project_name"],
+            Value::from("invalid-1"),
+        );
         let err = check_object_stores_config(&cfg).await.unwrap_err();
         assert!(err.contains(ERR_OBJECT_STORAGE), "{err}");
     }
@@ -2716,7 +3400,10 @@ async fn test_server_stop_via_shutdown() {
     h.trigger_shutdown();
 
     let res = svc.await_terminated().await;
-    assert!(res.is_err(), "expected failure when server stops unexpectedly via Shutdown");
+    assert!(
+        res.is_err(),
+        "expected failure when server stops unexpectedly via Shutdown"
+    );
     assert_eq!(svc.state(), State::Failed);
 }
 
@@ -2731,6 +3418,9 @@ async fn test_server_stop_via_stop() {
     h.trigger_stop();
 
     let res = svc.await_terminated().await;
-    assert!(res.is_err(), "expected failure when server stops unexpectedly via Stop");
+    assert!(
+        res.is_err(),
+        "expected failure when server stops unexpectedly via Stop"
+    );
     assert_eq!(svc.state(), State::Failed);
 }

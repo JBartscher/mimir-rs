@@ -13,10 +13,10 @@ use std::sync::Arc;
 use mimir_common::logging::{LogLevel, Logger};
 use std::time::Duration;
 
+use mimir_common::native_histogram::{HistogramOpts, HistogramVec, DEF_BUCKETS};
 use mimir_config::{
     is_url, RuntimeConfigHttpObserver, RuntimeConfigLoadEvent, RuntimeConfigObserver,
 };
-use mimir_common::native_histogram::{HistogramOpts, HistogramVec, DEF_BUCKETS};
 use prometheus::{CounterVec, Gauge, GaugeVec, Opts, Registry};
 
 /// Name Mimir gives its runtime config manager (`config` label value).
@@ -35,7 +35,11 @@ pub struct RuntimeConfigMetrics {
 
 impl RuntimeConfigMetrics {
     /// Registers the gauges and creates every source's series at 0 ("nothing read yet").
-    pub fn new(registry: &Registry, logger: Arc<dyn Logger>, sources: &[String]) -> prometheus::Result<Self> {
+    pub fn new(
+        registry: &Registry,
+        logger: Arc<dyn Logger>,
+        sources: &[String],
+    ) -> prometheus::Result<Self> {
         Self::new_with_http(registry, logger, sources, &[], "")
     }
 
@@ -162,7 +166,10 @@ impl RuntimeConfigObserver for RuntimeConfigMetrics {
                 self.logger.log(
                     LogLevel::Warn,
                     &[
-                        ("msg", "failed to load runtime config source, continuing anyway"),
+                        (
+                            "msg",
+                            "failed to load runtime config source, continuing anyway",
+                        ),
                         ("source", &st.name),
                         ("parameters", st.parameters),
                         ("err", err),
@@ -183,8 +190,10 @@ impl RuntimeConfigObserver for RuntimeConfigMetrics {
                 // The initial load failure fails startup instead (Manager.starting).
                 if !event.initial {
                     let err = err.to_string();
-                    self.logger
-                        .log(LogLevel::Error, &[("msg", "failed to load config"), ("err", &err)]);
+                    self.logger.log(
+                        LogLevel::Error,
+                        &[("msg", "failed to load config"), ("err", &err)],
+                    );
                 }
             }
         }

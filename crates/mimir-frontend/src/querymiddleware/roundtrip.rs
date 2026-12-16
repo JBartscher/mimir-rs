@@ -108,9 +108,10 @@ impl Cancellation {
     }
 
     pub fn cause(&self) -> Option<String> {
-        self.cause.lock().clone().or_else(|| {
-            self.parent.as_ref().and_then(|p| p.cause())
-        })
+        self.cause
+            .lock()
+            .clone()
+            .or_else(|| self.parent.as_ref().and_then(|p| p.cause()))
     }
 
     pub(super) fn child_of(parent: Option<&Self>) -> Self {
@@ -700,7 +701,9 @@ pub fn is_label_values_query(path: &str) -> bool {
 }
 
 pub(super) fn label_values_path_parts(path: &str) -> Option<(&str, &str)> {
-    let (prefix, label) = path.strip_suffix("/values")?.rsplit_once("/api/v1/label/")?;
+    let (prefix, label) = path
+        .strip_suffix("/values")?
+        .rsplit_once("/api/v1/label/")?;
     (!label.is_empty() && !label.contains('/')).then_some((prefix, label))
 }
 

@@ -27,8 +27,10 @@ use prometheus::proto::{self, MetricFamily, MetricType};
 pub const FMT_TEXT: &str = "text/plain; version=0.0.4; charset=utf-8";
 pub const FMT_PROTO_DELIM: &str =
     "application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=delimited";
-pub const FMT_OPENMETRICS_1_0_0: &str = "application/openmetrics-text; version=1.0.0; charset=utf-8";
-pub const FMT_OPENMETRICS_0_0_1: &str = "application/openmetrics-text; version=0.0.1; charset=utf-8";
+pub const FMT_OPENMETRICS_1_0_0: &str =
+    "application/openmetrics-text; version=1.0.0; charset=utf-8";
+pub const FMT_OPENMETRICS_0_0_1: &str =
+    "application/openmetrics-text; version=0.0.1; charset=utf-8";
 
 /// `model.NameEscapingScheme` default (`UnderscoreEscaping`).
 const DEFAULT_ESCAPING: &str = "underscores";
@@ -326,10 +328,18 @@ pub fn format_go_float_g(f: f64) -> String {
         return "NaN".to_string();
     }
     if f.is_infinite() {
-        return if f > 0.0 { "+Inf".to_string() } else { "-Inf".to_string() };
+        return if f > 0.0 {
+            "+Inf".to_string()
+        } else {
+            "-Inf".to_string()
+        };
     }
     if f == 0.0 {
-        return if f.is_sign_negative() { "-0".to_string() } else { "0".to_string() };
+        return if f.is_sign_negative() {
+            "-0".to_string()
+        } else {
+            "0".to_string()
+        };
     }
     // Shortest round-trip digits and decimal exponent from Rust's `{:e}`.
     let e = format!("{:e}", f.abs());
@@ -646,7 +656,12 @@ fn text_sample(
     value: f64,
     ts: Option<i64>,
 ) {
-    write_name_and_label_pairs(out, name, labels, extra.as_ref().map(|(k, v)| (*k, v.as_str())));
+    write_name_and_label_pairs(
+        out,
+        name,
+        labels,
+        extra.as_ref().map(|(k, v)| (*k, v.as_str())),
+    );
     out.push(b' ');
     out.extend_from_slice(text_float(value).as_bytes());
     if let Some(ts) = ts {
@@ -692,15 +707,25 @@ pub fn encode_text_with_escaping(families: &[MetricFamily], scheme: EscapingSche
             let labels = escaped_sorted_labels(m, scheme);
             let ts = m.has_timestamp_ms().then(|| m.get_timestamp_ms());
             match mf.get_field_type() {
-                MetricType::COUNTER => {
-                    text_sample(&mut out, name, &labels, None, m.get_counter().get_value(), ts)
-                }
+                MetricType::COUNTER => text_sample(
+                    &mut out,
+                    name,
+                    &labels,
+                    None,
+                    m.get_counter().get_value(),
+                    ts,
+                ),
                 MetricType::GAUGE => {
                     text_sample(&mut out, name, &labels, None, m.get_gauge().get_value(), ts)
                 }
-                MetricType::UNTYPED => {
-                    text_sample(&mut out, name, &labels, None, m.get_untyped().get_value(), ts)
-                }
+                MetricType::UNTYPED => text_sample(
+                    &mut out,
+                    name,
+                    &labels,
+                    None,
+                    m.get_untyped().get_value(),
+                    ts,
+                ),
                 MetricType::SUMMARY => {
                     let s = m.get_summary();
                     for q in s.get_quantile() {
@@ -713,7 +738,14 @@ pub fn encode_text_with_escaping(families: &[MetricFamily], scheme: EscapingSche
                             ts,
                         );
                     }
-                    text_sample(&mut out, &format!("{name}_sum"), &labels, None, s.get_sample_sum(), ts);
+                    text_sample(
+                        &mut out,
+                        &format!("{name}_sum"),
+                        &labels,
+                        None,
+                        s.get_sample_sum(),
+                        ts,
+                    );
                     text_sample(
                         &mut out,
                         &format!("{name}_count"),
@@ -750,7 +782,14 @@ pub fn encode_text_with_escaping(families: &[MetricFamily], scheme: EscapingSche
                             ts,
                         );
                     }
-                    text_sample(&mut out, &format!("{name}_sum"), &labels, None, h.get_sample_sum(), ts);
+                    text_sample(
+                        &mut out,
+                        &format!("{name}_sum"),
+                        &labels,
+                        None,
+                        h.get_sample_sum(),
+                        ts,
+                    );
                     text_sample(
                         &mut out,
                         &format!("{name}_count"),
@@ -779,7 +818,12 @@ fn om_sample(
     value: OmValue,
     ts: Option<i64>,
 ) {
-    write_name_and_label_pairs(out, name, labels, extra.as_ref().map(|(k, v)| (*k, v.as_str())));
+    write_name_and_label_pairs(
+        out,
+        name,
+        labels,
+        extra.as_ref().map(|(k, v)| (*k, v.as_str())),
+    );
     out.push(b' ');
     match value {
         OmValue::Float(f) => out.extend_from_slice(om_float(f).as_bytes()),
@@ -1013,7 +1057,10 @@ mod tests {
     #[test]
     fn negotiation_matches_go() {
         let n = |h: &str| negotiate(Some(h)).content_type;
-        assert_eq!(negotiate(None).content_type, "text/plain; version=0.0.4; charset=utf-8; escaping=underscores");
+        assert_eq!(
+            negotiate(None).content_type,
+            "text/plain; version=0.0.4; charset=utf-8; escaping=underscores"
+        );
         // Prometheus 3 default scrape protocols (no native histograms).
         assert_eq!(
             n("application/openmetrics-text;version=1.0.0;escaping=allow-utf-8;q=0.5,application/openmetrics-text;version=0.0.1;q=0.4,text/plain;version=1.0.0;escaping=allow-utf-8;q=0.3,text/plain;version=0.0.4;q=0.2,*/*;q=0.1"),
@@ -1024,11 +1071,24 @@ mod tests {
             n("application/vnd.google.protobuf;proto=io.prometheus.client.MetricFamily;encoding=delimited;q=0.7,text/plain;version=0.0.4;q=0.3"),
             "application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=delimited; escaping=underscores"
         );
-        assert_eq!(n("application/openmetrics-text"), "application/openmetrics-text; version=0.0.1; charset=utf-8; escaping=underscores");
-        assert_eq!(n("*/*"), "text/plain; version=0.0.4; charset=utf-8; escaping=underscores");
-        assert_eq!(n("text/html"), "text/plain; version=0.0.4; charset=utf-8; escaping=underscores");
         assert_eq!(
-            negotiate_with_options(Some("application/openmetrics-text;version=1.0.0,*/*;q=0.1"), false).content_type,
+            n("application/openmetrics-text"),
+            "application/openmetrics-text; version=0.0.1; charset=utf-8; escaping=underscores"
+        );
+        assert_eq!(
+            n("*/*"),
+            "text/plain; version=0.0.4; charset=utf-8; escaping=underscores"
+        );
+        assert_eq!(
+            n("text/html"),
+            "text/plain; version=0.0.4; charset=utf-8; escaping=underscores"
+        );
+        assert_eq!(
+            negotiate_with_options(
+                Some("application/openmetrics-text;version=1.0.0,*/*;q=0.1"),
+                false
+            )
+            .content_type,
             "text/plain; version=0.0.4; charset=utf-8; escaping=underscores"
         );
         assert_eq!(
@@ -1041,15 +1101,25 @@ mod tests {
     fn content_encoding_negotiation_matches_gddo() {
         assert_eq!(negotiate_content_encoding(Some("gzip")), Some("gzip"));
         assert_eq!(negotiate_content_encoding(None), Some("identity"));
-        assert_eq!(negotiate_content_encoding(Some("gzip, identity")), Some("identity"));
-        assert_eq!(negotiate_content_encoding(Some("identity;q=0.5, gzip")), Some("gzip"));
+        assert_eq!(
+            negotiate_content_encoding(Some("gzip, identity")),
+            Some("identity")
+        );
+        assert_eq!(
+            negotiate_content_encoding(Some("identity;q=0.5, gzip")),
+            Some("gzip")
+        );
         assert_eq!(negotiate_content_encoding(Some("*;q=0")), None);
         assert_eq!(negotiate_content_encoding(Some("br")), Some("identity"));
     }
 
     fn sample_families() -> Vec<MetricFamily> {
         let reg = prometheus::Registry::new();
-        let c = prometheus::IntCounterVec::new(prometheus::Opts::new("x_total", "help \\ \"q\"\nl"), &["b", "a"]).unwrap();
+        let c = prometheus::IntCounterVec::new(
+            prometheus::Opts::new("x_total", "help \\ \"q\"\nl"),
+            &["b", "a"],
+        )
+        .unwrap();
         c.with_label_values(&["2", "1"]).inc_by(3);
         reg.register(Box::new(c)).unwrap();
         let h = prometheus::Histogram::with_opts(
@@ -1159,9 +1229,17 @@ mod tests {
         ];
         for (input, underscores, dots, values) in cases {
             assert_eq!(escape_name(input, EscapingScheme::NoEscaping), input);
-            assert_eq!(escape_name(input, EscapingScheme::Underscores), underscores, "{input}");
+            assert_eq!(
+                escape_name(input, EscapingScheme::Underscores),
+                underscores,
+                "{input}"
+            );
             assert_eq!(escape_name(input, EscapingScheme::Dots), dots, "{input}");
-            assert_eq!(escape_name(input, EscapingScheme::Values), values, "{input}");
+            assert_eq!(
+                escape_name(input, EscapingScheme::Values),
+                values,
+                "{input}"
+            );
         }
     }
 
@@ -1209,7 +1287,10 @@ mod tests {
         };
 
         let (ct, body) = text(None);
-        assert_eq!(ct, "text/plain; version=0.0.4; charset=utf-8; escaping=underscores");
+        assert_eq!(
+            ct,
+            "text/plain; version=0.0.4; charset=utf-8; escaping=underscores"
+        );
         assert_eq!(
             body,
             "# HELP http_requests_total h\n# TYPE http_requests_total counter\n\
@@ -1217,7 +1298,10 @@ mod tests {
         );
 
         let (ct, body) = text(Some("text/plain;version=0.0.4;escaping=allow-utf-8"));
-        assert_eq!(ct, "text/plain; version=0.0.4; charset=utf-8; escaping=allow-utf-8");
+        assert_eq!(
+            ct,
+            "text/plain; version=0.0.4; charset=utf-8; escaping=allow-utf-8"
+        );
         assert_eq!(
             body,
             "# HELP \"http.requests_total\" h\n# TYPE \"http.requests_total\" counter\n\
@@ -1240,7 +1324,10 @@ mod tests {
 
         // OpenMetrics: the `_total` handling runs on the escaped family name.
         let (ct, body) = text(Some("application/openmetrics-text;version=1.0.0"));
-        assert_eq!(ct, "application/openmetrics-text; version=1.0.0; charset=utf-8; escaping=underscores");
+        assert_eq!(
+            ct,
+            "application/openmetrics-text; version=1.0.0; charset=utf-8; escaping=underscores"
+        );
         assert_eq!(
             body,
             "# HELP http_requests h\n# TYPE http_requests counter\n\
@@ -1258,15 +1345,27 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec![("__name__", "other_name"), ("a_b", "1"), ("a_a", "2"), ("team:name", "obs")]
+            vec![
+                ("__name__", "other_name"),
+                ("a_b", "1"),
+                ("a_a", "2"),
+                ("team:name", "obs")
+            ]
         );
         assert!(matches!(
             escape_metric_family(&fams[0], EscapingScheme::NoEscaping),
             Cow::Borrowed(_)
         ));
         for mf in sample_families() {
-            for scheme in [EscapingScheme::Underscores, EscapingScheme::Dots, EscapingScheme::Values] {
-                assert!(matches!(escape_metric_family(&mf, scheme), Cow::Borrowed(_)));
+            for scheme in [
+                EscapingScheme::Underscores,
+                EscapingScheme::Dots,
+                EscapingScheme::Values,
+            ] {
+                assert!(matches!(
+                    escape_metric_family(&mf, scheme),
+                    Cow::Borrowed(_)
+                ));
             }
         }
         let format = negotiate(Some(

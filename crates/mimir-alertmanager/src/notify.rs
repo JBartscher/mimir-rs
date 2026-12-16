@@ -5,10 +5,10 @@
 //! structures and share retry/rate-limit/dedup stages.
 
 use crate::config::{
-    HttpConfig, DiscordConfig, EmailConfig, IncidentioConfig, JiraConfig, MSTeamsConfig, MSTeamsV2Config,
-    MattermostConfig, OpsGenieConfig, PagerdutyConfig, PushoverConfig, Receiver, RocketchatConfig,
-    SlackConfig, SnsConfig, TelegramConfig, VictorOpsConfig, WebexConfig, WebhookConfig,
-    WechatConfig,
+    DiscordConfig, EmailConfig, HttpConfig, IncidentioConfig, JiraConfig, MSTeamsConfig,
+    MSTeamsV2Config, MattermostConfig, OpsGenieConfig, PagerdutyConfig, PushoverConfig, Receiver,
+    RocketchatConfig, SlackConfig, SnsConfig, TelegramConfig, VictorOpsConfig, WebexConfig,
+    WebhookConfig, WechatConfig,
 };
 pub use crate::provider::Alert;
 use async_trait::async_trait;
@@ -47,13 +47,15 @@ impl ReceiverClient {
     }
 
     pub fn firewalled(policy: crate::firewall::ReceiverFirewallPolicy) -> Result<Self> {
-        Ok(Self::Firewall(crate::firewall::FirewallClient::new(policy)?))
+        Ok(Self::Firewall(crate::firewall::FirewallClient::new(
+            policy,
+        )?))
     }
 
     pub fn firewalled_with(provider: crate::firewall::FirewallPolicyProvider) -> Result<Self> {
-        Ok(Self::Firewall(crate::firewall::FirewallClient::with_provider(
-            provider,
-        )?))
+        Ok(Self::Firewall(
+            crate::firewall::FirewallClient::with_provider(provider)?,
+        ))
     }
 
     /// Go `commoncfg.NewClientFromConfig` plus the Mimir firewall dialer. A missing
@@ -231,13 +233,17 @@ impl HttpAuth {
         };
         let mut headers = Vec::new();
         for (name, header) in cfg.http_headers.iter().flatten() {
-            reqwest::header::HeaderName::from_bytes(name.as_bytes())
-                .map_err(|e| client_build_error(&format!("invalid http_headers name {name:?}"), e))?;
+            reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|e| {
+                client_build_error(&format!("invalid http_headers name {name:?}"), e)
+            })?;
             for value in &header.values {
                 headers.push((name.clone(), SecretSource::Inline(value.clone())));
             }
             for secret in &header.secrets {
-                headers.push((name.clone(), SecretSource::Inline(secret.expose().to_string())));
+                headers.push((
+                    name.clone(),
+                    SecretSource::Inline(secret.expose().to_string()),
+                ));
             }
             for file in &header.files {
                 headers.push((name.clone(), SecretSource::File(file.clone())));
@@ -393,11 +399,14 @@ impl JwtGrant {
 
     fn assertion(&self, pem: &str, scopes: &str) -> Result<String> {
         use rustls::pki_types::{pem::PemObject as _, PrivateKeyDer};
-        let der = PrivateKeyDer::from_pem_slice(pem.as_bytes())
-            .map_err(|e| NotifyError::Failed(format!("oauth2: unable to parse private key: {e}")))?;
+        let der = PrivateKeyDer::from_pem_slice(pem.as_bytes()).map_err(|e| {
+            NotifyError::Failed(format!("oauth2: unable to parse private key: {e}"))
+        })?;
         let key = match &der {
             PrivateKeyDer::Pkcs1(k) => ring::signature::RsaKeyPair::from_der(k.secret_pkcs1_der()),
-            PrivateKeyDer::Pkcs8(k) => ring::signature::RsaKeyPair::from_pkcs8(k.secret_pkcs8_der()),
+            PrivateKeyDer::Pkcs8(k) => {
+                ring::signature::RsaKeyPair::from_pkcs8(k.secret_pkcs8_der())
+            }
             _ => {
                 return Err(NotifyError::Failed(
                     "oauth2: key is of invalid type, an RSA private key is required".into(),
@@ -428,8 +437,12 @@ impl JwtGrant {
         }
         let signing_input = format!(
             "{}.{}",
-            base64url(&serde_json::to_vec(&header).map_err(|e| NotifyError::Failed(e.to_string()))?),
-            base64url(&serde_json::to_vec(&claims).map_err(|e| NotifyError::Failed(e.to_string()))?),
+            base64url(
+                &serde_json::to_vec(&header).map_err(|e| NotifyError::Failed(e.to_string()))?
+            ),
+            base64url(
+                &serde_json::to_vec(&claims).map_err(|e| NotifyError::Failed(e.to_string()))?
+            ),
         );
         let mut signature = vec![0u8; key.public().modulus_len()];
         key.sign(
@@ -615,7 +628,13 @@ impl OAuth2Provider {
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .map(|v| v.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+            .map(|v| {
+                v.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+            })
             .unwrap_or_default();
         let body = read_limited(response, OAUTH2_MAX_RESPONSE_BYTES)
             .await
@@ -651,7 +670,9 @@ impl OAuth2Provider {
                 Ok(parsed) => parsed,
                 Err(_) if !status.is_success() => return Err(retrieve_error("")),
                 Err(e) => {
-                    return Err(NotifyError::Failed(format!("oauth2: cannot parse json: {e}")));
+                    return Err(NotifyError::Failed(format!(
+                        "oauth2: cannot parse json: {e}"
+                    )));
                 }
             }
         };
@@ -676,7 +697,9 @@ impl OAuth2Provider {
         });
         let expires_at = expires_in
             .filter(|secs| *secs > 0)
-            .and_then(|secs| std::time::Instant::now().checked_add(Duration::from_secs(secs as u64)))
+            .and_then(|secs| {
+                std::time::Instant::now().checked_add(Duration::from_secs(secs as u64))
+            })
             .and_then(|at| at.checked_sub(OAUTH2_EXPIRY_DELTA));
         Ok(CachedToken {
             credential,
@@ -740,10 +763,7 @@ impl Integration {
         }
     }
     /// Go `wrapNotifier`: replace the notifier with a wrapped one.
-    pub fn wrap_notifier(
-        mut self,
-        f: impl FnOnce(Arc<dyn Notifier>) -> Arc<dyn Notifier>,
-    ) -> Self {
+    pub fn wrap_notifier(mut self, f: impl FnOnce(Arc<dyn Notifier>) -> Arc<dyn Notifier>) -> Self {
         self.notifier = f(self.notifier);
         self
     }
@@ -1212,9 +1232,7 @@ fn yaml_to_json(value: serde_yaml::Value) -> Value {
 fn yaml_v2_plain_scalar(text: &str) -> Option<Value> {
     match text {
         "y" | "Y" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" => return Some(Value::Bool(true)),
-        "n" | "N" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => {
-            return Some(Value::Bool(false))
-        }
+        "n" | "N" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => return Some(Value::Bool(false)),
         _ => {}
     }
     if !text.starts_with(|c: char| c.is_ascii_digit() || c == '+' || c == '-') {
@@ -1595,8 +1613,15 @@ impl PagerDuty {
         details: BTreeMap<String, Value>,
     ) -> Result<bool> {
         let tt = Tmpl::new(ctx, data);
-        let description = truncate_runes(&tt.text(&self.config.description), PAGERDUTY_MAX_DESCRIPTION_RUNES).0;
-        let service_key = file_or(self.config.service_key.expose(), &self.config.service_key_file)?;
+        let description = truncate_runes(
+            &tt.text(&self.config.description),
+            PAGERDUTY_MAX_DESCRIPTION_RUNES,
+        )
+        .0;
+        let service_key = file_or(
+            self.config.service_key.expose(),
+            &self.config.service_key_file,
+        )?;
         let mut msg = PagerDutyMessage {
             routing_key: String::new(),
             service_key: tt.text(&service_key),
@@ -1627,7 +1652,9 @@ impl PagerDuty {
         let body = self.encode_message(&mut msg)?;
         let response = post_json(&self.client, &self.api_v1, &body)
             .await
-            .map_err(|e| NotifyError::Recoverable(format!("failed to post message to PagerDuty v1: {e}")))?;
+            .map_err(|e| {
+                NotifyError::Recoverable(format!("failed to post message to PagerDuty v1: {e}"))
+            })?;
         check_response_codes(response, &[403], false, true).await
     }
     async fn notify_v2(
@@ -1643,8 +1670,15 @@ impl PagerDuty {
         } else {
             self.config.severity.as_str()
         };
-        let summary = truncate_runes(&tt.text(&self.config.description), PAGERDUTY_MAX_DESCRIPTION_RUNES).0;
-        let routing_key = file_or(self.config.routing_key.expose(), &self.config.routing_key_file)?;
+        let summary = truncate_runes(
+            &tt.text(&self.config.description),
+            PAGERDUTY_MAX_DESCRIPTION_RUNES,
+        )
+        .0;
+        let routing_key = file_or(
+            self.config.routing_key.expose(),
+            &self.config.routing_key_file,
+        )?;
         let mut msg = PagerDutyMessage {
             routing_key: tt.text(&routing_key),
             service_key: String::new(),
@@ -1671,7 +1705,8 @@ impl PagerDuty {
         for i in &self.config.images {
             let (src, alt, href) = (tt.text(&i.src), tt.text(&i.alt), tt.text(&i.href));
             if !src.is_empty() {
-                msg.images.push(json!({"src": src, "alt": alt, "href": href}));
+                msg.images
+                    .push(json!({"src": src, "alt": alt, "href": href}));
             }
         }
         for l in &self.config.links {
@@ -1695,9 +1730,9 @@ impl PagerDuty {
             .as_ref()
             .map(|u| u.as_str().to_string())
             .unwrap_or_default();
-        let response = post_json(&self.client, &url, &body)
-            .await
-            .map_err(|e| NotifyError::Recoverable(format!("failed to post message to PagerDuty: {e}")))?;
+        let response = post_json(&self.client, &url, &body).await.map_err(|e| {
+            NotifyError::Recoverable(format!("failed to post message to PagerDuty: {e}"))
+        })?;
         check_response_codes(response, &[429], true, true).await
     }
 }
@@ -1915,7 +1950,10 @@ impl Notifier for OpsGenie {
             };
             let response = builder
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .header(reqwest::header::AUTHORIZATION, format!("GenieKey {api_key}"))
+                .header(
+                    reqwest::header::AUTHORIZATION,
+                    format!("GenieKey {api_key}"),
+                )
                 .header(reqwest::header::USER_AGENT, USER_AGENT_HEADER)
                 .body(serde_json::to_vec(&body).map_err(|e| NotifyError::Failed(e.to_string()))?)
                 .send()
@@ -2406,13 +2444,16 @@ impl Notifier for Telegram {
                     self.config.chat_id_file
                 ))
             })?;
-            content.trim().parse::<i64>().map_err(|e| {
-                NotifyError::Recoverable(format!(
-                    "could not parse chat_id from {}: {e}",
-                    self.config.chat_id_file
-                ))
-            })?
-            .to_string()
+            content
+                .trim()
+                .parse::<i64>()
+                .map_err(|e| {
+                    NotifyError::Recoverable(format!(
+                        "could not parse chat_id from {}: {e}",
+                        self.config.chat_id_file
+                    ))
+                })?
+                .to_string()
         };
         let url = format!("{}/bot{}/sendMessage", base.trim_end_matches('/'), token);
         // Go notify/telegram/telegram.go delegates to gopkg.in/telebot.v3, which
@@ -2537,11 +2578,19 @@ const TELEGRAM_MESSAGE_FIELDS: &[(&str, GoKind, &str)] = &[
     ("connected_website", GoKind::Str, "string"),
     ("video_chat_started", GoKind::Obj, "*VideoChatStarted"),
     ("video_chat_ended", GoKind::Obj, "*VideoChatEnded"),
-    ("video_chat_participants_invited", GoKind::Obj, "*VideoChatParticipants"),
+    (
+        "video_chat_participants_invited",
+        GoKind::Obj,
+        "*VideoChatParticipants",
+    ),
     ("video_chat_scheduled", GoKind::Obj, "*VideoChatScheduled"),
     ("web_app_data", GoKind::Obj, "*WebAppData"),
     ("proximity_alert_triggered", GoKind::Obj, "*ProximityAlert"),
-    ("message_auto_delete_timer_changed", GoKind::Obj, "*AutoDeleteTimer"),
+    (
+        "message_auto_delete_timer_changed",
+        GoKind::Obj,
+        "*AutoDeleteTimer",
+    ),
     ("reply_markup", GoKind::Obj, "*ReplyMarkup"),
     ("boost_added", GoKind::Obj, "*BoostAdded"),
     ("sender_boost_count", GoKind::Int, "int"),
@@ -2594,7 +2643,11 @@ const TELEGRAM_CHAT_FIELDS: &[(&str, GoKind, &str)] = &[
     ("location", GoKind::Obj, "*ChatLocation"),
     ("has_private_forwards", GoKind::Bool, "bool"),
     ("has_protected_content", GoKind::Bool, "bool"),
-    ("has_restricted_voice_and_video_messages", GoKind::Bool, "bool"),
+    (
+        "has_restricted_voice_and_video_messages",
+        GoKind::Bool,
+        "bool",
+    ),
     ("has_hidden_members", GoKind::Bool, "bool"),
     ("has_aggressive_anti_spam_enabled", GoKind::Bool, "bool"),
     ("emoji_status_custom_emoji_id", GoKind::Str, "string"),
@@ -2666,10 +2719,11 @@ fn telegram_decode_object(
     owner: &str,
 ) -> std::result::Result<(), String> {
     for (key, value) in obj {
-        let field = fields
-            .iter()
-            .find(|(name, _, _)| name == key)
-            .or_else(|| fields.iter().find(|(name, _, _)| name.eq_ignore_ascii_case(key)));
+        let field = fields.iter().find(|(name, _, _)| name == key).or_else(|| {
+            fields
+                .iter()
+                .find(|(name, _, _)| name.eq_ignore_ascii_case(key))
+        });
         if let Some((name, kind, ty)) = field {
             telegram_decode_value(value, *kind, ty, &format!("{owner}.{name}"))?;
         }
@@ -3053,7 +3107,11 @@ fn join_url_path(base: &str, elem: &str) -> String {
             u.set_path(&format!("/{}", parts.join("/")));
             u.to_string()
         }
-        Err(_) => format!("{}/{}", base.trim_end_matches('/'), elem.trim_start_matches('/')),
+        Err(_) => format!(
+            "{}/{}",
+            base.trim_end_matches('/'),
+            elem.trim_start_matches('/')
+        ),
     }
 }
 /// Go `%q` / `strconv.Quote`.
@@ -3133,10 +3191,7 @@ impl Jira {
         if (200..300).contains(&status) {
             return Ok(bytes.to_vec());
         }
-        let msg = format!(
-            "status {status}: {}",
-            String::from_utf8_lossy(&bytes)
-        );
+        let msg = format!("status {status}: {}", String::from_utf8_lossy(&bytes));
         if status / 100 == 5 || status == 429 {
             Err(NotifyError::Recoverable(msg))
         } else {
@@ -3161,7 +3216,8 @@ impl Jira {
             }
         };
         let ctx_err = |what: &str, e: String| NotifyError::Failed(format!("{what}: {e}"));
-        let summary = text(&self.config.summary.template).map_err(|e| ctx_err("summary template", e))?;
+        let summary =
+            text(&self.config.summary.template).map_err(|e| ctx_err("summary template", e))?;
         let project = text(&self.config.project).map_err(|e| ctx_err("project template", e))?;
         let issue_type =
             text(&self.config.issue_type).map_err(|e| ctx_err("issue_type template", e))?;
@@ -3256,7 +3312,12 @@ impl Jira {
         let response = self
             .do_request(reqwest::Method::POST, &search_url, Some(&request))
             .await
-            .map_err(|e| wrap_error("failed to look up existing issues: HTTP request to JIRA API", e))?;
+            .map_err(|e| {
+                wrap_error(
+                    "failed to look up existing issues: HTTP request to JIRA API",
+                    e,
+                )
+            })?;
         let parsed: Value = serde_json::from_slice(&response)
             .map_err(|e| NotifyError::Failed(format!("failed to look up existing issues: {e}")))?;
         jira_decode_search_result(&parsed)
@@ -3288,8 +3349,8 @@ impl Jira {
         }
         let path = format!("issue/{}/transitions", issue.key);
         let listing = self.api_request(reqwest::Method::GET, &path, None).await?;
-        let parsed: Value = serde_json::from_slice(&listing)
-            .map_err(|e| NotifyError::Failed(e.to_string()))?;
+        let parsed: Value =
+            serde_json::from_slice(&listing).map_err(|e| NotifyError::Failed(e.to_string()))?;
         let id = parsed
             .get("transitions")
             .and_then(Value::as_array)
@@ -3392,14 +3453,24 @@ fn jira_decode_issue(v: &Value) -> std::result::Result<JiraIssue, String> {
     typed("project", GoKind::Obj, "jira.issueProject")?;
     if let Some(Value::Object(project)) = go_json_field(fields, "project") {
         if let Some(key) = go_json_field(project, "key") {
-            telegram_decode_value(key, GoKind::Str, "string", &format!("{PATH}.fields.project.key"))?;
+            telegram_decode_value(
+                key,
+                GoKind::Str,
+                "string",
+                &format!("{PATH}.fields.project.key"),
+            )?;
         }
     }
     match go_json_field(fields, "status") {
         None | Some(Value::Null) => {}
         Some(Value::Object(status)) => {
             if let Some(name) = go_json_field(status, "name") {
-                telegram_decode_value(name, GoKind::Str, "string", &format!("{PATH}.fields.status.name"))?;
+                telegram_decode_value(
+                    name,
+                    GoKind::Str,
+                    "string",
+                    &format!("{PATH}.fields.status.name"),
+                )?;
             }
             match go_json_field(status, "statusCategory") {
                 None | Some(Value::Null) => {}
@@ -3407,10 +3478,16 @@ fn jira_decode_issue(v: &Value) -> std::result::Result<JiraIssue, String> {
                     None | Some(Value::Null) => {}
                     Some(Value::String(key)) => issue.status_category_key = Some(key.clone()),
                     Some(other) => {
-                        return Err(mismatch("fields.status.statusCategory.key", other, "string"))
+                        return Err(mismatch(
+                            "fields.status.statusCategory.key",
+                            other,
+                            "string",
+                        ))
                     }
                 },
-                Some(other) => return Err(mismatch("fields.status.statusCategory", other, "struct")),
+                Some(other) => {
+                    return Err(mismatch("fields.status.statusCategory", other, "struct"))
+                }
             }
         }
         Some(other) => return Err(mismatch("fields.status", other, "jira.issueStatus")),
@@ -3738,11 +3815,15 @@ async fn sns_credentials_from_profile(
     } else if !credential_source.is_empty() {
         match credential_source.as_str() {
             "Environment" => sns_env_credentials().ok_or_else(|| {
-                NotifyError::Failed("credential_source Environment: no credentials in environment".into())
+                NotifyError::Failed(
+                    "credential_source Environment: no credentials in environment".into(),
+                )
             })?,
             "Ec2InstanceMetadata" => sns_imds_credentials(client).await?,
             "EcsContainer" => sns_ecs_credentials(client).await?.ok_or_else(|| {
-                NotifyError::Failed("credential_source EcsContainer: container credentials not configured".into())
+                NotifyError::Failed(
+                    "credential_source EcsContainer: container credentials not configured".into(),
+                )
             })?,
             other => {
                 return Err(NotifyError::Failed(format!(
@@ -3835,8 +3916,8 @@ fn sns_shared_profile_data(profile: &str) -> Option<BTreeMap<String, String>> {
     let home = aws_home();
     let creds_file = std::env::var("AWS_SHARED_CREDENTIALS_FILE")
         .unwrap_or_else(|_| format!("{home}/.aws/credentials"));
-    let config_file = std::env::var("AWS_CONFIG_FILE")
-        .unwrap_or_else(|_| format!("{home}/.aws/config"));
+    let config_file =
+        std::env::var("AWS_CONFIG_FILE").unwrap_or_else(|_| format!("{home}/.aws/config"));
     let mut merged = BTreeMap::new();
     if let Ok(ini) = Ini::load(&config_file) {
         let section = if profile == "default" {
@@ -3908,7 +3989,9 @@ async fn sns_ecs_credentials_from_url(
 
 async fn sns_imds_credentials(client: &ReceiverClient) -> Result<AwsCredentials> {
     if std::env::var("AWS_EC2_METADATA_DISABLED").is_ok_and(|v| v.eq_ignore_ascii_case("true")) {
-        return Err(NotifyError::Failed("SNS requires AWS SigV4 access key and secret key".into()));
+        return Err(NotifyError::Failed(
+            "SNS requires AWS SigV4 access key and secret key".into(),
+        ));
     }
     let endpoint = std::env::var("AWS_EC2_METADATA_SERVICE_ENDPOINT")
         .unwrap_or_else(|_| "http://169.254.169.254".into())
@@ -4121,7 +4204,9 @@ async fn sns_sts_response(response: reqwest::Response) -> Result<AwsCredentials>
         }
     }
     if access_key.is_empty() || secret_key.is_empty() {
-        return Err(NotifyError::Failed("STS response missing credentials".into()));
+        return Err(NotifyError::Failed(
+            "STS response missing credentials".into(),
+        ));
     }
     Ok(AwsCredentials {
         access_key,
@@ -4183,7 +4268,16 @@ fn sigv4_authorization(
     region: &str,
     now: DateTime<Utc>,
 ) -> Result<Vec<(String, String)>> {
-    sigv4_authorization_for_service(method, url, body, content_type, credentials, region, "sns", now)
+    sigv4_authorization_for_service(
+        method,
+        url,
+        body,
+        content_type,
+        credentials,
+        region,
+        "sns",
+        now,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4428,10 +4522,7 @@ where
             };
             lines.push(line);
             if last {
-                return Ok(SmtpReply {
-                    code: this,
-                    lines,
-                });
+                return Ok(SmtpReply { code: this, lines });
             }
         }
         if rd.len() > SMTP_MAX_REPLY_LINE {
@@ -4620,7 +4711,10 @@ impl SmtpAuth {
     }
     /// Go \`Auth.Start\`: mechanism name and optional initial response.
     fn start(&self, config: &EmailConfig, tls: bool) -> Result<(&'static str, Option<Vec<u8>>)> {
-        let local = matches!(config.smarthost.host.as_str(), "localhost" | "127.0.0.1" | "::1");
+        let local = matches!(
+            config.smarthost.host.as_str(),
+            "localhost" | "127.0.0.1" | "::1"
+        );
         let cleartext_password = matches!(self, Self::Plain { .. } | Self::Login { .. });
         if cleartext_password && !tls && !local {
             return Err(NotifyError::Recoverable(format!(
@@ -4633,12 +4727,10 @@ impl SmtpAuth {
                 identity,
                 username,
                 password,
-            } => {
-                Ok((
-                    "PLAIN",
-                    Some(format!("{identity}\0{username}\0{password}").into_bytes()),
-                ))
-            }
+            } => Ok((
+                "PLAIN",
+                Some(format!("{identity}\0{username}\0{password}").into_bytes()),
+            )),
             Self::Login { .. } => Ok(("LOGIN", Some(Vec::new()))),
             Self::CramMd5 { .. } => Ok(("CRAM-MD5", None)),
         }
@@ -4674,12 +4766,13 @@ impl SmtpAuth {
 impl Email {
     fn password(&self) -> Result<String> {
         if !self.config.auth_password_file.is_empty() {
-            let content = std::fs::read_to_string(&self.config.auth_password_file).map_err(|e| {
-                NotifyError::Failed(format!(
-                    "could not read {}: {e}",
-                    self.config.auth_password_file
-                ))
-            })?;
+            let content =
+                std::fs::read_to_string(&self.config.auth_password_file).map_err(|e| {
+                    NotifyError::Failed(format!(
+                        "could not read {}: {e}",
+                        self.config.auth_password_file
+                    ))
+                })?;
             return Ok(content.trim().to_string());
         }
         Ok(self.config.auth_password.expose().to_string())
@@ -4878,8 +4971,8 @@ where
             &format!("RCPT TO:<{}>", crate::smtp_mime::smtp_path_address(addr)),
             25,
         )
-            .await
-            .map_err(|e| wrap("send RCPT command", e))?;
+        .await
+        .map_err(|e| wrap("send RCPT command", e))?;
     }
     smtp_cmd(stream, rd, "DATA", 354)
         .await
@@ -4896,7 +4989,12 @@ where
 impl Email {
     /// Go `Email.Notify` message assembly: headers, threading, `Date` and the
     /// `multipart/alternative` body with text and HTML parts.
-    fn build_message(&self, ctx: &NotifyContext, data: &TemplateData, tt: &Tmpl<'_>) -> Result<String> {
+    fn build_message(
+        &self,
+        ctx: &NotifyContext,
+        data: &TemplateData,
+        tt: &Tmpl<'_>,
+    ) -> Result<String> {
         let mut headers = self.config.headers.clone();
         headers
             .entry("Subject".into())
@@ -4909,10 +5007,9 @@ impl Email {
             .or_insert_with(|| self.config.from.clone());
         let mut message = String::new();
         for (header, template) in &headers {
-            let value = ctx
-                .renderer
-                .try_render(template, data)
-                .map_err(|e| NotifyError::Failed(format!("execute {header:?} header template: {e}")))?;
+            let value = ctx.renderer.try_render(template, data).map_err(|e| {
+                NotifyError::Failed(format!("execute {header:?} header template: {e}"))
+            })?;
             smtp_validate_line(header)?;
             message.push_str(&format!(
                 "{header}: {}\r\n",
@@ -5017,9 +5114,9 @@ impl Notifier for Email {
             message: &message,
         };
         let host = self.config.smarthost.as_string();
-        let mut stream = TcpStream::connect(&host)
-            .await
-            .map_err(|e| NotifyError::Recoverable(format!("establish connection to server: {e}")))?;
+        let mut stream = TcpStream::connect(&host).await.map_err(|e| {
+            NotifyError::Recoverable(format!("establish connection to server: {e}"))
+        })?;
         let mut rd = Vec::new();
         let hello = if self.config.hello.is_empty() {
             "localhost"
@@ -5172,7 +5269,13 @@ pub fn build_integrations_with_firewall(
                 let mut notifier = <$ty>::new(c.clone());
                 notifier.client =
                     ReceiverClient::from_http_config(c.http_config.as_ref(), firewall.clone())?;
-                out.push(Integration::new($n, idx, name.clone(), c.send_resolved, Arc::new(notifier)));
+                out.push(Integration::new(
+                    $n,
+                    idx,
+                    name.clone(),
+                    c.send_resolved,
+                    Arc::new(notifier),
+                ));
                 idx += 1;
             }
         };
@@ -5549,7 +5652,10 @@ mod tests {
             "TLS handshake must precede SMTP: {first:?}"
         );
         let second = rx.recv().await.unwrap();
-        assert!(second.contains("MAIL FROM"), "client must use the TLS stream: {second:?}");
+        assert!(
+            second.contains("MAIL FROM"),
+            "client must use the TLS stream: {second:?}"
+        );
     }
 
     #[tokio::test]
@@ -5751,7 +5857,9 @@ mod tests {
             external_id: "external-123".into(),
             region: String::new(),
         };
-        let creds = sns_credentials(&config, &ReceiverClient::new()).await.unwrap();
+        let creds = sns_credentials(&config, &ReceiverClient::new())
+            .await
+            .unwrap();
         assert_eq!(creds.access_key, "role-ak");
         assert_eq!(creds.secret_key, "role-sk");
         assert_eq!(creds.session_token.as_deref(), Some("role-token"));
@@ -5765,7 +5873,9 @@ mod tests {
 
         config.access_key.clear();
         config.secret_key.clear();
-        let creds = sns_credentials(&config, &ReceiverClient::new()).await.unwrap();
+        let creds = sns_credentials(&config, &ReceiverClient::new())
+            .await
+            .unwrap();
         assert_eq!(creds.access_key, "role-ak");
         assert_eq!(creds.session_token.as_deref(), Some("role-token"));
         let body = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
@@ -5987,7 +6097,10 @@ mod tests {
         let metadata_url = format!("http://{metadata_addr}/creds");
         let metadata_endpoint = format!("http://{metadata_addr}");
         let _env = env_guard_owned(vec![
-            ("AWS_SHARED_CREDENTIALS_FILE", creds_file.to_str().unwrap().into()),
+            (
+                "AWS_SHARED_CREDENTIALS_FILE",
+                creds_file.to_str().unwrap().into(),
+            ),
             ("AWS_CONFIG_FILE", config_file.to_str().unwrap().into()),
             ("AWS_ENDPOINT_URL_STS", sts_endpoint),
             ("AWS_CONTAINER_CREDENTIALS_FULL_URI", metadata_url),
@@ -6010,7 +6123,9 @@ mod tests {
             external_id: String::new(),
             region: String::new(),
         };
-        let creds = sns_credentials(&config, &ReceiverClient::new()).await.unwrap();
+        let creds = sns_credentials(&config, &ReceiverClient::new())
+            .await
+            .unwrap();
         assert_eq!(creds.access_key, "role-ak");
         let (auth, body) = tokio::time::timeout(std::time::Duration::from_secs(1), sts_rx.recv())
             .await
@@ -6043,7 +6158,9 @@ mod tests {
         let err = sns_credentials(&config, &ReceiverClient::new())
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("failed to get shared config profile, missing"));
+        assert!(err
+            .to_string()
+            .contains("failed to get shared config profile, missing"));
         assert_eq!(metadata_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
@@ -6071,12 +6188,21 @@ mod tests {
         let (sts, mut sts_rx) = sts_server();
         let sts_addr = serve(sts).await;
         let _env = env_guard_owned(vec![
-            ("AWS_SHARED_CREDENTIALS_FILE", creds_file.to_str().unwrap().into()),
+            (
+                "AWS_SHARED_CREDENTIALS_FILE",
+                creds_file.to_str().unwrap().into(),
+            ),
             ("AWS_CONFIG_FILE", config_file.to_str().unwrap().into()),
             ("AWS_ENDPOINT_URL_STS", format!("http://{sts_addr}/")),
-            ("AWS_CONTAINER_CREDENTIALS_FULL_URI", format!("http://{metadata_addr}/creds")),
+            (
+                "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                format!("http://{metadata_addr}/creds"),
+            ),
             ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", String::new()),
-            ("AWS_EC2_METADATA_SERVICE_ENDPOINT", format!("http://{metadata_addr}")),
+            (
+                "AWS_EC2_METADATA_SERVICE_ENDPOINT",
+                format!("http://{metadata_addr}"),
+            ),
             ("AWS_EC2_METADATA_DISABLED", String::new()),
             ("HOME", dir.path().to_str().unwrap().into()),
             ("AWS_REGION", "us-east-1".into()),
@@ -6112,7 +6238,9 @@ mod tests {
             "[selfish]\naws_access_key_id = self-ak\naws_secret_access_key = self-sk\n",
         )
         .unwrap();
-        let creds = sns_credentials(&config, &ReceiverClient::new()).await.unwrap();
+        let creds = sns_credentials(&config, &ReceiverClient::new())
+            .await
+            .unwrap();
         assert_eq!(creds.access_key, "role-ak");
         let (auth, body) = tokio::time::timeout(std::time::Duration::from_secs(1), sts_rx.recv())
             .await
@@ -6129,7 +6257,10 @@ mod tests {
         greeting: &'static [u8],
         reply: fn(&str) -> Option<&'static [u8]>,
         data_reply: &'static [u8],
-    ) -> (std::net::SocketAddr, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    ) -> (
+        std::net::SocketAddr,
+        tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -6225,7 +6356,9 @@ mod tests {
             let endless = vec![b'2'; 4096];
             while server.write_all(&endless).await.is_ok() {}
         });
-        let err = smtp_read_reply(&mut client, &mut Vec::new()).await.unwrap_err();
+        let err = smtp_read_reply(&mut client, &mut Vec::new())
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("line too long"), "{err}");
 
         let (mut client, mut server) = tokio::io::duplex(1 << 16);
@@ -6233,8 +6366,13 @@ mod tests {
             let line = format!("250-{}\r\n", "x".repeat(1000));
             while server.write_all(line.as_bytes()).await.is_ok() {}
         });
-        let err = smtp_read_reply(&mut client, &mut Vec::new()).await.unwrap_err();
-        assert!(err.to_string().contains("multi-line reply too long"), "{err}");
+        let err = smtp_read_reply(&mut client, &mut Vec::new())
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("multi-line reply too long"),
+            "{err}"
+        );
 
         let (mut client, mut server) = tokio::io::duplex(1 << 16);
         let max_line = format!("250 {}\r\n", "y".repeat(SMTP_MAX_REPLY_LINE - 5));
@@ -6245,8 +6383,12 @@ mod tests {
 
     #[tokio::test]
     async fn smtp_requires_the_exact_reply_code_per_command() {
-        let (addr, mut rx) =
-            scripted_smtp(b"220 localhost\r\n", standard_reply, b"354 still waiting\r\n").await;
+        let (addr, mut rx) = scripted_smtp(
+            b"220 localhost\r\n",
+            standard_reply,
+            b"354 still waiting\r\n",
+        )
+        .await;
         let err = Email::new(smtp_config(addr))
             .notify(&NotifyContext::new("group", "email"), &[alert("A")])
             .await
@@ -6257,7 +6399,13 @@ mod tests {
 
         let (addr, mut rx) = scripted_smtp(
             b"220 localhost\r\n",
-            |line| if line == "DATA" { Some(b"250 OK\r\n") } else { standard_reply(line) },
+            |line| {
+                if line == "DATA" {
+                    Some(b"250 OK\r\n")
+                } else {
+                    standard_reply(line)
+                }
+            },
             b"250 queued\r\n",
         )
         .await;
@@ -6266,9 +6414,12 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("250 OK"), "{err}");
-        assert!(!drain_commands(&mut rx).await.contains(&"<body>".to_string()));
+        assert!(!drain_commands(&mut rx)
+            .await
+            .contains(&"<body>".to_string()));
 
-        let (addr, _rx) = scripted_smtp(b"250 not a greeting\r\n", standard_reply, b"250 queued\r\n").await;
+        let (addr, _rx) =
+            scripted_smtp(b"250 not a greeting\r\n", standard_reply, b"250 queued\r\n").await;
         let err = Email::new(smtp_config(addr))
             .notify(&NotifyContext::new("group", "email"), &[alert("A")])
             .await
@@ -6277,7 +6428,13 @@ mod tests {
 
         let (addr, mut rx) = scripted_smtp(
             b"220 localhost\r\n",
-            |line| if line.starts_with("AUTH") { Some(b"250 OK\r\n") } else { standard_reply(line) },
+            |line| {
+                if line.starts_with("AUTH") {
+                    Some(b"250 OK\r\n")
+                } else {
+                    standard_reply(line)
+                }
+            },
             b"250 queued\r\n",
         )
         .await;
@@ -6289,11 +6446,20 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("250 OK"), "{err}");
-        assert!(!drain_commands(&mut rx).await.iter().any(|l| l.starts_with("MAIL")));
+        assert!(!drain_commands(&mut rx)
+            .await
+            .iter()
+            .any(|l| l.starts_with("MAIL")));
 
         let (addr, mut rx) = scripted_smtp(
             b"220 localhost\r\n",
-            |line| if line.starts_with("RCPT") { Some(b"251 forwarded\r\n") } else { standard_reply(line) },
+            |line| {
+                if line.starts_with("RCPT") {
+                    Some(b"251 forwarded\r\n")
+                } else {
+                    standard_reply(line)
+                }
+            },
             b"250 queued\r\n",
         )
         .await;
@@ -6302,7 +6468,9 @@ mod tests {
             .await
             .unwrap();
         assert!(!retry);
-        assert!(drain_commands(&mut rx).await.contains(&"<body>".to_string()));
+        assert!(drain_commands(&mut rx)
+            .await
+            .contains(&"<body>".to_string()));
     }
 
     #[tokio::test]
@@ -6312,7 +6480,13 @@ mod tests {
                 None => {
                     scripted_smtp(
                         b"220 localhost\r\n",
-                        |line| if line == "QUIT" { None } else { standard_reply(line) },
+                        |line| {
+                            if line == "QUIT" {
+                                None
+                            } else {
+                                standard_reply(line)
+                            }
+                        },
                         b"250 queued as 1\r\n",
                     )
                     .await
@@ -6414,7 +6588,11 @@ mod tests {
         {
             seen.push(line);
         }
-        assert_eq!(seen.iter().filter(|l| *l == "<body>").count(), 1, "{seen:?}");
+        assert_eq!(
+            seen.iter().filter(|l| *l == "<body>").count(),
+            1,
+            "{seen:?}"
+        );
         assert_eq!(seen.last().map(String::as_str), Some("QUIT"), "{seen:?}");
     }
 
@@ -6482,16 +6660,30 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-        assert!(publish_auth.contains("Credential=role-ak/"), "{publish_auth}");
-        assert!(publish_auth.contains("/eu-west-3/sns/aws4_request"), "{publish_auth}");
+        assert!(
+            publish_auth.contains("Credential=role-ak/"),
+            "{publish_auth}"
+        );
+        assert!(
+            publish_auth.contains("/eu-west-3/sns/aws4_request"),
+            "{publish_auth}"
+        );
 
         std::env::remove_var("AWS_ENDPOINT_URL_STS");
-        assert_eq!(sns_sts_endpoint("eu-west-3"), "https://sts.eu-west-3.amazonaws.com/");
+        assert_eq!(
+            sns_sts_endpoint("eu-west-3"),
+            "https://sts.eu-west-3.amazonaws.com/"
+        );
     }
 
     #[test]
     fn smtp_envelope_and_headers_reject_line_breaks() {
-        for bad in ["a@b.c\r\nRCPT TO:<evil@x>", "a@b.c\nDATA", "a@b.c\0", "a\rb"] {
+        for bad in [
+            "a@b.c\r\nRCPT TO:<evil@x>",
+            "a@b.c\nDATA",
+            "a@b.c\0",
+            "a\rb",
+        ] {
             assert!(smtp_validate_line(bad).is_err(), "{bad:?}");
         }
         assert!(smtp_validate_line("Alert <a@b.c>").is_ok());
@@ -6535,7 +6727,10 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(!err.recoverable());
-            assert!(err.to_string().contains("must not contain CR, LF or NUL"), "{err}");
+            assert!(
+                err.to_string().contains("must not contain CR, LF or NUL"),
+                "{err}"
+            );
             let mut seen = String::new();
             while let Ok(Some(chunk)) =
                 tokio::time::timeout(std::time::Duration::from_millis(50), rx.recv()).await
@@ -6551,12 +6746,17 @@ mod tests {
     fn smtp_dot_encoding_matches_go_dot_writer() {
         assert_eq!(smtp_dot_encode(b"a\nb"), b"a\r\nb\r\n.\r\n");
         assert_eq!(smtp_dot_encode(b"a\r\nb\r\n"), b"a\r\nb\r\n.\r\n");
-        assert_eq!(smtp_dot_encode(b".x\n..y\r\n.\nz."), b"..x\r\n...y\r\n..\r\nz.\r\n.\r\n");
+        assert_eq!(
+            smtp_dot_encode(b".x\n..y\r\n.\nz."),
+            b"..x\r\n...y\r\n..\r\nz.\r\n.\r\n"
+        );
         assert_eq!(smtp_dot_encode(b"line\r"), b"line\r\n.\r\n");
         assert_eq!(smtp_dot_encode(b""), b"\r\n.\r\n");
         let encoded = smtp_dot_encode(b"Subject: s\r\n\r\nbody\n.\nend");
         assert!(!encoded.windows(3).any(|w| w == b"\r\r\n"));
-        assert!(!encoded[..encoded.len() - 5].windows(5).any(|w| w == b"\r\n.\r\n"));
+        assert!(!encoded[..encoded.len() - 5]
+            .windows(5)
+            .any(|w| w == b"\r\n.\r\n"));
     }
 
     #[tokio::test]
@@ -6564,7 +6764,11 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         let (mut client, mut server) = tokio::io::duplex(64);
         tokio::spawn(async move {
-            for chunk in [&b"250-mail.example"[..], b".com\r\n250-PIPE", b"LINING\r\n250 STARTTLS\r\n354 go"] {
+            for chunk in [
+                &b"250-mail.example"[..],
+                b".com\r\n250-PIPE",
+                b"LINING\r\n250 STARTTLS\r\n354 go",
+            ] {
                 server.write_all(chunk).await.unwrap();
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
@@ -6586,12 +6790,19 @@ mod tests {
         let (mut client, mut server) = tokio::io::duplex(64);
         server.write_all(b"250-first\r\n").await.unwrap();
         drop(server);
-        let err = smtp_read_reply(&mut client, &mut Vec::new()).await.unwrap_err();
+        let err = smtp_read_reply(&mut client, &mut Vec::new())
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("unexpected EOF"), "{err}");
 
         let (mut client, mut server) = tokio::io::duplex(64);
-        server.write_all(b"250-first\r\n550 second\r\n").await.unwrap();
-        let err = smtp_read_reply(&mut client, &mut Vec::new()).await.unwrap_err();
+        server
+            .write_all(b"250-first\r\n550 second\r\n")
+            .await
+            .unwrap();
+        let err = smtp_read_reply(&mut client, &mut Vec::new())
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("mismatched"), "{err}");
 
         let (mut client, mut server) = tokio::io::duplex(64);
@@ -6607,7 +6818,10 @@ mod tests {
         let (tx, rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
         tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            socket.write_all(b"220-localhost ESMTP\r\n220 ready\r\n").await.unwrap();
+            socket
+                .write_all(b"220-localhost ESMTP\r\n220 ready\r\n")
+                .await
+                .unwrap();
             let mut seen = Vec::new();
             let mut in_data = false;
             let mut buf = [0u8; 4096];
@@ -6669,12 +6883,21 @@ mod tests {
         assert!(!seen.contains("\r\r\n"), "{seen:?}");
         let commands: Vec<_> = seen
             .split("\r\n")
-            .filter(|l| ["EHLO", "MAIL", "RCPT", "DATA", "QUIT"].iter().any(|c| l.starts_with(c)))
+            .filter(|l| {
+                ["EHLO", "MAIL", "RCPT", "DATA", "QUIT"]
+                    .iter()
+                    .any(|c| l.starts_with(c))
+            })
             .collect();
         assert_eq!(commands.first().copied(), Some("EHLO localhost"));
         assert_eq!(
             commands[commands.len() - 4..],
-            ["MAIL FROM:<from@example.com> BODY=8BITMIME", "RCPT TO:<to@example.com>", "DATA", "QUIT"]
+            [
+                "MAIL FROM:<from@example.com> BODY=8BITMIME",
+                "RCPT TO:<to@example.com>",
+                "DATA",
+                "QUIT"
+            ]
         );
     }
 
@@ -6754,10 +6977,11 @@ mod tests {
         use rustls::pki_types::pem::PemObject as _;
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../mimir-cmd/tests/testdata/exporter_toolkit_web");
-        let certs: Vec<_> = rustls::pki_types::CertificateDer::pem_file_iter(dir.join("server.crt"))
-            .unwrap()
-            .map(|cert| cert.unwrap())
-            .collect();
+        let certs: Vec<_> =
+            rustls::pki_types::CertificateDer::pem_file_iter(dir.join("server.crt"))
+                .unwrap()
+                .map(|cert| cert.unwrap())
+                .collect();
         let key = rustls::pki_types::PrivateKeyDer::from_pem_file(dir.join("server.key")).unwrap();
         let builder = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
@@ -6811,13 +7035,17 @@ mod tests {
             .take_while(|line| !line.is_empty())
             .filter_map(|line| {
                 let (key, value) = line.split_once(':')?;
-                key.eq_ignore_ascii_case(name).then(|| value.trim().to_string())
+                key.eq_ignore_ascii_case(name)
+                    .then(|| value.trim().to_string())
             })
             .collect()
     }
 
     fn request_body(request: &str) -> &str {
-        request.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or_default()
+        request
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body)
+            .unwrap_or_default()
     }
 
     fn http_cfg(yaml: &str) -> HttpConfig {
@@ -6849,11 +7077,17 @@ mod tests {
     #[tokio::test]
     async fn http_config_basic_auth_inline_is_sent() {
         let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
-        send_to(addr, http_cfg("basic_auth:\n  username: user\n  password: pass\n"))
-            .await
-            .unwrap();
+        send_to(
+            addr,
+            http_cfg("basic_auth:\n  username: user\n  password: pass\n"),
+        )
+        .await
+        .unwrap();
         let seen = seen.lock().unwrap();
-        assert_eq!(header_values(&seen[0], "authorization"), ["Basic dXNlcjpwYXNz"]);
+        assert_eq!(
+            header_values(&seen[0], "authorization"),
+            ["Basic dXNlcjpwYXNz"]
+        );
     }
 
     #[tokio::test]
@@ -6868,18 +7102,27 @@ mod tests {
         ));
         send_to(addr, cfg).await.unwrap();
         let seen = seen.lock().unwrap();
-        assert_eq!(header_values(&seen[0], "authorization"), ["Basic YWxpY2U6cHc="]);
+        assert_eq!(
+            header_values(&seen[0], "authorization"),
+            ["Basic YWxpY2U6cHc="]
+        );
     }
 
     #[tokio::test]
     async fn http_config_authorization_type_defaults_to_bearer() {
         let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
-        send_to(addr, http_cfg("authorization:\n  type: Token\n  credentials: abc\n"))
-            .await
-            .unwrap();
-        send_to(addr, http_cfg("authorization:\n  type: ''\n  credentials: abc\n"))
-            .await
-            .unwrap();
+        send_to(
+            addr,
+            http_cfg("authorization:\n  type: Token\n  credentials: abc\n"),
+        )
+        .await
+        .unwrap();
+        send_to(
+            addr,
+            http_cfg("authorization:\n  type: ''\n  credentials: abc\n"),
+        )
+        .await
+        .unwrap();
         let seen = seen.lock().unwrap();
         assert_eq!(header_values(&seen[0], "authorization"), ["Token abc"]);
         assert_eq!(header_values(&seen[1], "authorization"), ["Bearer abc"]);
@@ -6891,7 +7134,9 @@ mod tests {
         let path = dir.path().join("token");
         std::fs::write(&path, " from-file \n").unwrap();
         let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
-        send_to(addr, http_cfg("bearer_token: inline\n")).await.unwrap();
+        send_to(addr, http_cfg("bearer_token: inline\n"))
+            .await
+            .unwrap();
         send_to(
             addr,
             http_cfg(&format!("bearer_token_file: {}\n", path.display())),
@@ -6900,7 +7145,10 @@ mod tests {
         .unwrap();
         let seen = seen.lock().unwrap();
         assert_eq!(header_values(&seen[0], "authorization"), ["Bearer inline"]);
-        assert_eq!(header_values(&seen[1], "authorization"), ["Bearer from-file"]);
+        assert_eq!(
+            header_values(&seen[1], "authorization"),
+            ["Bearer from-file"]
+        );
     }
 
     #[tokio::test]
@@ -6960,7 +7208,11 @@ mod tests {
 
         let token_seen = token_seen.lock().unwrap();
         assert_eq!(token_seen.len(), 1, "token must be cached");
-        assert!(token_seen[0].starts_with("POST /token "), "{}", token_seen[0]);
+        assert!(
+            token_seen[0].starts_with("POST /token "),
+            "{}",
+            token_seen[0]
+        );
         assert_eq!(
             header_values(&token_seen[0], "authorization"),
             ["Basic aWQ6c2VjcmV0"]
@@ -7013,11 +7265,16 @@ mod tests {
 
     #[tokio::test]
     async fn http_config_oauth2_token_failure_fails_notification_without_contacting_receiver() {
-        let (token_addr, _) =
-            spawn_http_mock(false, |_| http_reply("500 Internal Server Error", "", "nope")).await;
+        let (token_addr, _) = spawn_http_mock(false, |_| {
+            http_reply("500 Internal Server Error", "", "nope")
+        })
+        .await;
         let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
         let err = send_to(addr, oauth2_cfg(token_addr)).await.unwrap_err();
-        assert!(err.to_string().contains("oauth2: cannot fetch token"), "{err}");
+        assert!(
+            err.to_string().contains("oauth2: cannot fetch token"),
+            "{err}"
+        );
         assert!(seen.lock().unwrap().is_empty());
     }
 
@@ -7042,12 +7299,17 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
-    async fn assert_connect_headers_only_on_tunnel(
-        cfg: HttpConfig,
-        proxy_seen: SeenRequests,
-    ) {
-        let _ = send_webhook(&webhook_receiver("http://target.invalid:9/hook", Some(cfg.clone()))).await;
-        let _ = send_webhook(&webhook_receiver("https://target.invalid:9443/hook", Some(cfg))).await;
+    async fn assert_connect_headers_only_on_tunnel(cfg: HttpConfig, proxy_seen: SeenRequests) {
+        let _ = send_webhook(&webhook_receiver(
+            "http://target.invalid:9/hook",
+            Some(cfg.clone()),
+        ))
+        .await;
+        let _ = send_webhook(&webhook_receiver(
+            "https://target.invalid:9443/hook",
+            Some(cfg),
+        ))
+        .await;
         let seen = proxy_seen.lock().unwrap();
         assert_eq!(seen.len(), 2, "{seen:?}");
         assert!(
@@ -7095,7 +7357,8 @@ mod tests {
             "proxy_from_environment: true\nproxy_connect_header:\n  X-Proxy:\n    - shh\n",
         );
         let integrations_for = |url: &str| {
-            build_integrations_with_firewall(&webhook_receiver(url, Some(cfg.clone())), None).unwrap()
+            build_integrations_with_firewall(&webhook_receiver(url, Some(cfg.clone())), None)
+                .unwrap()
         };
         let plain = integrations_for("http://target.invalid:9/hook");
         let tunnel = integrations_for("https://target.invalid:9443/hook");
@@ -7106,7 +7369,11 @@ mod tests {
         let seen = proxy_seen.lock().unwrap();
         assert_eq!(seen.len(), 2, "{seen:?}");
         assert!(header_values(&seen[0], "x-proxy").is_empty(), "{}", seen[0]);
-        assert!(seen[1].starts_with("CONNECT target.invalid:9443 HTTP/1.1"), "{}", seen[1]);
+        assert!(
+            seen[1].starts_with("CONNECT target.invalid:9443 HTTP/1.1"),
+            "{}",
+            seen[1]
+        );
         assert_eq!(header_values(&seen[1], "x-proxy"), ["shh"]);
     }
 
@@ -7150,7 +7417,11 @@ mod tests {
         let _ = using.post(remote).await.unwrap().send().await;
         let proxied = proxy_seen.lock().unwrap();
         assert_eq!(proxied.len(), 1);
-        assert!(proxied[0].starts_with(&format!("POST {remote} HTTP/1.1")), "{}", proxied[0]);
+        assert!(
+            proxied[0].starts_with(&format!("POST {remote} HTTP/1.1")),
+            "{}",
+            proxied[0]
+        );
     }
 
     #[tokio::test]
@@ -7199,10 +7470,14 @@ mod tests {
     #[test]
     fn http_config_unsupported_tls_settings_fail_explicitly() {
         let refs = http_cfg("tls_config:\n  ca_ref: some-secret\n");
-        let err = ReceiverClient::from_http_config(Some(&refs), None).err().unwrap();
+        let err = ReceiverClient::from_http_config(Some(&refs), None)
+            .err()
+            .unwrap();
         assert!(err.to_string().contains("secret ref"), "{err}");
         let bad_sni = http_cfg("tls_config:\n  server_name: 'not a valid:host/name'\n");
-        let err = ReceiverClient::from_http_config(Some(&bad_sni), None).err().unwrap();
+        let err = ReceiverClient::from_http_config(Some(&bad_sni), None)
+            .err()
+            .unwrap();
         assert!(err.to_string().contains("server_name"), "{err}");
         let missing = http_cfg("tls_config:\n  ca_file: /nonexistent/ca.pem\n");
         assert!(ReceiverClient::from_http_config(Some(&missing), None).is_err());
@@ -7259,10 +7534,18 @@ mod tests {
             let cfg = http_cfg(&format!(
                 "enable_http2: {enabled}\ntls_config:\n  insecure_skip_verify: true\n"
             ));
-            let _ = send_webhook(&webhook_receiver(&format!("https://{addr}/hook"), Some(cfg))).await;
+            let _ = send_webhook(&webhook_receiver(
+                &format!("https://{addr}/hook"),
+                Some(cfg),
+            ))
+            .await;
             let observed = observed.lock().unwrap();
             assert_eq!(observed.len(), 1);
-            assert_eq!(observed[0].1.as_deref(), Some(expected), "enable_http2={enabled}");
+            assert_eq!(
+                observed[0].1.as_deref(),
+                Some(expected),
+                "enable_http2={enabled}"
+            );
         }
     }
 
@@ -7273,16 +7556,26 @@ mod tests {
             "tls_config:\n  ca_file: {}\n  server_name: localhost\n",
             testdata("tls-ca-chain.pem")
         ));
-        send_webhook(&webhook_receiver(&format!("https://{addr}/hook"), Some(cfg)))
-            .await
-            .unwrap();
+        send_webhook(&webhook_receiver(
+            &format!("https://{addr}/hook"),
+            Some(cfg),
+        ))
+        .await
+        .unwrap();
         assert_eq!(observed.lock().unwrap()[0].0.as_deref(), Some("localhost"));
 
-        let skip = http_cfg("tls_config:\n  insecure_skip_verify: true\n  server_name: sni.example\n");
-        send_webhook(&webhook_receiver(&format!("https://{addr}/hook"), Some(skip)))
-            .await
-            .unwrap();
-        assert_eq!(observed.lock().unwrap()[1].0.as_deref(), Some("sni.example"));
+        let skip =
+            http_cfg("tls_config:\n  insecure_skip_verify: true\n  server_name: sni.example\n");
+        send_webhook(&webhook_receiver(
+            &format!("https://{addr}/hook"),
+            Some(skip),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            observed.lock().unwrap()[1].0.as_deref(),
+            Some("sni.example")
+        );
     }
 
     #[tokio::test]
@@ -7292,10 +7585,16 @@ mod tests {
             "tls_config:\n  ca_file: {}\n  server_name: localhost\n",
             testdata("tls-ca-chain.pem")
         ));
-        send_webhook(&webhook_receiver(&format!("https://{plain}/hook"), Some(cfg)))
-            .await
-            .unwrap();
-        assert_eq!(header_values(&seen.lock().unwrap()[0], "host"), [plain.to_string()]);
+        send_webhook(&webhook_receiver(
+            &format!("https://{plain}/hook"),
+            Some(cfg),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            header_values(&seen.lock().unwrap()[0], "host"),
+            [plain.to_string()]
+        );
     }
 
     #[tokio::test]
@@ -7532,8 +7831,9 @@ mod tests {
                 );
                 assert!(
                     headers.lines().any(|l| {
-                        l.split_once(':')
-                            .is_some_and(|(k, v)| k.eq_ignore_ascii_case("accept-language") && v.trim() == "en")
+                        l.split_once(':').is_some_and(|(k, v)| {
+                            k.eq_ignore_ascii_case("accept-language") && v.trim() == "en"
+                        })
                     }),
                     "Jira must send Accept-Language: en:\n{headers}"
                 );
@@ -7684,7 +7984,10 @@ mod tests {
             url::form_urlencoded::parse(request_body(&token_seen[0]).as_bytes())
                 .into_owned()
                 .collect();
-        assert_eq!(form["grant_type"], "urn:ietf:params:oauth:grant-type:jwt-bearer");
+        assert_eq!(
+            form["grant_type"],
+            "urn:ietf:params:oauth:grant-type:jwt-bearer"
+        );
         assert_eq!(form["scope"], "a b");
         let parts: Vec<&str> = form["assertion"].split('.').collect();
         assert_eq!(parts.len(), 3);
@@ -7694,7 +7997,10 @@ mod tests {
                 .unwrap()
         };
         let header: Value = serde_json::from_slice(&decode(parts[0])).unwrap();
-        assert_eq!(header, json!({"alg": "RS384", "typ": "JWT", "kid": "kid-1"}));
+        assert_eq!(
+            header,
+            json!({"alg": "RS384", "typ": "JWT", "kid": "kid-1"})
+        );
         let claims: Value = serde_json::from_slice(&decode(parts[1])).unwrap();
         assert_eq!(claims["iss"], "issuer");
         assert_eq!(claims["sub"], "sub-id");
@@ -7705,14 +8011,19 @@ mod tests {
 
         use rustls::pki_types::{pem::PemObject as _, PrivateKeyDer};
         let der = PrivateKeyDer::from_pem_slice(TEST_RSA_KEY.as_bytes()).unwrap();
-        let PrivateKeyDer::Pkcs8(pkcs8) = der else { panic!("pkcs8") };
+        let PrivateKeyDer::Pkcs8(pkcs8) = der else {
+            panic!("pkcs8")
+        };
         let pair = ring::signature::RsaKeyPair::from_pkcs8(pkcs8.secret_pkcs8_der()).unwrap();
         let public = ring::signature::UnparsedPublicKey::new(
             &ring::signature::RSA_PKCS1_2048_8192_SHA384,
             pair.public().as_ref().to_vec(),
         );
         public
-            .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &decode(parts[2]))
+            .verify(
+                format!("{}.{}", parts[0], parts[1]).as_bytes(),
+                &decode(parts[2]),
+            )
             .unwrap();
         let seen = seen.lock().unwrap();
         assert_eq!(header_values(&seen[0], "authorization"), ["Bearer tok"]);
@@ -7757,7 +8068,11 @@ mod tests {
         std::fs::write(&secret, "second\n").unwrap();
         integrations[0].notify(&ctx, &[alert("A")]).await.unwrap();
         let token_seen = token_seen.lock().unwrap();
-        assert_eq!(token_seen.len(), 2, "rotated secret must invalidate the cached token");
+        assert_eq!(
+            token_seen.len(),
+            2,
+            "rotated secret must invalidate the cached token"
+        );
         assert_ne!(
             header_values(&token_seen[0], "authorization"),
             header_values(&token_seen[1], "authorization")
@@ -7773,7 +8088,11 @@ mod tests {
         .await;
         let (addr, seen) = spawn_http_mock(false, |_| http_ok()).await;
         let err = send_to(addr, oauth2_cfg(token_addr)).await.unwrap_err();
-        assert!(err.to_string().len() < (1 << 20) + 1024, "{}", err.to_string().len());
+        assert!(
+            err.to_string().len() < (1 << 20) + 1024,
+            "{}",
+            err.to_string().len()
+        );
         assert!(seen.lock().unwrap().is_empty());
 
         let (token_addr, _) = spawn_http_mock(false, |_| {
@@ -7781,7 +8100,11 @@ mod tests {
         })
         .await;
         let err = send_to(addr, oauth2_cfg(token_addr)).await.unwrap_err();
-        assert!(err.to_string().len() < (1 << 20) + 1024, "{}", err.to_string().len());
+        assert!(
+            err.to_string().len() < (1 << 20) + 1024,
+            "{}",
+            err.to_string().len()
+        );
     }
 
     #[tokio::test]
@@ -7804,11 +8127,20 @@ mod tests {
     fn smtp_tls_config_honors_or_rejects_every_setting() {
         let tls = |yaml: &str| -> crate::config::TlsConfig { serde_yaml::from_str(yaml).unwrap() };
         assert!(transport::smtp_client_config(&tls("min_version: TLS13\n")).is_ok());
-        assert!(transport::smtp_client_config(&tls("min_version: TLS13\nmax_version: TLS12\n")).is_err());
+        assert!(
+            transport::smtp_client_config(&tls("min_version: TLS13\nmax_version: TLS12\n"))
+                .is_err()
+        );
         assert!(transport::smtp_client_config(&tls("max_version: TLS11\n")).is_err());
         assert!(transport::smtp_client_config(&tls("ca_ref: x\n")).is_err());
         let inline_ca = std::fs::read_to_string(testdata("tls-ca-chain.pem")).unwrap();
-        let yaml = format!("ca: |\n{}", inline_ca.lines().map(|l| format!("  {l}\n")).collect::<String>());
+        let yaml = format!(
+            "ca: |\n{}",
+            inline_ca
+                .lines()
+                .map(|l| format!("  {l}\n"))
+                .collect::<String>()
+        );
         assert!(transport::smtp_client_config(&tls(&yaml)).is_ok());
         assert!(transport::smtp_client_config(&tls("ca: not a pem\n")).is_err());
     }
@@ -8090,7 +8422,8 @@ mod tests {
             }
             "pagerduty-v2" => {
                 let cfg: PagerdutyConfig =
-                    serde_yaml::from_str(&format!("routing_key: K\nurl: http://{addr}/\n")).unwrap();
+                    serde_yaml::from_str(&format!("routing_key: K\nurl: http://{addr}/\n"))
+                        .unwrap();
                 PagerDuty::new(cfg).notify(&ctx, &alerts).await
             }
             "pagerduty-v1" => {
@@ -8694,7 +9027,11 @@ mod tests {
         result.unwrap();
         assert!(log.contains("AUTH LOGIN\r\n"), "{log}");
         assert!(
-            log.contains(&format!("{}\r\n{}\r\n", b64.encode("user"), b64.encode("pw"))),
+            log.contains(&format!(
+                "{}\r\n{}\r\n",
+                b64.encode("user"),
+                b64.encode("pw")
+            )),
             "{log}"
         );
 
@@ -8795,7 +9132,6 @@ mod tests {
         assert!(!err.recoverable(), "{err}");
         assert!(err.to_string().contains("execute text template"), "{err}");
     }
-
 
     #[tokio::test]
     async fn jira_migrates_an_issue_that_only_has_the_legacy_raw_group_label() {
@@ -8976,7 +9312,10 @@ mod tests {
         ] {
             assert!(log.contains(&format!("RCPT TO:<{rcpt}>\r\n")), "{log}");
         }
-        assert!(log.contains("MAIL FROM:<\"alert mgr\"@example.com>"), "{log}");
+        assert!(
+            log.contains("MAIL FROM:<\"alert mgr\"@example.com>"),
+            "{log}"
+        );
     }
 
     #[tokio::test]
@@ -9099,7 +9438,11 @@ mod tests {
                 .unwrap_err();
             assert!(!err.recoverable(), "{err}");
             assert!(err.to_string().contains("templating error"), "{err}");
-            assert!(seen.lock().unwrap().is_empty(), "{:?}", seen.lock().unwrap());
+            assert!(
+                seen.lock().unwrap().is_empty(),
+                "{:?}",
+                seen.lock().unwrap()
+            );
         }
     }
 
@@ -9141,7 +9484,8 @@ mod tests {
         }
         for token_reply in ["{\"access_token\":5}", "[]", "{}", "null"] {
             let reply = token_reply.to_string();
-            let (addr, seen) = spawn_http_mock(false, move |_| http_reply("200 OK", "", &reply)).await;
+            let (addr, seen) =
+                spawn_http_mock(false, move |_| http_reply("200 OK", "", &reply)).await;
             let cfg: WechatConfig = serde_yaml::from_str(&format!(
                 "api_url: http://{addr}/\napi_secret: s\ncorp_id: c\nmessage: m\nto_user: u\n"
             ))
@@ -9171,7 +9515,10 @@ mod tests {
                 .unwrap(),
             Some(("A-1".into(), Some("done".into())))
         );
-        assert_eq!(key("{\"issues\":[null]}").unwrap(), Some((String::new(), None)));
+        assert_eq!(
+            key("{\"issues\":[null]}").unwrap(),
+            Some((String::new(), None))
+        );
         for bad in [
             "[]",
             "\"x\"",
@@ -9210,7 +9557,8 @@ mod tests {
         assert!(!err.recoverable(), "{err}");
         let seen = seen.lock().unwrap();
         assert!(
-            seen.iter().all(|r| !request_line(r).contains("POST /rest/api/2/issue")),
+            seen.iter()
+                .all(|r| !request_line(r).contains("POST /rest/api/2/issue")),
             "{seen:?}"
         );
     }
@@ -9295,5 +9643,4 @@ mod tests {
         assert!(err.to_string().contains("templating error"), "{err}");
         assert!(seen.lock().unwrap().is_empty());
     }
-
 }

@@ -27,9 +27,9 @@ fn decode_tsdb_chunk(encoding: TsdbEncoding, buf: &[u8]) -> Result<TsdbChunk, Ch
         TsdbEncoding::FloatHistogram => {
             TsdbChunk::FloatHistogram(chunkenc::FloatHistogramChunk::from_bytes(buf.to_vec()))
         }
-        TsdbEncoding::FloatHistogramSt => TsdbChunk::FloatHistogramSt(
-            chunkenc::FloatHistogramStChunk::from_bytes(buf.to_vec()),
-        ),
+        TsdbEncoding::FloatHistogramSt => {
+            TsdbChunk::FloatHistogramSt(chunkenc::FloatHistogramStChunk::from_bytes(buf.to_vec()))
+        }
         TsdbEncoding::None => return Err(ChunkError::Unsupported("unknown chunk encoding")),
     })
 }
@@ -146,7 +146,10 @@ macro_rules! impl_wrapper {
             }
 
             fn unmarshal_from_buf(&mut self, buf: &[u8]) -> Result<(), ChunkError> {
-                self.chunk = Some(Arc::new(decode_tsdb_chunk(TsdbEncoding::$tsdb_variant, buf)?));
+                self.chunk = Some(Arc::new(decode_tsdb_chunk(
+                    TsdbEncoding::$tsdb_variant,
+                    buf,
+                )?));
                 Ok(())
             }
 

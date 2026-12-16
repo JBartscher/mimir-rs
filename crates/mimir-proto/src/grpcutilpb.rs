@@ -73,7 +73,9 @@ pub fn unpack_any<M: Message + Default>(
         || any
             .type_url
             .rsplit_once('/')
-            .is_some_and(|(_, actual_name)| !actual_name.is_empty() && actual_name == expected_name);
+            .is_some_and(|(_, actual_name)| {
+                !actual_name.is_empty() && actual_name == expected_name
+            });
     if matches {
         Some(M::decode(any.value.as_slice()))
     } else {
@@ -97,7 +99,9 @@ pub fn status_with_details(
 }
 
 /// Decode `google.rpc.Status` from `tonic::Status::details()`.
-pub fn decode_status_details(status: &tonic::Status) -> Result<google_rpc::Status, prost::DecodeError> {
+pub fn decode_status_details(
+    status: &tonic::Status,
+) -> Result<google_rpc::Status, prost::DecodeError> {
     google_rpc::Status::decode(status.details())
 }
 
@@ -115,7 +119,9 @@ pub fn status_with_cortex_error_details(
 pub fn extract_cortex_error_details(status: &tonic::Status) -> Option<cortexpb::ErrorDetails> {
     let rpc_status = decode_status_details(status).ok()?;
     for any in &rpc_status.details {
-        if let Some(Ok(d)) = unpack_any::<cortexpb::ErrorDetails>(any, CORTEXPB_ERROR_DETAILS_TYPE_URL) {
+        if let Some(Ok(d)) =
+            unpack_any::<cortexpb::ErrorDetails>(any, CORTEXPB_ERROR_DETAILS_TYPE_URL)
+        {
             return Some(d);
         }
     }
@@ -159,8 +165,11 @@ pub fn status_with_http_response(
         details: vec![any],
     };
     let tonic_code = http_code_to_grpc_code(resp.code);
-    let mut status = tonic::Status::with_details(tonic_code, message, rpc_status.encode_to_vec().into());
-    status.set_source(std::sync::Arc::new(crate::grpcutil::RawRpcStatusError { status: rpc_status }));
+    let mut status =
+        tonic::Status::with_details(tonic_code, message, rpc_status.encode_to_vec().into());
+    status.set_source(std::sync::Arc::new(crate::grpcutil::RawRpcStatusError {
+        status: rpc_status,
+    }));
     status
 }
 
@@ -259,7 +268,8 @@ mod tests {
             soft: false,
             rejected_samples: 1,
         };
-        let any_custom_prefix = pack_any("https://example.com/custom/cortexpb.ErrorDetails", &details);
+        let any_custom_prefix =
+            pack_any("https://example.com/custom/cortexpb.ErrorDetails", &details);
         let unpacked = unpack_any::<cortexpb::ErrorDetails>(
             &any_custom_prefix,
             CORTEXPB_ERROR_DETAILS_TYPE_URL,

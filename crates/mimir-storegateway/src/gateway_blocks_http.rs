@@ -1014,12 +1014,14 @@ where
         }
         Ok(_) => std::thread::scope(|scope| {
             scope
-                .spawn(move || match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(rt) => rt.block_on(future),
-                    Err(_) => panic!("failed to build runtime"),
+                .spawn(move || {
+                    match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(rt) => rt.block_on(future),
+                        Err(_) => panic!("failed to build runtime"),
+                    }
                 })
                 .join()
                 .unwrap_or_else(|e| std::panic::resume_unwind(e))
@@ -1278,8 +1280,11 @@ fn render_html(c: &BlocksPageContents) -> String {
             let _ = writeln!(out, "<td>{}</td>\n", html_escape(&b.labels));
             let _ = writeln!(out, "<td>{}</td>", if b.out_of_order { "Yes" } else { "" });
             if c.has_no_compact_marks {
-                let escaped_details: Vec<String> =
-                    b.no_compact_details.iter().map(|s| html_escape(s)).collect();
+                let escaped_details: Vec<String> = b
+                    .no_compact_details
+                    .iter()
+                    .map(|s| html_escape(s))
+                    .collect();
                 let _ = writeln!(out, "<td>{}</td>\n", escaped_details.join("<br>"));
             }
             if c.options.show_sources {

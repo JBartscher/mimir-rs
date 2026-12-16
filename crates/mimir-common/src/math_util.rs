@@ -215,7 +215,6 @@ pub fn exp2(x: f64) -> f64 {
     expmulti(t * LN2_HI, -t * LN2_LO, k)
 }
 
-
 // ---------------------------------------------------------------------------
 // Pure-Go trigonometric / hyperbolic / power routines (Go's amd64 build has no
 // assembly for these, so their rounding differs from glibc / Rust's std).
@@ -452,7 +451,8 @@ pub fn cos(x: f64) -> f64 {
     }
     let zz = z * z;
     let y = if j == 1 || j == 2 {
-        z + z * zz
+        z + z
+            * zz
             * ((((((SIN_COEF[0] * zz) + SIN_COEF[1]) * zz + SIN_COEF[2]) * zz + SIN_COEF[3]) * zz
                 + SIN_COEF[4])
                 * zz
@@ -518,7 +518,8 @@ pub fn sin(x: f64) -> f64 {
                     * zz
                     + COS_COEF[5])
     } else {
-        z + z * zz
+        z + z
+            * zz
             * ((((((SIN_COEF[0] * zz) + SIN_COEF[1]) * zz + SIN_COEF[2]) * zz + SIN_COEF[3]) * zz
                 + SIN_COEF[4])
                 * zz
@@ -737,8 +738,16 @@ pub fn cosh(x: f64) -> f64 {
 
 /// Go math.Tanh.
 pub fn tanh(x: f64) -> f64 {
-    const P: [f64; 3] = [-9.64399179425052238628e-1, -9.92877231001918586564e1, -1.61468768441708447952e3];
-    const Q: [f64; 3] = [1.12811678491632931402e2, 2.23548839060100448583e3, 4.84406305325125486048e3];
+    const P: [f64; 3] = [
+        -9.64399179425052238628e-1,
+        -9.92877231001918586564e1,
+        -1.61468768441708447952e3,
+    ];
+    const Q: [f64; 3] = [
+        1.12811678491632931402e2,
+        2.23548839060100448583e3,
+        4.84406305325125486048e3,
+    ];
     const MAXLOG: f64 = 8.8029691931113054295988e+01;
     let mut z = x.abs();
     if z > 0.5 * MAXLOG {
@@ -1351,7 +1360,11 @@ mod go_trig_and_pow_tests {
             ("log1p(0.3)", log1p(0.3), 0x3fd0ca937be1b9dc),
             ("pow(7,0.3)", pow(7.0, 0.3), 0x3ffcaf448719fef8),
             ("pow(2,-1.5)", pow(2.0, -1.5), 0x3fd6a09e667f3bcd),
-            ("pow(1.0001,12345)", pow(1.0001, 12345.0), 0x400b7dd84483dd52),
+            (
+                "pow(1.0001,12345)",
+                pow(1.0001, 12345.0),
+                0x400b7dd84483dd52,
+            ),
             ("pow(-3,5)", pow(-3.0, 5.0), 0xc06e600000000000),
             ("pow(10,-300)", pow(10.0, -300.0), 0x01a56e1fc2f8f355),
         ];
@@ -1362,7 +1375,11 @@ mod go_trig_and_pow_tests {
 
     #[test]
     fn special_values_follow_go() {
-        assert!(sin(f64::INFINITY).is_nan() && cos(f64::NAN).is_nan() && tan(f64::NEG_INFINITY).is_nan());
+        assert!(
+            sin(f64::INFINITY).is_nan()
+                && cos(f64::NAN).is_nan()
+                && tan(f64::NEG_INFINITY).is_nan()
+        );
         assert_eq!(sin(-0.0).to_bits(), (-0.0f64).to_bits());
         assert_eq!(atan2(0.0, -1.0), std::f64::consts::PI);
         assert_eq!(atan2(-0.0, -1.0), -std::f64::consts::PI);
@@ -1382,6 +1399,8 @@ mod go_trig_and_pow_tests {
         assert!(builtin_max(f64::NAN, f64::INFINITY).is_nan());
         assert!(builtin_min(f64::NEG_INFINITY, f64::NAN).is_nan());
         assert!(go_min(0.0, -0.0).is_sign_negative() && go_max(-0.0, 0.0).is_sign_positive());
-        assert!(builtin_min(0.0, -0.0).is_sign_negative() && builtin_max(-0.0, 0.0).is_sign_positive());
+        assert!(
+            builtin_min(0.0, -0.0).is_sign_negative() && builtin_max(-0.0, 0.0).is_sign_positive()
+        );
     }
 }

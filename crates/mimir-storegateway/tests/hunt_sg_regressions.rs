@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mimir_proto::storepb::series_response::Result as SeriesResult;
-use mimir_proto::storepb::{LabelMatcher, LabelValuesRequest, LabelNamesRequest, SeriesRequest, SeriesResponse};
+use mimir_proto::storepb::{
+    LabelMatcher, LabelNamesRequest, LabelValuesRequest, SeriesRequest, SeriesResponse,
+};
 use mimir_storegateway::bucket_stores::{
     map_label_error, map_series_error, BucketStores, Gate, TimeoutGate, ERR_GATE_TIMEOUT,
 };
@@ -53,7 +55,9 @@ fn frames(responses: &[SeriesResponse]) -> Vec<Frame> {
         .iter()
         .map(|r| match r.result.as_ref().unwrap() {
             SeriesResult::ResponseHints(_) => Frame::Hints,
-            SeriesResult::StreamingSeries(b) => Frame::Series(b.series.len(), b.is_end_of_series_stream),
+            SeriesResult::StreamingSeries(b) => {
+                Frame::Series(b.series.len(), b.is_end_of_series_stream)
+            }
             SeriesResult::Stats(s) => Frame::Stats(s.fetched_index_bytes),
             SeriesResult::StreamingChunksEstimate(e) => Frame::Estimate(e.estimated_chunk_count),
             SeriesResult::StreamingChunks(b) => {
@@ -81,7 +85,10 @@ fn series_limit_is_http_422_with_go_message() {
     assert_eq!(err, rpc.message);
     assert!(mimir_proto::grpcutilpb::extract_cortex_error_details(&status).is_none());
 
-    let label_status = map_label_error(&format!("block x: {}", err.trim_start_matches("expand series set: ")));
+    let label_status = map_label_error(&format!(
+        "block x: {}",
+        err.trim_start_matches("expand series set: ")
+    ));
     assert_eq!(tonic::Code::Internal, label_status.code());
 }
 
@@ -92,8 +99,14 @@ fn chunks_limit_applies_with_skip_chunks() {
     store.chunks_limiter_factory = new_chunks_limiter_factory(Arc::new(|| 2));
     let err = store.series(&series_request(true, 0)).unwrap_err();
     assert!(err.contains("Code(422)"), "{err}");
-    assert!(err.contains("(limit: 2 chunks) (err-mimir-max-chunks-per-query)"), "{err}");
-    assert!(err.contains("-querier.max-fetched-chunks-per-query"), "{err}");
+    assert!(
+        err.contains("(limit: 2 chunks) (err-mimir-max-chunks-per-query)"),
+        "{err}"
+    );
+    assert!(
+        err.contains("-querier.max-fetched-chunks-per-query"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -199,9 +212,16 @@ fn streaming_chunks_batches_by_count_and_bytes() {
     let mut store = store_with_series(3, 64);
     store.streaming_chunks_batch_max_bytes = 10;
     let got = frames(&store.series(&series_request(false, 100)).unwrap());
-    let chunk_frames: Vec<_> = got.iter().filter(|f| matches!(f, Frame::Chunks(_))).collect();
+    let chunk_frames: Vec<_> = got
+        .iter()
+        .filter(|f| matches!(f, Frame::Chunks(_)))
+        .collect();
     assert_eq!(
-        vec![&Frame::Chunks(vec![0]), &Frame::Chunks(vec![1]), &Frame::Chunks(vec![2])],
+        vec![
+            &Frame::Chunks(vec![0]),
+            &Frame::Chunks(vec![1]),
+            &Frame::Chunks(vec![2])
+        ],
         chunk_frames
     );
 }
@@ -244,7 +264,10 @@ fn gate_timeout_is_unavailable_instance_limit() {
     assert_eq!(tonic::Code::Unavailable, status.code());
     assert_eq!(ERR_GATE_TIMEOUT, status.message());
     let details = mimir_proto::grpcutilpb::extract_cortex_error_details(&status).unwrap();
-    assert_eq!(mimir_proto::cortexpb::ErrorCause::InstanceLimit as i32, details.cause);
+    assert_eq!(
+        mimir_proto::cortexpb::ErrorCause::InstanceLimit as i32,
+        details.cause
+    );
 }
 
 fn gather_text(registry: &prometheus::Registry) -> String {
@@ -263,9 +286,12 @@ fn query_gate_honours_config_and_component_label() {
     let mut cfg = mimir_config::BucketStoreConfig::default();
     cfg.max_concurrent = 1;
     cfg.max_concurrent_queue_timeout = mimir_config::GoDuration::from_millis(30);
-    let stores = BucketStores::with_registry(mimir_storage::BucketClient::new_in_memory("b"), Some(&registry))
-        .try_with_bucket_store_config(cfg)
-        .unwrap();
+    let stores = BucketStores::with_registry(
+        mimir_storage::BucketClient::new_in_memory("b"),
+        Some(&registry),
+    )
+    .try_with_bucket_store_config(cfg)
+    .unwrap();
     stores.query_gate.start().unwrap();
     assert_eq!(Err(ERR_GATE_TIMEOUT.to_string()), stores.query_gate.start());
     stores.query_gate.done();
@@ -285,8 +311,10 @@ fn query_gate_honours_config_and_component_label() {
 // Go newGapBasedPartitioners wraps each partitioner with data_type, under component.
 fn partitioner_metrics_carry_data_type_and_component() {
     let registry = prometheus::Registry::new();
-    let _stores =
-        BucketStores::with_registry(mimir_storage::BucketClient::new_in_memory("b"), Some(&registry));
+    let _stores = BucketStores::with_registry(
+        mimir_storage::BucketClient::new_in_memory("b"),
+        Some(&registry),
+    );
     let text = gather_text(&registry);
     for data_type in ["chunks", "postings", "series"] {
         let line = format!(
@@ -304,10 +332,14 @@ async fn lazy_loading_reader_gate_is_the_instrumented_index_header_gate() {
     let registry = prometheus::Registry::new();
     let mut cfg = mimir_config::BucketStoreConfig::default();
     cfg.index_header.lazy_loading_concurrency = 1;
-    cfg.index_header.lazy_loading_concurrency_queue_timeout = mimir_config::GoDuration::from_millis(20);
-    let stores = BucketStores::with_registry(mimir_storage::BucketClient::new_in_memory("b"), Some(&registry))
-        .try_with_bucket_store_config(cfg)
-        .unwrap();
+    cfg.index_header.lazy_loading_concurrency_queue_timeout =
+        mimir_config::GoDuration::from_millis(20);
+    let stores = BucketStores::with_registry(
+        mimir_storage::BucketClient::new_in_memory("b"),
+        Some(&registry),
+    )
+    .try_with_bucket_store_config(cfg)
+    .unwrap();
     let gate = stores.lazy_loading_reader_gate.clone();
     let held = gate.acquire().await.unwrap();
     let text = gather_text(&registry);
@@ -321,7 +353,11 @@ async fn lazy_loading_reader_gate_is_the_instrumented_index_header_gate() {
     ));
 
     // A waiter that gives up must not leak its slot once the gate frees up.
-    assert!(tokio::time::timeout(Duration::from_millis(1), gate.acquire()).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), gate.acquire())
+            .await
+            .is_err()
+    );
     drop(held);
     tokio::time::sleep(Duration::from_millis(50)).await;
     let again = gate.acquire().await.unwrap();
@@ -338,13 +374,17 @@ async fn lazy_loading_reader_gate_is_the_instrumented_index_header_gate() {
 fn lazy_loading_gate_is_shared_across_tenants() {
     let mut cfg = mimir_config::BucketStoreConfig::default();
     cfg.index_header.lazy_loading_concurrency = 1;
-    cfg.index_header.lazy_loading_concurrency_queue_timeout = mimir_config::GoDuration::from_millis(20);
+    cfg.index_header.lazy_loading_concurrency_queue_timeout =
+        mimir_config::GoDuration::from_millis(20);
     let stores = BucketStores::new(mimir_storage::BucketClient::new_in_memory("b"))
         .try_with_bucket_store_config(cfg)
         .unwrap();
     let a = stores.lazy_loading_reader_gate.clone();
     let b = stores.lazy_loading_reader_gate.clone();
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(async {
         let _held = a.acquire().await.unwrap();
         assert!(b.acquire().await.is_err());
@@ -373,9 +413,12 @@ async fn memcached_caches_are_wired() {
     cfg.index_cache.memcached.addresses = "127.0.0.1:1".to_string();
     cfg.chunks_cache.backend = "memcached".to_string();
     cfg.chunks_cache.memcached.addresses = "127.0.0.1:1".to_string();
-    let stores = BucketStores::with_registry(mimir_storage::BucketClient::new_in_memory("b"), Some(&registry))
-        .try_with_bucket_store_config(cfg)
-        .unwrap();
+    let stores = BucketStores::with_registry(
+        mimir_storage::BucketClient::new_in_memory("b"),
+        Some(&registry),
+    )
+    .try_with_bucket_store_config(cfg)
+    .unwrap();
     assert!(stores.caching_bucket.is_some());
     let text = gather_text(&registry);
     // dskit newMemcachedClient: WrapRegistererWithPrefix(cacheMetricNamePrefix = "cache_").
@@ -387,7 +430,10 @@ async fn memcached_caches_are_wired() {
             "{text}"
         );
     }
-    assert!(text.contains("thanos_store_index_cache_requests_total"), "{text}");
+    assert!(
+        text.contains("thanos_store_index_cache_requests_total"),
+        "{text}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -397,7 +443,10 @@ async fn series_stream_streams_and_maps_errors() {
     let stores = BucketStores::new(mimir_storage::BucketClient::new_in_memory("b"));
     let mut store = store_with_series(3, 16);
     store.series_limiter_factory = new_series_limiter_factory(Arc::new(|| 1));
-    stores.stores.write().insert("user-1".to_string(), Arc::new(store));
+    stores
+        .stores
+        .write()
+        .insert("user-1".to_string(), Arc::new(store));
 
     let items: Vec<_> = stores
         .series_stream("user-1", series_request(true, 0))
@@ -419,7 +468,10 @@ async fn series_stream_streams_and_maps_errors() {
     assert_eq!(tonic::Code::InvalidArgument, status.code());
     assert_eq!("unrecognized label matcher type 42", status.message());
 
-    stores.stores.write().insert("user-2".to_string(), Arc::new(store_with_series(3, 16)));
+    stores
+        .stores
+        .write()
+        .insert("user-2".to_string(), Arc::new(store_with_series(3, 16)));
     let streamed: Vec<_> = stores
         .series_stream("user-2", series_request(false, 2))
         .collect::<Vec<_>>()
@@ -427,7 +479,11 @@ async fn series_stream_streams_and_maps_errors() {
         .into_iter()
         .map(Result::unwrap)
         .collect();
-    let direct = stores.get_store("user-2").unwrap().series(&series_request(false, 2)).unwrap();
+    let direct = stores
+        .get_store("user-2")
+        .unwrap()
+        .series(&series_request(false, 2))
+        .unwrap();
     assert_eq!(frames(&direct), frames(&streamed));
 }
 

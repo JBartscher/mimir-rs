@@ -416,7 +416,11 @@ impl<T: HttpRoundTripper> RemoteQuerier<T> {
 
     /// RemoteQuerier.Read: snappy-compressed prompb.ReadRequest in,
     /// snappy-compressed prompb.ReadResponse out.
-    pub fn read(&self, query: &prompb::Query, sort_series: bool) -> Result<RemoteReadResult, String> {
+    pub fn read(
+        &self,
+        query: &prompb::Query,
+        sort_series: bool,
+    ) -> Result<RemoteReadResult, String> {
         self.read_for(query, sort_series, None)
     }
 
@@ -499,7 +503,8 @@ impl<T: HttpRoundTripper> RemoteQuerier<T> {
             .timeseries
             .iter()
             .map(|ts| {
-                let mut builder = mimir_tsdb::labels::LabelsBuilder::new(mimir_tsdb::labels::Labels::empty());
+                let mut builder =
+                    mimir_tsdb::labels::LabelsBuilder::new(mimir_tsdb::labels::Labels::empty());
                 for l in &ts.labels {
                     builder.set(&l.name, &l.value);
                 }
@@ -568,7 +573,11 @@ impl HttpGrpcRoundTripper {
         })
     }
 
-    fn execute(&self, request: HttpRequest, timeout: Option<Duration>) -> Result<HttpResponse, String> {
+    fn execute(
+        &self,
+        request: HttpRequest,
+        timeout: Option<Duration>,
+    ) -> Result<HttpResponse, String> {
         let org = header_value(&request.headers, "X-Scope-OrgID");
         let req = mimir_proto::httpgrpcpb::HttpRequest {
             method: request.method,
@@ -576,12 +585,18 @@ impl HttpGrpcRoundTripper {
             headers: request
                 .headers
                 .into_iter()
-                .map(|(key, value)| mimir_proto::httpgrpcpb::Header { key, values: vec![value] })
+                .map(|(key, value)| mimir_proto::httpgrpcpb::Header {
+                    key,
+                    values: vec![value],
+                })
                 .collect(),
             body: request.body.into(),
         };
         let channel = self.settings.compression_channel(self.channel.clone());
-        let (max_recv, max_send) = (self.settings.max_recv_msg_size, self.settings.max_send_msg_size);
+        let (max_recv, max_send) = (
+            self.settings.max_recv_msg_size,
+            self.settings.max_send_msg_size,
+        );
         let cluster_label = self.cluster_label.clone();
         self.handle.block_on(async move {
             let rpc = async move {
@@ -590,7 +605,8 @@ impl HttpGrpcRoundTripper {
                     .max_encoding_message_size(max_send);
                 let mut req = tonic::Request::new(req);
                 if !cluster_label.is_empty() {
-                    if let Ok(v) = tonic::metadata::MetadataValue::try_from(cluster_label.as_str()) {
+                    if let Ok(v) = tonic::metadata::MetadataValue::try_from(cluster_label.as_str())
+                    {
                         req.metadata_mut().insert("x-cluster", v);
                     }
                 }
@@ -660,12 +676,16 @@ impl HttpRoundTripperClient {
         }
     }
 
-    fn execute(&self, request: HttpRequest, timeout: Option<Duration>) -> Result<HttpResponse, String> {
+    fn execute(
+        &self,
+        request: HttpRequest,
+        timeout: Option<Duration>,
+    ) -> Result<HttpResponse, String> {
         let client = self.client.clone();
         self.handle.block_on(async move {
             let fut = async move {
-                let method =
-                    reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|e| e.to_string())?;
+                let method = reqwest::Method::from_bytes(request.method.as_bytes())
+                    .map_err(|e| e.to_string())?;
                 let mut req = client.request(method, &request.url).body(request.body);
                 if let Some(t) = timeout {
                     req = req.timeout(t);
@@ -681,7 +701,11 @@ impl HttpRoundTripperClient {
                     .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or_default().to_string()))
                     .collect();
                 let body = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
-                Ok(HttpResponse { status, headers, body })
+                Ok(HttpResponse {
+                    status,
+                    headers,
+                    body,
+                })
             };
             match timeout {
                 Some(t) => tokio::time::timeout(t, fut)
@@ -730,7 +754,10 @@ pub fn dial_query_frontend(
     handle: tokio::runtime::Handle,
 ) -> Result<(Box<dyn HttpRoundTripper>, String), String> {
     if cfg.address.starts_with("http://") || cfg.address.starts_with("https://") {
-        return Ok((Box::new(HttpRoundTripperClient::new(handle)), cfg.address.clone()));
+        return Ok((
+            Box::new(HttpRoundTripperClient::new(handle)),
+            cfg.address.clone(),
+        ));
     }
     Ok((
         Box::new(HttpGrpcRoundTripper::new_with_config(
@@ -752,7 +779,11 @@ fn selector_to_prompb_query(query: &str, timestamp_ms: i64) -> Result<prompb::Qu
             let range_ms = ms.range_ns.div_euclid(1_000_000).max(0);
             match *ms.vector_selector {
                 mimir_promql::ast::Expr::VectorSelector(vs) => (vs, range_ms),
-                _ => return Err(format!("expected vector selector inside matrix selector: {query:?}")),
+                _ => {
+                    return Err(format!(
+                        "expected vector selector inside matrix selector: {query:?}"
+                    ))
+                }
             }
         }
         Some(mimir_promql::ast::Expr::VectorSelector(vs)) => (vs, 0),
@@ -793,7 +824,8 @@ pub struct RemoteRuleQueryable<T: HttpRoundTripper + 'static> {
 #[async_trait]
 impl<T: HttpRoundTripper + 'static> RuleQueryable for RemoteRuleQueryable<T> {
     async fn instant_query(&self, query: &str, timestamp_ms: i64) -> Result<QueryResult, String> {
-        self.instant_query_for_tenant("", &[], query, timestamp_ms).await
+        self.instant_query_for_tenant("", &[], query, timestamp_ms)
+            .await
     }
 
     async fn instant_query_for_tenant(
@@ -869,7 +901,11 @@ impl<T: HttpRoundTripper + 'static> RuleQueryable for RemoteRuleQueryable<T> {
         })
     }
 
-    async fn select_series(&self, query: &str, timestamp_ms: i64) -> Result<Vec<RuleSeries>, String> {
+    async fn select_series(
+        &self,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
         self.select_series_for_tenant("", query, timestamp_ms).await
     }
 

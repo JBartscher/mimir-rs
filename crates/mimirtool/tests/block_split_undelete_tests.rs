@@ -910,8 +910,13 @@ fn blocks_split_cli_logs_fractional_millisecond_times() {
     let time_line = stderr
         .lines()
         .find(|line| line.contains("block_min_time="))
-        .unwrap_or_else(|| panic!("missing block_min_time/block_max_time log line in stderr: {stderr}"));
-    assert!(time_line.contains(&format!("block={block_id}")), "{time_line}");
+        .unwrap_or_else(|| {
+            panic!("missing block_min_time/block_max_time log line in stderr: {stderr}")
+        });
+    assert!(
+        time_line.contains(&format!("block={block_id}")),
+        "{time_line}"
+    );
     assert!(
         time_line.contains("block_min_time=2026-12-15T11:22:00.123Z"),
         "{time_line}"

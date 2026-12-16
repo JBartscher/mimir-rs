@@ -175,10 +175,18 @@ async fn test_tcp_transport_write_to_should_not_log_as_warning_expected_failures
 
         let text = logs.text();
         if !case.expected_logs.is_empty() {
-            assert!(text.contains(case.expected_logs), "{}: logs: {text}", case.name);
+            assert!(
+                text.contains(case.expected_logs),
+                "{}: logs: {text}",
+                case.name
+            );
         }
         if !case.unexpected_logs.is_empty() {
-            assert!(!text.contains(case.unexpected_logs), "{}: logs: {text}", case.name);
+            assert!(
+                !text.contains(case.unexpected_logs),
+                "{}: logs: {text}",
+                case.name
+            );
         }
     }
 }
@@ -219,7 +227,10 @@ async fn test_tcp_transport_write_to_unreachable_addr() {
     transport.shutdown_and_wait().await;
 
     let got_error_ct = logs.text().matches("context deadline exceeded").count();
-    assert_eq!(got_error_ct, write_ct as usize, "expected {write_ct} errors, got {got_error_ct}");
+    assert_eq!(
+        got_error_ct, write_ct as usize,
+        "expected {write_ct} errors, got {got_error_ct}"
+    );
     let elapsed = time_start.elapsed();
     assert!(
         elapsed >= Duration::from_millis(500),
@@ -280,8 +291,14 @@ async fn test_non_ips_are_rejected() {
         bind_port: 0,
         ..MemberlistConfig::default()
     };
-    let err = TcpTransport::new(&cfg, "", None).await.err().expect("must fail");
-    assert_eq!(err.to_string(), r#"could not parse bind addr "localhost" as IP address"#);
+    let err = TcpTransport::new(&cfg, "", None)
+        .await
+        .err()
+        .expect("must fail");
+    assert_eq!(
+        err.to_string(),
+        r#"could not parse bind addr "localhost" as IP address"#
+    );
 }
 
 async fn sent_and_received_setup() -> (
@@ -297,8 +314,9 @@ async fn sent_and_received_setup() -> (
 
     // Set up the receiver transport.
     let receiver_cfg = local_cfg();
-    let (receiver, packets, streams) =
-        TcpTransport::new(&receiver_cfg, "receiver", Some(&reg)).await.unwrap();
+    let (receiver, packets, streams) = TcpTransport::new(&receiver_cfg, "receiver", Some(&reg))
+        .await
+        .unwrap();
 
     // Get the advertised address.
     let (receiver_ip, receiver_port) = receiver
@@ -308,12 +326,22 @@ async fn sent_and_received_setup() -> (
 
     // Set up the sender transport.
     let sender_cfg = local_cfg();
-    let (sender, _p, _s) = TcpTransport::new(&sender_cfg, "sender", Some(&reg)).await.unwrap();
+    let (sender, _p, _s) = TcpTransport::new(&sender_cfg, "sender", Some(&reg))
+        .await
+        .unwrap();
 
     // Test data larger than the flush threshold to test periodic flushing.
     let test_data: Vec<u8> = (0..128 * 1024).map(|i| (i % 256) as u8).collect();
 
-    (reg, sender, receiver, packets, streams, receiver_addr, test_data)
+    (
+        reg,
+        sender,
+        receiver,
+        packets,
+        streams,
+        receiver_addr,
+        test_data,
+    )
 }
 
 // Upstream: github.com/grafana/dskit/kv/memberlist/tcp_transport_test.go::TestTCPTransport_SentAndReceivedBytesMetrics
@@ -339,12 +367,15 @@ async fn test_tcp_transport_sent_and_received_bytes_metrics() {
         receiver.shutdown_and_wait().await;
 
         assert!(
-            counter(&reg, "sender_memberlist_tcp_transport_sent_bytes_total") >= test_data.len() as f64,
+            counter(&reg, "sender_memberlist_tcp_transport_sent_bytes_total")
+                >= test_data.len() as f64,
             "sender should have sent at least the test data size"
         );
         assert!(
-            counter(&reg, "receiver_memberlist_tcp_transport_received_bytes_total")
-                >= test_data.len() as f64,
+            counter(
+                &reg,
+                "receiver_memberlist_tcp_transport_received_bytes_total"
+            ) >= test_data.len() as f64,
             "receiver should have received at least the test data size"
         );
     }
@@ -381,12 +412,15 @@ async fn test_tcp_transport_sent_and_received_bytes_metrics() {
         receiver.shutdown_and_wait().await;
 
         assert!(
-            counter(&reg, "sender_memberlist_tcp_transport_sent_bytes_total") >= test_data.len() as f64,
+            counter(&reg, "sender_memberlist_tcp_transport_sent_bytes_total")
+                >= test_data.len() as f64,
             "sender should have sent at least the test data size"
         );
         assert!(
-            counter(&reg, "receiver_memberlist_tcp_transport_received_bytes_total")
-                >= test_data.len() as f64,
+            counter(
+                &reg,
+                "receiver_memberlist_tcp_transport_received_bytes_total"
+            ) >= test_data.len() as f64,
             "receiver should have received at least the test data size"
         );
     }
@@ -399,11 +433,19 @@ async fn test_tcp_transport_sent_and_received_bytes_metrics() {
 #[tokio::test]
 async fn test_tcp_transport_metric_names_match_dskit() {
     let reg = Registry::new();
-    let (transport, _p, _s) = TcpTransport::new(&local_cfg(), "", Some(&reg)).await.unwrap();
+    let (transport, _p, _s) = TcpTransport::new(&local_cfg(), "", Some(&reg))
+        .await
+        .unwrap();
     let mut got: Vec<(String, String, prometheus::proto::MetricType)> = reg
         .gather()
         .iter()
-        .map(|m| (m.get_name().to_string(), m.get_help().to_string(), m.get_field_type()))
+        .map(|m| {
+            (
+                m.get_name().to_string(),
+                m.get_help().to_string(),
+                m.get_field_type(),
+            )
+        })
         .collect();
     got.sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -440,12 +482,15 @@ async fn test_tcp_transport_metric_names_match_dskit() {
 async fn test_tcp_transport_tls_round_trip() {
     let reg = Registry::new();
     let (receiver, mut packets, mut streams) =
-        TcpTransport::new(&with_tls(local_cfg()), "receiver", Some(&reg)).await.unwrap();
+        TcpTransport::new(&with_tls(local_cfg()), "receiver", Some(&reg))
+            .await
+            .unwrap();
     let (rip, rport) = receiver.final_advertise_addr("", 0).unwrap();
     let receiver_addr = std::net::SocketAddr::new(rip, rport).to_string();
 
-    let (sender, _p, _s) =
-        TcpTransport::new(&with_tls(local_cfg()), "sender", Some(&reg)).await.unwrap();
+    let (sender, _p, _s) = TcpTransport::new(&with_tls(local_cfg()), "sender", Some(&reg))
+        .await
+        .unwrap();
     let (sip, sport) = sender.final_advertise_addr("", 0).unwrap();
     assert!(sender.tls_enabled() && receiver.tls_enabled());
 
@@ -493,24 +538,62 @@ async fn test_tcp_transport_tls_round_trip() {
     sender.shutdown_and_wait().await;
     receiver.shutdown_and_wait().await;
 
-    assert_eq!(counter(&reg, "sender_memberlist_tcp_transport_packets_sent_total"), 1.0);
-    assert_eq!(counter(&reg, "sender_memberlist_tcp_transport_packets_sent_errors_total"), 0.0);
-    assert_eq!(counter(&reg, "sender_memberlist_tcp_transport_outgoing_streams_total"), 1.0);
-    assert_eq!(counter(&reg, "receiver_memberlist_tcp_transport_packets_received_total"), 1.0);
-    assert_eq!(counter(&reg, "receiver_memberlist_tcp_transport_incoming_streams_total"), 1.0);
+    assert_eq!(
+        counter(&reg, "sender_memberlist_tcp_transport_packets_sent_total"),
+        1.0
+    );
+    assert_eq!(
+        counter(
+            &reg,
+            "sender_memberlist_tcp_transport_packets_sent_errors_total"
+        ),
+        0.0
+    );
+    assert_eq!(
+        counter(
+            &reg,
+            "sender_memberlist_tcp_transport_outgoing_streams_total"
+        ),
+        1.0
+    );
+    assert_eq!(
+        counter(
+            &reg,
+            "receiver_memberlist_tcp_transport_packets_received_total"
+        ),
+        1.0
+    );
+    assert_eq!(
+        counter(
+            &reg,
+            "receiver_memberlist_tcp_transport_incoming_streams_total"
+        ),
+        1.0
+    );
     // Application (plaintext) bytes, like dskit's meteredConn wrapping the tls.Conn.
-    assert!(counter(&reg, "sender_memberlist_tcp_transport_sent_bytes_total") >= (payload.len() + 4 + 1) as f64);
-    assert!(counter(&reg, "receiver_memberlist_tcp_transport_received_bytes_total") >= (payload.len() + 4 + 1) as f64);
+    assert!(
+        counter(&reg, "sender_memberlist_tcp_transport_sent_bytes_total")
+            >= (payload.len() + 4 + 1) as f64
+    );
+    assert!(
+        counter(
+            &reg,
+            "receiver_memberlist_tcp_transport_received_bytes_total"
+        ) >= (payload.len() + 4 + 1) as f64
+    );
 }
 
 #[tokio::test]
 async fn test_tcp_transport_tls_client_against_plaintext_server_fails() {
     let reg = Registry::new();
     let (receiver, mut packets, mut streams) =
-        TcpTransport::new(&local_cfg(), "receiver", Some(&reg)).await.unwrap();
+        TcpTransport::new(&local_cfg(), "receiver", Some(&reg))
+            .await
+            .unwrap();
     let receiver_addr = format!("127.0.0.1:{}", receiver.auto_bind_port());
-    let (sender, _p, _s) =
-        TcpTransport::new(&with_tls(local_cfg()), "sender", Some(&reg)).await.unwrap();
+    let (sender, _p, _s) = TcpTransport::new(&with_tls(local_cfg()), "sender", Some(&reg))
+        .await
+        .unwrap();
 
     sender
         .write_to_with_result(b"test".to_vec(), receiver_addr.clone())
@@ -518,11 +601,21 @@ async fn test_tcp_transport_tls_client_against_plaintext_server_fails() {
         .unwrap();
     // The TLS ClientHello (0x16) is neither a packet nor a stream.
     assert_eq!(
-        wait_for_counter(&reg, "receiver_memberlist_tcp_transport_unknown_connections_total", 1.0).await,
+        wait_for_counter(
+            &reg,
+            "receiver_memberlist_tcp_transport_unknown_connections_total",
+            1.0
+        )
+        .await,
         1.0
     );
     assert_eq!(
-        wait_for_counter(&reg, "sender_memberlist_tcp_transport_packets_sent_errors_total", 1.0).await,
+        wait_for_counter(
+            &reg,
+            "sender_memberlist_tcp_transport_packets_sent_errors_total",
+            1.0
+        )
+        .await,
         1.0
     );
 
@@ -531,13 +624,25 @@ async fn test_tcp_transport_tls_client_against_plaintext_server_fails() {
         .await
         .unwrap_err();
     assert!(!err.to_string().is_empty());
-    assert_eq!(counter(&reg, "sender_memberlist_tcp_transport_outgoing_stream_errors_total"), 1.0);
+    assert_eq!(
+        counter(
+            &reg,
+            "sender_memberlist_tcp_transport_outgoing_stream_errors_total"
+        ),
+        1.0
+    );
 
     sender.shutdown_and_wait().await;
     receiver.shutdown_and_wait().await;
     assert!(packets.try_recv().is_err());
     assert!(streams.try_recv().is_err());
-    assert_eq!(counter(&reg, "receiver_memberlist_tcp_transport_packets_received_total"), 0.0);
+    assert_eq!(
+        counter(
+            &reg,
+            "receiver_memberlist_tcp_transport_packets_received_total"
+        ),
+        0.0
+    );
 }
 
 #[tokio::test]
@@ -545,9 +650,13 @@ async fn test_tcp_transport_plaintext_client_against_tls_server_is_rejected() {
     let (logs, _guard) = capture_logs();
     let reg = Registry::new();
     let (receiver, mut packets, _streams) =
-        TcpTransport::new(&with_tls(local_cfg()), "receiver", Some(&reg)).await.unwrap();
+        TcpTransport::new(&with_tls(local_cfg()), "receiver", Some(&reg))
+            .await
+            .unwrap();
     let receiver_addr = format!("127.0.0.1:{}", receiver.auto_bind_port());
-    let (sender, _p, _s) = TcpTransport::new(&local_cfg(), "sender", Some(&reg)).await.unwrap();
+    let (sender, _p, _s) = TcpTransport::new(&local_cfg(), "sender", Some(&reg))
+        .await
+        .unwrap();
 
     sender
         .write_to_with_result(b"test".to_vec(), receiver_addr)
@@ -559,16 +668,27 @@ async fn test_tcp_transport_plaintext_client_against_tls_server_is_rejected() {
     while !logs.text().contains("failed to read message type") && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert!(logs.text().contains("failed to read message type"), "{}", logs.text());
+    assert!(
+        logs.text().contains("failed to read message type"),
+        "{}",
+        logs.text()
+    );
     receiver.shutdown_and_wait().await;
     assert!(packets.try_recv().is_err());
-    assert_eq!(counter(&reg, "receiver_memberlist_tcp_transport_packets_received_total"), 0.0);
+    assert_eq!(
+        counter(
+            &reg,
+            "receiver_memberlist_tcp_transport_packets_received_total"
+        ),
+        0.0
+    );
 }
 
 #[tokio::test]
 async fn test_tcp_transport_tls_server_verification() {
-    let (receiver, mut packets, _streams) =
-        TcpTransport::new(&with_tls(local_cfg()), "", None).await.unwrap();
+    let (receiver, mut packets, _streams) = TcpTransport::new(&with_tls(local_cfg()), "", None)
+        .await
+        .unwrap();
     let receiver_addr = format!("127.0.0.1:{}", receiver.auto_bind_port());
 
     async fn send(cfg: MemberlistConfig, addr: &str) -> f64 {
@@ -622,13 +742,18 @@ async fn test_tcp_transport_tls_server_without_key_pair_fails_handshakes() {
     let (receiver, mut packets, _streams) = TcpTransport::new(&rcfg, "", None).await.unwrap();
     let receiver_addr = format!("127.0.0.1:{}", receiver.auto_bind_port());
 
-    let (sender, _p, _s) = TcpTransport::new(&with_tls(local_cfg()), "", Some(&reg)).await.unwrap();
+    let (sender, _p, _s) = TcpTransport::new(&with_tls(local_cfg()), "", Some(&reg))
+        .await
+        .unwrap();
     sender
         .write_to_with_result(b"test".to_vec(), receiver_addr)
         .await
         .unwrap();
     sender.shutdown_and_wait().await;
-    assert_eq!(counter(&reg, "memberlist_tcp_transport_packets_sent_errors_total"), 1.0);
+    assert_eq!(
+        counter(&reg, "memberlist_tcp_transport_packets_sent_errors_total"),
+        1.0
+    );
     receiver.shutdown_and_wait().await;
     assert!(packets.try_recv().is_err());
 }
@@ -703,7 +828,10 @@ async fn test_tcp_transport_invalid_tls_config_fails_creation() {
         ),
     ];
     for (cfg, want) in cases {
-        let err = TcpTransport::new(&cfg, "", None).await.err().expect("must fail");
+        let err = TcpTransport::new(&cfg, "", None)
+            .await
+            .err()
+            .expect("must fail");
         assert_eq!(err.to_string(), want);
     }
 
@@ -721,17 +849,23 @@ async fn test_tcp_transport_listener_error_message() {
     let port = taken.local_addr().unwrap().port();
     let mut cfg = local_cfg();
     cfg.bind_port = i64::from(port);
-    let err = TcpTransport::new(&cfg, "", None).await.err().expect("must fail");
+    let err = TcpTransport::new(&cfg, "", None)
+        .await
+        .err()
+        .expect("must fail");
     assert_eq!(
         err.to_string(),
         format!(
             "failed to start TCP listener on \"127.0.0.1\" port {port}: listen tcp 127.0.0.1:{port}: bind: address already in use"
         )
     );
-    let err = TcpTransport::new(&with_tls(cfg), "", None).await.err().expect("must fail");
-    assert!(err
-        .to_string()
-        .starts_with(&format!("failed to start TLS TCP listener on \"127.0.0.1\" port {port}: ")));
+    let err = TcpTransport::new(&with_tls(cfg), "", None)
+        .await
+        .err()
+        .expect("must fail");
+    assert!(err.to_string().starts_with(&format!(
+        "failed to start TLS TCP listener on \"127.0.0.1\" port {port}: "
+    )));
 }
 
 #[tokio::test]
@@ -749,6 +883,7 @@ async fn test_tcp_transport_write_after_shutdown_fails() {
 async fn test_tcp_transport_legacy_bind_rejects_tls() {
     let err = TcpTransport::bind(&with_tls(local_cfg()), "", None)
         .await
-        .err().expect("must fail");
+        .err()
+        .expect("must fail");
     assert!(err.to_string().contains("requires TcpTransport::new"));
 }

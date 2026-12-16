@@ -60,7 +60,10 @@ fn traceparent_matches_go_otel_v0_and_future_version_flags() {
     }
     for flag in 4u8..=u8::MAX {
         let hdr = format!("00-{tid}-{sid}-{flag:02x}");
-        assert!(parse_traceparent(&hdr).is_none(), "v00 must reject flags {flag:02x}");
+        assert!(
+            parse_traceparent(&hdr).is_none(),
+            "v00 must reject flags {flag:02x}"
+        );
     }
     // Future version 01 accepts all lowercase hex flags 00..=ff and masks to sampled|random (0x03).
     for flag in 0u8..=u8::MAX {
@@ -80,7 +83,11 @@ impl SeedBucket for DummySeedBucket {
     fn get_object<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<Vec<u8>, SeedBucketError>> {
         Box::pin(async { Err(SeedBucketError::NotFound) })
     }
-    fn put_object<'a>(&'a self, _name: &'a str, _data: Vec<u8>) -> BoxFuture<'a, Result<(), String>> {
+    fn put_object<'a>(
+        &'a self,
+        _name: &'a str,
+        _data: Vec<u8>,
+    ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
 }
@@ -323,7 +330,10 @@ async fn managed_basic_service_panic_in_hooks_transitions_to_failed_without_hang
 
         assert_eq!(svc.state(), State::Failed, "phase={phase}");
         if let Some(ref c) = ctx {
-            assert!(c.is_canceled(), "service_ctx must be canceled phase={phase}");
+            assert!(
+                c.is_canceled(),
+                "service_ctx must be canceled phase={phase}"
+            );
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(listener.failed_count.load(Ordering::SeqCst), 1);

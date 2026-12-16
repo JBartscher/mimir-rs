@@ -6,7 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use mimir_common::services::State;
-use mimir_config::{BlocksStorageConfig, IngestStorageConfig, IngesterConfig, LimitsConfig, Overrides};
+use mimir_config::{
+    BlocksStorageConfig, IngestStorageConfig, IngesterConfig, LimitsConfig, Overrides,
+};
 use mimir_ingester::active_series::ActiveSeries;
 use mimir_ingester::Ingester;
 use mimir_proto::{cortexpb, ingesterpb};
@@ -87,15 +89,7 @@ fn bench_active_series_and_nanos_slab(c: &mut Criterion) {
                     ("pod", p[3].1.as_str()),
                 ];
                 let e = &entries[i];
-                tracker.update_series_with_entry(
-                    Some(e),
-                    &pairs,
-                    e.hash,
-                    e.ref_id,
-                    now,
-                    -1,
-                    false,
-                );
+                tracker.update_series_with_entry(Some(e), &pairs, e.hash, e.ref_id, now, -1, false);
             }
         });
     });
@@ -140,7 +134,9 @@ fn bench_single_pass_label_endpoints_50k(c: &mut Criterion) {
     )
     .expect("Ingester::new");
     ing.set_state_for_test(State::Running);
-    ing.compute_worker_pool.start().expect("start compute_worker_pool");
+    ing.compute_worker_pool
+        .start()
+        .expect("start compute_worker_pool");
 
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)

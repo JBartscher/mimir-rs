@@ -1468,12 +1468,19 @@ async fn test_scheduler_mode_workers_stop_when_ring_service_fails() {
         let scheduler = MockSchedulerServer::start().await;
         let dir = tempfile::tempdir().unwrap();
         let kv = ring_failure::FailureInjectingKv::new();
-        let compactor =
-            scheduler_mode_compactor_with_kv(&scheduler.endpoint, true, dir.path(), Some(kv.clone()));
+        let compactor = scheduler_mode_compactor_with_kv(
+            &scheduler.endpoint,
+            true,
+            dir.path(),
+            Some(kv.clone()),
+        );
         start_service(&compactor).await;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while scheduler.lease_requests().is_empty() {
-            assert!(tokio::time::Instant::now() < deadline, "workers never leased");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "workers never leased"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         kv.fail_ring_watch
@@ -1789,5 +1796,8 @@ async fn test_upload_block_dir_canceled_mid_upload_never_publishes_meta() {
     upload_block_dir(&bucket, &block_dir, &meta, &ServiceContext::background())
         .await
         .unwrap();
-    assert!(bucket.exists(&format!("{block_id}/meta.json")).await.unwrap());
+    assert!(bucket
+        .exists(&format!("{block_id}/meta.json"))
+        .await
+        .unwrap());
 }

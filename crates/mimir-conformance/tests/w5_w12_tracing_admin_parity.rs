@@ -138,21 +138,32 @@ fn w12_tracing_json_logs_pprof_fgprof_and_admin_parity() {
 
             let _ = client
                 .get(format!("http://127.0.0.1:{http_port}/nonexistent-sampled"))
-                .header("traceparent", format!("00-{sampled_tid}-00f067aa0ba902b7-01"))
+                .header(
+                    "traceparent",
+                    format!("00-{sampled_tid}-00f067aa0ba902b7-01"),
+                )
                 .send()
                 .await
                 .unwrap();
 
             let _ = client
-                .get(format!("http://127.0.0.1:{http_port}/nonexistent-unsampled"))
-                .header("traceparent", format!("00-{unsampled_tid}-00f067aa0ba902b7-00"))
+                .get(format!(
+                    "http://127.0.0.1:{http_port}/nonexistent-unsampled"
+                ))
+                .header(
+                    "traceparent",
+                    format!("00-{unsampled_tid}-00f067aa0ba902b7-00"),
+                )
                 .send()
                 .await
                 .unwrap();
 
             let _ = client
                 .get(format!("http://127.0.0.1:{http_port}/nonexistent-jaeger"))
-                .header("uber-trace-id", format!("{jaeger_short}:70e8b02d28e4337b:0:1"))
+                .header(
+                    "uber-trace-id",
+                    format!("{jaeger_short}:70e8b02d28e4337b:0:1"),
+                )
                 .send()
                 .await
                 .unwrap();
@@ -195,7 +206,12 @@ fn w12_tracing_json_logs_pprof_fgprof_and_admin_parity() {
                 MetadataValue::try_from(format!("00-{sampled_tid}-00f067aa0ba902b7-01")).unwrap(),
             );
             let hg_resp = hg_client.handle(hreq).await.unwrap().into_inner();
-            assert_eq!(hg_resp.code, 200, "{}: httpgrpc /ingester/ring", which.name());
+            assert_eq!(
+                hg_resp.code,
+                200,
+                "{}: httpgrpc /ingester/ring",
+                which.name()
+            );
 
             // W12-H2-04: bogus /ring and /partition-ring must return 404.
             for bogus in ["/ring", "/partition-ring"] {
@@ -204,11 +220,20 @@ fn w12_tracing_json_logs_pprof_fgprof_and_admin_parity() {
                     .send()
                     .await
                     .unwrap();
-                assert_eq!(r.status().as_u16(), 404, "{}: {bogus} must be 404", which.name());
+                assert_eq!(
+                    r.status().as_u16(),
+                    404,
+                    "{}: {bogus} must be 404",
+                    which.name()
+                );
             }
 
             // W12-H2-02: duplicate/malformed query params on /ingester/ring must return 200 OK.
-            for q in ["?tokens=true&tokens=false", "?foo=%ZZ&tokens=true", "?a=1;b=2"] {
+            for q in [
+                "?tokens=true&tokens=false",
+                "?foo=%ZZ&tokens=true",
+                "?a=1;b=2",
+            ] {
                 let r = client
                     .get(format!("http://127.0.0.1:{http_port}/ingester/ring{q}"))
                     .send()
@@ -231,7 +256,12 @@ fn w12_tracing_json_logs_pprof_fgprof_and_admin_parity() {
                 .unwrap();
             assert_eq!(r_json.status().as_u16(), 200);
             assert_eq!(
-                r_json.headers().get("content-type").unwrap().to_str().unwrap(),
+                r_json
+                    .headers()
+                    .get("content-type")
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
                 "application/json"
             );
             let raw_ring_json = r_json.text().await.unwrap();
@@ -251,17 +281,42 @@ fn w12_tracing_json_logs_pprof_fgprof_and_admin_parity() {
                 .unwrap();
             assert_eq!(r_html.status().as_u16(), 200);
             assert_eq!(
-                r_html.headers().get("content-type").unwrap().to_str().unwrap(),
+                r_html
+                    .headers()
+                    .get("content-type")
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
                 "text/html"
             );
             let ring_html = r_html.text().await.unwrap();
-            assert!(ring_html.contains("name=\"csrf_token\""), "{}: csrf_token", which.name());
-            assert!(ring_html.contains("100%"), "{}: ownership 100%", which.name());
-            assert!(ring_html.contains("ago ("), "{}: durationSince ago", which.name());
+            assert!(
+                ring_html.contains("name=\"csrf_token\""),
+                "{}: csrf_token",
+                which.name()
+            );
+            assert!(
+                ring_html.contains("100%"),
+                "{}: ownership 100%",
+                which.name()
+            );
+            assert!(
+                ring_html.contains("ago ("),
+                "{}: durationSince ago",
+                which.name()
+            );
 
             // W12-H2-03: /debug/pprof/* method gating, WriteTimeout extension, and /debug/fgprof.
-            for method in [reqwest::Method::POST, reqwest::Method::PUT, reqwest::Method::DELETE] {
-                for p in ["/debug/pprof/profile", "/debug/pprof/", "/debug/pprof/symbol"] {
+            for method in [
+                reqwest::Method::POST,
+                reqwest::Method::PUT,
+                reqwest::Method::DELETE,
+            ] {
+                for p in [
+                    "/debug/pprof/profile",
+                    "/debug/pprof/",
+                    "/debug/pprof/symbol",
+                ] {
                     let resp = client
                         .request(method.clone(), format!("http://127.0.0.1:{http_port}{p}"))
                         .send()
@@ -278,7 +333,11 @@ fn w12_tracing_json_logs_pprof_fgprof_and_admin_parity() {
                         .get("allow")
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("");
-                    assert!(allow.contains("GET") && allow.contains("HEAD"), "{}: allow={allow}", which.name());
+                    assert!(
+                        allow.contains("GET") && allow.contains("HEAD"),
+                        "{}: allow={allow}",
+                        which.name()
+                    );
                 }
             }
             let cmdline_resp = client
@@ -290,7 +349,9 @@ fn w12_tracing_json_logs_pprof_fgprof_and_admin_parity() {
 
             // seconds=3 > http_server_write_timeout=2s must SUCCEED (200 OK).
             let pprof_resp = client
-                .get(format!("http://127.0.0.1:{http_port}/debug/pprof/profile?seconds=3"))
+                .get(format!(
+                    "http://127.0.0.1:{http_port}/debug/pprof/profile?seconds=3"
+                ))
                 .send()
                 .await
                 .unwrap();
@@ -301,10 +362,16 @@ fn w12_tracing_json_logs_pprof_fgprof_and_admin_parity() {
                 which.name()
             );
             let gz_bytes = pprof_resp.bytes().await.unwrap();
-            assert!(gz_bytes.starts_with(&[0x1f, 0x8b]), "{}: expected gzip pprof", which.name());
+            assert!(
+                gz_bytes.starts_with(&[0x1f, 0x8b]),
+                "{}: expected gzip pprof",
+                which.name()
+            );
 
             let fg_bad = client
-                .get(format!("http://127.0.0.1:{http_port}/debug/fgprof?seconds=abc"))
+                .get(format!(
+                    "http://127.0.0.1:{http_port}/debug/fgprof?seconds=abc"
+                ))
                 .send()
                 .await
                 .unwrap();
@@ -328,7 +395,12 @@ fn w12_tracing_json_logs_pprof_fgprof_and_admin_parity() {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(unreg.status().as_u16(), 200, "{}: case-insensitive PUT", which.name());
+            assert_eq!(
+                unreg.status().as_u16(),
+                200,
+                "{}: case-insensitive PUT",
+                which.name()
+            );
             let unreg_json: Value = unreg.json().await.unwrap();
             assert_eq!(unreg_json["unregister"], serde_json::json!(false));
 
@@ -343,8 +415,13 @@ fn w12_tracing_json_logs_pprof_fgprof_and_admin_parity() {
             v["path"] == "/nonexistent-sampled"
                 && v["msg"] == "request with no cluster validation label"
         });
-        let sampled_http_cv = sampled_http_cv
-            .unwrap_or_else(|| panic!("{}: missing sampled HTTP cv log\n{}", which.name(), proc.log()));
+        let sampled_http_cv = sampled_http_cv.unwrap_or_else(|| {
+            panic!(
+                "{}: missing sampled HTTP cv log\n{}",
+                which.name(),
+                proc.log()
+            )
+        });
         assert_eq!(sampled_http_cv["soft_validation"], serde_json::json!(true));
         assert_eq!(sampled_http_cv["trace_id"], serde_json::json!(sampled_tid));
 
@@ -353,8 +430,13 @@ fn w12_tracing_json_logs_pprof_fgprof_and_admin_parity() {
                 .as_str()
                 .is_some_and(|m| m.contains("/nonexistent-unsampled (404)"))
         });
-        let unsampled_http_log = unsampled_http_log
-            .unwrap_or_else(|| panic!("{}: missing unsampled HTTP log\n{}", which.name(), proc.log()));
+        let unsampled_http_log = unsampled_http_log.unwrap_or_else(|| {
+            panic!(
+                "{}: missing unsampled HTTP log\n{}",
+                which.name(),
+                proc.log()
+            )
+        });
         assert_eq!(
             unsampled_http_log["trace_id_unsampled"],
             serde_json::json!(unsampled_tid)
@@ -367,15 +449,23 @@ fn w12_tracing_json_logs_pprof_fgprof_and_admin_parity() {
         });
         let jaeger_http_log = jaeger_http_log
             .unwrap_or_else(|| panic!("{}: missing jaeger HTTP log\n{}", which.name(), proc.log()));
-        assert_eq!(jaeger_http_log["trace_id"], serde_json::json!(jaeger_padded));
+        assert_eq!(
+            jaeger_http_log["trace_id"],
+            serde_json::json!(jaeger_padded)
+        );
 
         let dbg_http_log = logs.iter().find(|v| {
             v["msg"]
                 .as_str()
                 .is_some_and(|m| m.contains("/nonexistent-debug-id (404)"))
         });
-        let dbg_http_log = dbg_http_log
-            .unwrap_or_else(|| panic!("{}: missing Jaeger-Debug-Id HTTP log\n{}", which.name(), proc.log()));
+        let dbg_http_log = dbg_http_log.unwrap_or_else(|| {
+            panic!(
+                "{}: missing Jaeger-Debug-Id HTTP log\n{}",
+                which.name(),
+                proc.log()
+            )
+        });
         assert_eq!(dbg_http_log["trace_id"], serde_json::json!(dbg_tid));
 
         let grpc_cv = logs.iter().find(|v| {
@@ -455,7 +545,12 @@ usage_stats:
         rt.block_on(async {
             wait_ready(&client, &mut proc, http_port, Duration::from_secs(20)).await;
 
-            for p in ["/metrics", "/debug/pprof/", "/debug/pprof/profile", "/debug/pprof/symbol"] {
+            for p in [
+                "/metrics",
+                "/debug/pprof/",
+                "/debug/pprof/profile",
+                "/debug/pprof/symbol",
+            ] {
                 let r = client
                     .get(format!("http://127.0.0.1:{http_port}{p}"))
                     .send()
@@ -470,7 +565,9 @@ usage_stats:
             }
 
             let fg = client
-                .get(format!("http://127.0.0.1:{http_port}/debug/fgprof?seconds=1&format=folded"))
+                .get(format!(
+                    "http://127.0.0.1:{http_port}/debug/fgprof?seconds=1&format=folded"
+                ))
                 .send()
                 .await
                 .unwrap();
@@ -479,7 +576,10 @@ usage_stats:
             let incoming_tid = "cccccccccccccccccccccccccccccccc";
             let _ = client
                 .get(format!("http://127.0.0.1:{http_port}/new-trace-check"))
-                .header("traceparent", format!("00-{incoming_tid}-00f067aa0ba902b7-01"))
+                .header(
+                    "traceparent",
+                    format!("00-{incoming_tid}-00f067aa0ba902b7-01"),
+                )
                 .send()
                 .await
                 .unwrap();
@@ -496,11 +596,22 @@ usage_stats:
                     .as_str()
                     .is_some_and(|m| m.contains("/new-trace-check (404)"))
             })
-            .unwrap_or_else(|| panic!("{}: missing /new-trace-check log\n{}", which.name(), proc.log()));
+            .unwrap_or_else(|| {
+                panic!(
+                    "{}: missing /new-trace-check log\n{}",
+                    which.name(),
+                    proc.log()
+                )
+            });
         let logged_tid = log_line["trace_id"].as_str().unwrap_or("");
-        assert!(!logged_tid.is_empty(), "{}: expected new trace_id", which.name());
+        assert!(
+            !logged_tid.is_empty(),
+            "{}: expected new trace_id",
+            which.name()
+        );
         assert_ne!(
-            logged_tid, "cccccccccccccccccccccccccccccccc",
+            logged_tid,
+            "cccccccccccccccccccccccccccccccc",
             "{}: create_new_traces=true must not continue incoming traceparent",
             which.name()
         );
@@ -599,19 +710,27 @@ usage_stats:
             assert_eq!(dup.status().as_u16(), 200);
 
             let p_json = client
-                .get(format!("http://127.0.0.1:{http_port}/ingester/partition-ring"))
+                .get(format!(
+                    "http://127.0.0.1:{http_port}/ingester/partition-ring"
+                ))
                 .header("Accept", "application/json")
                 .send()
                 .await
                 .unwrap();
             assert_eq!(p_json.status().as_u16(), 200);
             let raw_p_json = p_json.text().await.unwrap();
-            assert!(raw_p_json.ends_with('\n'), "{}: trailing newline", which.name());
+            assert!(
+                raw_p_json.ends_with('\n'),
+                "{}: trailing newline",
+                which.name()
+            );
             let pv: Value = serde_json::from_str(&raw_p_json).unwrap();
             assert!(pv["partitions"].is_array());
 
             let p_html_resp = client
-                .get(format!("http://127.0.0.1:{http_port}/ingester/partition-ring"))
+                .get(format!(
+                    "http://127.0.0.1:{http_port}/ingester/partition-ring"
+                ))
                 .send()
                 .await
                 .unwrap();

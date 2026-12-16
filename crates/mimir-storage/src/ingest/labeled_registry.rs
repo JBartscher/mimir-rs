@@ -64,7 +64,12 @@ pub fn register_labeled_child(
         let mut variable_labels: Vec<String> = mf
             .get_metric()
             .first()
-            .map(|m| m.get_label().iter().map(|l| l.get_name().to_string()).collect())
+            .map(|m| {
+                m.get_label()
+                    .iter()
+                    .map(|l| l.get_name().to_string())
+                    .collect()
+            })
             .unwrap_or_default();
         variable_labels.sort();
         if let Ok(d) = Desc::new(
@@ -242,10 +247,18 @@ mod tests {
     #[test]
     fn children_are_exported_with_distinct_labels() {
         let parent = Registry::new();
-        register_labeled_child(&parent, child_with_counter(1.0), &[("write_compartment", "0")])
-            .unwrap();
-        register_labeled_child(&parent, child_with_counter(2.0), &[("write_compartment", "1")])
-            .unwrap();
+        register_labeled_child(
+            &parent,
+            child_with_counter(1.0),
+            &[("write_compartment", "0")],
+        )
+        .unwrap();
+        register_labeled_child(
+            &parent,
+            child_with_counter(2.0),
+            &[("write_compartment", "1")],
+        )
+        .unwrap();
         // Registering the same labels twice is a duplicate, like Go.
         assert!(register_labeled_child(
             &parent,
@@ -255,9 +268,17 @@ mod tests {
         .is_err());
 
         let mut buf = Vec::new();
-        TextEncoder::new().encode(&parent.gather(), &mut buf).unwrap();
+        TextEncoder::new()
+            .encode(&parent.gather(), &mut buf)
+            .unwrap();
         let text = String::from_utf8(buf).unwrap();
-        assert!(text.contains("cortex_test_total{write_compartment=\"0\"} 1"), "{text}");
-        assert!(text.contains("cortex_test_total{write_compartment=\"1\"} 2"), "{text}");
+        assert!(
+            text.contains("cortex_test_total{write_compartment=\"0\"} 1"),
+            "{text}"
+        );
+        assert!(
+            text.contains("cortex_test_total{write_compartment=\"1\"} 2"),
+            "{text}"
+        );
     }
 }

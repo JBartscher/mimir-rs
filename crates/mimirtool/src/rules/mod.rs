@@ -5,10 +5,10 @@
 pub mod compare;
 pub mod gotemplate;
 pub mod parser;
-pub mod rules;
 pub mod rulefmt;
-pub mod strict;
+pub mod rules;
 pub mod rwrulefmt;
+pub mod strict;
 
 pub use compare::*;
 pub use parser::*;

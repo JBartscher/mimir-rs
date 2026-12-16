@@ -60,7 +60,10 @@ fn w27_a_03_and_04_bad_request_maps_to_server_error_and_bare_message() {
     assert_eq!(status.message(), "invalid RW2 frame");
     assert!(extract_cortex_error_details(&status).is_none());
 
-    let wrapped_status = err.clone().with_do_not_log().map_push_error_to_grpc_server_status();
+    let wrapped_status = err
+        .clone()
+        .with_do_not_log()
+        .map_push_error_to_grpc_server_status();
     assert_eq!(wrapped_status.code(), tonic::Code::Internal);
     assert!(extract_cortex_error_details(&wrapped_status).is_none());
 
@@ -107,35 +110,44 @@ fn w27_a_04_push_storage_wraps_admission_errors_with_do_not_log_when_ingest_stor
 
     // 1. ingest_storage enabled -> State::New Unavailable is wrapped in DoNotLog.
     let dir_enabled = TempDir::new().unwrap();
-    let ing_enabled = new_ingester_with_ingest_storage(
-        dir_enabled.path(),
-        true,
-        LimitsConfig::default(),
-    );
+    let ing_enabled =
+        new_ingester_with_ingest_storage(dir_enabled.path(), true, LimitsConfig::default());
 
     let err_owned = ing_enabled.push_to_storage("t1", &req).unwrap_err();
-    assert!(err_owned.is_do_not_log(), "expected DoNotLog, got {err_owned:?}");
+    assert!(
+        err_owned.is_do_not_log(),
+        "expected DoNotLog, got {err_owned:?}"
+    );
     assert!(matches!(err_owned, IngesterError::DoNotLog { .. }));
-    assert_eq!(err_owned.map_push_error_to_status().code(), tonic::Code::Unavailable);
+    assert_eq!(
+        err_owned.map_push_error_to_status().code(),
+        tonic::Code::Unavailable
+    );
 
     let mut scratch = WriteRequestScratch::new();
     let borrowed = decode_write_request(&wire, DecodeOptions::classic(), &mut scratch).unwrap();
     let err_borrowed = ing_enabled
         .push_borrowed_to_storage("t1", &borrowed, wire.len() as i64)
         .unwrap_err();
-    assert!(err_borrowed.is_do_not_log(), "expected DoNotLog, got {err_borrowed:?}");
+    assert!(
+        err_borrowed.is_do_not_log(),
+        "expected DoNotLog, got {err_borrowed:?}"
+    );
     assert!(matches!(err_borrowed, IngesterError::DoNotLog { .. }));
-    assert_eq!(err_borrowed.map_push_error_to_status().code(), tonic::Code::Unavailable);
+    assert_eq!(
+        err_borrowed.map_push_error_to_status().code(),
+        tonic::Code::Unavailable
+    );
 
     // 2. ingest_storage disabled -> State::New Unavailable is NOT wrapped in DoNotLog.
     let dir_disabled = TempDir::new().unwrap();
-    let ing_disabled = new_ingester_with_ingest_storage(
-        dir_disabled.path(),
-        false,
-        LimitsConfig::default(),
-    );
+    let ing_disabled =
+        new_ingester_with_ingest_storage(dir_disabled.path(), false, LimitsConfig::default());
     let err_disabled = ing_disabled.push_to_storage("t1", &req).unwrap_err();
-    assert!(!err_disabled.is_do_not_log(), "unexpected DoNotLog: {err_disabled:?}");
+    assert!(
+        !err_disabled.is_do_not_log(),
+        "unexpected DoNotLog: {err_disabled:?}"
+    );
     let err_borrowed_disabled = ing_disabled
         .push_borrowed_to_storage("t1", &borrowed, wire.len() as i64)
         .unwrap_err();

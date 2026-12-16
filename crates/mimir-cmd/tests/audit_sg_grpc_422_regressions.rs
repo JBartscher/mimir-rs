@@ -9,7 +9,9 @@ use mimir_proto::grpcutilpb::decode_status_details;
 use mimir_proto::prost::Message as _;
 use mimir_proto::storegatewaypb::store_gateway_server::{StoreGateway, StoreGatewayServer};
 use mimir_proto::storepb;
-use mimir_storegateway::bucket_stores::{map_series_error, ERR_GATE_TIMEOUT, LIMIT_ERROR_STATUS_PREFIX};
+use mimir_storegateway::bucket_stores::{
+    map_series_error, ERR_GATE_TIMEOUT, LIMIT_ERROR_STATUS_PREFIX,
+};
 use tower::ServiceExt;
 
 const LIMIT_MSG: &str = "the query exceeded the maximum number of chunks";
@@ -23,8 +25,10 @@ enum Mode {
 
 struct MockGateway(Mode);
 
-type SeriesStream = futures::stream::Iter<std::vec::IntoIter<Result<storepb::SeriesResponse, tonic::Status>>>;
-type SearchStream = futures::stream::Iter<std::vec::IntoIter<Result<storepb::SearchResultBatch, tonic::Status>>>;
+type SeriesStream =
+    futures::stream::Iter<std::vec::IntoIter<Result<storepb::SeriesResponse, tonic::Status>>>;
+type SearchStream =
+    futures::stream::Iter<std::vec::IntoIter<Result<storepb::SearchResultBatch, tonic::Status>>>;
 
 fn limit_status() -> tonic::Status {
     map_series_error(&format!("{LIMIT_ERROR_STATUS_PREFIX}{LIMIT_MSG}"))
@@ -125,9 +129,9 @@ async fn call_series(mode: Mode) -> Wire {
         .method("POST")
         .uri("/gatewaypb.StoreGateway/Series")
         .header("content-type", "application/grpc")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(Bytes::from(
-            frame,
-        )))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+            Bytes::from(frame),
+        ))))
         .unwrap();
     let resp = svc.oneshot(req).await.unwrap();
     let headers = resp.headers().clone();
@@ -170,11 +174,7 @@ async fn details_only_422_without_raw_code_header_rewrites_grpc_status() {
             message: LIMIT_MSG.to_string(),
             details: Vec::new(),
         };
-        tonic::Status::with_details(
-            tonic::Code::Unknown,
-            LIMIT_MSG,
-            rpc.encode_to_vec().into(),
-        )
+        tonic::Status::with_details(tonic::Code::Unknown, LIMIT_MSG, rpc.encode_to_vec().into())
     }))
     .await;
     let merged = wire.merged();
@@ -197,10 +197,7 @@ async fn non_422_errors_keep_standard_grpc_status() {
     .await;
     assert_eq!(wire.merged().get("grpc-status").unwrap(), "3");
 
-    let wire = call_series(Mode::Status(|| {
-        map_series_error(ERR_GATE_TIMEOUT)
-    }))
-    .await;
+    let wire = call_series(Mode::Status(|| map_series_error(ERR_GATE_TIMEOUT))).await;
     assert_eq!(wire.merged().get("grpc-status").unwrap(), "14");
     assert!(wire.merged().contains_key("grpc-status-details-bin"));
 

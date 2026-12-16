@@ -450,7 +450,8 @@ pub fn parse_single_tenant_id(org_id: &str) -> Result<String, TenantError> {
 pub fn parse_with_metadata_bytes(org_ids: &[u8]) -> Result<(String, Metadata), TenantError> {
     let mut parts = org_ids.split(|&b| b == TENANT_IDS_SEPARATOR as u8);
     let first = parts.next().unwrap_or(b"");
-    let (tenant_bytes, meta_bytes) = match first.iter().position(|&b| b == METADATA_SEPARATOR as u8) {
+    let (tenant_bytes, meta_bytes) = match first.iter().position(|&b| b == METADATA_SEPARATOR as u8)
+    {
         Some(idx) => (&first[..idx], &first[idx..]),
         None => (first, &first[first.len()..]),
     };
@@ -461,10 +462,7 @@ pub fn parse_with_metadata_bytes(org_ids: &[u8]) -> Result<(String, Metadata), T
         }
     }
     let metadata = Metadata::parse_bytes(meta_bytes)?;
-    Ok((
-        String::from_utf8_lossy(tenant_bytes).into_owned(),
-        metadata,
-    ))
+    Ok((String::from_utf8_lossy(tenant_bytes).into_owned(), metadata))
 }
 
 /// Extracts a single tenant ID and optional metadata from an orgID string.
@@ -588,10 +586,11 @@ pub fn inject_org_id_into_http_headers(
             return Err(TenantError::DifferentOrgIDPresent);
         }
     }
-    let header_val = HeaderValue::from_str(org_id).map_err(|_| TenantError::UnsupportedCharacter {
-        tenant_id: org_id.to_string(),
-        ch: '\0',
-    })?;
+    let header_val =
+        HeaderValue::from_str(org_id).map_err(|_| TenantError::UnsupportedCharacter {
+            tenant_id: org_id.to_string(),
+            ch: '\0',
+        })?;
     headers.insert(LOWER_ORG_ID_HEADER_NAME, header_val);
     Ok(())
 }
@@ -770,11 +769,8 @@ mod tests {
         ));
 
         assert_eq!(
-            extract_org_id_from_headers([
-                ("X-Scope-OrgID", "t1"),
-                ("x-scope-orgid", "t2"),
-            ])
-            .unwrap_err(),
+            extract_org_id_from_headers([("X-Scope-OrgID", "t1"), ("x-scope-orgid", "t2"),])
+                .unwrap_err(),
             TenantError::TooManyOrgIDs
         );
         assert_eq!(
@@ -788,10 +784,7 @@ mod tests {
             TenantError::NoOrgID
         );
         inject_org_id_into_grpc_metadata(&mut md, "tenant-a").unwrap();
-        assert_eq!(
-            extract_org_id_from_grpc_metadata(&md).unwrap(),
-            "tenant-a"
-        );
+        assert_eq!(extract_org_id_from_grpc_metadata(&md).unwrap(), "tenant-a");
         assert_eq!(
             inject_org_id_into_grpc_metadata(&mut md, "tenant-b").unwrap_err(),
             TenantError::DifferentOrgIDPresent

@@ -13,13 +13,22 @@ pub struct OffsetSpec {
 
 impl OffsetSpec {
     pub fn at_start() -> Self {
-        Self { at: -2, relative: 0 }
+        Self {
+            at: -2,
+            relative: 0,
+        }
     }
     pub fn at_end() -> Self {
-        Self { at: -1, relative: 0 }
+        Self {
+            at: -1,
+            relative: 0,
+        }
     }
     pub fn at(offset: i64) -> Self {
-        Self { at: offset, relative: 0 }
+        Self {
+            at: offset,
+            relative: 0,
+        }
     }
 }
 
@@ -164,7 +173,9 @@ impl KgoConfig {
                 KgoOpt::TransactionTimeout(v) => cfg.transaction_timeout = *v,
                 KgoOpt::ConsumeRegex => cfg.consume_regex = true,
                 KgoOpt::ConsumeTopics(v) => cfg.consume_topics.extend(v.iter().cloned()),
-                KgoOpt::ConsumeExcludeTopics(v) => cfg.consume_exclude_topics.extend(v.iter().cloned()),
+                KgoOpt::ConsumeExcludeTopics(v) => {
+                    cfg.consume_exclude_topics.extend(v.iter().cloned())
+                }
                 KgoOpt::ConsumePartitions(v) => {
                     for (t, ps) in v {
                         cfg.consume_partitions

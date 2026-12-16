@@ -157,7 +157,9 @@ impl TenantRegistries {
         for family in reg.gather() {
             if !matches!(
                 family.get_field_type(),
-                proto::MetricType::COUNTER | proto::MetricType::SUMMARY | proto::MetricType::HISTOGRAM
+                proto::MetricType::COUNTER
+                    | proto::MetricType::SUMMARY
+                    | proto::MetricType::HISTOGRAM
             ) {
                 continue;
             }
@@ -172,7 +174,9 @@ impl TenantRegistries {
                     for metric in family.get_metric() {
                         let sig = label_signature(metric);
                         match merged.iter().position(|m| label_signature(m) == sig) {
-                            Some(idx) => merged[idx] = merge_metric_values(&merged[idx], metric, kind),
+                            Some(idx) => {
+                                merged[idx] = merge_metric_values(&merged[idx], metric, kind)
+                            }
                             None => merged.push(metric.clone()),
                         }
                     }
@@ -232,7 +236,10 @@ fn merge_metric_values(
             summary.set_sample_sum(a.get_sample_sum() + b.get_sample_sum());
             let mut quantiles: BTreeMap<u64, (f64, f64)> = BTreeMap::new();
             for q in a.get_quantile() {
-                quantiles.insert(q.get_quantile().to_bits(), (q.get_quantile(), q.get_value()));
+                quantiles.insert(
+                    q.get_quantile().to_bits(),
+                    (q.get_quantile(), q.get_value()),
+                );
             }
             for q in b.get_quantile() {
                 let entry = quantiles
@@ -410,7 +417,9 @@ impl AlertmanagerMetrics {
                         .filter(|m| m.has_gauge())
                         .map(|m| m.get_gauge().get_value())
                         .filter(|v| !v.is_nan())
-                        .fold(None, |acc: Option<f64>, v| Some(acc.map_or(v, |a| a.max(v))));
+                        .fold(None, |acc: Option<f64>, v| {
+                            Some(acc.map_or(v, |a| a.max(v)))
+                        });
                     if let Some(max) = max {
                         out.insert(
                             vec![tenant.clone()],

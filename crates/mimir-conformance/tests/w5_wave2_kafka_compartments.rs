@@ -24,17 +24,17 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use mimir_config::{KafkaConfig, StringSliceCSV};
 use mimir_conformance::oracle::{
-    KfakeBrokerRequest, KfakeRecordInput, LabelJson, MetadataJson, SampleJson,
-    SpawnedKfakeBroker, TimeSeriesJson, WriteRequestJson,
+    KfakeBrokerRequest, KfakeRecordInput, LabelJson, MetadataJson, SampleJson, SpawnedKfakeBroker,
+    TimeSeriesJson, WriteRequestJson,
 };
 use mimir_conformance::twin::{http_get, start_mimir, wait_ready, Impl, Proc};
-use mimir_config::{KafkaConfig, StringSliceCSV};
 use mimir_proto::cortexpb;
 use mimir_proto::ingesterpb;
+use mimir_proto::ingesterpb::ingester_client::IngesterClient;
 use mimir_proto::ringpb::PartitionState;
 use mimir_storage::ingest::IngestWriter;
-use mimir_proto::ingesterpb::ingester_client::IngesterClient;
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 
@@ -288,10 +288,15 @@ async fn metric_values(
     port: u16,
     names: &[&str],
 ) -> BTreeMap<String, f64> {
-    let (code, _, body) = http_get(http_client, port, "/metrics", false).await.unwrap();
+    let (code, _, body) = http_get(http_client, port, "/metrics", false)
+        .await
+        .unwrap();
     assert_eq!(code, 200);
     let mut out = BTreeMap::new();
-    for line in body.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+    for line in body
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
         let Some((series, value)) = line.rsplit_once(' ') else {
             continue;
         };
@@ -341,12 +346,20 @@ async fn tenant_metadata_record_keys_and_metadata_records() {
         partitions: 1,
         compression: None,
         records: vec![
-            record("123456:product=k6", 2, vec![series("k6_metric", ts, 1.0)], vec![]),
+            record(
+                "123456:product=k6",
+                2,
+                vec![series("k6_metric", ts, 1.0)],
+                vec![],
+            ),
             record(
                 "t-meta",
                 1,
                 vec![],
-                vec![metadata("meta_only_1", "help 1"), metadata("meta_only_2", "help 2")],
+                vec![
+                    metadata("meta_only_1", "help 1"),
+                    metadata("meta_only_2", "help 2"),
+                ],
             ),
             record(
                 "123456",
@@ -416,7 +429,13 @@ async fn tenant_metadata_record_keys_and_metadata_records() {
         let offsets = format!("v1=0:{last_offset}");
         let names = strong_label_names(&mut client, "123456", &offsets)
             .await
-            .unwrap_or_else(|e| panic!("{} strong LabelNames: {e:?}\n{}", r.which.name(), r.proc.log()));
+            .unwrap_or_else(|e| {
+                panic!(
+                    "{} strong LabelNames: {e:?}\n{}",
+                    r.which.name(),
+                    r.proc.log()
+                )
+            });
         let num_series = user_series(&mut client, "123456").await;
         // The pusher accounting is updated right after the batch is ingested.
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -426,7 +445,10 @@ async fn tenant_metadata_record_keys_and_metadata_records() {
     }
 
     for (which, names, num_series, metrics, warned) in &observed {
-        eprintln!("[{}] label_names={names:?} series={num_series} warned={warned}\n  {metrics:#?}", which.name());
+        eprintln!(
+            "[{}] label_names={names:?} series={num_series} warned={warned}\n  {metrics:#?}",
+            which.name()
+        );
     }
     let (_, go_names, go_series, go_metrics, go_warned) = &observed[0];
     let (_, rs_names, rs_series, rs_metrics, rs_warned) = &observed[1];
@@ -488,12 +510,22 @@ async fn compartments_read_and_write_compartments() {
         chosen.expect("free consecutive broker ports in 32000..32700")
     };
     let address = format!("127.0.0.1:{prefix}<write-compartment-id>");
-    let last_offsets: Vec<i64> = brokers.iter().map(|b| b.offsets()[0].end_offset - 1).collect();
+    let last_offsets: Vec<i64> = brokers
+        .iter()
+        .map(|b| b.offsets()[0].end_offset - 1)
+        .collect();
 
     let tmp = tempfile::tempdir().unwrap();
     let http_client = reqwest::Client::new();
     let mut running = start_ingesters(&http_client, tmp.path(), |h, g, d| {
-        ingest_yaml(h, g, d, &address, "ingest-rc-<read-compartment-id>", Some((2, 2, 1)))
+        ingest_yaml(
+            h,
+            g,
+            d,
+            &address,
+            "ingest-rc-<read-compartment-id>",
+            Some((2, 2, 1)),
+        )
     })
     .await;
 
@@ -520,9 +552,14 @@ async fn compartments_read_and_write_compartments() {
             .expect_err("cluster count mismatch");
 
         let (idx_code, idx_headers, idx_body) =
-            http_get(&http_client, r.http, "/ingester/partition-ring", false).await.unwrap();
+            http_get(&http_client, r.http, "/ingester/partition-ring", false)
+                .await
+                .unwrap();
         let idx_post = http_client
-            .post(format!("http://127.0.0.1:{}/ingester/partition-ring", r.http))
+            .post(format!(
+                "http://127.0.0.1:{}/ingester/partition-ring",
+                r.http
+            ))
             .send()
             .await
             .unwrap()
@@ -594,22 +631,43 @@ async fn compartments_read_and_write_compartments() {
     }
 
     for o in &observed {
-        eprintln!("[{}] {:#?}", o.0.name(), (&o.1, o.2, &o.3, &o.4, &o.5, &o.6, &o.7));
+        eprintln!(
+            "[{}] {:#?}",
+            o.0.name(),
+            (&o.1, o.2, &o.3, &o.4, &o.5, &o.6, &o.7)
+        );
     }
     let go = &observed[0];
     let rs = &observed[1];
-    assert_eq!(go.2, 2, "go consumed ingest-rc-1 from both write compartments");
+    assert_eq!(
+        go.2, 2,
+        "go consumed ingest-rc-1 from both write compartments"
+    );
     assert_eq!(rs.1, go.1, "LabelNames(t-comp)");
     assert_eq!(rs.2, go.2, "UserStats(t-comp)");
     // The multi-cluster timeout error wraps `context.DeadlineExceeded` (`errors.Is` through
     // `write compartment N: ...` and the multierror), so Go answers `DeadlineExceeded`.
-    assert_eq!(go.3 .0, tonic::Code::DeadlineExceeded, "go strong consistency timeout code");
+    assert_eq!(
+        go.3 .0,
+        tonic::Code::DeadlineExceeded,
+        "go strong consistency timeout code"
+    );
     assert_eq!(rs.3, go.3, "strong consistency timeout error");
-    assert_eq!(rs.4, go.4, "strong consistency cluster count mismatch error");
+    assert_eq!(
+        rs.4, go.4,
+        "strong consistency cluster count mismatch error"
+    );
     assert_eq!(rs.5, go.5, "compartments index page");
-    assert!(go.5 .2.contains("<a href=\"partition-ring/compartment-1\">Compartment 1</a>"));
+    assert!(go
+        .5
+         .2
+        .contains("<a href=\"partition-ring/compartment-1\">Compartment 1</a>"));
     assert_eq!(rs.6, go.6, "per-compartment partition ring pages");
-    assert_eq!(go.6[1].1.len(), 1, "go registers its partition in the -rc-1 ring only");
+    assert_eq!(
+        go.6[1].1.len(),
+        1,
+        "go registers its partition in the -rc-1 ring only"
+    );
     assert_eq!(rs.7, go.7, "per write compartment reader metrics");
     assert!(
         go.7.keys().any(|k| k.contains("write_compartment=\"1\"")),
@@ -685,7 +743,8 @@ activity_tracker:
         observed.push(views);
     }
     eprintln!("{observed:#?}");
-    let null_only: serde_yaml::Value = serde_yaml::from_str("overrides:\n  t_null: null\n").unwrap();
+    let null_only: serde_yaml::Value =
+        serde_yaml::from_str("overrides:\n  t_null: null\n").unwrap();
     assert_eq!(observed[0][1].1, null_only, "go ?mode=diff");
     assert_eq!(observed[1], observed[0], "/runtime_config and ?mode=diff");
 }

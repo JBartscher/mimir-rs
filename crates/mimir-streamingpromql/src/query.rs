@@ -149,20 +149,43 @@ impl Query {
                 .ok()
         });
         let evaluation_tracker = Arc::clone(&self.memory_tracker);
-        mimir_proto::client::streaming::with_memory_tracker_sync(evaluation_tracker, || match evaluator.evaluate(&mut observer) {
-            Ok(()) => {
-                let finish_result = if self.enable_delayed_name_removal
-                    && self.time_range.is_instant
-                    && self.top_level_value_type == ValueType::Matrix
-                {
-                    merge_matrix_series_with_same_labelset(
-                        &mut observer.matrix,
-                        &self.memory_tracker,
-                    )
-                } else {
-                    Ok(())
-                };
-                if let Err(error) = finish_result {
+        mimir_proto::client::streaming::with_memory_tracker_sync(evaluation_tracker, || {
+            match evaluator.evaluate(&mut observer) {
+                Ok(()) => {
+                    let finish_result = if self.enable_delayed_name_removal
+                        && self.time_range.is_instant
+                        && self.top_level_value_type == ValueType::Matrix
+                    {
+                        merge_matrix_series_with_same_labelset(
+                            &mut observer.matrix,
+                            &self.memory_tracker,
+                        )
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(error) = finish_result {
+                        self.result.error = Some(error.to_string());
+                        self.result.error_kind = match &error {
+                            crate::types::Error::Timeout(_) => QueryErrorKind::Timeout,
+                            crate::types::Error::Canceled(_) => QueryErrorKind::Canceled,
+                            _ => QueryErrorKind::Other,
+                        };
+                        if let crate::types::Error::NotSupported(reason) = &error {
+                            self.result.not_supported_reason =
+                                Some(crate::engine::strip_not_supported_prefix(reason.clone()));
+                        }
+                        observer.release();
+                    } else {
+                        self.result.value = observer.value();
+                    }
+                    let (warnings, infos) =
+                        observer
+                            .annotations
+                            .as_strings(&self.original_expression, 0, 0);
+                    self.result.warnings = warnings;
+                    self.result.infos = infos;
+                }
+                Err(error) => {
                     self.result.error = Some(error.to_string());
                     self.result.error_kind = match &error {
                         crate::types::Error::Timeout(_) => QueryErrorKind::Timeout,
@@ -174,28 +197,7 @@ impl Query {
                             Some(crate::engine::strip_not_supported_prefix(reason.clone()));
                     }
                     observer.release();
-                } else {
-                    self.result.value = observer.value();
                 }
-                let (warnings, infos) =
-                    observer
-                        .annotations
-                        .as_strings(&self.original_expression, 0, 0);
-                self.result.warnings = warnings;
-                self.result.infos = infos;
-            }
-            Err(error) => {
-                self.result.error = Some(error.to_string());
-                self.result.error_kind = match &error {
-                    crate::types::Error::Timeout(_) => QueryErrorKind::Timeout,
-                    crate::types::Error::Canceled(_) => QueryErrorKind::Canceled,
-                    _ => QueryErrorKind::Other,
-                };
-                if let crate::types::Error::NotSupported(reason) = &error {
-                    self.result.not_supported_reason =
-                        Some(crate::engine::strip_not_supported_prefix(reason.clone()));
-                }
-                observer.release();
             }
         });
         release_series_metadata(&mut observer.series_metadata, &self.memory_tracker);
@@ -213,8 +215,8 @@ impl Query {
         self.evaluator = Some(evaluator);
         if self.result.error.is_none() {
             for post_processor in &self.post_processors {
-                if let Err(err) =
-                    post_processor.post_process(self.query_context.as_ref(), &self.original_expression)
+                if let Err(err) = post_processor
+                    .post_process(self.query_context.as_ref(), &self.original_expression)
                 {
                     self.result.value = Default::default();
                     self.result.error = Some(format!("post-processing query failed: {err}"));

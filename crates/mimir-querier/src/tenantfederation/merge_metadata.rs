@@ -38,14 +38,11 @@ impl<'a> MergeMetadataSupplier<'a> {
         }
         let mut unique = std::collections::BTreeSet::new();
         let mut out = Vec::new();
-        let results = super::merge_queryable::run_bounded(
-            &tenant_ids,
-            self.max_concurrency,
-            |tenant_id| {
+        let results =
+            super::merge_queryable::run_bounded(&tenant_ids, self.max_concurrency, |tenant_id| {
                 let ctx = TenantContext::new(tenant_id.clone());
                 self.next.metrics_metadata(&ctx)
-            },
-        );
+            });
         for (tenant_id, result) in tenant_ids.iter().zip(results) {
             let metadata = result.map_err(|err| {
                 format!("unable to run federated metadata request for {tenant_id}: {err}")

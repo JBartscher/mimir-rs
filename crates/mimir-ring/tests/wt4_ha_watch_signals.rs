@@ -20,9 +20,12 @@ fn codec() -> Arc<dyn Codec> {
 
 async fn put(kv: &dyn KvClient, key: &str, value: &str) {
     let value = value.to_string();
-    kv.cas(key, Box::new(move |_| Ok(CasOutcome::Update(Box::new(value.clone())))))
-        .await
-        .unwrap();
+    kv.cas(
+        key,
+        Box::new(move |_| Ok(CasOutcome::Update(Box::new(value.clone())))),
+    )
+    .await
+    .unwrap();
 }
 
 async fn until(what: &str, cond: impl Fn() -> bool) {
@@ -85,7 +88,11 @@ async fn removals_reach_supervised_watches_only() {
         })
         .await;
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(0, plain_deleted.load(Ordering::SeqCst), "{name}: plain watch");
+        assert_eq!(
+            0,
+            plain_deleted.load(Ordering::SeqCst),
+            "{name}: plain watch"
+        );
 
         ctx.cancel();
         supervised.await.unwrap();
@@ -127,7 +134,10 @@ async fn primary_switch_ends_supervised_watches_only() {
         .expect("a supervised watch must end on a primary switch so its caller resnapshots")
         .unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!plain.is_finished(), "a plain watch follows the new primary");
+    assert!(
+        !plain.is_finished(),
+        "a plain watch follows the new primary"
+    );
 
     ctx.cancel();
     plain.await.unwrap();

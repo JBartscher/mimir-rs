@@ -117,14 +117,11 @@ pub async fn prepare_ingester_with_blocks_storage(
     cfg: TestIngesterConfigs,
     limits: Option<LimitsConfig>,
     reg: Option<&Registry>,
-) -> (
-    Arc<Ingester>,
-    Arc<Ring>,
-    Arc<ManagedBasicService>,
-) {
+) -> (Arc<Ingester>, Arc<Ring>, Arc<ManagedBasicService>) {
     let lim = limits.unwrap_or_else(default_limits_test_config);
     let overrides = Overrides::new(lim);
-    let (ring, ring_svc) = create_test_ring(&cfg.ingester.ring, Arc::clone(&cfg.ring_kv), reg).await;
+    let (ring, ring_svc) =
+        create_test_ring(&cfg.ingester.ring, Arc::clone(&cfg.ring_kv), reg).await;
 
     let lc_cfg = LifecyclerConfig::from_ring_config(&cfg.ingester.ring, 0).expect("lc cfg");
     let lc = Lifecycler::with_store(
@@ -213,8 +210,8 @@ pub async fn create_test_ingester_with_ingest_storage(
     cfg.ingest.kafka.last_produced_offset_poll_interval = GoDuration::from_millis(100);
     cfg.ingest.kafka.auto_create_topic_enabled = false;
 
-    let partition_kv = partition_kv_opt
-        .unwrap_or_else(|| Arc::new(InMemoryKv::new(partition_ring_desc_codec())));
+    let partition_kv =
+        partition_kv_opt.unwrap_or_else(|| Arc::new(InMemoryKv::new(partition_ring_desc_codec())));
 
     let watcher = PartitionRingWatcher::new(
         PARTITION_RING_NAME,
@@ -259,8 +256,16 @@ pub async fn create_test_ingester_with_ingest_storage(
             INGEST_RING_NAME,
             INGEST_RING_KEY,
             Arc::clone(&cfg.ring_kv),
-            cfg.ingester.ring.min_ready_duration.as_std().unwrap_or(Duration::ZERO),
-            cfg.ingester.ring.final_sleep.as_std().unwrap_or(Duration::ZERO),
+            cfg.ingester
+                .ring
+                .min_ready_duration
+                .as_std()
+                .unwrap_or(Duration::ZERO),
+            cfg.ingester
+                .ring
+                .final_sleep
+                .as_std()
+                .unwrap_or(Duration::ZERO),
             cfg.blocks.tsdb.flush_blocks_on_shutdown,
             None,
             reg.map(|r| r as &dyn AsRegisterer),
@@ -317,7 +322,8 @@ pub async fn create_test_compartments_ingester(
         cfg.ingester.ring.instance_id = "ingester-zone-a-0".to_string();
     }
 
-    let (ring, ring_svc) = create_test_ring(&cfg.ingester.ring, Arc::clone(&cfg.ring_kv), reg).await;
+    let (ring, ring_svc) =
+        create_test_ring(&cfg.ingester.ring, Arc::clone(&cfg.ring_kv), reg).await;
 
     let rc_id = cfg.ingester.read_compartment_id.max(0) as usize;
     let num_wc = compartments.write.num_compartments.max(1) as usize;
@@ -334,8 +340,8 @@ pub async fn create_test_compartments_ingester(
     cfg.ingest.kafka.last_produced_offset_poll_interval = GoDuration::from_millis(100);
     cfg.ingest.kafka.auto_create_topic_enabled = false;
 
-    let partition_kv = partition_kv_opt
-        .unwrap_or_else(|| Arc::new(InMemoryKv::new(partition_ring_desc_codec())));
+    let partition_kv =
+        partition_kv_opt.unwrap_or_else(|| Arc::new(InMemoryKv::new(partition_ring_desc_codec())));
 
     let rc_ring_name = format!("{PARTITION_RING_NAME}-rc-{rc_id}");
     let rc_ring_key = format!("{PARTITION_RING_KEY}-rc-{rc_id}");
@@ -438,7 +444,11 @@ async fn start_templatable_kafka_clusters(
             .into_iter()
             .map(|ln| FakeKafkaCluster::start_with_listener(ln, num_partitions, topic))
             .collect();
-        let template = format!("127.0.0.1:{}{}", base / 10, WRITE_COMPARTMENT_ID_PLACEHOLDER);
+        let template = format!(
+            "127.0.0.1:{}{}",
+            base / 10,
+            WRITE_COMPARTMENT_ID_PLACEHOLDER
+        );
         return (template, clusters);
     }
     panic!("could not bind consecutive ports for templatable Kafka clusters");
@@ -520,8 +530,8 @@ pub async fn run_test_query(
             for ch in sc.chunks {
                 if ch.encoding == 4 {
                     let xc = mimir_tsdb::chunkenc::XorChunk::from_bytes(ch.data.to_vec());
-                    let samples = decode_chunk_samples(&EncodedChunk::Xor(xc))
-                        .expect("decode xor samples");
+                    let samples =
+                        decode_chunk_samples(&EncodedChunk::Xor(xc)).expect("decode xor samples");
                     for sample in samples {
                         if let mimir_tsdb::compact::SampleValue::Float(v) = sample.value {
                             series_samples[idx].push((sample.t, v));
@@ -568,9 +578,7 @@ pub fn read_metric_samples_from_block_dir(
     let blk = Block::open(block_dir).expect("open block");
     let ir = blk.index();
     let cr = blk.chunks();
-    let postings = ir
-        .postings("__name__", &[metric_name])
-        .expect("postings");
+    let postings = ir.postings("__name__", &[metric_name]).expect("postings");
     let mut out = Vec::new();
     for ref_id in postings {
         let (lbls, chks) = ir.series(ref_id).expect("series");
@@ -617,9 +625,7 @@ pub async fn get_instance_state_in_ring(
 ) -> Option<InstanceState> {
     let val = kv.get(ring_key).await.expect("kv get")?;
     let desc = val.downcast_ref::<Desc>().expect("ring.Desc");
-    desc.ingesters
-        .get(instance_id)
-        .map(|i| i.instance_state())
+    desc.ingesters.get(instance_id).map(|i| i.instance_state())
 }
 
 pub async fn get_instance_token_count(
@@ -632,10 +638,7 @@ pub async fn get_instance_token_count(
     desc.ingesters.get(instance_id).map(|i| i.tokens.len())
 }
 
-pub fn create_partition_ring_desc_with_partition(
-    pid: i32,
-    owner_id: &str,
-) -> PartitionRingDesc {
+pub fn create_partition_ring_desc_with_partition(pid: i32, owner_id: &str) -> PartitionRingDesc {
     let mut desc = PartitionRingDesc::default();
     use mimir_proto::ringpb::{OwnerState, PartitionState};
     use mimir_ring::partition_ring::model::PartitionRingDescExt;

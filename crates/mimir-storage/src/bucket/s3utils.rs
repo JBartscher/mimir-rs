@@ -49,7 +49,10 @@ fn amazon_s3_host_fips_dual_stack() -> &'static Regex {
 }
 fn amazon_s3_host_express() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"^s3express-[a-z0-9]{3,7}-az[1-6]\.([a-z0-9-]+)\.amazonaws\.com$")
+    re(
+        &R,
+        r"^s3express-[a-z0-9]{3,7}-az[1-6]\.([a-z0-9-]+)\.amazonaws\.com$",
+    )
 }
 fn amazon_s3_host_express_control() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -77,7 +80,10 @@ fn elb_amazon_cn() -> &'static Regex {
 }
 fn amazon_s3_host_private_link() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"^(?:bucket|accesspoint).vpce-.*?.s3.(.*?).vpce.amazonaws.com$")
+    re(
+        &R,
+        r"^(?:bucket|accesspoint).vpce-.*?.s3.(.*?).vpce.amazonaws.com$",
+    )
 }
 fn amazon_s3_host_outposts() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -198,7 +204,10 @@ pub fn is_valid_domain(host: &str) -> bool {
     if host.starts_with('.') {
         return false;
     }
-    if host.chars().any(|c| "`~!@#$%^&*()+={}[]|\\\"';:><?/".contains(c)) {
+    if host
+        .chars()
+        .any(|c| "`~!@#$%^&*()+={}[]|\\\"';:><?/".contains(c))
+    {
         return false;
     }
     true
@@ -277,47 +286,199 @@ pub fn get_default_location(hostname: &str, region_override: &str) -> String {
 
 /// `awsS3EndpointMap`: (location, endpoint, dualstack endpoint).
 const AWS_S3_ENDPOINT_MAP: &[(&str, &str, &str)] = &[
-    ("us-east-1", "s3.us-east-1.amazonaws.com", "s3.dualstack.us-east-1.amazonaws.com"),
-    ("us-east-2", "s3.us-east-2.amazonaws.com", "s3.dualstack.us-east-2.amazonaws.com"),
+    (
+        "us-east-1",
+        "s3.us-east-1.amazonaws.com",
+        "s3.dualstack.us-east-1.amazonaws.com",
+    ),
+    (
+        "us-east-2",
+        "s3.us-east-2.amazonaws.com",
+        "s3.dualstack.us-east-2.amazonaws.com",
+    ),
     ("us-iso-east-1", "s3.us-iso-east-1.c2s.ic.gov", ""),
     ("us-isob-east-1", "s3.us-isob-east-1.sc2s.sgov.gov", ""),
     ("us-iso-west-1", "s3.us-iso-west-1.c2s.ic.gov", ""),
-    ("us-west-2", "s3.us-west-2.amazonaws.com", "s3.dualstack.us-west-2.amazonaws.com"),
-    ("us-west-1", "s3.us-west-1.amazonaws.com", "s3.dualstack.us-west-1.amazonaws.com"),
-    ("ca-central-1", "s3.ca-central-1.amazonaws.com", "s3.dualstack.ca-central-1.amazonaws.com"),
-    ("ca-west-1", "s3.ca-west-1.amazonaws.com", "s3.dualstack.ca-west-1.amazonaws.com"),
-    ("eu-west-1", "s3.eu-west-1.amazonaws.com", "s3.dualstack.eu-west-1.amazonaws.com"),
-    ("eu-west-2", "s3.eu-west-2.amazonaws.com", "s3.dualstack.eu-west-2.amazonaws.com"),
-    ("eu-west-3", "s3.eu-west-3.amazonaws.com", "s3.dualstack.eu-west-3.amazonaws.com"),
-    ("eu-central-1", "s3.eu-central-1.amazonaws.com", "s3.dualstack.eu-central-1.amazonaws.com"),
-    ("eu-central-2", "s3.eu-central-2.amazonaws.com", "s3.dualstack.eu-central-2.amazonaws.com"),
-    ("eu-north-1", "s3.eu-north-1.amazonaws.com", "s3.dualstack.eu-north-1.amazonaws.com"),
-    ("eu-south-1", "s3.eu-south-1.amazonaws.com", "s3.dualstack.eu-south-1.amazonaws.com"),
-    ("eu-south-2", "s3.eu-south-2.amazonaws.com", "s3.dualstack.eu-south-2.amazonaws.com"),
-    ("ap-east-1", "s3.ap-east-1.amazonaws.com", "s3.dualstack.ap-east-1.amazonaws.com"),
-    ("ap-south-1", "s3.ap-south-1.amazonaws.com", "s3.dualstack.ap-south-1.amazonaws.com"),
-    ("ap-south-2", "s3.ap-south-2.amazonaws.com", "s3.dualstack.ap-south-2.amazonaws.com"),
-    ("ap-southeast-1", "s3.ap-southeast-1.amazonaws.com", "s3.dualstack.ap-southeast-1.amazonaws.com"),
-    ("ap-southeast-2", "s3.ap-southeast-2.amazonaws.com", "s3.dualstack.ap-southeast-2.amazonaws.com"),
-    ("ap-southeast-3", "s3.ap-southeast-3.amazonaws.com", "s3.dualstack.ap-southeast-3.amazonaws.com"),
-    ("ap-southeast-4", "s3.ap-southeast-4.amazonaws.com", "s3.dualstack.ap-southeast-4.amazonaws.com"),
-    ("ap-northeast-1", "s3.ap-northeast-1.amazonaws.com", "s3.dualstack.ap-northeast-1.amazonaws.com"),
-    ("ap-northeast-2", "s3.ap-northeast-2.amazonaws.com", "s3.dualstack.ap-northeast-2.amazonaws.com"),
-    ("ap-northeast-3", "s3.ap-northeast-3.amazonaws.com", "s3.dualstack.ap-northeast-3.amazonaws.com"),
-    ("af-south-1", "s3.af-south-1.amazonaws.com", "s3.dualstack.af-south-1.amazonaws.com"),
-    ("me-central-1", "s3.me-central-1.amazonaws.com", "s3.dualstack.me-central-1.amazonaws.com"),
-    ("me-south-1", "s3.me-south-1.amazonaws.com", "s3.dualstack.me-south-1.amazonaws.com"),
-    ("sa-east-1", "s3.sa-east-1.amazonaws.com", "s3.dualstack.sa-east-1.amazonaws.com"),
-    ("us-gov-west-1", "s3.us-gov-west-1.amazonaws.com", "s3.dualstack.us-gov-west-1.amazonaws.com"),
-    ("us-gov-east-1", "s3.us-gov-east-1.amazonaws.com", "s3.dualstack.us-gov-east-1.amazonaws.com"),
-    ("cn-north-1", "s3.cn-north-1.amazonaws.com.cn", "s3.dualstack.cn-north-1.amazonaws.com.cn"),
-    ("cn-northwest-1", "s3.cn-northwest-1.amazonaws.com.cn", "s3.dualstack.cn-northwest-1.amazonaws.com.cn"),
-    ("il-central-1", "s3.il-central-1.amazonaws.com", "s3.dualstack.il-central-1.amazonaws.com"),
-    ("ap-southeast-5", "s3.ap-southeast-5.amazonaws.com", "s3.dualstack.ap-southeast-5.amazonaws.com"),
-    ("ap-southeast-7", "s3.ap-southeast-7.amazonaws.com", "s3.dualstack.ap-southeast-7.amazonaws.com"),
-    ("mx-central-1", "s3.mx-central-1.amazonaws.com", "s3.dualstack.mx-central-1.amazonaws.com"),
-    ("ap-east-2", "s3.ap-east-2.amazonaws.com", "s3.dualstack.ap-east-2.amazonaws.com"),
-    ("ap-southeast-6", "s3.ap-southeast-6.amazonaws.com", "s3.dualstack.ap-southeast-6.amazonaws.com"),
+    (
+        "us-west-2",
+        "s3.us-west-2.amazonaws.com",
+        "s3.dualstack.us-west-2.amazonaws.com",
+    ),
+    (
+        "us-west-1",
+        "s3.us-west-1.amazonaws.com",
+        "s3.dualstack.us-west-1.amazonaws.com",
+    ),
+    (
+        "ca-central-1",
+        "s3.ca-central-1.amazonaws.com",
+        "s3.dualstack.ca-central-1.amazonaws.com",
+    ),
+    (
+        "ca-west-1",
+        "s3.ca-west-1.amazonaws.com",
+        "s3.dualstack.ca-west-1.amazonaws.com",
+    ),
+    (
+        "eu-west-1",
+        "s3.eu-west-1.amazonaws.com",
+        "s3.dualstack.eu-west-1.amazonaws.com",
+    ),
+    (
+        "eu-west-2",
+        "s3.eu-west-2.amazonaws.com",
+        "s3.dualstack.eu-west-2.amazonaws.com",
+    ),
+    (
+        "eu-west-3",
+        "s3.eu-west-3.amazonaws.com",
+        "s3.dualstack.eu-west-3.amazonaws.com",
+    ),
+    (
+        "eu-central-1",
+        "s3.eu-central-1.amazonaws.com",
+        "s3.dualstack.eu-central-1.amazonaws.com",
+    ),
+    (
+        "eu-central-2",
+        "s3.eu-central-2.amazonaws.com",
+        "s3.dualstack.eu-central-2.amazonaws.com",
+    ),
+    (
+        "eu-north-1",
+        "s3.eu-north-1.amazonaws.com",
+        "s3.dualstack.eu-north-1.amazonaws.com",
+    ),
+    (
+        "eu-south-1",
+        "s3.eu-south-1.amazonaws.com",
+        "s3.dualstack.eu-south-1.amazonaws.com",
+    ),
+    (
+        "eu-south-2",
+        "s3.eu-south-2.amazonaws.com",
+        "s3.dualstack.eu-south-2.amazonaws.com",
+    ),
+    (
+        "ap-east-1",
+        "s3.ap-east-1.amazonaws.com",
+        "s3.dualstack.ap-east-1.amazonaws.com",
+    ),
+    (
+        "ap-south-1",
+        "s3.ap-south-1.amazonaws.com",
+        "s3.dualstack.ap-south-1.amazonaws.com",
+    ),
+    (
+        "ap-south-2",
+        "s3.ap-south-2.amazonaws.com",
+        "s3.dualstack.ap-south-2.amazonaws.com",
+    ),
+    (
+        "ap-southeast-1",
+        "s3.ap-southeast-1.amazonaws.com",
+        "s3.dualstack.ap-southeast-1.amazonaws.com",
+    ),
+    (
+        "ap-southeast-2",
+        "s3.ap-southeast-2.amazonaws.com",
+        "s3.dualstack.ap-southeast-2.amazonaws.com",
+    ),
+    (
+        "ap-southeast-3",
+        "s3.ap-southeast-3.amazonaws.com",
+        "s3.dualstack.ap-southeast-3.amazonaws.com",
+    ),
+    (
+        "ap-southeast-4",
+        "s3.ap-southeast-4.amazonaws.com",
+        "s3.dualstack.ap-southeast-4.amazonaws.com",
+    ),
+    (
+        "ap-northeast-1",
+        "s3.ap-northeast-1.amazonaws.com",
+        "s3.dualstack.ap-northeast-1.amazonaws.com",
+    ),
+    (
+        "ap-northeast-2",
+        "s3.ap-northeast-2.amazonaws.com",
+        "s3.dualstack.ap-northeast-2.amazonaws.com",
+    ),
+    (
+        "ap-northeast-3",
+        "s3.ap-northeast-3.amazonaws.com",
+        "s3.dualstack.ap-northeast-3.amazonaws.com",
+    ),
+    (
+        "af-south-1",
+        "s3.af-south-1.amazonaws.com",
+        "s3.dualstack.af-south-1.amazonaws.com",
+    ),
+    (
+        "me-central-1",
+        "s3.me-central-1.amazonaws.com",
+        "s3.dualstack.me-central-1.amazonaws.com",
+    ),
+    (
+        "me-south-1",
+        "s3.me-south-1.amazonaws.com",
+        "s3.dualstack.me-south-1.amazonaws.com",
+    ),
+    (
+        "sa-east-1",
+        "s3.sa-east-1.amazonaws.com",
+        "s3.dualstack.sa-east-1.amazonaws.com",
+    ),
+    (
+        "us-gov-west-1",
+        "s3.us-gov-west-1.amazonaws.com",
+        "s3.dualstack.us-gov-west-1.amazonaws.com",
+    ),
+    (
+        "us-gov-east-1",
+        "s3.us-gov-east-1.amazonaws.com",
+        "s3.dualstack.us-gov-east-1.amazonaws.com",
+    ),
+    (
+        "cn-north-1",
+        "s3.cn-north-1.amazonaws.com.cn",
+        "s3.dualstack.cn-north-1.amazonaws.com.cn",
+    ),
+    (
+        "cn-northwest-1",
+        "s3.cn-northwest-1.amazonaws.com.cn",
+        "s3.dualstack.cn-northwest-1.amazonaws.com.cn",
+    ),
+    (
+        "il-central-1",
+        "s3.il-central-1.amazonaws.com",
+        "s3.dualstack.il-central-1.amazonaws.com",
+    ),
+    (
+        "ap-southeast-5",
+        "s3.ap-southeast-5.amazonaws.com",
+        "s3.dualstack.ap-southeast-5.amazonaws.com",
+    ),
+    (
+        "ap-southeast-7",
+        "s3.ap-southeast-7.amazonaws.com",
+        "s3.dualstack.ap-southeast-7.amazonaws.com",
+    ),
+    (
+        "mx-central-1",
+        "s3.mx-central-1.amazonaws.com",
+        "s3.dualstack.mx-central-1.amazonaws.com",
+    ),
+    (
+        "ap-east-2",
+        "s3.ap-east-2.amazonaws.com",
+        "s3.dualstack.ap-east-2.amazonaws.com",
+    ),
+    (
+        "ap-southeast-6",
+        "s3.ap-southeast-6.amazonaws.com",
+        "s3.dualstack.ap-southeast-6.amazonaws.com",
+    ),
 ];
 
 /// `getS3Endpoint(bucketLocation, useDualstack)`.
@@ -407,7 +568,10 @@ mod tests {
             ("s3.cn-north-1.amazonaws.com.cn", "cn-north-1"),
             ("s3.dualstack.cn-north-1.amazonaws.com.cn", "cn-north-1"),
             ("s3.cn-northwest-1.amazonaws.com.cn", "cn-northwest-1"),
-            ("s3.dualstack.cn-northwest-1.amazonaws.com.cn", "cn-northwest-1"),
+            (
+                "s3.dualstack.cn-northwest-1.amazonaws.com.cn",
+                "cn-northwest-1",
+            ),
             ("s3-fips-us-gov-west-1.amazonaws.com", "us-gov-west-1"),
             ("s3-fips.us-gov-west-1.amazonaws.com", "us-gov-west-1"),
             ("s3-fips.us-gov-east-1.amazonaws.com", "us-gov-east-1"),
@@ -418,24 +582,51 @@ mod tests {
             ("s3.dualstack.eu-west-1.amazonaws.com", "eu-west-1"),
             ("s3.amazonaws.com", ""),
             ("s3-external-1.amazonaws.com", ""),
-            ("s3.kubernetesfrontendlb-caf78da2b1f7516c.elb.us-west-2.amazonaws.com", ""),
-            ("s3.kubernetesfrontendlb-caf78da2b1f7516c.elb.amazonaws.com", ""),
-            ("s3.kubernetesfrontendlb-caf78da2b1f7516c.elb.amazonaws.com.cn", ""),
-            ("bucket.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com", "us-east-1"),
-            ("accesspoint.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com", "us-east-1"),
+            (
+                "s3.kubernetesfrontendlb-caf78da2b1f7516c.elb.us-west-2.amazonaws.com",
+                "",
+            ),
+            (
+                "s3.kubernetesfrontendlb-caf78da2b1f7516c.elb.amazonaws.com",
+                "",
+            ),
+            (
+                "s3.kubernetesfrontendlb-caf78da2b1f7516c.elb.amazonaws.com.cn",
+                "",
+            ),
+            (
+                "bucket.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com",
+                "us-east-1",
+            ),
+            (
+                "accesspoint.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com",
+                "us-east-1",
+            ),
             ("s3-fips.us-east-1.amazonaws.com", "us-east-1"),
             ("s3-fips.dualstack.us-west-1.amazonaws.com", "us-west-1"),
             ("s3express-usw2-az1.us-west-2.amazonaws.com", "us-west-2"),
             ("s3express-use1-az5.us-east-1.amazonaws.com", "us-east-1"),
-            ("s3express-apne1-az4.ap-northeast-1.amazonaws.com", "ap-northeast-1"),
-            ("s3express-euc1-az2.eu-central-1.amazonaws.com", "eu-central-1"),
-            ("s3express-usgw1-az3.us-gov-west-1.amazonaws.com", "us-gov-west-1"),
+            (
+                "s3express-apne1-az4.ap-northeast-1.amazonaws.com",
+                "ap-northeast-1",
+            ),
+            (
+                "s3express-euc1-az2.eu-central-1.amazonaws.com",
+                "eu-central-1",
+            ),
+            (
+                "s3express-usgw1-az3.us-gov-west-1.amazonaws.com",
+                "us-gov-west-1",
+            ),
             ("s3express-control.us-west-2.amazonaws.com", "us-west-2"),
             ("storage.googleapis.com:80", ""),
             ("s3.cn-north-1.amazonaws.com.cn:80", "cn-north-1"),
             ("s3.dualstack.cn-north-1.amazonaws.com.cn:80", "cn-north-1"),
             ("s3.cn-northwest-1.amazonaws.com.cn:80", "cn-northwest-1"),
-            ("s3.dualstack.cn-northwest-1.amazonaws.com.cn:80", "cn-northwest-1"),
+            (
+                "s3.dualstack.cn-northwest-1.amazonaws.com.cn:80",
+                "cn-northwest-1",
+            ),
             ("s3-fips-us-gov-west-1.amazonaws.com:80", "us-gov-west-1"),
             ("s3-fips.us-gov-west-1.amazonaws.com:80", "us-gov-west-1"),
             ("s3-fips.us-gov-east-1.amazonaws.com:80", "us-gov-east-1"),
@@ -443,11 +634,26 @@ mod tests {
             ("s3-eu-west-1.amazonaws.com:80", "eu-west-1"),
             ("s3.eu-west-1.amazonaws.com:80", "eu-west-1"),
             ("s3.dualstack.eu-west-1.amazonaws.com:80", "eu-west-1"),
-            ("s3.kubernetesfrontendlb-caf78da2b1f7516c.elb.us-west-2.amazonaws.com:80", ""),
-            ("s3.kubernetesfrontendlb-caf78da2b1f7516c.elb.amazonaws.com:80", ""),
-            ("s3.kubernetesfrontendlb-caf78da2b1f7516c.elb.amazonaws.com.cn:80", ""),
-            ("bucket.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com:80", "us-east-1"),
-            ("accesspoint.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com:80", "us-east-1"),
+            (
+                "s3.kubernetesfrontendlb-caf78da2b1f7516c.elb.us-west-2.amazonaws.com:80",
+                "",
+            ),
+            (
+                "s3.kubernetesfrontendlb-caf78da2b1f7516c.elb.amazonaws.com:80",
+                "",
+            ),
+            (
+                "s3.kubernetesfrontendlb-caf78da2b1f7516c.elb.amazonaws.com.cn:80",
+                "",
+            ),
+            (
+                "bucket.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com:80",
+                "us-east-1",
+            ),
+            (
+                "accesspoint.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com:80",
+                "us-east-1",
+            ),
             ("s3-fips.us-east-1.amazonaws.com:80", "us-east-1"),
             ("s3-fips.dualstack.us-west-1.amazonaws.com:80", "us-west-1"),
             ("192.168.1.1:80", ""),
@@ -485,12 +691,22 @@ mod tests {
             ("https://s3-us-west-1.amazonaws.com", true),
             ("https://s3.us-west-1.amazonaws.com", true),
             ("https://s3.dualstack.us-west-1.amazonaws.com", true),
-            ("https://bucket.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com", true),
-            ("https://accesspoint.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com", true),
+            (
+                "https://bucket.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com",
+                true,
+            ),
+            (
+                "https://accesspoint.vpce-1a2b3c4d-5e6f.s3.us-east-1.vpce.amazonaws.com",
+                true,
+            ),
             ("https://s3express-usw2-az1.us-west-2.amazonaws.com", true),
         ];
         for (endpoint, want) in cases {
-            assert_eq!(is_amazon_endpoint(&parsed_hostname(endpoint)), want, "{endpoint}");
+            assert_eq!(
+                is_amazon_endpoint(&parsed_hostname(endpoint)),
+                want,
+                "{endpoint}"
+            );
         }
     }
 
@@ -511,7 +727,11 @@ mod tests {
                 host: parsed_hostname(endpoint),
                 hostname: parsed_hostname(endpoint),
             };
-            assert_eq!(is_virtual_host_supported(&u, bucket), want, "{endpoint} {bucket}");
+            assert_eq!(
+                is_virtual_host_supported(&u, bucket),
+                want,
+                "{endpoint} {bucket}"
+            );
         }
     }
 
@@ -543,15 +763,35 @@ mod tests {
     fn test_get_endpoint_url() {
         let ok = [
             ("s3.amazonaws.com", true, "https://s3.amazonaws.com"),
-            ("s3.cn-north-1.amazonaws.com.cn", true, "https://s3.cn-north-1.amazonaws.com.cn"),
-            ("s3.cn-northwest-1.amazonaws.com.cn", true, "https://s3.cn-northwest-1.amazonaws.com.cn"),
+            (
+                "s3.cn-north-1.amazonaws.com.cn",
+                true,
+                "https://s3.cn-north-1.amazonaws.com.cn",
+            ),
+            (
+                "s3.cn-northwest-1.amazonaws.com.cn",
+                true,
+                "https://s3.cn-northwest-1.amazonaws.com.cn",
+            ),
             ("s3.amazonaws.com", false, "http://s3.amazonaws.com"),
-            ("s3.cn-north-1.amazonaws.com.cn", false, "http://s3.cn-north-1.amazonaws.com.cn"),
-            ("s3.cn-northwest-1.amazonaws.com.cn", false, "http://s3.cn-northwest-1.amazonaws.com.cn"),
+            (
+                "s3.cn-north-1.amazonaws.com.cn",
+                false,
+                "http://s3.cn-north-1.amazonaws.com.cn",
+            ),
+            (
+                "s3.cn-northwest-1.amazonaws.com.cn",
+                false,
+                "http://s3.cn-northwest-1.amazonaws.com.cn",
+            ),
             ("192.168.1.1:9000", false, "http://192.168.1.1:9000"),
             ("192.168.1.1:9000", true, "https://192.168.1.1:9000"),
             ("s3.amazonaws.com:443", true, "https://s3.amazonaws.com:443"),
-            ("storage.googleapis.com:443", true, "https://storage.googleapis.com:443"),
+            (
+                "storage.googleapis.com:443",
+                true,
+                "https://storage.googleapis.com:443",
+            ),
             ("[::1]", false, "http://[::1]"),
             ("[::1]", true, "https://[::1]"),
             ("[::1]:80", false, "http://[::1]:80"),
@@ -564,13 +804,31 @@ mod tests {
             assert_eq!(format!("{}://{}", u.scheme, u.host), want, "{ep}");
         }
         let errs = [
-            ("13333.123123.-", "Endpoint: 13333.123123.- does not follow ip address or domain name standards."),
-            ("s3.aamzza.-", "Endpoint: s3.aamzza.- does not follow ip address or domain name standards."),
-            ("", "Endpoint:  does not follow ip address or domain name standards."),
+            (
+                "13333.123123.-",
+                "Endpoint: 13333.123123.- does not follow ip address or domain name standards.",
+            ),
+            (
+                "s3.aamzza.-",
+                "Endpoint: s3.aamzza.- does not follow ip address or domain name standards.",
+            ),
+            (
+                "",
+                "Endpoint:  does not follow ip address or domain name standards.",
+            ),
             // isValidEndpointURL branches.
-            ("s3.amazonaws.com/minio", "Endpoint url cannot have fully qualified paths."),
-            ("minio-bucket.s3.amazonaws.com", "Amazon S3 endpoint should be 's3.amazonaws.com'."),
-            ("minio-bucket.storage.googleapis.com", "Google Cloud Storage endpoint should be 'storage.googleapis.com'."),
+            (
+                "s3.amazonaws.com/minio",
+                "Endpoint url cannot have fully qualified paths.",
+            ),
+            (
+                "minio-bucket.s3.amazonaws.com",
+                "Amazon S3 endpoint should be 's3.amazonaws.com'.",
+            ),
+            (
+                "minio-bucket.storage.googleapis.com",
+                "Google Cloud Storage endpoint should be 'storage.googleapis.com'.",
+            ),
         ];
         for (ep, want) in errs {
             assert_eq!(get_endpoint_url(ep, true).unwrap_err(), want, "{ep}");
@@ -580,12 +838,27 @@ mod tests {
     #[test]
     fn test_target_host_and_default_port_stripping() {
         let aws = get_endpoint_url("s3.amazonaws.com", true).unwrap();
-        assert_eq!(target_host(&aws, "eu-west-1", true), "s3.dualstack.eu-west-1.amazonaws.com");
-        assert_eq!(target_host(&aws, "eu-west-1", false), "s3.eu-west-1.amazonaws.com");
-        assert_eq!(target_host(&aws, "unknown-1", true), "s3.dualstack.us-east-1.amazonaws.com");
-        assert_eq!(target_host(&aws, "us-iso-east-1", true), "s3.us-iso-east-1.c2s.ic.gov");
+        assert_eq!(
+            target_host(&aws, "eu-west-1", true),
+            "s3.dualstack.eu-west-1.amazonaws.com"
+        );
+        assert_eq!(
+            target_host(&aws, "eu-west-1", false),
+            "s3.eu-west-1.amazonaws.com"
+        );
+        assert_eq!(
+            target_host(&aws, "unknown-1", true),
+            "s3.dualstack.us-east-1.amazonaws.com"
+        );
+        assert_eq!(
+            target_host(&aws, "us-iso-east-1", true),
+            "s3.us-iso-east-1.c2s.ic.gov"
+        );
         let fips = get_endpoint_url("s3-fips.us-gov-west-1.amazonaws.com", true).unwrap();
-        assert_eq!(target_host(&fips, "us-gov-west-1", true), "s3-fips.us-gov-west-1.amazonaws.com");
+        assert_eq!(
+            target_host(&fips, "us-gov-west-1", true),
+            "s3-fips.us-gov-west-1.amazonaws.com"
+        );
         let minio = get_endpoint_url("minio:443", true).unwrap();
         assert_eq!(target_host(&minio, "us-east-1", true), "minio");
         let minio = get_endpoint_url("minio:9000", true).unwrap();

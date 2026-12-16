@@ -1,11 +1,9 @@
 use mimir_conformance::oracle::{
-    ensure_go_oracle_built, invoke_oracle, ChunkSampleJson, ExemplarJson, HistogramJson,
-    LabelJson, SpanJson, TsdbSeriesFixtureJson, VerifyTsdbDirRequest, VerifyTsdbDirResponse,
+    ensure_go_oracle_built, invoke_oracle, ChunkSampleJson, ExemplarJson, HistogramJson, LabelJson,
+    SpanJson, TsdbSeriesFixtureJson, VerifyTsdbDirRequest, VerifyTsdbDirResponse,
     WriteTsdbFixtureRequest, WriteTsdbFixtureResponse,
 };
-use mimir_tsdb::chunkenc::{
-    CounterResetHint, FloatHistogram, Histogram, HistogramSpan,
-};
+use mimir_tsdb::chunkenc::{CounterResetHint, FloatHistogram, Histogram, HistogramSpan};
 use mimir_tsdb::compact::SampleValue;
 use mimir_tsdb::db::{Tsdb, TsdbOptions};
 use mimir_tsdb::exemplar::Exemplar;
@@ -169,11 +167,7 @@ fn conformance_a_rust_head_wal_wbl_chunks_head_replayed_by_go_tsdb() {
                     app.append_exemplar(
                         ref_float,
                         &s_float_pairs,
-                        Exemplar::new(
-                            Labels::from_pairs([("trace_id", "w2-rust-trace")]),
-                            42.0,
-                            t,
-                        ),
+                        Exemplar::new(Labels::from_pairs([("trace_id", "w2-rust-trace")]), 42.0, t),
                     )
                     .expect("append exemplar");
                 }
@@ -506,18 +500,9 @@ fn conformance_c_go_written_block_and_wal_opened_by_rust_tsdb() {
         let cq = db.chunk_querier(i64::MIN, i64::MAX);
 
         // LabelNames & LabelValues
-        assert_eq!(
-            q.label_names(&[]).unwrap(),
-            vec!["__name__", "job"]
-        );
-        assert_eq!(
-            q.label_values("job", None, &[]).unwrap(),
-            vec!["api", "db"]
-        );
-        assert_eq!(
-            q.label_values_cardinality("__name__", &[]).unwrap(),
-            4
-        );
+        assert_eq!(q.label_names(&[]).unwrap(), vec!["__name__", "job"]);
+        assert_eq!(q.label_values("job", None, &[]).unwrap(), vec!["api", "db"]);
+        assert_eq!(q.label_values_cardinality("__name__", &[]).unwrap(), 4);
         let m_api = LabelMatcher::new(MatchType::Equal, "job", "api").unwrap();
         assert_eq!(
             q.label_values("__name__", None, std::slice::from_ref(&m_api))
@@ -618,7 +603,12 @@ fn conformance_d_rust_checkpoint_truncate_and_multi_block_compaction_verified_by
             let mut r = None;
             for t_idx in 0..100i64 {
                 let id = app
-                    .append_float(r, &pairs, base_ts + t_idx * 1000, (s_idx * 100 + t_idx) as f64)
+                    .append_float(
+                        r,
+                        &pairs,
+                        base_ts + t_idx * 1000,
+                        (s_idx * 100 + t_idx) as f64,
+                    )
                     .unwrap();
                 r = Some(id);
             }

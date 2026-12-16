@@ -46,10 +46,10 @@ use mimir_proto::cortexpb::metric_metadata::MetricType;
 use mimir_proto::grpcutilpb::google_rpc;
 use mimir_proto::ingesterpb;
 use mimir_proto::ingesterpb::ingester_client::IngesterClient;
+use mimir_proto::prost::Message;
 use mimir_tsdb::chunkenc::{CounterResetHint, EncodedChunk, Encoding};
 use mimir_tsdb::compact::SampleValue;
 use mimir_tsdb::querier::chunk_to_samples;
-use mimir_proto::prost::Message;
 use tokio_stream::StreamExt;
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
@@ -128,12 +128,7 @@ struct SideNode {
 }
 
 impl SideNode {
-    async fn boot(
-        which: Impl,
-        tag: &str,
-        dir: &Path,
-        http_client: &reqwest::Client,
-    ) -> Self {
+    async fn boot(which: Impl, tag: &str, dir: &Path, http_client: &reqwest::Client) -> Self {
         let tsdb_dir = dir.join("tsdb");
         let blocks_dir = dir.join("blocks");
         std::fs::create_dir_all(&tsdb_dir).expect("create tsdb dir");
@@ -292,7 +287,11 @@ impl TwinCluster {
         self.rust.proc.sigterm();
         let g_exit = self.go.proc.wait_exit(Duration::from_secs(15));
         let r_exit = self.rust.proc.wait_exit(Duration::from_secs(15));
-        assert!(g_exit.is_some(), "Go failed to exit on SIGTERM:\n{}", self.go.proc.log());
+        assert!(
+            g_exit.is_some(),
+            "Go failed to exit on SIGTERM:\n{}",
+            self.go.proc.log()
+        );
         assert!(
             r_exit.is_some(),
             "Rust failed to exit on SIGTERM:\n{}",
@@ -508,7 +507,9 @@ async fn query_stream_canonical(
             },
         ))
         .await
-        .unwrap_or_else(|e| panic!("{side_name} QueryStream({tenant}, {start_ms}..{end_ms}) failed: {e}"));
+        .unwrap_or_else(|e| {
+            panic!("{side_name} QueryStream({tenant}, {start_ms}..{end_ms}) failed: {e}")
+        });
 
     let mut stream = resp.into_inner();
     let mut series_list: Vec<(LabelPairs, i64)> = Vec::new();
@@ -541,7 +542,10 @@ async fn query_stream_canonical(
             }
         }
     }
-    assert!(saw_eos, "{side_name}: QueryStream ended without is_end_of_series_stream");
+    assert!(
+        saw_eos,
+        "{side_name}: QueryStream ended without is_end_of_series_stream"
+    );
 
     let mut out = Vec::with_capacity(series_list.len());
     for (idx, (labels, _declared_cc)) in series_list.into_iter().enumerate() {
@@ -555,8 +559,9 @@ async fn query_stream_canonical(
             let enc = wire_enc_to_tsdb(wire_enc);
             let parsed = EncodedChunk::from_bytes(enc, ch.data.to_vec())
                 .unwrap_or_else(|e| panic!("{side_name}: decode chunk enc={wire_enc} failed: {e}"));
-            let decoded = chunk_to_samples(&parsed)
-                .unwrap_or_else(|e| panic!("{side_name}: iterate chunk enc={wire_enc} failed: {e:?}"));
+            let decoded = chunk_to_samples(&parsed).unwrap_or_else(|e| {
+                panic!("{side_name}: iterate chunk enc={wire_enc} failed: {e:?}")
+            });
             if let (Some(first), Some(last)) = (decoded.first(), decoded.last()) {
                 assert_eq!(
                     first.t, ch.start_timestamp_ms,
@@ -595,9 +600,17 @@ async fn query_stream_canonical(
                         z_cnt: h.zero_count,
                         cnt: h.count,
                         sum_bits: h.sum.to_bits(),
-                        p_spans: h.positive_spans.iter().map(|sp| (sp.offset, sp.length)).collect(),
+                        p_spans: h
+                            .positive_spans
+                            .iter()
+                            .map(|sp| (sp.offset, sp.length))
+                            .collect(),
                         p_buckets: h.positive_buckets.clone(),
-                        n_spans: h.negative_spans.iter().map(|sp| (sp.offset, sp.length)).collect(),
+                        n_spans: h
+                            .negative_spans
+                            .iter()
+                            .map(|sp| (sp.offset, sp.length))
+                            .collect(),
                         n_buckets: h.negative_buckets.clone(),
                         custom_bits: h.custom_values.iter().map(|v| v.to_bits()).collect(),
                     },
@@ -611,9 +624,17 @@ async fn query_stream_canonical(
                         z_cnt_bits: fh.zero_count.to_bits(),
                         cnt_bits: fh.count.to_bits(),
                         sum_bits: fh.sum.to_bits(),
-                        p_spans: fh.positive_spans.iter().map(|sp| (sp.offset, sp.length)).collect(),
+                        p_spans: fh
+                            .positive_spans
+                            .iter()
+                            .map(|sp| (sp.offset, sp.length))
+                            .collect(),
                         p_bucket_bits: fh.positive_buckets.iter().map(|v| v.to_bits()).collect(),
-                        n_spans: fh.negative_spans.iter().map(|sp| (sp.offset, sp.length)).collect(),
+                        n_spans: fh
+                            .negative_spans
+                            .iter()
+                            .map(|sp| (sp.offset, sp.length))
+                            .collect(),
                         n_bucket_bits: fh.negative_buckets.iter().map(|v| v.to_bits()).collect(),
                         custom_bits: fh.custom_values.iter().map(|v| v.to_bits()).collect(),
                     },
@@ -875,7 +896,9 @@ async fn collect_full_read_snapshot(
             ingesterpb::ExemplarQueryRequest {
                 start_timestamp_ms: min_t,
                 end_timestamp_ms: max_t,
-                matchers: vec![ingesterpb::LabelMatchers { matchers: any_name.clone() }],
+                matchers: vec![ingesterpb::LabelMatchers {
+                    matchers: any_name.clone(),
+                }],
             },
         ))
         .await
@@ -890,7 +913,13 @@ async fn collect_full_read_snapshot(
             let mut exs: Vec<_> = ts
                 .exemplars
                 .into_iter()
-                .map(|e| (e.timestamp_ms, e.value.to_bits(), canonical_labels(e.labels)))
+                .map(|e| {
+                    (
+                        e.timestamp_ms,
+                        e.value.to_bits(),
+                        canonical_labels(e.labels),
+                    )
+                })
                 .collect();
             exs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
             (lbls, exs)
@@ -1380,13 +1409,18 @@ impl TenantModel {
 
         // 4. NHCB custom-bucket histograms (`schema = -53`, both integer and float)
         let nhcb_bounds_sets: [Vec<f64>; 2] = [
-            vec![0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0],
+            vec![
+                0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+            ],
             vec![0.000125, 0.5, 1.5, 12.75, 100.0, 99999.5],
         ];
         series.push(TrackedSeries {
             metric_name: "w9_nhcb_int_duration_seconds".to_string(),
             labels: vec![
-                ("__name__".to_string(), "w9_nhcb_int_duration_seconds".to_string()),
+                (
+                    "__name__".to_string(),
+                    "w9_nhcb_int_duration_seconds".to_string(),
+                ),
                 ("env".to_string(), "prod".to_string()),
                 ("instance".to_string(), "nhcb-int-0".to_string()),
                 ("job".to_string(), "api".to_string()),
@@ -1432,7 +1466,12 @@ impl TenantModel {
     /// Generates one randomized `cortexpb::WriteRequest` batch mixing in-order floats, OOO floats,
     /// integer/float native histograms, NHCB histograms, counter resets, `StaleNaN`, exemplars,
     /// metadata mutations, and optional series churn.
-    fn next_write_request(&mut self, rng: &mut Rng, step: usize, target_base_t: i64) -> cortexpb::WriteRequest {
+    fn next_write_request(
+        &mut self,
+        rng: &mut Rng,
+        step: usize,
+        target_base_t: i64,
+    ) -> cortexpb::WriteRequest {
         let mut timeseries = Vec::new();
         let mut metadata = Vec::new();
 
@@ -1619,7 +1658,8 @@ impl TenantModel {
             // Advance in-order timestamp monotonically, jumping to `target_base_t` when phase advances
             // (e.g. crossing a 2h chunk rollover boundary).
             let step_delta = rng.gen_range_i64(1_000, 15_000);
-            let next_t = (s.in_order_t + step_delta).max(target_base_t + rng.gen_range_i64(0, 2_000));
+            let next_t =
+                (s.in_order_t + step_delta).max(target_base_t + rng.gen_range_i64(0, 2_000));
             s.in_order_t = next_t;
             s.seen_timestamps.push(next_t);
 
@@ -1867,7 +1907,11 @@ impl TenantModel {
                         }
                     }
                 }
-                SeriesKind::NhcbInt { bounds, counts, sum } => {
+                SeriesKind::NhcbInt {
+                    bounds,
+                    counts,
+                    sum,
+                } => {
                     if emit_stale {
                         cortexpb::TimeSeries {
                             labels: to_label_pairs(&s.labels),
@@ -1917,7 +1961,11 @@ impl TenantModel {
                         }
                     }
                 }
-                SeriesKind::NhcbFloat { bounds, counts, sum } => {
+                SeriesKind::NhcbFloat {
+                    bounds,
+                    counts,
+                    sum,
+                } => {
                     if emit_stale {
                         cortexpb::TimeSeries {
                             labels: to_label_pairs(&s.labels),
@@ -2184,10 +2232,11 @@ async fn run_stateful_seed(seed: u64, steps_per_phase: usize) {
         let global_step = steps_per_phase + step;
 
         for &tenant in &TENANTS {
-            let req = models
-                .get_mut(tenant)
-                .unwrap()
-                .next_write_request(&mut rng, global_step, base_t);
+            let req =
+                models
+                    .get_mut(tenant)
+                    .unwrap()
+                    .next_write_request(&mut rng, global_step, base_t);
             push_and_assert_parity(
                 &mut cluster,
                 &format!("seed={seed:#x} phase2 step={step}"),
@@ -2197,7 +2246,7 @@ async fn run_stateful_seed(seed: u64, steps_per_phase: usize) {
             .await;
         }
 
-                if step % 6 == 5 || step + 1 == steps_per_phase {
+        if step % 6 == 5 || step + 1 == steps_per_phase {
             let narrow_s = boundary - 4 * 3_600_000;
             let narrow_e = phase2_post_flush + (step as i64) * 5_000;
             for &tenant in &TENANTS {
@@ -2248,10 +2297,11 @@ async fn run_stateful_seed(seed: u64, steps_per_phase: usize) {
         let global_step = steps_per_phase * 2 + step;
 
         for &tenant in &TENANTS {
-            let req = models
-                .get_mut(tenant)
-                .unwrap()
-                .next_write_request(&mut rng, global_step, base_t);
+            let req =
+                models
+                    .get_mut(tenant)
+                    .unwrap()
+                    .next_write_request(&mut rng, global_step, base_t);
             push_and_assert_parity(
                 &mut cluster,
                 &format!("seed={seed:#x} phase3 step={step}"),
@@ -2353,10 +2403,7 @@ fn repro_bug1_wide_sparse_nhcb_int_histogram_recode_live_differential() {
 
         let req1 = cortexpb::WriteRequest {
             timeseries: vec![cortexpb::TimeSeries {
-                labels: vec![
-                    lp("__name__", "w9_wide_nhcb_hist"),
-                    lp("job", "api"),
-                ],
+                labels: vec![lp("__name__", "w9_wide_nhcb_hist"), lp("job", "api")],
                 histograms: vec![build_int_histogram(
                     t_in_order - 10_000,
                     NHCB_SCHEMA,
@@ -2382,10 +2429,7 @@ fn repro_bug1_wide_sparse_nhcb_int_histogram_recode_live_differential() {
         counts2[250] = 1;
         let req2 = cortexpb::WriteRequest {
             timeseries: vec![cortexpb::TimeSeries {
-                labels: vec![
-                    lp("__name__", "w9_wide_nhcb_hist"),
-                    lp("job", "api"),
-                ],
+                labels: vec![lp("__name__", "w9_wide_nhcb_hist"), lp("job", "api")],
                 histograms: vec![build_int_histogram(
                     t_in_order,
                     NHCB_SCHEMA,
@@ -2404,7 +2448,13 @@ fn repro_bug1_wide_sparse_nhcb_int_histogram_recode_live_differential() {
             source: cortexpb::write_request::SourceEnum::Api as i32,
             ..Default::default()
         };
-        push_and_assert_parity(&mut cluster, "wide-nhcb-push2-recode-in-place", "t-std", req2).await;
+        push_and_assert_parity(
+            &mut cluster,
+            "wide-nhcb-push2-recode-in-place",
+            "t-std",
+            req2,
+        )
+        .await;
 
         cluster.stop();
     });
@@ -2437,10 +2487,7 @@ fn repro_bug2_ooo_compaction_xor2_overlap_encoding_divergence() {
         // Push 32 OOO samples filling `ooo_head_chunk` to default `out_of_order_capacity_max = 32`,
         // then push a 33rd OOO sample at `t_anchor - 155_000` which cuts the 32-sample
         // `oooMmappedChunk` (`EncXOR2`) and starts a new `oooHeadChunk` (`EncXOR2`) overlapping it!
-        let mut ooo_timestamps: Vec<i64> = (1..=32)
-            .rev()
-            .map(|k| t_anchor - k * 10_000)
-            .collect();
+        let mut ooo_timestamps: Vec<i64> = (1..=32).rev().map(|k| t_anchor - k * 10_000).collect();
         ooo_timestamps.push(t_anchor - 155_000);
         for (idx, ts) in ooo_timestamps.into_iter().enumerate() {
             let req = cortexpb::WriteRequest {
@@ -2719,4 +2766,3 @@ fn repro_bug4_compaction_partial_boundary_coalesces_disjoint_histogram_chunks() 
         );
     });
 }
-

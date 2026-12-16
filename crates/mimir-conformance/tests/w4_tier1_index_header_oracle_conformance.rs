@@ -1,5 +1,5 @@
 //! Wave 4 Tier-1 binary and sparse index-header differential conformance.
-//! 
+//!
 //! Bidirectional: Go reads Rust-written headers and Rust reads Go-written
 //! headers. Covers UTF-8 symbols, missing postings, sparse sampling and
 //! symbol lookup failures.
@@ -14,22 +14,53 @@ fn build_test_index_series() -> Vec<IndexSeriesJson> {
         series.push(IndexSeriesJson {
             ref_id: i + 1,
             labels: vec![
-                LabelJson { name: "__name__".into(), value: format!("metric_{:03}", i % 7) },
-                LabelJson { name: "cluster".into(), value: format!("cluster-{}", i % 3) },
-                LabelJson { name: "instance".into(), value: format!("host-{i:03}") },
-                LabelJson { name: "job".into(), value: if i % 2 == 0 { "api".into() } else { "worker".into() } },
-                LabelJson { name: "unicode_标签".into(), value: format!("值-{}-αβ", i % 5) },
+                LabelJson {
+                    name: "__name__".into(),
+                    value: format!("metric_{:03}", i % 7),
+                },
+                LabelJson {
+                    name: "cluster".into(),
+                    value: format!("cluster-{}", i % 3),
+                },
+                LabelJson {
+                    name: "instance".into(),
+                    value: format!("host-{i:03}"),
+                },
+                LabelJson {
+                    name: "job".into(),
+                    value: if i % 2 == 0 {
+                        "api".into()
+                    } else {
+                        "worker".into()
+                    },
+                },
+                LabelJson {
+                    name: "unicode_标签".into(),
+                    value: format!("值-{}-αβ", i % 5),
+                },
             ],
             chunks: vec![
-                IndexChunkJson { ref_id: i * 10 + 1, min_time: -1000 + i as i64, max_time: 2000 + i as i64 },
-                IndexChunkJson { ref_id: i * 10 + 2, min_time: 2001 + i as i64, max_time: 4000 + i as i64 },
+                IndexChunkJson {
+                    ref_id: i * 10 + 1,
+                    min_time: -1000 + i as i64,
+                    max_time: 2000 + i as i64,
+                },
+                IndexChunkJson {
+                    ref_id: i * 10 + 2,
+                    min_time: 2001 + i as i64,
+                    max_time: 4000 + i as i64,
+                },
             ],
         });
     }
     series
 }
 
-fn write_rust_index(dir: &std::path::Path, block_id: &str, series: &[IndexSeriesJson]) -> std::path::PathBuf {
+fn write_rust_index(
+    dir: &std::path::Path,
+    block_id: &str,
+    series: &[IndexSeriesJson],
+) -> std::path::PathBuf {
     use mimir_tsdb::chunks_block::ChunkMeta;
     use mimir_tsdb::index::IndexWriter;
     use mimir_tsdb::labels::Labels;
@@ -51,13 +82,22 @@ fn write_rust_index(dir: &std::path::Path, block_id: &str, series: &[IndexSeries
     }
     let mut sorted: Vec<_> = series.iter().collect();
     sorted.sort_by(|a, b| {
-        let la: Vec<(&str, &str)> = a.labels.iter().map(|l| (l.name.as_str(), l.value.as_str())).collect();
-        let lb: Vec<(&str, &str)> = b.labels.iter().map(|l| (l.name.as_str(), l.value.as_str())).collect();
+        let la: Vec<(&str, &str)> = a
+            .labels
+            .iter()
+            .map(|l| (l.name.as_str(), l.value.as_str()))
+            .collect();
+        let lb: Vec<(&str, &str)> = b
+            .labels
+            .iter()
+            .map(|l| (l.name.as_str(), l.value.as_str()))
+            .collect();
         la.cmp(&lb)
     });
     let mut next_chunk_ref = 1u64;
     for (i, s) in sorted.iter().enumerate() {
-        let labels = Labels::from_pairs(s.labels.iter().map(|l| (l.name.as_str(), l.value.as_str())));
+        let labels =
+            Labels::from_pairs(s.labels.iter().map(|l| (l.name.as_str(), l.value.as_str())));
         let chunks: Vec<ChunkMeta> = s
             .chunks
             .iter()
@@ -72,7 +112,9 @@ fn write_rust_index(dir: &std::path::Path, block_id: &str, series: &[IndexSeries
                 chunk
             })
             .collect();
-        writer.add_series((i + 1) as u64, &labels, &chunks).expect("series");
+        writer
+            .add_series((i + 1) as u64, &labels, &chunks)
+            .expect("series");
     }
     writer.close().expect("close index");
     path
@@ -111,7 +153,9 @@ fn rust_header_snapshot(
     let index_factory = mimir_storage::indexheader::index::InMemoryDecbufFactory::new(
         std::sync::Arc::<[u8]>::from(bytes.clone().into_boxed_slice()),
     );
-    let sparse_symbols = sparse_values_from_symbols_table(&index_factory, index_toc.symbols as usize, false).unwrap();
+    let sparse_symbols =
+        sparse_values_from_symbols_table(&index_factory, index_toc.symbols as usize, false)
+            .unwrap();
     let sparse_postings = sparse_values_from_postings_offsets_table(
         &index_factory,
         index_toc.postings_table as usize,
@@ -120,16 +164,24 @@ fn rust_header_snapshot(
         false,
     )
     .unwrap();
-    let symbols_reader = new_symbols_table_reader(INDEX_FORMAT_V2, std::sync::Arc::new(header_factory), toc.symbols as usize, sparse_symbols).unwrap();
+    let symbols_reader = new_symbols_table_reader(
+        INDEX_FORMAT_V2,
+        std::sync::Arc::new(header_factory),
+        toc.symbols as usize,
+        sparse_symbols,
+    )
+    .unwrap();
     let mut symbols = std::collections::BTreeMap::new();
     for id in 0..symbols_reader_count(&symbols_reader) {
         symbols.insert(id, symbols_reader.lookup(id).unwrap());
     }
     let postings_reader = new_postings_offsets_table_reader(
         INDEX_FORMAT_V2,
-        std::sync::Arc::new(mimir_storage::indexheader::index::InMemoryDecbufFactory::new(
-            std::sync::Arc::<[u8]>::from(bytes.clone().into_boxed_slice()),
-        )),
+        std::sync::Arc::new(
+            mimir_storage::indexheader::index::InMemoryDecbufFactory::new(
+                std::sync::Arc::<[u8]>::from(bytes.clone().into_boxed_slice()),
+            ),
+        ),
         index_toc.postings_table as usize,
         sparse_postings,
         sparse_factor,
@@ -195,7 +247,11 @@ fn slice4_index_header_bidirectional_matches_go() {
     .expect("go index-header-write v1");
     assert!(go_header.error.is_empty(), "go header: {}", go_header.error);
     let go_header_path = std::path::PathBuf::from(&go_header.header_path);
-    assert!(go_header_path.exists(), "missing {}", go_header_path.display());
+    assert!(
+        go_header_path.exists(),
+        "missing {}",
+        go_header_path.display()
+    );
 
     let go_sparse: IndexHeaderWriteResp = invoke_oracle(
         "index-header-write",
@@ -210,7 +266,11 @@ fn slice4_index_header_bidirectional_matches_go() {
     .expect("go sparse write");
     assert!(go_sparse.error.is_empty(), "go sparse: {}", go_sparse.error);
     let go_sparse_path = std::path::PathBuf::from(&go_sparse.sparse_path);
-    assert!(go_sparse_path.exists(), "missing {}", go_sparse_path.display());
+    assert!(
+        go_sparse_path.exists(),
+        "missing {}",
+        go_sparse_path.display()
+    );
 
     // Go's own reader must see the Rust-written index-header and sparse
     // header consistently.
@@ -223,16 +283,35 @@ fn slice4_index_header_bidirectional_matches_go() {
             sparse_factor: 2,
             symbol_ids: (0..60).collect(),
             postings: vec![
-                LabelJson { name: "__name__".into(), value: "metric_003".into() },
-                LabelJson { name: "cluster".into(), value: "cluster-1".into() },
-                LabelJson { name: "job".into(), value: "api".into() },
-                LabelJson { name: "job".into(), value: "absent".into() },
-                LabelJson { name: "unicode_标签".into(), value: "值-2-αβ".into() },
+                LabelJson {
+                    name: "__name__".into(),
+                    value: "metric_003".into(),
+                },
+                LabelJson {
+                    name: "cluster".into(),
+                    value: "cluster-1".into(),
+                },
+                LabelJson {
+                    name: "job".into(),
+                    value: "api".into(),
+                },
+                LabelJson {
+                    name: "job".into(),
+                    value: "absent".into(),
+                },
+                LabelJson {
+                    name: "unicode_标签".into(),
+                    value: "值-2-αβ".into(),
+                },
             ],
         },
     )
     .expect("go index-header-read");
-    assert!(go_read.errors.is_empty(), "go read errors: {:?}", go_read.errors);
+    assert!(
+        go_read.errors.is_empty(),
+        "go read errors: {:?}",
+        go_read.errors
+    );
     assert_eq!(go_read.version, 1);
     assert!(go_read.missing_postings.contains(&"job=absent".to_string()));
     assert_eq!(go_read.label_names, {
@@ -240,7 +319,11 @@ fn slice4_index_header_bidirectional_matches_go() {
         names.sort();
         names
     });
-    assert!(go_read.label_values.get("unicode_标签").unwrap().contains(&"值-2-αβ".to_string()));
+    assert!(go_read
+        .label_values
+        .get("unicode_标签")
+        .unwrap()
+        .contains(&"值-2-αβ".to_string()));
 
     let (rust_version, rust_symbols, rust_names, rust_values, rust_postings) =
         rust_header_snapshot(&rust_index, &go_header_path, 2);
@@ -249,7 +332,11 @@ fn slice4_index_header_bidirectional_matches_go() {
     assert_eq!(rust_values, go_read.label_values);
     assert_eq!(rust_symbols.len(), go_read.symbols.len());
     for (id, sym) in &rust_symbols {
-        assert_eq!(go_read.symbols.get(&id.to_string()), Some(sym), "symbol {id}");
+        assert_eq!(
+            go_read.symbols.get(&id.to_string()),
+            Some(sym),
+            "symbol {id}"
+        );
     }
     assert_eq!(go_read.postings.len(), 4);
     for (key, range) in &go_read.postings {
@@ -288,25 +375,56 @@ fn slice4_index_header_bidirectional_matches_go() {
                 sparse_factor: 2,
                 symbol_ids: (0..rust_symbols.len() as u32).collect(),
                 postings: vec![
-                    LabelJson { name: "__name__".into(), value: "metric_003".into() },
-                    LabelJson { name: "cluster".into(), value: "cluster-1".into() },
-                    LabelJson { name: "job".into(), value: "api".into() },
-                    LabelJson { name: "unicode_标签".into(), value: "值-2-αβ".into() },
+                    LabelJson {
+                        name: "__name__".into(),
+                        value: "metric_003".into(),
+                    },
+                    LabelJson {
+                        name: "cluster".into(),
+                        value: "cluster-1".into(),
+                    },
+                    LabelJson {
+                        name: "job".into(),
+                        value: "api".into(),
+                    },
+                    LabelJson {
+                        name: "unicode_标签".into(),
+                        value: "值-2-αβ".into(),
+                    },
                 ],
             },
         )
         .expect("go reads rust header");
-        assert!(go_check.errors.is_empty(), "v{version} go errors: {:?}", go_check.errors);
+        assert!(
+            go_check.errors.is_empty(),
+            "v{version} go errors: {:?}",
+            go_check.errors
+        );
         assert_eq!(go_check.version, version);
-        assert_eq!(go_check.symbols.len(), rust_symbols.len(), "v{version} symbols");
+        assert_eq!(
+            go_check.symbols.len(),
+            rust_symbols.len(),
+            "v{version} symbols"
+        );
         assert_eq!(go_check.label_names, rust_names, "v{version} label names");
-        assert_eq!(go_check.label_values, rust_values, "v{version} label values");
+        assert_eq!(
+            go_check.label_values, rust_values,
+            "v{version} label values"
+        );
         assert_eq!(go_check.postings.len(), 4, "v{version} postings");
         for (id, sym) in &rust_symbols {
-            assert_eq!(go_check.symbols.get(&id.to_string()), Some(sym), "v{version} symbol {id}");
+            assert_eq!(
+                go_check.symbols.get(&id.to_string()),
+                Some(sym),
+                "v{version} symbol {id}"
+            );
         }
         for (key, range) in &go_check.postings {
-            assert_eq!(rust_postings.get(key), Some(range), "v{version} postings {key}");
+            assert_eq!(
+                rust_postings.get(key),
+                Some(range),
+                "v{version} postings {key}"
+            );
         }
     }
 
@@ -339,12 +457,12 @@ fn slice4_index_header_bidirectional_matches_go() {
         symbols: Some(sparse_symbols_to_proto(&sparse_symbols)),
         postings_offset_table: Some(sparse_postings_offsets_table_to_proto(&sparse_postings, 2)),
     };
-    let rust_sparse_path = dir
-        .path()
-        .join(block_id)
-        .join(SPARSE_INDEX_HEADER_FILENAME);
-    mimir_storage::indexheader::stream_binary_reader::write_sparse_header_proto_to_disk(&rust_sparse_path, &rust_sparse_proto)
-        .expect("rust sparse write");
+    let rust_sparse_path = dir.path().join(block_id).join(SPARSE_INDEX_HEADER_FILENAME);
+    mimir_storage::indexheader::stream_binary_reader::write_sparse_header_proto_to_disk(
+        &rust_sparse_path,
+        &rust_sparse_proto,
+    )
+    .expect("rust sparse write");
 
     let go_sparse_read: SparseReadResp = invoke_oracle(
         "w4-sparse-read",
@@ -354,10 +472,17 @@ fn slice4_index_header_bidirectional_matches_go() {
         },
     )
     .expect("go sparse read rust output");
-    assert!(go_sparse_read.error.is_empty(), "go sparse read: {}", go_sparse_read.error);
+    assert!(
+        go_sparse_read.error.is_empty(),
+        "go sparse read: {}",
+        go_sparse_read.error
+    );
     assert_eq!(go_sparse_read.symbols_count, sparse_symbols.count());
     assert_eq!(go_sparse_read.sampling_factor, 2);
-    assert_eq!(go_sparse_read.symbol_offsets.len(), sparse_symbols.num_offsets());
+    assert_eq!(
+        go_sparse_read.symbol_offsets.len(),
+        sparse_symbols.num_offsets()
+    );
     assert_eq!(go_sparse_read.postings.len(), sparse_postings.len());
     for (name, posting) in &sparse_postings {
         let expected = SparsePostingJson {
@@ -369,7 +494,11 @@ fn slice4_index_header_bidirectional_matches_go() {
                 .collect(),
             last_val_offset: posting.last_val_offset(),
         };
-        assert_eq!(go_sparse_read.postings.get(name), Some(&expected), "sparse {name}");
+        assert_eq!(
+            go_sparse_read.postings.get(name),
+            Some(&expected),
+            "sparse {name}"
+        );
     }
 
     // And Go-built sparse header must decode identically in Rust.

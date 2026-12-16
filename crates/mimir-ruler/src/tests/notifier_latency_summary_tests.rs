@@ -72,7 +72,14 @@ async fn latency_summary_child_is_created_by_first_success_and_retired_with_the_
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let before = loop {
         let families = reg.gather();
-        if series(&families, "cortex_prometheus_notifications_queue_length", "tenant", &url).is_some() {
+        if series(
+            &families,
+            "cortex_prometheus_notifications_queue_length",
+            "tenant",
+            &url,
+        )
+        .is_some()
+        {
             break families;
         }
         assert!(
@@ -110,7 +117,10 @@ async fn latency_summary_child_is_created_by_first_success_and_retired_with_the_
         if sent >= 1.0 {
             break;
         }
-        assert!(tokio::time::Instant::now() < deadline, "alert was never sent");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "alert was never sent"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 

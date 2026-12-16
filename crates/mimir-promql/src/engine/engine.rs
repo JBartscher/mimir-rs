@@ -1068,8 +1068,12 @@ impl Query {
             logger.log_query(&self.query, &stats, err);
         }
         self.metrics.current_queries.dec();
-        self.metrics.query_samples.inc_by(stats.total_samples.max(0) as f64);
-        self.metrics.query_samples_read.inc_by(stats.samples_read.max(0) as f64);
+        self.metrics
+            .query_samples
+            .inc_by(stats.total_samples.max(0) as f64);
+        self.metrics
+            .query_samples_read
+            .inc_by(stats.samples_read.max(0) as f64);
         drop(stats);
         self.finish_tracker();
         match result {
@@ -1159,8 +1163,7 @@ impl Query {
         let engine_closed = self.engine_closed.clone();
         let deadline = self.deadline();
         Arc::new(move || {
-            if engine_closed.load(AtomicOrdering::Acquire) || cancel.load(AtomicOrdering::Acquire)
-            {
+            if engine_closed.load(AtomicOrdering::Acquire) || cancel.load(AtomicOrdering::Acquire) {
                 return Some(EngineError::QueryCanceled);
             }
             deadline
@@ -1189,14 +1192,18 @@ impl Query {
         let querier = match self.queryable.querier(mint, maxt) {
             Ok(querier) => querier,
             Err(err) => {
-                self.metrics.query_prepare_time.observe(prepare_start.elapsed());
+                self.metrics
+                    .query_prepare_time
+                    .observe(prepare_start.elapsed());
                 return Err(EngineError::Storage(err));
             }
         };
         let mut expr = self.statement.expr.clone();
         let mut selector_store: SelectorStore = HashMap::new();
         let populated = populate_series(self, querier.as_ref(), &expr, &mut selector_store);
-        self.metrics.query_prepare_time.observe(prepare_start.elapsed());
+        self.metrics
+            .query_prepare_time
+            .observe(prepare_start.elapsed());
         populated?;
         set_offset_for_at_modifier(self.start_ms, &mut expr);
         let is_instant = self.start_ms == self.end_ms && self.step_ms == 0;
@@ -3232,7 +3239,11 @@ impl Evaluator {
                     ItemType::TopK | ItemType::BottomK => {
                         if is_hist {
                             group.seen = false;
-                            let name = if op == ItemType::TopK { "topk" } else { "bottomk" };
+                            let name = if op == ItemType::TopK {
+                                "topk"
+                            } else {
+                                "bottomk"
+                            };
                             warnings.add(annotations::histogram_ignored_in_aggregation_info(
                                 name, agg_pos,
                             ));
@@ -3871,16 +3882,18 @@ impl Evaluator {
         let repl = string_from_arg(&c.args.0[2]);
         let src = string_from_arg(&c.args.0[3]);
         let regex_str = string_from_arg(&c.args.0[4]);
-        let translated = mimir_tsdb::go_regexp_syntax::translate_to_rust(&regex_str).map_err(|_| {
-            EngineError::InvalidQuery(format!(
-                "invalid regular expression in label_replace(): {regex_str}"
-            ))
-        })?;
-        let regex = regex::Regex::new(&format!(r"\A(?s:{})\z", translated.pattern)).map_err(|_| {
-            EngineError::InvalidQuery(format!(
-                "invalid regular expression in label_replace(): {regex_str}"
-            ))
-        })?;
+        let translated =
+            mimir_tsdb::go_regexp_syntax::translate_to_rust(&regex_str).map_err(|_| {
+                EngineError::InvalidQuery(format!(
+                    "invalid regular expression in label_replace(): {regex_str}"
+                ))
+            })?;
+        let regex =
+            regex::Regex::new(&format!(r"\A(?s:{})\z", translated.pattern)).map_err(|_| {
+                EngineError::InvalidQuery(format!(
+                    "invalid regular expression in label_replace(): {regex_str}"
+                ))
+            })?;
         let raw_dst = match &c.args.0[1] {
             crate::ast::Expr::StringLiteral(s) => s.raw.clone(),
             _ => dst.as_bytes().to_vec(),
@@ -6483,7 +6496,14 @@ pub fn vector_elem_binop_public(
     return_bool: bool,
     warnings: &mut Annotations,
 ) -> Result<Option<Sample>, EngineError> {
-    vector_elem_binop(op, lhs, rhs, return_bool, warnings, PositionRange::default())
+    vector_elem_binop(
+        op,
+        lhs,
+        rhs,
+        return_bool,
+        warnings,
+        PositionRange::default(),
+    )
 }
 
 pub fn subquery_time_range(

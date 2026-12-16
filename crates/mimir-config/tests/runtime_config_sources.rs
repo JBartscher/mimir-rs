@@ -12,11 +12,11 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use mimir_config::runtime_config::RuntimeConfigHttpObserver;
 use mimir_config::{
     GoDuration, InstanceLimits, LimitsConfig, RuntimeConfigConfig, RuntimeConfigManager,
     StringSliceCSV,
 };
-use mimir_config::runtime_config::RuntimeConfigHttpObserver;
 use parking_lot::Mutex;
 
 // ---------------------------------------------------------------------------------------------
@@ -138,7 +138,11 @@ fn serve_conn(stream: TcpStream, resp: Arc<Mutex<Response>>, reqs: Arc<Mutex<Vec
             r.status,
             r.content_type,
             r.body.len(),
-            if r.gzip { "Content-Encoding: gzip\r\n" } else { "" },
+            if r.gzip {
+                "Content-Encoding: gzip\r\n"
+            } else {
+                ""
+            },
             if close { "Connection: close\r\n" } else { "" }
         );
         if stream.write_all(head.as_bytes()).is_err() || stream.write_all(&r.body).is_err() {
@@ -206,8 +210,11 @@ async fn http_source_can_be_loaded_from_async_context() {
 fn http_and_file_sources_merge_left_to_right() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("base.yaml");
-    std::fs::write(&file, overrides("t1", 1) + "  t2:\n    max_global_series_per_user: 2\n")
-        .unwrap();
+    std::fs::write(
+        &file,
+        overrides("t1", 1) + "  t2:\n    max_global_series_per_user: 2\n",
+    )
+    .unwrap();
     let srv = TestServer::start(Response::ok(&overrides("t2", 20)));
     let mgr = new_mgr(rt_cfg(&[file.to_str().unwrap(), &srv.url("/o.yaml")])).unwrap();
     assert_eq!(series_limit(&mgr, "t1"), Some(1));
@@ -222,18 +229,35 @@ fn http_content_coding_is_independent_of_filename_compression() {
         enc.finish().unwrap()
     }
     let yaml = overrides("acme", 123);
-    for (file, bytes) in [("/rt.yaml", yaml.as_bytes().to_vec()), ("/rt.yaml.gz", gzip(yaml.as_bytes()))] {
-        let srv = TestServer::start(Response { body: gzip(&bytes), gzip: true, ..Response::ok("") });
+    for (file, bytes) in [
+        ("/rt.yaml", yaml.as_bytes().to_vec()),
+        ("/rt.yaml.gz", gzip(yaml.as_bytes())),
+    ] {
+        let srv = TestServer::start(Response {
+            body: gzip(&bytes),
+            gzip: true,
+            ..Response::ok("")
+        });
         let mgr = new_mgr(rt_cfg(&[&srv.url(file)])).unwrap();
         assert_eq!(series_limit(&mgr, "acme"), Some(123));
-        assert_eq!(srv.requests.lock()[0].header("accept-encoding"), Some("gzip"));
+        assert_eq!(
+            srv.requests.lock()[0].header("accept-encoding"),
+            Some("gzip")
+        );
     }
 }
 
 #[test]
 fn explicit_default_ports_distinguish_sanitized_source_ids() {
-    let cfg = rt_cfg(&["http://user:pass@cfg:80/rt?q=secret#frag", "http://cfg/rt", "https://[::1]:443/rt"]);
-    assert_eq!(mimir_config::runtime_config_source_ids(&cfg).unwrap(), ["http://cfg:80/rt", "http://cfg/rt", "https://[::1]:443/rt"]);
+    let cfg = rt_cfg(&[
+        "http://user:pass@cfg:80/rt?q=secret#frag",
+        "http://cfg/rt",
+        "https://[::1]:443/rt",
+    ]);
+    assert_eq!(
+        mimir_config::runtime_config_source_ids(&cfg).unwrap(),
+        ["http://cfg:80/rt", "http://cfg/rt", "https://[::1]:443/rt"]
+    );
 }
 
 #[test]
@@ -245,7 +269,9 @@ fn http_non_2xx_fails_the_load() {
     let url = srv.url("/rt.yaml");
     let err = new_mgr(rt_cfg(&[&url])).err().unwrap();
     assert!(
-        err.contains(&format!("failed to load runtime config: read \"{url}\": HTTP 500 from {url}")),
+        err.contains(&format!(
+            "failed to load runtime config: read \"{url}\": HTTP 500 from {url}"
+        )),
         "{err}"
     );
 }
@@ -265,7 +291,10 @@ fn http_failure_policies() {
 
     // optional-keep-last-value-on-failure: keeps the last good value on failure.
     srv.set(Response::ok(&overrides("t1", 4)));
-    let mgr = new_mgr(rt_cfg(&[&format!("{url};optional-keep-last-value-on-failure")])).unwrap();
+    let mgr = new_mgr(rt_cfg(&[&format!(
+        "{url};optional-keep-last-value-on-failure"
+    )]))
+    .unwrap();
     assert_eq!(series_limit(&mgr, "t1"), Some(4));
     srv.set(Response {
         status: 500,
@@ -285,7 +314,10 @@ fn http_client_timeout_is_honoured() {
     cfg.http_client_timeout = GoDuration::from_millis(200);
     let start = std::time::Instant::now();
     let err = new_mgr(cfg).err().unwrap();
-    assert!(start.elapsed() < Duration::from_secs(2), "timeout not applied");
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "timeout not applied"
+    );
     assert!(err.contains("Client.Timeout exceeded"), "{err}");
 }
 
@@ -306,7 +338,11 @@ fn http_keep_alives_can_be_enabled() {
         .lock()
         .iter()
         .all(|r| r.header("connection").is_none()));
-    assert_eq!(srv.connections.load(Ordering::SeqCst), 1, "connection was not reused");
+    assert_eq!(
+        srv.connections.load(Ordering::SeqCst),
+        1,
+        "connection was not reused"
+    );
 
     // Default (keep-alives disabled): one connection per request.
     let srv2 = TestServer::start(Response::ok(&overrides("t1", 1)));
@@ -324,10 +360,14 @@ struct RecordingObserver {
 
 impl RuntimeConfigHttpObserver for RecordingObserver {
     fn observe_request(&self, url: &str, status: &str, _elapsed: Duration) {
-        self.requests.lock().push((url.to_string(), status.to_string()));
+        self.requests
+            .lock()
+            .push((url.to_string(), status.to_string()));
     }
     fn invalid_cluster_validation(&self, msg: &str, method: &str) {
-        self.rejections.lock().push((msg.to_string(), method.to_string()));
+        self.rejections
+            .lock()
+            .push((msg.to_string(), method.to_string()));
     }
 }
 
@@ -338,7 +378,10 @@ fn http_cluster_validation_label() {
     let mut cfg = rt_cfg(&[&url]);
     cfg.http_client_cluster_validation.label = "cluster-a".to_string();
     let mgr = new_mgr(cfg).unwrap();
-    assert_eq!(srv.requests.lock()[0].header("x-cluster"), Some("cluster-a"));
+    assert_eq!(
+        srv.requests.lock()[0].header("x-cluster"),
+        Some("cluster-a")
+    );
 
     let obs = Arc::new(RecordingObserver::default());
     mgr.set_http_observer(obs.clone());
@@ -399,25 +442,42 @@ fn only_first_yaml_document_of_a_source_is_used() {
 #[test]
 fn null_namespace_limit_inherits_but_empty_map_clears() {
     let dir = tempfile::tempdir().unwrap();
-    let f = write(&dir, "runtime.yaml", br#"overrides:
+    let f = write(
+        &dir,
+        "runtime.yaml",
+        br#"overrides:
   acme: {ruler_max_rules_per_rule_group_by_namespace: null}
   empty: {ruler_max_rules_per_rule_group_by_namespace: {}}
-"#);
+"#,
+    );
     let defaults = LimitsConfig {
         ruler_max_rules_per_rule_group_by_namespace: [("ops".into(), 3)].into(),
         ruler_max_rules_per_rule_group: 20,
         ..Default::default()
     };
-    let mgr = RuntimeConfigManager::new(rt_cfg(&[&f]), defaults, InstanceLimits::default()).unwrap();
-    assert_eq!(mgr.overrides().ruler_max_rules_per_rule_group("acme", "ops"), 3);
-    assert_eq!(mgr.overrides().ruler_max_rules_per_rule_group("empty", "ops"), 20);
+    let mgr =
+        RuntimeConfigManager::new(rt_cfg(&[&f]), defaults, InstanceLimits::default()).unwrap();
+    assert_eq!(
+        mgr.overrides()
+            .ruler_max_rules_per_rule_group("acme", "ops"),
+        3
+    );
+    assert_eq!(
+        mgr.overrides()
+            .ruler_max_rules_per_rule_group("empty", "ops"),
+        20
+    );
 }
 
 #[test]
 fn invalid_null_reload_preserves_last_good_limits() {
     let dir = tempfile::tempdir().unwrap();
     for (loader, bad, field) in [
-        ("map", "overrides: {acme: {max_global_series_per_user: null}}", "max_global_series_per_user"),
+        (
+            "map",
+            "overrides: {acme: {max_global_series_per_user: null}}",
+            "max_global_series_per_user",
+        ),
         ("yaml", "ingester_limitz: null", "ingester_limitz"),
     ] {
         let f = write(&dir, "runtime.yaml", overrides("acme", 777).as_bytes());
@@ -525,7 +585,9 @@ fn invalid_loader_is_rejected() {
     cfg.loader = "json".to_string();
     let err = new_mgr(cfg).err().unwrap();
     assert!(
-        err.contains("invalid runtime config loader \"json\": supported values are \"map\" and \"yaml\""),
+        err.contains(
+            "invalid runtime config loader \"json\": supported values are \"map\" and \"yaml\""
+        ),
         "{err}"
     );
 }
@@ -558,19 +620,37 @@ fn listeners_receive_new_configs_and_unchanged_sources_skip_rebuild() {
     mgr.reload().unwrap();
     assert!(rx.try_recv().is_err());
 
-    std::fs::write(&f, format!("{}multi_kv_config:\n  primary: memberlist\n", overrides("t1", 2)))
-        .unwrap();
+    std::fs::write(
+        &f,
+        format!(
+            "{}multi_kv_config:\n  primary: memberlist\n",
+            overrides("t1", 2)
+        ),
+    )
+    .unwrap();
     mgr.reload().unwrap();
     let got = rx.try_recv().unwrap();
     assert_eq!(got.multi_kv_config.primary, "memberlist");
-    assert_eq!(got.overrides["t1"].as_ref().unwrap().max_global_series_per_user, 2);
+    assert_eq!(
+        got.overrides["t1"]
+            .as_ref()
+            .unwrap()
+            .max_global_series_per_user,
+        2
+    );
 
     // Buffer full: further updates are dropped, not blocking.
     std::fs::write(&f, overrides("t1", 3)).unwrap();
     mgr.reload().unwrap();
     std::fs::write(&f, overrides("t1", 4)).unwrap();
     mgr.reload().unwrap();
-    assert_eq!(rx.try_recv().unwrap().overrides["t1"].as_ref().unwrap().max_global_series_per_user, 3);
+    assert_eq!(
+        rx.try_recv().unwrap().overrides["t1"]
+            .as_ref()
+            .unwrap()
+            .max_global_series_per_user,
+        3
+    );
     assert!(rx.try_recv().is_err());
 
     // Stop closes listener channels.
@@ -584,8 +664,15 @@ fn listeners_receive_new_configs_and_unchanged_sources_skip_rebuild() {
 #[test]
 fn http_server_unreachable() {
     // Bind and drop to get a port that refuses connections.
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let url = format!("http://127.0.0.1:{port}/rt.yaml");
     let err = new_mgr(rt_cfg(&[&url])).err().unwrap();
-    assert!(err.contains(&format!("read \"{url}\": Get \"{url}\":")), "{err}");
+    assert!(
+        err.contains(&format!("read \"{url}\": Get \"{url}\":")),
+        "{err}"
+    );
 }

@@ -196,8 +196,6 @@ fn test_extract_min_max_time_remote_read() {
 
 #[test]
 fn test_query_stats_middleware_populates_shared_query_details_and_encode_time() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::UNIX_EPOCH;
     use mimir_frontend::querymiddleware::limits::MockLimits;
     use mimir_frontend::querymiddleware::querydetails::{
         context_with_empty_details, details_read, QueryDetailsContext,
@@ -205,13 +203,16 @@ fn test_query_stats_middleware_populates_shared_query_details_and_encode_time() 
     use mimir_frontend::querymiddleware::tripperware::TripperwareBuilder;
     use mimir_frontend::querymiddleware::{Codec, Config, RoundTripper};
     use mimir_proto::statspb::SafeStats;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::UNIX_EPOCH;
 
     struct CountingJsonRoundTripper(AtomicUsize);
     impl RoundTripper for CountingJsonRoundTripper {
         fn round_trip(
             &self,
             _request: &http::Request<Vec<u8>>,
-        ) -> Result<http::Response<Vec<u8>>, mimir_frontend::querymiddleware::MiddlewareError> {
+        ) -> Result<http::Response<Vec<u8>>, mimir_frontend::querymiddleware::MiddlewareError>
+        {
             let call = self.0.fetch_add(1, Ordering::SeqCst);
             let body: &[u8] = if call == 0 {
                 br#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"up","instance":"a"},"values":[[100,"1"],[160,"2"]]},{"metric":{"__name__":"up","instance":"b"},"values":[[100,"3"],[160,"4"],[220,"5"]]}]}}"#
@@ -228,13 +229,10 @@ fn test_query_stats_middleware_populates_shared_query_details_and_encode_time() 
 
     let lookback = Duration::from_secs(300);
     let codec = Codec::new(lookback, "json".to_string(), &[]);
-    let tripperware = TripperwareBuilder::new(
-        Config::default(),
-        Arc::new(MockLimits::default()),
-        codec,
-    )
-    .with_encode_timer(Arc::new(|_| Duration::from_millis(12)))
-    .build();
+    let tripperware =
+        TripperwareBuilder::new(Config::default(), Arc::new(MockLimits::default()), codec)
+            .with_encode_timer(Arc::new(|_| Duration::from_millis(12)))
+            .build();
     let rt = tripperware(Arc::new(CountingJsonRoundTripper(AtomicUsize::new(0))));
 
     // Request 1: pre-epoch start (-10s = -10_000ms), end 50s, step 10s.
@@ -308,16 +306,19 @@ fn test_query_stats_middleware_populates_shared_query_details_and_encode_time() 
 
 #[test]
 fn test_query_stats_middleware_populates_shared_bounds_for_info_without_explicit_selector() {
-    use std::time::UNIX_EPOCH;
     use mimir_frontend::querymiddleware::querydetails::{
         details_read, QueryDetailsContext, QUERY_DETAILS_CONTEXT_KEY,
     };
+    use std::time::UNIX_EPOCH;
 
     let lookback = Duration::from_secs(5 * 60);
     let eval_time_ms: i64 = 1_700_000_000_000;
     let query = "info(vector(1))";
     let (expr, res) = mimir_promql::promqlext::parse_expr(query);
-    assert!(res.is_ok(), "info(vector(1)) must parse with experimental functions enabled");
+    assert!(
+        res.is_ok(),
+        "info(vector(1)) must parse with experimental functions enabled"
+    );
     let req = MetricsQueryRequest::Instant(
         mimir_frontend::querymiddleware::PrometheusInstantQueryRequest {
             path: "/prometheus/api/v1/query".to_string(),
@@ -356,8 +357,6 @@ fn test_query_stats_middleware_populates_shared_bounds_for_info_without_explicit
 
 #[test]
 fn test_metrics_query_omits_encode_time_from_server_timing_but_logs_it() {
-    use std::collections::BTreeMap;
-    use std::sync::Mutex;
     use mimir_common::logging::{LogLevel, Logger};
     use mimir_frontend::querymiddleware::limits::MockLimits;
     use mimir_frontend::querymiddleware::tripperware::TripperwareBuilder;
@@ -367,13 +366,16 @@ fn test_metrics_query_omits_encode_time_from_server_timing_but_logs_it() {
         RoundTripper as TransportRoundTripper, TenantIds, RESPONSE_QUERY_STATS_HEADER_NAME,
         SERVICE_TIMING_HEADER_NAME,
     };
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
 
     struct StaticJsonRoundTripper;
     impl RoundTripper for StaticJsonRoundTripper {
         fn round_trip(
             &self,
             _request: &http::Request<Vec<u8>>,
-        ) -> Result<http::Response<Vec<u8>>, mimir_frontend::querymiddleware::MiddlewareError> {
+        ) -> Result<http::Response<Vec<u8>>, mimir_frontend::querymiddleware::MiddlewareError>
+        {
             let body = br#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"up"},"values":[[100,"1"],[160,"2"]]}]}}"#;
             Ok(http::Response::builder()
                 .status(http::StatusCode::OK)

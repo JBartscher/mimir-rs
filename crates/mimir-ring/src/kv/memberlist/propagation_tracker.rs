@@ -306,8 +306,10 @@ impl PropagationDelayTracker {
     }
 
     async fn running(self: Arc<Self>, ctx: ServiceContext) {
-        self.startup_time_ms
-            .store(system_time_to_unix_millis(SystemTime::now()), Ordering::Release);
+        self.startup_time_ms.store(
+            system_time_to_unix_millis(SystemTime::now()),
+            Ordering::Release,
+        );
         let beacon_interval = self
             .cfg
             .beacon_interval
@@ -428,7 +430,9 @@ impl PropagationDelayTracker {
         if observed_in_kv {
             guard.insert(beacon_id, None);
         } else {
-            guard.entry(beacon_id).or_insert_with(|| Some(std::time::Instant::now()));
+            guard
+                .entry(beacon_id)
+                .or_insert_with(|| Some(std::time::Instant::now()));
         }
     }
 
@@ -807,7 +811,10 @@ mod tests {
             .and_then(|v| v.varint.first().copied())
             .expect("expected native histogram schema field 5") as u32;
         let schema = ((raw_schema >> 1) as i32) ^ -((raw_schema & 1) as i32);
-        assert!(schema > 0, "expected native histogram schema > 0, got {schema}");
+        assert!(
+            schema > 0,
+            "expected native histogram schema > 0, got {schema}"
+        );
 
         kv.shutdown().await;
     }
@@ -911,7 +918,9 @@ mod tests {
         }
         struct Sub(Logs);
         impl tracing::Subscriber for Sub {
-            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool { true }
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
             fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
                 tracing::span::Id::from_u64(1)
             }
@@ -929,19 +938,21 @@ mod tests {
         let logs = Logs::default();
         let _guard = tracing::subscriber::set_default(Sub(logs.clone()));
 
-        let kv = MemberlistKv::new(MemberlistConfig::default(), Vec::new(), "", None, Default::default())
-            .expect("MemberlistKv::new");
+        let kv = MemberlistKv::new(
+            MemberlistConfig::default(),
+            Vec::new(),
+            "",
+            None,
+            Default::default(),
+        )
+        .expect("MemberlistKv::new");
         let pt_cfg = PropagationDelayTrackerConfig {
             enabled: true,
             log_beacons_latency_longer_than: GoDuration::from_millis(10),
             ..Default::default()
         };
-        let tracker = PropagationDelayTracker::new(
-            Arc::downgrade(&kv),
-            pt_cfg,
-            "node-a".into(),
-            None,
-        );
+        let tracker =
+            PropagationDelayTracker::new(Arc::downgrade(&kv), pt_cfg, "node-a".into(), None);
 
         let published_ms = system_time_to_unix_millis(SystemTime::now() - Duration::from_secs(2));
         let mut desc = PropagationDelayTrackerDesc::default();
@@ -965,15 +976,20 @@ mod tests {
             .lines()
             .find(|l| l.contains("high latency beacon detected"))
             .expect("expected high latency beacon detected log");
-        assert!(high_lat.contains("component=memberlist-propagation-delay-tracker"), "{high_lat}");
+        assert!(
+            high_lat.contains("component=memberlist-propagation-delay-tracker"),
+            "{high_lat}"
+        );
         assert!(high_lat.contains("beacon_id=99"), "{high_lat}");
         assert!(high_lat.contains("published_by=node-remote"), "{high_lat}");
         assert!(high_lat.contains("published_at="), "{high_lat}");
         assert!(high_lat.contains("received_at="), "{high_lat}");
-        let expected_pub = format_rfc3339_nano_utc(
-            unix_millis_to_system_time(published_ms).unwrap(),
+        let expected_pub =
+            format_rfc3339_nano_utc(unix_millis_to_system_time(published_ms).unwrap());
+        assert!(
+            high_lat.contains(&format!("published_at={expected_pub}")),
+            "{high_lat}"
         );
-        assert!(high_lat.contains(&format!("published_at={expected_pub}")), "{high_lat}");
 
         let unexpected_lines: Vec<&str> = captured
             .lines()

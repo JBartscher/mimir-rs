@@ -166,7 +166,15 @@ impl Log {
         store: Option<&Store>,
         expiry: Duration,
     ) -> Result<()> {
-        self.log_at(receiver, group_key, firing, resolved, store, expiry, Utc::now())
+        self.log_at(
+            receiver,
+            group_key,
+            firing,
+            resolved,
+            store,
+            expiry,
+            Utc::now(),
+        )
     }
     #[allow(clippy::too_many_arguments)]
     pub fn log_at(
@@ -254,7 +262,9 @@ impl Log {
             if result.is_err() {
                 m.nflog.query_errors_total.inc();
             }
-            m.nflog.query_duration.observe(started.elapsed().as_secs_f64());
+            m.nflog
+                .query_duration
+                .observe(started.elapsed().as_secs_f64());
         }
         result
     }
@@ -284,7 +294,9 @@ impl Log {
         let started = std::time::Instant::now();
         let result = self.write_state(w);
         if let Some(m) = self.metrics() {
-            m.nflog.snapshot_duration.observe(started.elapsed().as_secs_f64());
+            m.nflog
+                .snapshot_duration
+                .observe(started.elapsed().as_secs_f64());
         }
         result
     }

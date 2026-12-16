@@ -27,8 +27,9 @@ use mimir_storage::{BucketClient, BucketError, ObjectAttributes};
 use mimir_tsdb::block::{read_meta_file, Block, BlockMetaCompaction};
 use mimir_tsdb::chunkenc::Encoding;
 use mimir_tsdb::compact::{
-    write_block_from_series, CompactionSeries, compact_block_metas, compact_blocks_with_float_encoding_and_segment_size_and_metrics,
-    compact_blocks_with_splitting_and_float_encoding, open_blocks_for_compaction, CompactError, CompactorMetrics,
+    compact_block_metas, compact_blocks_with_float_encoding_and_segment_size_and_metrics,
+    compact_blocks_with_splitting_and_float_encoding, open_blocks_for_compaction,
+    write_block_from_series, CompactError, CompactionSeries, CompactorMetrics,
 };
 use mimir_tsdb::index::{IndexError, IndexToc};
 use mimir_tsdb::labels::Labels;
@@ -88,7 +89,9 @@ pub enum CompactorError {
 
 fn index_error_reason(err: &IndexError) -> Option<NoCompactReason> {
     match err {
-        IndexError::PostingsOffsetTableTooLarge(_) => Some(NoCompactReason::PostingsOffsetTableTooLarge),
+        IndexError::PostingsOffsetTableTooLarge(_) => {
+            Some(NoCompactReason::PostingsOffsetTableTooLarge)
+        }
         IndexError::IndexExceeds64GiB(_) => Some(NoCompactReason::IndexExceeds64GiB),
         IndexError::SymbolTableTooLarge(_) => Some(NoCompactReason::SymbolTableTooLarge),
         _ => None,
@@ -518,7 +521,10 @@ pub async fn download_block(bucket: &BucketClient, id: Ulid, dest: &Path) -> Res
     // Go: pkg/storage/tsdb/block/block.go Download downloads meta.json directly,
     // then calls objstore.DownloadDir ignoring meta.json (no pre-check list_all).
     bucket
-        .download_to_file(&format!("{prefix}/{META_FILENAME}"), &dest.join(META_FILENAME))
+        .download_to_file(
+            &format!("{prefix}/{META_FILENAME}"),
+            &dest.join(META_FILENAME),
+        )
         .await
         .map_err(|err| {
             if err.is_not_found() {
@@ -594,8 +600,7 @@ pub async fn upload_block_dir_observed(
     uploaded: &mut (dyn FnMut(&str) + Send),
 ) -> Result<BlockMeta> {
     use mimir_storage::shipper::{
-        gather_file_stats, CHUNKS_DIRNAME, INDEX_FILENAME,
-        SPARSE_INDEX_HEADER_FILENAME,
+        gather_file_stats, CHUNKS_DIRNAME, INDEX_FILENAME, SPARSE_INDEX_HEADER_FILENAME,
     };
 
     if !std::fs::metadata(block_dir)?.is_dir() {
@@ -711,9 +716,9 @@ impl UploadCleanup {
     async fn run_checked(&mut self) -> std::result::Result<(), mimir_storage::BucketError> {
         self.armed = false;
         let (bucket, id) = (self.bucket.clone(), self.id);
-        match run_to_completion(async move {
-            mimir_storage::shipper::delete_block(&bucket, id).await
-        })
+        match run_to_completion(
+            async move { mimir_storage::shipper::delete_block(&bucket, id).await },
+        )
         .await
         {
             Ok(result) => result,
@@ -1931,8 +1936,9 @@ pub async fn repair_issue_347_with_cancel(
     download_block(bucket, id, &bdir)
         .await
         .map_err(|err| CompactorError::other(format!("download block {id}: {err}")))?;
-    let meta = block_meta_from_tsdb_dir(&bdir)
-        .map_err(|err| CompactorError::other(format!("read meta from {}: {err}", bdir.display())))?;
+    let meta = block_meta_from_tsdb_dir(&bdir).map_err(|err| {
+        CompactorError::other(format!("read meta from {}: {err}", bdir.display()))
+    })?;
 
     let repaired = repair_block_ignoring_issue_347(&tmp.0, &bdir, &meta)
         .map_err(|err| CompactorError::other(format!("repair failed for block {id}: {err}")))?;
@@ -1953,11 +1959,18 @@ pub async fn repair_issue_347_with_cancel(
     }
     check_job_canceled(cancel)?;
     tracing::info!(%id, "deleting broken block");
-    mark_block_for_deletion(bucket, id, "source of repaired block", blocks_marked_for_deletion)
-        .await
-        .map_err(|err| {
-            CompactorError::other(format!("marking old block {id} for deletion has failed: {err}"))
-        })
+    mark_block_for_deletion(
+        bucket,
+        id,
+        "source of repaired block",
+        blocks_marked_for_deletion,
+    )
+    .await
+    .map_err(|err| {
+        CompactorError::other(format!(
+            "marking old block {id} for deletion has failed: {err}"
+        ))
+    })
 }
 
 /// Go `block.Repair(..., CompactorRepairSource, clampChunks=false, IgnoreIssue347OutsideChunk)`.
@@ -1970,8 +1983,8 @@ fn repair_block_ignoring_issue_347(
     if meta.thanos.downsample.resolution > 0 {
         return Err(CompactorError::other("cannot repair downsampled block"));
     }
-    let block = Block::open(src)
-        .map_err(|err| CompactorError::other(format!("open block: {err}")))?;
+    let block =
+        Block::open(src).map_err(|err| CompactorError::other(format!("open block: {err}")))?;
     let index = block.index();
     let refs = index
         .postings("", &[""])
@@ -2302,10 +2315,7 @@ impl BucketSyncerMetrics {
         Self::new_with_registry(blocks_marked_for_deletion, None)
     }
 
-    pub fn new_with_registry(
-        blocks_marked_for_deletion: Counter,
-        reg: Option<&Registry>,
-    ) -> Self {
+    pub fn new_with_registry(blocks_marked_for_deletion: Counter, reg: Option<&Registry>) -> Self {
         let metrics = Self {
             garbage_collections: counter(
                 "thanos_compact_garbage_collection_total",

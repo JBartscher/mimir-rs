@@ -32,8 +32,7 @@ pub const ingesterQueueDimension: &str = INGESTER_QUEUE_DIMENSION;
 #[allow(non_upper_case_globals)]
 pub const storeGatewayQueueDimension: &str = STORE_GATEWAY_QUEUE_DIMENSION;
 #[allow(non_upper_case_globals)]
-pub const ingesterAndStoreGatewayQueueDimension: &str =
-    INGESTER_AND_STORE_GATEWAY_QUEUE_DIMENSION;
+pub const ingesterAndStoreGatewayQueueDimension: &str = INGESTER_AND_STORE_GATEWAY_QUEUE_DIMENSION;
 
 /// Interprets the frontend annotation for the expected query component.
 pub fn query_component_flags(query_component_name: &str) -> (bool, bool) {
@@ -108,7 +107,11 @@ impl QueryComponentUtilization {
             return;
         };
         let frontend_addr: Arc<str> = Arc::from(req.frontend_addr.as_str());
-        self.mark_request_sent_fast(&frontend_addr, req.query_id, req.expected_query_component_str());
+        self.mark_request_sent_fast(
+            &frontend_addr,
+            req.query_id,
+            req.expected_query_component_str(),
+        );
     }
 
     pub fn mark_request_completed(&self, req: Option<&SchedulerRequest>) {

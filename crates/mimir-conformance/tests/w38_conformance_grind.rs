@@ -39,16 +39,28 @@ use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 
 fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
 }
 
 fn with_org<T>(org: &str, msg: T) -> tonic::Request<T> {
     let mut req = tonic::Request::new(msg);
-    req.metadata_mut().insert("x-scope-orgid", MetadataValue::try_from(org).unwrap());
+    req.metadata_mut()
+        .insert("x-scope-orgid", MetadataValue::try_from(org).unwrap());
     req
 }
 
-fn base_yaml(http: u16, grpc: u16, dir: &Path, server_extra: &str, tsdb_extra: &str, limits_extra: &str, ing_extra: &str) -> String {
+fn base_yaml(
+    http: u16,
+    grpc: u16,
+    dir: &Path,
+    server_extra: &str,
+    tsdb_extra: &str,
+    limits_extra: &str,
+    ing_extra: &str,
+) -> String {
     format!(
         r#"target: ingester
 multitenancy_enabled: true
@@ -90,7 +102,11 @@ ingester:
 }
 
 async fn connect_grpc(port: u16) -> IngesterClient<Channel> {
-    let ch = Channel::from_shared(format!("http://127.0.0.1:{port}")).unwrap().connect().await.unwrap();
+    let ch = Channel::from_shared(format!("http://127.0.0.1:{port}"))
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
     IngesterClient::new(ch)
 }
 
@@ -106,7 +122,13 @@ fn wire_enc_to_tsdb(enc: i32) -> Encoding {
     }
 }
 
-async fn query_all_samples(c: &mut IngesterClient<Channel>, org: &str, start: i64, end: i64, batch_size: u64) -> BTreeMap<String, Vec<(i64, u64)>> {
+async fn query_all_samples(
+    c: &mut IngesterClient<Channel>,
+    org: &str,
+    start: i64,
+    end: i64,
+    batch_size: u64,
+) -> BTreeMap<String, Vec<(i64, u64)>> {
     let req = ingesterpb::QueryRequest {
         start_timestamp_ms: start,
         end_timestamp_ms: end,
@@ -117,7 +139,11 @@ async fn query_all_samples(c: &mut IngesterClient<Channel>, org: &str, start: i6
         }],
         streaming_chunks_batch_size: batch_size,
     };
-    let mut stream = c.query_stream(with_org(org, req)).await.unwrap().into_inner();
+    let mut stream = c
+        .query_stream(with_org(org, req))
+        .await
+        .unwrap()
+        .into_inner();
     let mut series_labels: Vec<String> = Vec::new();
     let mut saw_end = false;
     let mut chunks_by_idx: BTreeMap<u64, BTreeMap<i64, u64>> = BTreeMap::new();
@@ -128,7 +154,13 @@ async fn query_all_samples(c: &mut IngesterClient<Channel>, org: &str, start: i6
                 let mut pairs: Vec<String> = s
                     .labels
                     .iter()
-                    .map(|l| format!("{}={}", String::from_utf8_lossy(&l.name), String::from_utf8_lossy(&l.value)))
+                    .map(|l| {
+                        format!(
+                            "{}={}",
+                            String::from_utf8_lossy(&l.name),
+                            String::from_utf8_lossy(&l.value)
+                        )
+                    })
                     .collect();
                 pairs.sort();
                 series_labels.push(pairs.join(","));
@@ -169,7 +201,11 @@ fn has_chunk_snapshot(tenant_dir: &Path) -> bool {
         .into_iter()
         .flatten()
         .flatten()
-        .any(|e| e.file_name().to_string_lossy().starts_with("chunk_snapshot."))
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("chunk_snapshot.")
+        })
 }
 
 fn sample_hist(ts: i64, cnt: u64) -> cortexpb::Histogram {
@@ -179,7 +215,10 @@ fn sample_hist(ts: i64, cnt: u64) -> cortexpb::Histogram {
         schema: 1,
         zero_threshold: 0.001,
         zero_count: Some(cortexpb::histogram::ZeroCount::ZeroCountInt(1)),
-        positive_spans: vec![cortexpb::BucketSpan { offset: 0, length: 1 }],
+        positive_spans: vec![cortexpb::BucketSpan {
+            offset: 0,
+            length: 1,
+        }],
         positive_deltas: vec![(cnt + 1) as i64],
         timestamp: ts,
         ..Default::default()
@@ -194,13 +233,24 @@ fn w38_bidirectional_memory_snapshot_on_shutdown_pvc_handoff() {
         let http = reqwest::Client::new();
         let base_ts = now_ms() - 120_000;
 
-        for (label, first, second) in [("go_to_rust", Impl::Go, Impl::Rust), ("rust_to_go", Impl::Rust, Impl::Go)] {
+        for (label, first, second) in [
+            ("go_to_rust", Impl::Go, Impl::Rust),
+            ("rust_to_go", Impl::Rust, Impl::Go),
+        ] {
             let dir = tmp.path().join(label);
             std::fs::create_dir_all(dir.join("tsdb")).unwrap();
             std::fs::create_dir_all(dir.join("bucket")).unwrap();
             let hp = free_test_port();
             let gp = free_test_port();
-            let yaml = base_yaml(hp, gp, &dir, "", "    memory_snapshot_on_shutdown: true\n", "", "");
+            let yaml = base_yaml(
+                hp,
+                gp,
+                &dir,
+                "",
+                "    memory_snapshot_on_shutdown: true\n",
+                "",
+                "",
+            );
 
             // Boot #1 (first engine): write floats + OOO + native histogram + exemplar, clean SIGTERM!
             let mut p1 = start_mimir(first, &format!("{label}-1"), &dir, &yaml, &[]);
@@ -209,10 +259,19 @@ fn w38_bidirectional_memory_snapshot_on_shutdown_pvc_handoff() {
             let wr1 = cortexpb::WriteRequest {
                 timeseries: vec![
                     cortexpb::TimeSeries {
-                        labels: vec![cortexpb::LabelPair::from_static("__name__", "snap_f"), cortexpb::LabelPair::from_static("k", "1")],
+                        labels: vec![
+                            cortexpb::LabelPair::from_static("__name__", "snap_f"),
+                            cortexpb::LabelPair::from_static("k", "1"),
+                        ],
                         samples: vec![
-                            cortexpb::Sample { value: 11.5, timestamp_ms: base_ts },
-                            cortexpb::Sample { value: 22.5, timestamp_ms: base_ts + 20_000 },
+                            cortexpb::Sample {
+                                value: 11.5,
+                                timestamp_ms: base_ts,
+                            },
+                            cortexpb::Sample {
+                                value: 22.5,
+                                timestamp_ms: base_ts + 20_000,
+                            },
                         ],
                         exemplars: vec![cortexpb::Exemplar {
                             labels: vec![cortexpb::LabelPair::from_static("trace_id", "snap-tr-1")],
@@ -231,35 +290,72 @@ fn w38_bidirectional_memory_snapshot_on_shutdown_pvc_handoff() {
             };
             c1.push(with_org("t-snap", wr1)).await.unwrap();
             // Also push an OOO float sample!
-            c1.push(with_org("t-snap", cortexpb::WriteRequest {
-                timeseries: vec![cortexpb::TimeSeries {
-                    labels: vec![cortexpb::LabelPair::from_static("__name__", "snap_f"), cortexpb::LabelPair::from_static("k", "1")],
-                    samples: vec![cortexpb::Sample { value: 15.25, timestamp_ms: base_ts + 10_000 }],
+            c1.push(with_org(
+                "t-snap",
+                cortexpb::WriteRequest {
+                    timeseries: vec![cortexpb::TimeSeries {
+                        labels: vec![
+                            cortexpb::LabelPair::from_static("__name__", "snap_f"),
+                            cortexpb::LabelPair::from_static("k", "1"),
+                        ],
+                        samples: vec![cortexpb::Sample {
+                            value: 15.25,
+                            timestamp_ms: base_ts + 10_000,
+                        }],
+                        ..Default::default()
+                    }],
                     ..Default::default()
-                }],
-                ..Default::default()
-            })).await.unwrap();
-            let before_handoff = query_all_samples(&mut c1, "t-snap", base_ts - 10_000, base_ts + 60_000, 0).await;
+                },
+            ))
+            .await
+            .unwrap();
+            let before_handoff =
+                query_all_samples(&mut c1, "t-snap", base_ts - 10_000, base_ts + 60_000, 0).await;
             drop(c1);
             p1.sigterm();
             let st1 = p1.wait_exit(Duration::from_secs(30)).expect("p1 exit");
             assert!(st1.success(), "{label} p1 exit={st1:?}:\n{}", p1.log());
 
             let tenant_dir = dir.join("tsdb").join("t-snap");
-            assert!(has_chunk_snapshot(&tenant_dir), "{label}: first engine ({}) did not write chunk_snapshot.*", first.name());
+            assert!(
+                has_chunk_snapshot(&tenant_dir),
+                "{label}: first engine ({}) did not write chunk_snapshot.*",
+                first.name()
+            );
 
             // Boot #2 (second engine): must load the other engine's chunk_snapshot.* seamlessly!
             let mut p2 = start_mimir(second, &format!("{label}-2"), &dir, &yaml, &[]);
             wait_ready(&http, &mut p2, hp, Duration::from_secs(30)).await;
             let mut c2 = connect_grpc(gp).await;
-            let after_handoff = query_all_samples(&mut c2, "t-snap", base_ts - 10_000, base_ts + 60_000, 0).await;
-            assert_eq!(after_handoff, before_handoff, "{label}: data mismatch after snapshot handoff");
-            let ex_resp = c2.query_exemplars(with_org("t-snap", ingesterpb::ExemplarQueryRequest {
-                start_timestamp_ms: base_ts - 10_000,
-                end_timestamp_ms: base_ts + 60_000,
-                matchers: vec![ingesterpb::LabelMatchers { matchers: vec![ingesterpb::LabelMatcher { r#type: ingesterpb::MatchType::Equal as i32, name: "__name__".into(), value: "snap_f".into() }] }],
-            })).await.unwrap().into_inner();
-            assert_eq!(ex_resp.timeseries.len(), 1, "{label}: exemplar lost across snapshot handoff");
+            let after_handoff =
+                query_all_samples(&mut c2, "t-snap", base_ts - 10_000, base_ts + 60_000, 0).await;
+            assert_eq!(
+                after_handoff, before_handoff,
+                "{label}: data mismatch after snapshot handoff"
+            );
+            let ex_resp = c2
+                .query_exemplars(with_org(
+                    "t-snap",
+                    ingesterpb::ExemplarQueryRequest {
+                        start_timestamp_ms: base_ts - 10_000,
+                        end_timestamp_ms: base_ts + 60_000,
+                        matchers: vec![ingesterpb::LabelMatchers {
+                            matchers: vec![ingesterpb::LabelMatcher {
+                                r#type: ingesterpb::MatchType::Equal as i32,
+                                name: "__name__".into(),
+                                value: "snap_f".into(),
+                            }],
+                        }],
+                    },
+                ))
+                .await
+                .unwrap()
+                .into_inner();
+            assert_eq!(
+                ex_resp.timeseries.len(),
+                1,
+                "{label}: exemplar lost across snapshot handoff"
+            );
             drop(c2);
             p2.sigterm();
             let st2 = p2.wait_exit(Duration::from_secs(30)).expect("p2 exit");
@@ -270,7 +366,10 @@ fn w38_bidirectional_memory_snapshot_on_shutdown_pvc_handoff() {
 
 // 2. Plain HTTP sent to HTTPS TLS port -> exact Go `400 Client sent an HTTP request to an HTTPS server.`
 #[derive(Deserialize)]
-struct Pki { server_cert: String, server_key: String }
+struct Pki {
+    server_cert: String,
+    server_key: String,
+}
 
 #[test]
 fn w38_plain_http_on_https_tls_port_parity() {
@@ -278,8 +377,12 @@ fn w38_plain_http_on_https_tls_port_parity() {
         ensure_go_oracle_built().unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let pki_dir = tmp.path().join("pki");
-        let pki: Pki = invoke_oracle("gen-test-pki", &serde_json::json!({ "dir": pki_dir })).unwrap();
-        let tls_client = reqwest::Client::builder().danger_accept_invalid_certs(true).build().unwrap();
+        let pki: Pki =
+            invoke_oracle("gen-test-pki", &serde_json::json!({ "dir": pki_dir })).unwrap();
+        let tls_client = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .unwrap();
 
         let mut replies = Vec::new();
         for which in [Impl::Go, Impl::Rust] {
@@ -297,10 +400,21 @@ fn w38_plain_http_on_https_tls_port_parity() {
             // Wait for HTTPS /ready == 200
             let dl = std::time::Instant::now() + Duration::from_secs(30);
             loop {
-                if let Ok(r) = tls_client.get(format!("https://127.0.0.1:{hp}/ready")).send().await {
-                    if r.status() == 200 { break; }
+                if let Ok(r) = tls_client
+                    .get(format!("https://127.0.0.1:{hp}/ready"))
+                    .send()
+                    .await
+                {
+                    if r.status() == 200 {
+                        break;
+                    }
                 }
-                assert!(std::time::Instant::now() < dl, "{} HTTPS not ready:\n{}", which.name(), p.log());
+                assert!(
+                    std::time::Instant::now() < dl,
+                    "{} HTTPS not ready:\n{}",
+                    which.name(),
+                    p.log()
+                );
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
 
@@ -321,10 +435,21 @@ fn w38_plain_http_on_https_tls_port_parity() {
             replies.push(impl_replies);
             p.sigterm();
             let st = p.wait_exit(Duration::from_secs(20)).expect("tls exit");
-            assert!(st.success(), "{} tls exit={st:?}:\n{}", which.name(), p.log());
+            assert!(
+                st.success(),
+                "{} tls exit={st:?}:\n{}",
+                which.name(),
+                p.log()
+            );
         }
-        assert_eq!(replies[1], replies[0], "plain HTTP on HTTPS port mismatch (rust vs go)");
-        assert!(replies[1][0].contains("400 Bad Request") && replies[1][0].contains("Client sent an HTTP request to an HTTPS server."));
+        assert_eq!(
+            replies[1], replies[0],
+            "plain HTTP on HTTPS port mismatch (rust vs go)"
+        );
+        assert!(
+            replies[1][0].contains("400 Bad Request")
+                && replies[1][0].contains("Client sent an HTTP request to an HTTPS server.")
+        );
     });
 }
 
@@ -364,18 +489,31 @@ fn w38_query_and_push_limits_exact_parity() {
         let mut gc = connect_grpc(gports[0]).await;
         let mut rc = connect_grpc(gports[1]).await;
 
-        let push_both = |gc: &mut IngesterClient<Channel>, rc: &mut IngesterClient<Channel>, org: &str, wr: cortexpb::WriteRequest| {
-            let mut gc = gc.clone(); let mut rc = rc.clone(); let org = org.to_string();
+        let push_both = |gc: &mut IngesterClient<Channel>,
+                         rc: &mut IngesterClient<Channel>,
+                         org: &str,
+                         wr: cortexpb::WriteRequest| {
+            let mut gc = gc.clone();
+            let mut rc = rc.clone();
+            let org = org.to_string();
             async move {
                 let gr = gc.push(with_org(&org, wr.clone())).await;
                 let rr = rc.push(with_org(&org, wr)).await;
                 match (gr, rr) {
                     (Ok(_), Ok(_)) => None,
                     (Err(ge), Err(re)) => {
-                        assert_eq!(re.code(), ge.code(), "org={org} push code diff go={ge:?} rust={re:?}");
+                        assert_eq!(
+                            re.code(),
+                            ge.code(),
+                            "org={org} push code diff go={ge:?} rust={re:?}"
+                        );
                         let gd = grpcutilpb::extract_cortex_error_details(&ge);
                         let rd = grpcutilpb::extract_cortex_error_details(&re);
-                        assert_eq!(rd.as_ref().map(|d| (d.cause, d.soft)), gd.as_ref().map(|d| (d.cause, d.soft)), "org={org} ErrorDetails diff go={gd:?} rust={rd:?}");
+                        assert_eq!(
+                            rd.as_ref().map(|d| (d.cause, d.soft)),
+                            gd.as_ref().map(|d| (d.cause, d.soft)),
+                            "org={org} ErrorDetails diff go={gd:?} rust={rd:?}"
+                        );
                         Some((ge.code(), gd.map(|d| d.cause)))
                     }
                     (g, r) => panic!("org={org} push ok/err mismatch go={g:?} rust={r:?}"),
@@ -385,91 +523,295 @@ fn w38_query_and_push_limits_exact_parity() {
 
         // Seed 2 series on metric m_a (total 2 <= 6) for tenant t1
         for v in ["1", "2"] {
-            let res = push_both(&mut gc, &mut rc, "t1", cortexpb::WriteRequest {
-                timeseries: vec![cortexpb::TimeSeries {
-                    labels: vec![cortexpb::LabelPair::from_static("__name__", "m_a"), cortexpb::LabelPair::from_static("id", v), cortexpb::LabelPair::from_static("k1", "v1")],
-                    samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: base_ts }],
+            let res = push_both(
+                &mut gc,
+                &mut rc,
+                "t1",
+                cortexpb::WriteRequest {
+                    timeseries: vec![cortexpb::TimeSeries {
+                        labels: vec![
+                            cortexpb::LabelPair::from_static("__name__", "m_a"),
+                            cortexpb::LabelPair::from_static("id", v),
+                            cortexpb::LabelPair::from_static("k1", "v1"),
+                        ],
+                        samples: vec![cortexpb::Sample {
+                            value: 1.0,
+                            timestamp_ms: base_ts,
+                        }],
+                        ..Default::default()
+                    }],
                     ..Default::default()
-                }], ..Default::default()
-            }).await;
+                },
+            )
+            .await;
             assert!(res.is_none());
         }
         // 1) max_global_series_per_metric (3rd series on m_a -> rejected!)
-        assert!(push_both(&mut gc, &mut rc, "t1", cortexpb::WriteRequest {
-            timeseries: vec![cortexpb::TimeSeries {
-                labels: vec![cortexpb::LabelPair::from_static("__name__", "m_a"), cortexpb::LabelPair::from_static("id", "3")],
-                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: base_ts }], ..Default::default()
-            }], ..Default::default()
-        }).await.is_some());
+        assert!(push_both(
+            &mut gc,
+            &mut rc,
+            "t1",
+            cortexpb::WriteRequest {
+                timeseries: vec![cortexpb::TimeSeries {
+                    labels: vec![
+                        cortexpb::LabelPair::from_static("__name__", "m_a"),
+                        cortexpb::LabelPair::from_static("id", "3")
+                    ],
+                    samples: vec![cortexpb::Sample {
+                        value: 1.0,
+                        timestamp_ms: base_ts
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+        )
+        .await
+        .is_some());
 
         // 2) ignore_series_limit_for_metric_names: 3 series on exempt_metric ALL succeed past max_global_series_per_metric=2 (total now 5 <= 6)!
         for v in ["1", "2", "3"] {
-            assert!(push_both(&mut gc, &mut rc, "t1", cortexpb::WriteRequest {
-                timeseries: vec![cortexpb::TimeSeries {
-                    labels: vec![cortexpb::LabelPair::from_static("__name__", "exempt_metric"), cortexpb::LabelPair::from_static("id", v)],
-                    samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: base_ts }], ..Default::default()
-                }], ..Default::default()
-            }).await.is_none(), "exempt_metric id={v} must bypass per-metric limit");
+            assert!(
+                push_both(
+                    &mut gc,
+                    &mut rc,
+                    "t1",
+                    cortexpb::WriteRequest {
+                        timeseries: vec![cortexpb::TimeSeries {
+                            labels: vec![
+                                cortexpb::LabelPair::from_static("__name__", "exempt_metric"),
+                                cortexpb::LabelPair::from_static("id", v)
+                            ],
+                            samples: vec![cortexpb::Sample {
+                                value: 1.0,
+                                timestamp_ms: base_ts
+                            }],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }
+                )
+                .await
+                .is_none(),
+                "exempt_metric id={v} must bypass per-metric limit"
+            );
         }
 
         // 3) Metadata limits (per-metric=1, per-user=2): Push is best-effort (returns OK), but excess metadata is discarded!
         //    Verify BOTH Go and Rust return OK on Push AND return the exact same 2 accepted metadata entries via MetricsMetadata!
-        assert!(push_both(&mut gc, &mut rc, "t1", cortexpb::WriteRequest {
-            metadata: vec![
-                cortexpb::MetricMetadata { r#type: 1, metric_family_name: "meta_1".into(), help: "h1".into(), unit: "".into() },
-                cortexpb::MetricMetadata { r#type: 1, metric_family_name: "meta_2".into(), help: "h2".into(), unit: "".into() },
-                cortexpb::MetricMetadata { r#type: 1, metric_family_name: "meta_1".into(), help: "h1_alt".into(), unit: "".into() },
-                cortexpb::MetricMetadata { r#type: 1, metric_family_name: "meta_3".into(), help: "h3".into(), unit: "".into() },
-            ], ..Default::default()
-        }).await.is_none(), "metadata push is best-effort OK");
-        let mut g_meta: Vec<(String, String)> = gc.metrics_metadata(with_org("t1", ingesterpb::MetricsMetadataRequest { limit: 10, limit_per_metric: 10, ..Default::default() })).await.unwrap().into_inner().metadata.into_iter().map(|m| (m.metric_family_name, m.help)).collect();
-        let mut r_meta: Vec<(String, String)> = rc.metrics_metadata(with_org("t1", ingesterpb::MetricsMetadataRequest { limit: 10, limit_per_metric: 10, ..Default::default() })).await.unwrap().into_inner().metadata.into_iter().map(|m| (m.metric_family_name, m.help)).collect();
+        assert!(
+            push_both(
+                &mut gc,
+                &mut rc,
+                "t1",
+                cortexpb::WriteRequest {
+                    metadata: vec![
+                        cortexpb::MetricMetadata {
+                            r#type: 1,
+                            metric_family_name: "meta_1".into(),
+                            help: "h1".into(),
+                            unit: "".into()
+                        },
+                        cortexpb::MetricMetadata {
+                            r#type: 1,
+                            metric_family_name: "meta_2".into(),
+                            help: "h2".into(),
+                            unit: "".into()
+                        },
+                        cortexpb::MetricMetadata {
+                            r#type: 1,
+                            metric_family_name: "meta_1".into(),
+                            help: "h1_alt".into(),
+                            unit: "".into()
+                        },
+                        cortexpb::MetricMetadata {
+                            r#type: 1,
+                            metric_family_name: "meta_3".into(),
+                            help: "h3".into(),
+                            unit: "".into()
+                        },
+                    ],
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_none(),
+            "metadata push is best-effort OK"
+        );
+        let mut g_meta: Vec<(String, String)> = gc
+            .metrics_metadata(with_org(
+                "t1",
+                ingesterpb::MetricsMetadataRequest {
+                    limit: 10,
+                    limit_per_metric: 10,
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .metadata
+            .into_iter()
+            .map(|m| (m.metric_family_name, m.help))
+            .collect();
+        let mut r_meta: Vec<(String, String)> = rc
+            .metrics_metadata(with_org(
+                "t1",
+                ingesterpb::MetricsMetadataRequest {
+                    limit: 10,
+                    limit_per_metric: 10,
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .metadata
+            .into_iter()
+            .map(|m| (m.metric_family_name, m.help))
+            .collect();
         g_meta.sort();
         r_meta.sort();
         assert_eq!(r_meta, g_meta, "MetricsMetadata limit enforcement mismatch");
-        assert_eq!(r_meta, vec![("meta_1".into(), "h1".into()), ("meta_2".into(), "h2".into())]);
-        assert!(push_both(&mut gc, &mut rc, "t1", cortexpb::WriteRequest {
-            timeseries: vec![cortexpb::TimeSeries {
-                labels: vec![cortexpb::LabelPair::from_static("__name__", "m_future")],
-                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: base_ts + 15 * 60_000 }], ..Default::default()
-            }], ..Default::default()
-        }).await.is_some(), "creation_grace_period=5m must reject sample +15m in the future");
+        assert_eq!(
+            r_meta,
+            vec![
+                ("meta_1".into(), "h1".into()),
+                ("meta_2".into(), "h2".into())
+            ]
+        );
+        assert!(
+            push_both(
+                &mut gc,
+                &mut rc,
+                "t1",
+                cortexpb::WriteRequest {
+                    timeseries: vec![cortexpb::TimeSeries {
+                        labels: vec![cortexpb::LabelPair::from_static("__name__", "m_future")],
+                        samples: vec![cortexpb::Sample {
+                            value: 1.0,
+                            timestamp_ms: base_ts + 15 * 60_000
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_some(),
+            "creation_grace_period=5m must reject sample +15m in the future"
+        );
         // Seed 6th series (m_c) to reach max_global_series_per_user=6 cleanly!
-        assert!(push_both(&mut gc, &mut rc, "t1", cortexpb::WriteRequest {
-            timeseries: vec![cortexpb::TimeSeries {
-                labels: vec![cortexpb::LabelPair::from_static("__name__", "m_c"), cortexpb::LabelPair::from_static("id", "1")],
-                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: base_ts }], ..Default::default()
-            }], ..Default::default()
-        }).await.is_none(), "6th series within user limit=6 must succeed");
+        assert!(
+            push_both(
+                &mut gc,
+                &mut rc,
+                "t1",
+                cortexpb::WriteRequest {
+                    timeseries: vec![cortexpb::TimeSeries {
+                        labels: vec![
+                            cortexpb::LabelPair::from_static("__name__", "m_c"),
+                            cortexpb::LabelPair::from_static("id", "1")
+                        ],
+                        samples: vec![cortexpb::Sample {
+                            value: 1.0,
+                            timestamp_ms: base_ts
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_none(),
+            "6th series within user limit=6 must succeed"
+        );
 
         // 4) max_global_series_per_user=6 is now full (2 m_a + 3 exempt_metric + 1 build_info):
         //    BOTH a normal 7th series AND a 4th exempt_metric series must fail!
-        assert!(push_both(&mut gc, &mut rc, "t1", cortexpb::WriteRequest {
-            timeseries: vec![cortexpb::TimeSeries {
-                labels: vec![cortexpb::LabelPair::from_static("__name__", "m_over_user"), cortexpb::LabelPair::from_static("id", "1")],
-                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: base_ts }], ..Default::default()
-            }], ..Default::default()
-        }).await.is_some());
-        assert!(push_both(&mut gc, &mut rc, "t1", cortexpb::WriteRequest {
-            timeseries: vec![cortexpb::TimeSeries {
-                labels: vec![cortexpb::LabelPair::from_static("__name__", "exempt_metric"), cortexpb::LabelPair::from_static("id", "4")],
-                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: base_ts }], ..Default::default()
-            }], ..Default::default()
-        }).await.is_some(), "ignore_series_limit_for_metric_names must NOT bypass max_global_series_per_user");
+        assert!(push_both(
+            &mut gc,
+            &mut rc,
+            "t1",
+            cortexpb::WriteRequest {
+                timeseries: vec![cortexpb::TimeSeries {
+                    labels: vec![
+                        cortexpb::LabelPair::from_static("__name__", "m_over_user"),
+                        cortexpb::LabelPair::from_static("id", "1")
+                    ],
+                    samples: vec![cortexpb::Sample {
+                        value: 1.0,
+                        timestamp_ms: base_ts
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+        )
+        .await
+        .is_some());
+        assert!(
+            push_both(
+                &mut gc,
+                &mut rc,
+                "t1",
+                cortexpb::WriteRequest {
+                    timeseries: vec![cortexpb::TimeSeries {
+                        labels: vec![
+                            cortexpb::LabelPair::from_static("__name__", "exempt_metric"),
+                            cortexpb::LabelPair::from_static("id", "4")
+                        ],
+                        samples: vec![cortexpb::Sample {
+                            value: 1.0,
+                            timestamp_ms: base_ts
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_some(),
+            "ignore_series_limit_for_metric_names must NOT bypass max_global_series_per_user"
+        );
 
         // 4) Seed tenant t2 (2nd tenant OK) + trigger instance_limits.max_tenants on t3!
-        assert!(push_both(&mut gc, &mut rc, "t2", cortexpb::WriteRequest {
-            timeseries: vec![cortexpb::TimeSeries {
-                labels: vec![cortexpb::LabelPair::from_static("__name__", "t2_m")],
-                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: base_ts }], ..Default::default()
-            }], ..Default::default()
-        }).await.is_none());
-        assert!(push_both(&mut gc, &mut rc, "t3", cortexpb::WriteRequest {
-            timeseries: vec![cortexpb::TimeSeries {
-                labels: vec![cortexpb::LabelPair::from_static("__name__", "t3_m")],
-                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: base_ts }], ..Default::default()
-            }], ..Default::default()
-        }).await.is_some());
+        assert!(push_both(
+            &mut gc,
+            &mut rc,
+            "t2",
+            cortexpb::WriteRequest {
+                timeseries: vec![cortexpb::TimeSeries {
+                    labels: vec![cortexpb::LabelPair::from_static("__name__", "t2_m")],
+                    samples: vec![cortexpb::Sample {
+                        value: 1.0,
+                        timestamp_ms: base_ts
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+        )
+        .await
+        .is_none());
+        assert!(push_both(
+            &mut gc,
+            &mut rc,
+            "t3",
+            cortexpb::WriteRequest {
+                timeseries: vec![cortexpb::TimeSeries {
+                    labels: vec![cortexpb::LabelPair::from_static("__name__", "t3_m")],
+                    samples: vec![cortexpb::Sample {
+                        value: 1.0,
+                        timestamp_ms: base_ts
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+        )
+        .await
+        .is_some());
 
         // 5) QueryStream returns the exact same 6 series on both Go and Rust (max_fetched_series_per_query is querier-side!)
         let g_qs = query_all_samples(&mut gc, "t1", base_ts - 10_000, base_ts + 10_000, 0).await;
@@ -478,13 +820,67 @@ fn w38_query_and_push_limits_exact_parity() {
         assert_eq!(r_qs.len(), 6);
 
         // 6) LabelNames / LabelValues / MetricsForLabelMatchers / SearchLabelNames / SearchLabelValues / UserStats parity
-        let g_ln = gc.label_names(with_org("t1", ingesterpb::LabelNamesRequest { start_timestamp_ms: base_ts - 10_000, end_timestamp_ms: base_ts + 10_000, limit: 2, ..Default::default() })).await.unwrap().into_inner().label_names;
-        let r_ln = rc.label_names(with_org("t1", ingesterpb::LabelNamesRequest { start_timestamp_ms: base_ts - 10_000, end_timestamp_ms: base_ts + 10_000, limit: 2, ..Default::default() })).await.unwrap().into_inner().label_names;
+        let g_ln = gc
+            .label_names(with_org(
+                "t1",
+                ingesterpb::LabelNamesRequest {
+                    start_timestamp_ms: base_ts - 10_000,
+                    end_timestamp_ms: base_ts + 10_000,
+                    limit: 2,
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .label_names;
+        let r_ln = rc
+            .label_names(with_org(
+                "t1",
+                ingesterpb::LabelNamesRequest {
+                    start_timestamp_ms: base_ts - 10_000,
+                    end_timestamp_ms: base_ts + 10_000,
+                    limit: 2,
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .label_names;
         assert_eq!(r_ln, g_ln, "LabelNames limit=2 mismatch");
         assert_eq!(r_ln.len(), 2);
 
-        let g_lv = gc.label_values(with_org("t1", ingesterpb::LabelValuesRequest { label_name: "__name__".into(), start_timestamp_ms: base_ts - 10_000, end_timestamp_ms: base_ts + 10_000, limit: 2, ..Default::default() })).await.unwrap().into_inner().label_values;
-        let r_lv = rc.label_values(with_org("t1", ingesterpb::LabelValuesRequest { label_name: "__name__".into(), start_timestamp_ms: base_ts - 10_000, end_timestamp_ms: base_ts + 10_000, limit: 2, ..Default::default() })).await.unwrap().into_inner().label_values;
+        let g_lv = gc
+            .label_values(with_org(
+                "t1",
+                ingesterpb::LabelValuesRequest {
+                    label_name: "__name__".into(),
+                    start_timestamp_ms: base_ts - 10_000,
+                    end_timestamp_ms: base_ts + 10_000,
+                    limit: 2,
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .label_values;
+        let r_lv = rc
+            .label_values(with_org(
+                "t1",
+                ingesterpb::LabelValuesRequest {
+                    label_name: "__name__".into(),
+                    start_timestamp_ms: base_ts - 10_000,
+                    end_timestamp_ms: base_ts + 10_000,
+                    limit: 2,
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .label_values;
         assert_eq!(r_lv, g_lv, "LabelValues limit=2 mismatch");
         assert_eq!(r_lv.len(), 2);
 
@@ -492,21 +888,52 @@ fn w38_query_and_push_limits_exact_parity() {
             start_timestamp_ms: base_ts - 10_000,
             end_timestamp_ms: base_ts + 10_000,
             matchers_set: vec![ingesterpb::LabelMatchers {
-                matchers: vec![ingesterpb::LabelMatcher { r#type: ingesterpb::MatchType::RegexMatch as i32, name: "__name__".into(), value: ".+".into() }],
+                matchers: vec![ingesterpb::LabelMatcher {
+                    r#type: ingesterpb::MatchType::RegexMatch as i32,
+                    name: "__name__".into(),
+                    value: ".+".into(),
+                }],
             }],
             limit: 2,
         };
-        let g_mflm = gc.metrics_for_label_matchers(with_org("t1", mflm_req.clone())).await.unwrap().into_inner().metric;
-        let r_mflm = rc.metrics_for_label_matchers(with_org("t1", mflm_req)).await.unwrap().into_inner().metric;
-        assert_eq!(r_mflm.len(), g_mflm.len(), "MetricsForLabelMatchers limit=2 count mismatch");
+        let g_mflm = gc
+            .metrics_for_label_matchers(with_org("t1", mflm_req.clone()))
+            .await
+            .unwrap()
+            .into_inner()
+            .metric;
+        let r_mflm = rc
+            .metrics_for_label_matchers(with_org("t1", mflm_req))
+            .await
+            .unwrap()
+            .into_inner()
+            .metric;
+        assert_eq!(
+            r_mflm.len(),
+            g_mflm.len(),
+            "MetricsForLabelMatchers limit=2 count mismatch"
+        );
         assert_eq!(r_mflm.len(), 2);
 
-        let g_us = gc.user_stats(with_org("t1", ingesterpb::UserStatsRequest::default())).await.unwrap().into_inner();
-        let r_us = rc.user_stats(with_org("t1", ingesterpb::UserStatsRequest::default())).await.unwrap().into_inner();
-        assert_eq!(r_us.num_series, g_us.num_series, "UserStats num_series mismatch");
+        let g_us = gc
+            .user_stats(with_org("t1", ingesterpb::UserStatsRequest::default()))
+            .await
+            .unwrap()
+            .into_inner();
+        let r_us = rc
+            .user_stats(with_org("t1", ingesterpb::UserStatsRequest::default()))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(
+            r_us.num_series, g_us.num_series,
+            "UserStats num_series mismatch"
+        );
         assert_eq!(r_us.num_series, 6);
 
-        for p in procs { p.sigterm(); }
+        for p in procs {
+            p.sigterm();
+        }
     });
 }
 
@@ -533,35 +960,65 @@ fn w38_grpc_compression_batch_size_and_httpgrpc_parity() {
         }
 
         // Push using ALL FOUR Go-supported gRPC encodings: identity, gzip, snappy, and s2!
-        for (idx, enc) in [None, Some(CompressionEncoding::Gzip)].into_iter().enumerate() {
+        for (idx, enc) in [None, Some(CompressionEncoding::Gzip)]
+            .into_iter()
+            .enumerate()
+        {
             let wr = cortexpb::WriteRequest {
-                timeseries: (0..4).map(|k| cortexpb::TimeSeries {
-                    labels: vec![cortexpb::LabelPair::from_strs("__name__", format!("c_{idx}_{k}"))],
-                    samples: vec![cortexpb::Sample { value: (idx * 10 + k) as f64, timestamp_ms: base_ts + (k as i64) * 1000 }],
-                    ..Default::default()
-                }).collect(),
+                timeseries: (0..4)
+                    .map(|k| cortexpb::TimeSeries {
+                        labels: vec![cortexpb::LabelPair::from_strs(
+                            "__name__",
+                            format!("c_{idx}_{k}"),
+                        )],
+                        samples: vec![cortexpb::Sample {
+                            value: (idx * 10 + k) as f64,
+                            timestamp_ms: base_ts + (k as i64) * 1000,
+                        }],
+                        ..Default::default()
+                    })
+                    .collect(),
                 ..Default::default()
             };
             for gp in &gports {
-                let ch = Channel::from_shared(format!("http://127.0.0.1:{gp}")).unwrap().connect().await.unwrap();
+                let ch = Channel::from_shared(format!("http://127.0.0.1:{gp}"))
+                    .unwrap()
+                    .connect()
+                    .await
+                    .unwrap();
                 let mut c = IngesterClient::new(ch);
-                if let Some(e) = enc { c = c.send_compressed(e).accept_compressed(e); }
+                if let Some(e) = enc {
+                    c = c.send_compressed(e).accept_compressed(e);
+                }
                 c.push(with_org("t-comp", wr.clone())).await.unwrap();
             }
         }
         // Raw HTTP/2 gRPC Push with grpc-encoding: snappy and grpc-encoding: s2 against BOTH Go and Rust!
-        let h2_client = reqwest::Client::builder().http2_prior_knowledge().build().unwrap();
+        let h2_client = reqwest::Client::builder()
+            .http2_prior_knowledge()
+            .build()
+            .unwrap();
         for (idx, algo) in [(2usize, "snappy"), (3usize, "s2")] {
             use mimir_proto::prost::Message as _;
             let wr = cortexpb::WriteRequest {
-                timeseries: (0..4).map(|k| cortexpb::TimeSeries {
-                    labels: vec![cortexpb::LabelPair::from_strs("__name__", format!("c_{idx}_{k}"))],
-                    samples: vec![cortexpb::Sample { value: (idx * 10 + k) as f64, timestamp_ms: base_ts + (k as i64) * 1000 }],
-                    ..Default::default()
-                }).collect(),
+                timeseries: (0..4)
+                    .map(|k| cortexpb::TimeSeries {
+                        labels: vec![cortexpb::LabelPair::from_strs(
+                            "__name__",
+                            format!("c_{idx}_{k}"),
+                        )],
+                        samples: vec![cortexpb::Sample {
+                            value: (idx * 10 + k) as f64,
+                            timestamp_ms: base_ts + (k as i64) * 1000,
+                        }],
+                        ..Default::default()
+                    })
+                    .collect(),
                 ..Default::default()
             };
-            let mut framed = mimir_proto::snappy::encode_grpc_frame(&wr.encode_to_vec(), true).unwrap().to_vec();
+            let mut framed = mimir_proto::snappy::encode_grpc_frame(&wr.encode_to_vec(), true)
+                .unwrap()
+                .to_vec();
             if algo == "s2" {
                 // Swap snappy stream identifier magic "sNaPpY" -> S2 magic "S2sTwO" at offset 5 + 4
                 assert_eq!(&framed[9..15], b"sNaPpY");
@@ -579,11 +1036,26 @@ fn w38_grpc_compression_batch_size_and_httpgrpc_parity() {
                     .send()
                     .await
                     .unwrap();
-                assert_eq!(resp.status(), 200, "algo={algo} impl={impl_idx} http status");
-                let resp_enc = resp.headers().get("grpc-encoding").and_then(|v| v.to_str().ok()).map(str::to_string);
-                assert_eq!(resp_enc.as_deref(), Some(algo), "algo={algo} impl={impl_idx} response must echo grpc-encoding");
+                assert_eq!(
+                    resp.status(),
+                    200,
+                    "algo={algo} impl={impl_idx} http status"
+                );
+                let resp_enc = resp
+                    .headers()
+                    .get("grpc-encoding")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                assert_eq!(
+                    resp_enc.as_deref(),
+                    Some(algo),
+                    "algo={algo} impl={impl_idx} response must echo grpc-encoding"
+                );
                 let body = resp.bytes().await.unwrap();
-                assert!(body.len() >= 5, "algo={algo} impl={impl_idx} empty grpc response body");
+                assert!(
+                    body.len() >= 5,
+                    "algo={algo} impl={impl_idx} empty grpc response body"
+                );
             }
         }
 
@@ -591,27 +1063,63 @@ fn w38_grpc_compression_batch_size_and_httpgrpc_parity() {
         let mut gc = connect_grpc(gports[0]).await;
         let mut rc = connect_grpc(gports[1]).await;
         for bs in [0u64, 1, 2, 100] {
-            let gm = query_all_samples(&mut gc, "t-comp", base_ts - 10_000, base_ts + 20_000, bs).await;
-            let rm = query_all_samples(&mut rc, "t-comp", base_ts - 10_000, base_ts + 20_000, bs).await;
-            assert_eq!(rm, gm, "QueryStream mismatch for streaming_chunks_batch_size={bs}");
+            let gm =
+                query_all_samples(&mut gc, "t-comp", base_ts - 10_000, base_ts + 20_000, bs).await;
+            let rm =
+                query_all_samples(&mut rc, "t-comp", base_ts - 10_000, base_ts + 20_000, bs).await;
+            assert_eq!(
+                rm, gm,
+                "QueryStream mismatch for streaming_chunks_batch_size={bs}"
+            );
             assert_eq!(rm.len(), 16);
         }
 
         // httpgrpc.HTTP/Handle parity across methods & routes
-        let mut gh = HttpClient::new(Channel::from_shared(format!("http://127.0.0.1:{}", gports[0])).unwrap().connect().await.unwrap());
-        let mut rh = HttpClient::new(Channel::from_shared(format!("http://127.0.0.1:{}", gports[1])).unwrap().connect().await.unwrap());
-        for (method, url) in [("GET", "/ready"), ("GET", "/metrics"), ("POST", "/ingester/flush"), ("GET", "/no-such-route"), ("GET", "/config?mode=diff")] {
-            let req = httpgrpcpb::HttpRequest { method: method.into(), url: url.into(), headers: vec![], body: mimir_proto::bytes::Bytes::new() };
+        let mut gh = HttpClient::new(
+            Channel::from_shared(format!("http://127.0.0.1:{}", gports[0]))
+                .unwrap()
+                .connect()
+                .await
+                .unwrap(),
+        );
+        let mut rh = HttpClient::new(
+            Channel::from_shared(format!("http://127.0.0.1:{}", gports[1]))
+                .unwrap()
+                .connect()
+                .await
+                .unwrap(),
+        );
+        for (method, url) in [
+            ("GET", "/ready"),
+            ("GET", "/metrics"),
+            ("POST", "/ingester/flush"),
+            ("GET", "/no-such-route"),
+            ("GET", "/config?mode=diff"),
+        ] {
+            let req = httpgrpcpb::HttpRequest {
+                method: method.into(),
+                url: url.into(),
+                headers: vec![],
+                body: mimir_proto::bytes::Bytes::new(),
+            };
             let g_resp = gh.handle(req.clone()).await;
             let r_resp = rh.handle(req).await;
             match (g_resp, r_resp) {
-                (Ok(g), Ok(r)) => assert_eq!(r.into_inner().code, g.into_inner().code, "httpgrpc status code diff {method} {url}"),
-                (Err(ge), Err(re)) => assert_eq!(re.code(), ge.code(), "httpgrpc err diff {method} {url}"),
+                (Ok(g), Ok(r)) => assert_eq!(
+                    r.into_inner().code,
+                    g.into_inner().code,
+                    "httpgrpc status code diff {method} {url}"
+                ),
+                (Err(ge), Err(re)) => {
+                    assert_eq!(re.code(), ge.code(), "httpgrpc err diff {method} {url}")
+                }
                 (g, r) => panic!("httpgrpc ok/err mismatch {method} {url}: go={g:?} rust={r:?}"),
             }
         }
 
-        for p in procs { p.sigterm(); }
+        for p in procs {
+            p.sigterm();
+        }
     });
 }
 
@@ -664,10 +1172,16 @@ fn w38_http_admin_content_negotiation_and_cluster_validation_parity() {
         ] {
             let mut gr = http.get(format!("http://127.0.0.1:{}{path}", hports[0]));
             let mut rr = http.get(format!("http://127.0.0.1:{}{path}", hports[1]));
-            if let Some(xc) = xcluster { gr = gr.header("X-Cluster", xc); rr = rr.header("X-Cluster", xc); }
+            if let Some(xc) = xcluster {
+                gr = gr.header("X-Cluster", xc);
+                rr = rr.header("X-Cluster", xc);
+            }
             let g_st = gr.send().await.unwrap().status();
             let r_st = rr.send().await.unwrap().status();
-            assert_eq!(r_st, g_st, "HTTP status diff GET {path} xcluster={xcluster:?}");
+            assert_eq!(
+                r_st, g_st,
+                "HTTP status diff GET {path} xcluster={xcluster:?}"
+            );
         }
 
         // /metrics content negotiation: text, OpenMetrics, protobuf, Accept-Encoding: gzip
@@ -693,14 +1207,24 @@ fn w38_http_admin_content_negotiation_and_cluster_validation_parity() {
         let mut gc = connect_grpc(gports[0]).await;
         let mut rc = connect_grpc(gports[1]).await;
         let mut g_bad = with_org("t1", ingesterpb::UserStatsRequest::default());
-        g_bad.metadata_mut().insert("x-cluster", MetadataValue::from_static("wrong-cluster"));
+        g_bad
+            .metadata_mut()
+            .insert("x-cluster", MetadataValue::from_static("wrong-cluster"));
         let mut r_bad = with_org("t1", ingesterpb::UserStatsRequest::default());
-        r_bad.metadata_mut().insert("x-cluster", MetadataValue::from_static("wrong-cluster"));
+        r_bad
+            .metadata_mut()
+            .insert("x-cluster", MetadataValue::from_static("wrong-cluster"));
         let g_err = gc.user_stats(g_bad).await.unwrap_err();
         let r_err = rc.user_stats(r_bad).await.unwrap_err();
-        assert_eq!(r_err.code(), g_err.code(), "gRPC X-Cluster error code diff go={g_err} rust={r_err}");
+        assert_eq!(
+            r_err.code(),
+            g_err.code(),
+            "gRPC X-Cluster error code diff go={g_err} rust={r_err}"
+        );
 
-        for p in procs { p.sigterm(); }
+        for p in procs {
+            p.sigterm();
+        }
     });
 }
 
@@ -716,20 +1240,32 @@ fn w38_cli_flags_env_expansion_and_common_inheritance_parity() {
     let g_mod = Command::new(&go_bin).arg("-modules").output().unwrap();
     let r_mod = Command::new(&rust_bin).arg("-modules").output().unwrap();
     assert_eq!(r_mod.status.code(), g_mod.status.code());
-    let g_set: BTreeSet<String> = String::from_utf8_lossy(&g_mod.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
-    let r_set: BTreeSet<String> = String::from_utf8_lossy(&r_mod.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    let g_set: BTreeSet<String> = String::from_utf8_lossy(&g_mod.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let r_set: BTreeSet<String> = String::from_utf8_lossy(&r_mod.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
     assert_eq!(r_set, g_set, "-modules mismatch");
 
     // 6B. -config.expand-env + common.storage inheritance + -print.config
     let cfg_path = tmp.path().join("expand.yaml");
-    std::fs::write(&cfg_path, concat!(
-        "target: ${MIMIR_T:ingester}\n",
-        "common:\n",
-        "  storage:\n",
-        "    backend: ${MIMIR_BACKEND}\n",
-        "    filesystem:\n",
-        "      dir: ${MIMIR_DIR:/tmp/default-bucket}\n",
-    )).unwrap();
+    std::fs::write(
+        &cfg_path,
+        concat!(
+            "target: ${MIMIR_T:ingester}\n",
+            "common:\n",
+            "  storage:\n",
+            "    backend: ${MIMIR_BACKEND}\n",
+            "    filesystem:\n",
+            "      dir: ${MIMIR_DIR:/tmp/default-bucket}\n",
+        ),
+    )
+    .unwrap();
     for args in [
         vec!["-config.expand-env=true", "-print.config"],
         vec!["--config.expand-env=true", "--print.config"],
@@ -739,15 +1275,27 @@ fn w38_cli_flags_env_expansion_and_common_inheritance_parity() {
             .args(&args)
             .env("MIMIR_BACKEND", "filesystem")
             .env("MIMIR_DIR", tmp.path().join("b").to_string_lossy().as_ref())
-            .output().unwrap();
+            .output()
+            .unwrap();
         let r_out = Command::new(&rust_bin)
             .arg(format!("-config.file={}", cfg_path.display()))
             .args(&args)
             .env("MIMIR_BACKEND", "filesystem")
             .env("MIMIR_DIR", tmp.path().join("b").to_string_lossy().as_ref())
-            .output().unwrap();
-        assert_eq!(r_out.status.code(), Some(0), "rust stderr: {}", String::from_utf8_lossy(&r_out.stderr));
-        assert_eq!(g_out.status.code(), Some(0), "go stderr: {}", String::from_utf8_lossy(&g_out.stderr));
+            .output()
+            .unwrap();
+        assert_eq!(
+            r_out.status.code(),
+            Some(0),
+            "rust stderr: {}",
+            String::from_utf8_lossy(&r_out.stderr)
+        );
+        assert_eq!(
+            g_out.status.code(),
+            Some(0),
+            "go stderr: {}",
+            String::from_utf8_lossy(&g_out.stderr)
+        );
         let r_txt = String::from_utf8_lossy(&r_out.stdout);
         let g_txt = String::from_utf8_lossy(&g_out.stdout);
         assert!(r_txt.contains("backend: filesystem") && g_txt.contains("backend: filesystem"));
@@ -759,11 +1307,22 @@ fn w38_cli_flags_env_expansion_and_common_inheritance_parity() {
     std::fs::write(&bad_yaml, "target: ingester\nblocks_storage:\n  backend: filesystem\n  filesystem:\n    dir: \"a\\/b\"\n").unwrap();
     for bad_args in [
         vec!["-definitely-unknown-flag=1".to_string()],
-        vec![format!("-config.file={}", tmp.path().join("missing.yaml").display())],
-        vec![format!("-config.file={}", bad_yaml.display()), "-print.config".to_string()],
+        vec![format!(
+            "-config.file={}",
+            tmp.path().join("missing.yaml").display()
+        )],
+        vec![
+            format!("-config.file={}", bad_yaml.display()),
+            "-print.config".to_string(),
+        ],
     ] {
         let g = Command::new(&go_bin).args(&bad_args).output().unwrap();
         let r = Command::new(&rust_bin).args(&bad_args).output().unwrap();
-        assert!(!g.status.success() && !r.status.success(), "expected failure for {bad_args:?}: go={:?} rust={:?}", g.status, r.status);
+        assert!(
+            !g.status.success() && !r.status.success(),
+            "expected failure for {bad_args:?}: go={:?} rust={:?}",
+            g.status,
+            r.status
+        );
     }
 }

@@ -98,12 +98,18 @@ async fn start_tls_proxy(backend: String, opts: ProxyOpts) -> u16 {
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         loop {
-            let Ok((tcp, _)) = listener.accept().await else { return };
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
             let acceptor = acceptor.clone();
             let backend = backend.clone();
             tokio::spawn(async move {
-                let Ok(mut tls) = acceptor.accept(tcp).await else { return };
-                let Ok(mut upstream) = TcpStream::connect(&backend).await else { return };
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let Ok(mut upstream) = TcpStream::connect(&backend).await else {
+                    return;
+                };
                 let _ = tokio::io::copy_bidirectional(&mut tls, &mut upstream).await;
             });
         }
@@ -193,7 +199,10 @@ async fn tls_scram_sha256_all_connection_sites() {
         let offsets = PartitionOffsetClient::with_config(Arc::clone(&client), &cfg, None);
         let mut req = HashMap::new();
         req.insert(TOPIC.to_string(), vec![0]);
-        let got = offsets.fetch_partitions_last_produced_offsets(&req).await.unwrap();
+        let got = offsets
+            .fetch_partitions_last_produced_offsets(&req)
+            .await
+            .unwrap();
         assert_eq!(got[TOPIC][&0], last);
 
         // fetcher.rs ConcurrentFetchers (Metadata for the topic ID via the shared client).
@@ -225,7 +234,11 @@ async fn tls_scram_sha256_all_connection_sites() {
             FetcherMetrics::new(None),
         )
         .await;
-        assert!(fetchers.is_ok(), "ConcurrentFetchers over TLS+SASL: {:?}", fetchers.err());
+        assert!(
+            fetchers.is_ok(),
+            "ConcurrentFetchers over TLS+SASL: {:?}",
+            fetchers.err()
+        );
     }
     cluster.close();
 }
@@ -252,7 +265,10 @@ async fn sasl_without_tls_on_offset_and_fetcher_sites() {
     let mut req = HashMap::new();
     req.insert(TOPIC.to_string(), vec![0]);
     assert_eq!(
-        offsets.fetch_partitions_last_produced_offsets(&req).await.unwrap()[TOPIC][&0],
+        offsets
+            .fetch_partitions_last_produced_offsets(&req)
+            .await
+            .unwrap()[TOPIC][&0],
         -1
     );
 
@@ -350,7 +366,9 @@ async fn mtls_client_certificates() {
     let addr = format!("localhost:{port}");
 
     // Missing client certificate.
-    assert!(ping(&tls_cfg(&addr, Some(SASLMechanism::ScramSha256))).await.is_err());
+    assert!(ping(&tls_cfg(&addr, Some(SASLMechanism::ScramSha256)))
+        .await
+        .is_err());
 
     for (cert, key) in [
         ("client.crt", "client.key"),
@@ -361,7 +379,9 @@ async fn mtls_client_certificates() {
         let mut cfg = tls_cfg(&addr, Some(SASLMechanism::ScramSha256));
         cfg.tls_cert_path = fixture(cert);
         cfg.tls_key_path = fixture(key);
-        ping(&cfg).await.unwrap_or_else(|e| panic!("{cert} + {key}: {e}"));
+        ping(&cfg)
+            .await
+            .unwrap_or_else(|e| panic!("{cert} + {key}: {e}"));
     }
     cluster.close();
 }
@@ -388,7 +408,8 @@ async fn tls_versions_and_cipher_suites() {
     let mut cfg = tls_cfg(&addr, None);
     cfg.tls_cipher_suites = "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384".into();
     assert!(ping(&cfg).await.is_err());
-    cfg.tls_cipher_suites = "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".into();
+    cfg.tls_cipher_suites =
+        "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256".into();
     ping(&cfg).await.unwrap();
     cluster.close();
 }

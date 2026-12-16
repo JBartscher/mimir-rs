@@ -136,12 +136,12 @@ impl SliceRef {
                 let e = s + len as usize;
                 &input[s..e]
             }
-            SliceRef::Common { idx, len } => common_symbols
-                .get(idx as usize)
-                .map_or(&[][..], |s| {
+            SliceRef::Common { idx, len } => {
+                common_symbols.get(idx as usize).map_or(&[][..], |s| {
                     let b = s.as_bytes();
                     &b[..(len as usize).min(b.len())]
-                }),
+                })
+            }
             SliceRef::Scratch { .. } => &[],
         }
     }
@@ -160,12 +160,12 @@ impl SliceRef {
                 let e = s + len as usize;
                 &input[s..e]
             }
-            SliceRef::Common { idx, len } => common_symbols
-                .get(idx as usize)
-                .map_or(&[][..], |s| {
+            SliceRef::Common { idx, len } => {
+                common_symbols.get(idx as usize).map_or(&[][..], |s| {
                     let b = s.as_bytes();
                     &b[..(len as usize).min(b.len())]
-                }),
+                })
+            }
             SliceRef::Scratch { start, len } => {
                 let s = start as usize;
                 let e = s + len as usize;
@@ -230,11 +230,7 @@ impl SliceRef {
 }
 
 #[inline]
-fn push_utf8_or_lossy(
-    bytes: &[u8],
-    base_offset: usize,
-    utf8_arena: &mut Vec<u8>,
-) -> SliceRef {
+fn push_utf8_or_lossy(bytes: &[u8], base_offset: usize, utf8_arena: &mut Vec<u8>) -> SliceRef {
     if bytes.is_empty() {
         return SliceRef::Empty;
     }
@@ -253,7 +249,6 @@ fn push_utf8_or_lossy(
         len: len as u32,
     }
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BorrowedLabel<'a> {
@@ -726,7 +721,10 @@ impl WriteRequestScratch {
         self.metadata.len()
     }
 
-    pub fn metadata<'a>(&'a self, input: &'a [u8]) -> impl ExactSizeIterator<Item = BorrowedMetadata<'a>> + 'a {
+    pub fn metadata<'a>(
+        &'a self,
+        input: &'a [u8],
+    ) -> impl ExactSizeIterator<Item = BorrowedMetadata<'a>> + 'a {
         let common: &'a [&'a str] = if self.uses_v2_common_symbols {
             V2_COMMON_SYMBOLS_LIST
         } else {
@@ -734,9 +732,7 @@ impl WriteRequestScratch {
         };
         self.metadata.iter().map(move |m| BorrowedMetadata {
             metric_type: m.metric_type,
-            metric_family_name: m
-                .family_name
-                .resolve_str(input, common, &self.utf8_arena),
+            metric_family_name: m.family_name.resolve_str(input, common, &self.utf8_arena),
             help: m.help.resolve_str(input, common, &self.utf8_arena),
             unit: m.unit.resolve_str(input, common, &self.utf8_arena),
         })
@@ -861,8 +857,10 @@ impl<'v, 'a> BorrowedTimeSeriesView<'v, 'a> {
                     // already validated via `std::str::from_utf8` during `decode_write_request`.
                     unsafe {
                         (
-                            pair.name.resolve_str_unchecked(self.input, self.common_symbols),
-                            pair.value.resolve_str_unchecked(self.input, self.common_symbols),
+                            pair.name
+                                .resolve_str_unchecked(self.input, self.common_symbols),
+                            pair.value
+                                .resolve_str_unchecked(self.input, self.common_symbols),
                         )
                     }
                 }),
@@ -941,10 +939,7 @@ impl<'v, 'a> BorrowedTimeSeriesView<'v, 'a> {
                 timestamp_ms: e.timestamp_ms(),
             })
             .collect();
-        let histograms = self
-            .histograms()
-            .map(|h| h.to_owned_histogram())
-            .collect();
+        let histograms = self.histograms().map(|h| h.to_owned_histogram()).collect();
         cortexpb::TimeSeries {
             labels,
             samples,
@@ -1145,12 +1140,8 @@ pub fn decode_write_request_with_limit<'a, 's>(
                     });
                 }
                 let sub = read_length_delimited_range_bounded(input, &mut pos, len)?;
-                let ts_meta = decode_timeseries_rw1(
-                    input,
-                    sub,
-                    opts.skip_unmarshaling_exemplars,
-                    scratch,
-                )?;
+                let ts_meta =
+                    decode_timeseries_rw1(input, sub, opts.skip_unmarshaling_exemplars, scratch)?;
                 scratch.timeseries.push(ts_meta);
             }
             2 => {
@@ -1341,18 +1332,16 @@ fn append_raw_rw2_labels_from_refs(
     for &pair in label_refs.as_chunks::<2>().0 {
         let name_idx = pair[0];
         let val_idx = pair[1];
-        let (k_bytes, _) = lookup_resolved(resolved, name_idx).ok_or(
-            DecodeError::InvalidLabelRef {
+        let (k_bytes, _) =
+            lookup_resolved(resolved, name_idx).ok_or(DecodeError::InvalidLabelRef {
                 index: name_idx,
                 offset: symbol_offset,
-            },
-        )?;
-        let (v_bytes, _) = lookup_resolved(resolved, val_idx).ok_or(
-            DecodeError::InvalidLabelRef {
+            })?;
+        let (v_bytes, _) =
+            lookup_resolved(resolved, val_idx).ok_or(DecodeError::InvalidLabelRef {
                 index: val_idx,
                 offset: symbol_offset,
-            },
-        )?;
+            })?;
         append_stringlabel_pair_proto_budgeted(label_bytes_arena, k_bytes, v_bytes, budget)?;
     }
     Ok(())
@@ -1810,7 +1799,7 @@ where
         } => (offset, common_symbols, false),
     };
 
-resolved_scratch.lossy_utf8_arena.clear();
+    resolved_scratch.lossy_utf8_arena.clear();
     resolved_scratch.lossy_map.clear();
     resolved_scratch.pending_meta.clear();
 
@@ -1848,9 +1837,8 @@ resolved_scratch.lossy_utf8_arena.clear();
 
         // SAFETY: `guard` truncates `guard.vec` back to `base_len` (`'static` common symbols or empty)
         // on every return/unwind path before `'a` ends.
-        let resolved: &mut Vec<Option<(&'a [u8], bool)>> = unsafe {
-            &mut *(guard.vec as *mut Vec<Option<(&'static [u8], bool)>>).cast()
-        };
+        let resolved: &mut Vec<Option<(&'a [u8], bool)>> =
+            unsafe { &mut *(guard.vec as *mut Vec<Option<(&'static [u8], bool)>>).cast() };
         if !is_kafka_v2 {
             for (i, &sym) in common_symbols.iter().enumerate() {
                 if i < resolved.len() {
@@ -2084,16 +2072,12 @@ resolved_scratch.lossy_utf8_arena.clear();
                 common_symbols,
                 &scratch_ref.lossy_utf8_arena,
             ),
-            help: pm.help.resolve_str(
-                input,
-                common_symbols,
-                &scratch_ref.lossy_utf8_arena,
-            ),
-            unit: pm.unit.resolve_str(
-                input,
-                common_symbols,
-                &scratch_ref.lossy_utf8_arena,
-            ),
+            help: pm
+                .help
+                .resolve_str(input, common_symbols, &scratch_ref.lossy_utf8_arena),
+            unit: pm
+                .unit
+                .resolve_str(input, common_symbols, &scratch_ref.lossy_utf8_arena),
         });
     }
 
@@ -2157,7 +2141,12 @@ struct DeferredMeta {
     metric_name: Option<u32>,
 }
 
-fn assign_metadata_names(meta: &mut [DeferredMeta], cursor: &mut usize, pairs: usize, name: Option<u32>) {
+fn assign_metadata_names(
+    meta: &mut [DeferredMeta],
+    cursor: &mut usize,
+    pairs: usize,
+    name: Option<u32>,
+) {
     while let Some(entry) = meta.get_mut(*cursor) {
         if entry.preceding_pairs > pairs {
             break;
@@ -2314,7 +2303,11 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
                     let sub = read_length_delimited_range_bounded(input, &mut pos, end)?;
                     let meta_fields = parse_metadata_rw2_fields(input, sub)?;
                     if meta_fields.0 != 0 || meta_fields.1 != 0 || meta_fields.2 != 0 {
-                        scratch.rw2_deferred_meta.push(DeferredMeta { fields: meta_fields, preceding_pairs, metric_name: None });
+                        scratch.rw2_deferred_meta.push(DeferredMeta {
+                            fields: meta_fields,
+                            preceding_pairs,
+                            metric_name: None,
+                        });
                     }
                 }
                 6 => {
@@ -2411,7 +2404,10 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
                     }
                 };
 
-                let k_bytes: &'a [u8] = if matched_schema && pair_idx < cached_len && last_schema.idxs[pair_idx] == name_idx {
+                let k_bytes: &'a [u8] = if matched_schema
+                    && pair_idx < cached_len
+                    && last_schema.idxs[pair_idx] == name_idx
+                {
                     last_schema.slices[pair_idx]
                 } else {
                     if matched_schema {
@@ -2419,8 +2415,10 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
                         if pair_idx > 0 {
                             prev_name = Some(last_schema.slices[pair_idx - 1]);
                             if pair_idx <= 16 {
-                                last_schema.tmp_idxs[..pair_idx].copy_from_slice(&last_schema.idxs[..pair_idx]);
-                                last_schema.tmp_slices[..pair_idx].copy_from_slice(&last_schema.slices[..pair_idx]);
+                                last_schema.tmp_idxs[..pair_idx]
+                                    .copy_from_slice(&last_schema.idxs[..pair_idx]);
+                                last_schema.tmp_slices[..pair_idx]
+                                    .copy_from_slice(&last_schema.slices[..pair_idx]);
                                 new_schema_len = pair_idx;
                                 track_new_schema = true;
                             }
@@ -2508,8 +2506,15 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
                         },
                     ));
                 };
-                if single_name_sym_idx == Some(name_idx) || (multiple_name_syms && k_bytes == b"__name__") {
-                    assign_metadata_names(&mut scratch.rw2_deferred_meta, &mut metadata_cursor, pair_idx - 1, metric_name_sym_idx);
+                if single_name_sym_idx == Some(name_idx)
+                    || (multiple_name_syms && k_bytes == b"__name__")
+                {
+                    assign_metadata_names(
+                        &mut scratch.rw2_deferred_meta,
+                        &mut metadata_cursor,
+                        pair_idx - 1,
+                        metric_name_sym_idx,
+                    );
                     metric_name_sym_idx = Some(val_idx);
                 }
                 let vlen = v_bytes.len();
@@ -2613,20 +2618,23 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
         for (pair_idx, &pair) in scratch.rw2_label_refs.as_chunks::<2>().0.iter().enumerate() {
             let name_idx = pair[0];
             let val_idx = pair[1];
-            let (k_bytes, k_utf8) = lookup_resolved(resolved, name_idx).ok_or(
-                DecodeError::InvalidLabelRef {
+            let (k_bytes, k_utf8) =
+                lookup_resolved(resolved, name_idx).ok_or(DecodeError::InvalidLabelRef {
                     index: name_idx,
                     offset: symbol_offset,
-                },
-            )?;
-            let (v_bytes, v_utf8) = lookup_resolved(resolved, val_idx).ok_or(
-                DecodeError::InvalidLabelRef {
+                })?;
+            let (v_bytes, v_utf8) =
+                lookup_resolved(resolved, val_idx).ok_or(DecodeError::InvalidLabelRef {
                     index: val_idx,
                     offset: symbol_offset,
-                },
-            )?;
+                })?;
             if k_bytes == b"__name__" {
-                assign_metadata_names(&mut scratch.rw2_deferred_meta, &mut metadata_cursor, pair_idx, metric_name_sym_idx);
+                assign_metadata_names(
+                    &mut scratch.rw2_deferred_meta,
+                    &mut metadata_cursor,
+                    pair_idx,
+                    metric_name_sym_idx,
+                );
                 metric_name_sym_idx = Some(val_idx);
             }
             if !k_utf8 || !v_utf8 {
@@ -2653,7 +2661,12 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
     }
 
     if !scratch.rw2_deferred_meta.is_empty() {
-        assign_metadata_names(&mut scratch.rw2_deferred_meta, &mut metadata_cursor, preceding_pairs, metric_name_sym_idx);
+        assign_metadata_names(
+            &mut scratch.rw2_deferred_meta,
+            &mut metadata_cursor,
+            preceding_pairs,
+            metric_name_sym_idx,
+        );
         resolve_deferred_metadata_stream(
             input,
             common_symbols,
@@ -2740,12 +2753,7 @@ fn decode_timeseries_rw2_stream<'v, 'a>(
 }
 
 #[inline]
-fn bytes_to_slice_ref(
-    bytes: &[u8],
-    idx: usize,
-    symbol_offset: u32,
-    input: &[u8],
-) -> SliceRef {
+fn bytes_to_slice_ref(bytes: &[u8], idx: usize, symbol_offset: u32, input: &[u8]) -> SliceRef {
     if bytes.is_empty() {
         SliceRef::Empty
     } else if idx < symbol_offset as usize {
@@ -2921,18 +2929,16 @@ fn decode_exemplar_rw2_resolved<'a>(
     for &pair in scratch.rw2_exemplar_label_refs.as_chunks::<2>().0 {
         let name_idx = pair[0];
         let val_idx = pair[1];
-        let (k_bytes, _) = lookup_resolved(resolved, name_idx).ok_or(
-            DecodeError::InvalidExemplarLabelRef {
+        let (k_bytes, _) =
+            lookup_resolved(resolved, name_idx).ok_or(DecodeError::InvalidExemplarLabelRef {
                 index: name_idx,
                 offset: symbol_offset,
-            },
-        )?;
-        let (v_bytes, _) = lookup_resolved(resolved, val_idx).ok_or(
-            DecodeError::InvalidExemplarLabelRef {
+            })?;
+        let (v_bytes, _) =
+            lookup_resolved(resolved, val_idx).ok_or(DecodeError::InvalidExemplarLabelRef {
                 index: val_idx,
                 offset: symbol_offset,
-            },
-        )?;
+            })?;
         budget.try_add(
             k_bytes
                 .len()
@@ -3003,18 +3009,16 @@ fn resolve_deferred_metadata_stream(
         } else {
             MetaStrRef::Empty
         };
-        let (help_bytes, help_utf8) = lookup_resolved(resolved, help_ref).ok_or(
-            DecodeError::InvalidHelpRef {
+        let (help_bytes, help_utf8) =
+            lookup_resolved(resolved, help_ref).ok_or(DecodeError::InvalidHelpRef {
                 index: help_ref,
                 offset: symbol_offset,
-            },
-        )?;
-        let (unit_bytes, unit_utf8) = lookup_resolved(resolved, unit_ref).ok_or(
-            DecodeError::InvalidUnitRef {
+            })?;
+        let (unit_bytes, unit_utf8) =
+            lookup_resolved(resolved, unit_ref).ok_or(DecodeError::InvalidUnitRef {
                 index: unit_ref,
                 offset: symbol_offset,
-            },
-        )?;
+            })?;
 
         let help = resolve_meta_sym_stream(
             help_ref,
@@ -3038,8 +3042,7 @@ fn resolve_deferred_metadata_stream(
         )?;
 
         let normalized_len = {
-            let metric_name =
-                metric_name_ref.resolve_str(input, common_symbols, lossy_utf8_arena);
+            let metric_name = metric_name_ref.resolve_str(input, common_symbols, lossy_utf8_arena);
             if opts.skip_normalize_metadata_metric_name {
                 metric_name.len()
             } else {
@@ -3056,16 +3059,16 @@ fn resolve_deferred_metadata_stream(
         let family_name = metric_name_ref.truncate(normalized_len);
 
         if !opts.skip_deduplicate_metadata {
-            let normalized_name =
-                family_name.resolve_str(input, common_symbols, lossy_utf8_arena);
+            let normalized_name = family_name.resolve_str(input, common_symbols, lossy_utf8_arena);
             let h = fnv64a(normalized_name.as_bytes());
             let bucket = scratch.dedup_hashes.entry(h).or_default();
             let mut dup = false;
             for &existing_idx in bucket.iter() {
-                if pending_meta[existing_idx]
-                    .family_name
-                    .resolve_str(input, common_symbols, lossy_utf8_arena)
-                    == normalized_name
+                if pending_meta[existing_idx].family_name.resolve_str(
+                    input,
+                    common_symbols,
+                    lossy_utf8_arena,
+                ) == normalized_name
                 {
                     dup = true;
                     break;
@@ -3272,7 +3275,11 @@ fn decode_timeseries_rw2(
                 let sub = read_length_delimited_range_bounded(input, &mut pos, end)?;
                 let meta_fields = parse_metadata_rw2_fields(input, sub)?;
                 if meta_fields.0 != 0 || meta_fields.1 != 0 || meta_fields.2 != 0 {
-                    scratch.rw2_deferred_meta.push(DeferredMeta { fields: meta_fields, preceding_pairs, metric_name: None });
+                    scratch.rw2_deferred_meta.push(DeferredMeta {
+                        fields: meta_fields,
+                        preceding_pairs,
+                        metric_name: None,
+                    });
                 }
             }
             6 => {
@@ -3310,16 +3317,12 @@ fn decode_timeseries_rw2(
             index: name_idx,
             offset: symbol_offset,
         })?;
-        let value = resolve_symbol_ref(
-            val_idx,
-            symbol_offset,
-            common_symbols,
-            &scratch.rw2_symbols,
-        )
-        .ok_or(DecodeError::InvalidLabelRef {
-            index: val_idx,
-            offset: symbol_offset,
-        })?;
+        let value =
+            resolve_symbol_ref(val_idx, symbol_offset, common_symbols, &scratch.rw2_symbols)
+                .ok_or(DecodeError::InvalidLabelRef {
+                    index: val_idx,
+                    offset: symbol_offset,
+                })?;
         let k_bytes = name.resolve(input, common_symbols);
         let v_bytes = value.resolve(input, common_symbols);
         budget.try_add(
@@ -3329,14 +3332,24 @@ fn decode_timeseries_rw2(
                 .saturating_add(std::mem::size_of::<LabelRefPair>()),
         )?;
         if k_bytes == b"__name__" {
-            assign_metadata_names(&mut scratch.rw2_deferred_meta, &mut metadata_cursor, i / 2, metric_name_sym_idx);
+            assign_metadata_names(
+                &mut scratch.rw2_deferred_meta,
+                &mut metadata_cursor,
+                i / 2,
+                metric_name_sym_idx,
+            );
             metric_name_sym_idx = Some(val_idx);
         }
         scratch.labels.push(LabelRefPair { name, value });
     }
 
     if !scratch.rw2_deferred_meta.is_empty() {
-        assign_metadata_names(&mut scratch.rw2_deferred_meta, &mut metadata_cursor, preceding_pairs, metric_name_sym_idx);
+        assign_metadata_names(
+            &mut scratch.rw2_deferred_meta,
+            &mut metadata_cursor,
+            preceding_pairs,
+            metric_name_sym_idx,
+        );
         resolve_deferred_metadata_nonstream(
             input,
             symbol_offset,
@@ -3588,16 +3601,11 @@ fn decode_exemplar_rw2(
             index: name_idx,
             offset: symbol_offset,
         })?;
-        let val = resolve_symbol_ref(
-            val_idx,
-            symbol_offset,
-            common_symbols,
-            &scratch.rw2_symbols,
-        )
-        .ok_or(DecodeError::InvalidExemplarLabelRef {
-            index: val_idx,
-            offset: symbol_offset,
-        })?;
+        let val = resolve_symbol_ref(val_idx, symbol_offset, common_symbols, &scratch.rw2_symbols)
+            .ok_or(DecodeError::InvalidExemplarLabelRef {
+                index: val_idx,
+                offset: symbol_offset,
+            })?;
         let k_bytes = name.resolve(input, common_symbols);
         let v_bytes = val.resolve(input, common_symbols);
         budget.try_add(
@@ -3726,7 +3734,14 @@ fn decode_histogram(
                 scratch.neg_spans.push(span);
             }
             9 => {
-                decode_sint64_repeated(input, &mut pos, end, wire_type, 9, &mut scratch.neg_deltas)?;
+                decode_sint64_repeated(
+                    input,
+                    &mut pos,
+                    end,
+                    wire_type,
+                    9,
+                    &mut scratch.neg_deltas,
+                )?;
             }
             10 => {
                 decode_f64_repeated(input, &mut pos, end, wire_type, 10, &mut scratch.neg_counts)?;
@@ -3743,7 +3758,14 @@ fn decode_histogram(
                 scratch.pos_spans.push(span);
             }
             12 => {
-                decode_sint64_repeated(input, &mut pos, end, wire_type, 12, &mut scratch.pos_deltas)?;
+                decode_sint64_repeated(
+                    input,
+                    &mut pos,
+                    end,
+                    wire_type,
+                    12,
+                    &mut scratch.pos_deltas,
+                )?;
             }
             13 => {
                 decode_f64_repeated(input, &mut pos, end, wire_type, 13, &mut scratch.pos_counts)?;
@@ -3767,7 +3789,14 @@ fn decode_histogram(
                 timestamp = read_varint_bounded(input, &mut pos, end)? as i64;
             }
             16 => {
-                decode_f64_repeated(input, &mut pos, end, wire_type, 16, &mut scratch.custom_values)?;
+                decode_f64_repeated(
+                    input,
+                    &mut pos,
+                    end,
+                    wire_type,
+                    16,
+                    &mut scratch.custom_values,
+                )?;
             }
             _ => {
                 skip_field_bounded(input, &mut pos, end, wire_type)?;
@@ -3915,11 +3944,8 @@ fn decode_metadata_rw1(
                     });
                 }
                 let sub = read_length_delimited_range_bounded(input, &mut pos, end)?;
-                family_name = push_utf8_or_lossy(
-                    &input[sub.clone()],
-                    sub.start,
-                    &mut scratch.utf8_arena,
-                );
+                family_name =
+                    push_utf8_or_lossy(&input[sub.clone()], sub.start, &mut scratch.utf8_arena);
             }
             4 => {
                 if wire_type != 2 {
@@ -3929,11 +3955,7 @@ fn decode_metadata_rw1(
                     });
                 }
                 let sub = read_length_delimited_range_bounded(input, &mut pos, end)?;
-                help = push_utf8_or_lossy(
-                    &input[sub.clone()],
-                    sub.start,
-                    &mut scratch.utf8_arena,
-                );
+                help = push_utf8_or_lossy(&input[sub.clone()], sub.start, &mut scratch.utf8_arena);
             }
             5 => {
                 if wire_type != 2 {
@@ -3943,11 +3965,7 @@ fn decode_metadata_rw1(
                     });
                 }
                 let sub = read_length_delimited_range_bounded(input, &mut pos, end)?;
-                unit = push_utf8_or_lossy(
-                    &input[sub.clone()],
-                    sub.start,
-                    &mut scratch.utf8_arena,
-                );
+                unit = push_utf8_or_lossy(&input[sub.clone()], sub.start, &mut scratch.utf8_arena);
             }
             _ => {
                 skip_field_bounded(input, &mut pos, end, wire_type)?;
@@ -3985,8 +4003,8 @@ fn resolve_meta_sym_nonstream(
                 return Ok(SliceRef::Empty);
             }
             budget.try_add(bytes.len())?;
-            let start = u32::try_from(scratch.utf8_arena.len())
-                .map_err(|_| DecodeError::InputTooLarge)?;
+            let start =
+                u32::try_from(scratch.utf8_arena.len()).map_err(|_| DecodeError::InputTooLarge)?;
             let len = u32::try_from(bytes.len()).map_err(|_| DecodeError::InputTooLarge)?;
             scratch.utf8_arena.extend_from_slice(bytes);
             let sref = SliceRef::Scratch { start, len };
@@ -3996,7 +4014,12 @@ fn resolve_meta_sym_nonstream(
         return Ok(sym_ref);
     }
     let local_idx = (sym_idx - symbol_offset) as usize;
-    if scratch.rw2_symbols_utf8.get(local_idx).copied().unwrap_or(false) {
+    if scratch
+        .rw2_symbols_utf8
+        .get(local_idx)
+        .copied()
+        .unwrap_or(false)
+    {
         return Ok(sym_ref);
     }
     if let Some(&cached) = scratch.rw2_lossy_cache.get(&sym_idx) {
@@ -4006,10 +4029,8 @@ fn resolve_meta_sym_nonstream(
     let lossy = String::from_utf8_lossy(bytes);
     let lossy_bytes = lossy.as_bytes();
     budget.try_add(lossy_bytes.len())?;
-    let start = u32::try_from(scratch.utf8_arena.len())
-        .map_err(|_| DecodeError::InputTooLarge)?;
-    let len = u32::try_from(lossy_bytes.len())
-        .map_err(|_| DecodeError::InputTooLarge)?;
+    let start = u32::try_from(scratch.utf8_arena.len()).map_err(|_| DecodeError::InputTooLarge)?;
+    let len = u32::try_from(lossy_bytes.len()).map_err(|_| DecodeError::InputTooLarge)?;
     scratch.utf8_arena.extend_from_slice(lossy_bytes);
     let sref = SliceRef::Scratch { start, len };
     scratch.rw2_lossy_cache.insert(sym_idx, sref);
@@ -4027,16 +4048,26 @@ fn resolve_deferred_metadata_nonstream(
     // Validate all symbol references before mutating `dedup_hashes` / `metadata`.
     for entry in &scratch.rw2_deferred_meta {
         let (_, help_ref, unit_ref) = entry.fields;
-        if resolve_symbol_ref(help_ref, symbol_offset, common_symbols, &scratch.rw2_symbols)
-            .is_none()
+        if resolve_symbol_ref(
+            help_ref,
+            symbol_offset,
+            common_symbols,
+            &scratch.rw2_symbols,
+        )
+        .is_none()
         {
             return Err(DecodeError::InvalidHelpRef {
                 index: help_ref,
                 offset: symbol_offset,
             });
         }
-        if resolve_symbol_ref(unit_ref, symbol_offset, common_symbols, &scratch.rw2_symbols)
-            .is_none()
+        if resolve_symbol_ref(
+            unit_ref,
+            symbol_offset,
+            common_symbols,
+            &scratch.rw2_symbols,
+        )
+        .is_none()
         {
             return Err(DecodeError::InvalidUnitRef {
                 index: unit_ref,
@@ -4290,7 +4321,11 @@ fn read_key_bounded_err(field_num: u32, wire_type: u8) -> Result<(u32, u8), Deco
 
 #[cold]
 #[inline(never)]
-fn read_key_bounded_slow(input: &[u8], pos: &mut usize, end: usize) -> Result<(u32, u8), DecodeError> {
+fn read_key_bounded_slow(
+    input: &[u8],
+    pos: &mut usize,
+    end: usize,
+) -> Result<(u32, u8), DecodeError> {
     let wire = read_varint_bounded(input, pos, end)?;
     let raw_field_num = wire >> 3;
     let field_num = raw_field_num as u32;
@@ -4353,11 +4388,7 @@ fn read_varint_bounded(input: &[u8], pos: &mut usize, end: usize) -> Result<u64,
 }
 
 #[inline(never)]
-fn read_varint_bounded_slow(
-    input: &[u8],
-    pos: &mut usize,
-    end: usize,
-) -> Result<u64, DecodeError> {
+fn read_varint_bounded_slow(input: &[u8], pos: &mut usize, end: usize) -> Result<u64, DecodeError> {
     let mut val = 0u64;
     let mut shift = 0u32;
     loop {
@@ -4551,8 +4582,7 @@ pub fn from_write_request_to_rw2(
         }
     }
 
-    let mut rw2_timeseries =
-        Vec::with_capacity(rw1.timeseries.len() + rw1.metadata.len());
+    let mut rw2_timeseries = Vec::with_capacity(rw1.timeseries.len() + rw1.metadata.len());
 
     for ts in &rw1.timeseries {
         let mut metric_name = "";
@@ -4582,8 +4612,7 @@ pub fn from_write_request_to_rw2(
         for ex in &ts.exemplars {
             let mut ex_refs = Vec::with_capacity(ex.labels.len() * 2);
             for l in &ex.labels {
-                let name =
-                    std::str::from_utf8(&l.name).map_err(|_| EncodeRw2Error::InvalidUtf8)?;
+                let name = std::str::from_utf8(&l.name).map_err(|_| EncodeRw2Error::InvalidUtf8)?;
                 let value =
                     std::str::from_utf8(&l.value).map_err(|_| EncodeRw2Error::InvalidUtf8)?;
                 ex_refs.push(symbols.symbolize(name));
@@ -4982,10 +5011,7 @@ pub fn encode_write_request_rw2_split_raw_bytes(
                 .map(|s| s.as_bytes())
                 .unwrap_or(b"")
         } else {
-            symbols
-                .get((r - offset) as usize)
-                .copied()
-                .unwrap_or(b"")
+            symbols.get((r - offset) as usize).copied().unwrap_or(b"")
         }
     }
 
@@ -4996,7 +5022,10 @@ pub fn encode_write_request_rw2_split_raw_bytes(
         if r < offset {
             return 0;
         }
-        let l = symbols.get((r - offset) as usize).map(|s| s.len()).unwrap_or(0);
+        let l = symbols
+            .get((r - offset) as usize)
+            .map(|s| s.len())
+            .unwrap_or(0);
         1 + l + prost::length_delimiter_len(l)
     }
 
@@ -5226,9 +5255,8 @@ mod tests {
             &mut kv2_bytes,
         )
         .expect("kafka-v2 encode");
-        let decoded_kv2 =
-            decode_write_request(&kv2_bytes, DecodeOptions::kafka_v2(), &mut scratch)
-                .expect("kafka-v2 decode");
+        let decoded_kv2 = decode_write_request(&kv2_bytes, DecodeOptions::kafka_v2(), &mut scratch)
+            .expect("kafka-v2 decode");
         assert_eq!(decoded_kv2.to_owned_write_request(), rw1);
     }
 
@@ -5411,40 +5439,41 @@ mod tests {
             prost::encoding::encode_varint(s.len() as u64, buf);
             buf.extend_from_slice(s.as_bytes());
         };
-        let push_ts = |buf: &mut Vec<u8>, refs: &[u32], val: f64, ts: i64, help_ref: u32, unit_ref: u32| {
-            let mut inner = Vec::new();
-            if !refs.is_empty() {
-                let mut packed = Vec::new();
-                for &r in refs {
-                    prost::encoding::encode_varint(r as u64, &mut packed);
+        let push_ts =
+            |buf: &mut Vec<u8>, refs: &[u32], val: f64, ts: i64, help_ref: u32, unit_ref: u32| {
+                let mut inner = Vec::new();
+                if !refs.is_empty() {
+                    let mut packed = Vec::new();
+                    for &r in refs {
+                        prost::encoding::encode_varint(r as u64, &mut packed);
+                    }
+                    inner.push(0x0a); // field 1, wire_type 2
+                    prost::encoding::encode_varint(packed.len() as u64, &mut inner);
+                    inner.extend_from_slice(&packed);
                 }
-                inner.push(0x0a); // field 1, wire_type 2
-                prost::encoding::encode_varint(packed.len() as u64, &mut inner);
-                inner.extend_from_slice(&packed);
-            }
-            let samp = cortexpb::Sample {
-                value: val,
-                timestamp_ms: ts,
-            }
-            .encode_to_vec();
-            inner.push(0x12);
-            prost::encoding::encode_varint(samp.len() as u64, &mut inner);
-            inner.extend_from_slice(&samp);
-            if help_ref != 0 || unit_ref != 0 {
-                let meta = cortexpb::MetadataRw2 {
-                    r#type: cortexpb::metadata_rw2::MetricType::Counter as i32,
-                    help_ref,
-                    unit_ref,
+                let samp = cortexpb::Sample {
+                    value: val,
+                    timestamp_ms: ts,
                 }
                 .encode_to_vec();
-                inner.push(0x2a);
-                prost::encoding::encode_varint(meta.len() as u64, &mut inner);
-                inner.extend_from_slice(&meta);
-            }
-            buf.push(0x2a); // field 5, wire_type 2
-            prost::encoding::encode_varint(inner.len() as u64, buf);
-            buf.extend_from_slice(&inner);
-        };
+                inner.push(0x12);
+                prost::encoding::encode_varint(samp.len() as u64, &mut inner);
+                inner.extend_from_slice(&samp);
+                if help_ref != 0 || unit_ref != 0 {
+                    let meta = cortexpb::MetadataRw2 {
+                        r#type: cortexpb::metadata_rw2::MetricType::Counter as i32,
+                        help_ref,
+                        unit_ref,
+                    }
+                    .encode_to_vec();
+                    inner.push(0x2a);
+                    prost::encoding::encode_varint(meta.len() as u64, &mut inner);
+                    inner.extend_from_slice(&meta);
+                }
+                buf.push(0x2a); // field 5, wire_type 2
+                prost::encoding::encode_varint(inner.len() as u64, buf);
+                buf.extend_from_slice(&inner);
+            };
 
         // 1. Interleaved field 4 -> field 5 -> field 4 -> field 5 in RW2 mode.
         let mut interleaved = Vec::new();
@@ -5489,8 +5518,16 @@ mod tests {
         push_sym(&mut kv2_local_before_sym, "");
         push_sym(&mut kv2_local_before_sym, "custom_metric");
         assert_eq!(
-            decode_write_request(&kv2_local_before_sym, DecodeOptions::kafka_v2(), &mut scratch).err(),
-            Some(DecodeError::InvalidLabelRef { index: 65, offset: 64 })
+            decode_write_request(
+                &kv2_local_before_sym,
+                DecodeOptions::kafka_v2(),
+                &mut scratch
+            )
+            .err(),
+            Some(DecodeError::InvalidLabelRef {
+                index: 65,
+                offset: 64
+            })
         );
         {
             let mut m = Vec::new();
@@ -5506,7 +5543,10 @@ mod tests {
                     |_| {},
                 )
                 .err(),
-                Some(DecodeError::InvalidLabelRef { index: 65, offset: 64 })
+                Some(DecodeError::InvalidLabelRef {
+                    index: 65,
+                    offset: 64
+                })
             );
         }
         let mut kv2_missing_sym = Vec::new();
@@ -5525,9 +5565,12 @@ mod tests {
         push_ts(&mut kv2_common_before_sym, &[1, 6], 1.0, 100, 0, 0);
         push_sym(&mut kv2_common_before_sym, "");
         push_sym(&mut kv2_common_before_sym, "unused");
-        let dec_common =
-            decode_write_request(&kv2_common_before_sym, DecodeOptions::kafka_v2(), &mut scratch)
-                .unwrap();
+        let dec_common = decode_write_request(
+            &kv2_common_before_sym,
+            DecodeOptions::kafka_v2(),
+            &mut scratch,
+        )
+        .unwrap();
         assert_eq!(dec_common.timeseries_len(), 1);
         {
             let mut m = Vec::new();
@@ -5577,7 +5620,13 @@ mod tests {
         ] {
             let mut wire = vec![0x22, 0, 0x22, 8];
             wire.extend_from_slice(b"__name__");
-            wire.extend_from_slice(&[0x22, 1, b'm', 0x2a, (parts[0].len() + parts[1].len() + 2) as u8]);
+            wire.extend_from_slice(&[
+                0x22,
+                1,
+                b'm',
+                0x2a,
+                (parts[0].len() + parts[1].len() + 2) as u8,
+            ]);
             wire.extend_from_slice(parts[0]);
             wire.extend_from_slice(parts[1]);
             wire.extend_from_slice(&[0x12, 0]); // one sample
@@ -5587,20 +5636,32 @@ mod tests {
                 let req = decoded.unwrap().to_owned_write_request();
                 assert_eq!(req.timeseries[0].samples.len(), 1);
                 assert_eq!(req.metadata.len(), n);
-                if n == 1 { assert_eq!(req.metadata[0].metric_family_name, "m"); }
+                if n == 1 {
+                    assert_eq!(req.metadata[0].metric_family_name, "m");
+                }
             } else {
                 assert_eq!(decoded.err(), Some(DecodeError::OddNumberOfLabelRefs));
             }
             let mut resolved = Rw2ResolvedScratch::new();
             let mut samples = Vec::new();
             let mut output = Vec::new();
-            let result = decode_rw2_stream(&wire, DecodeOptions::rw2(), &mut scratch, &mut resolved,
-                &mut Vec::new(), &mut samples, &mut output, |_| {});
+            let result = decode_rw2_stream(
+                &wire,
+                DecodeOptions::rw2(),
+                &mut scratch,
+                &mut resolved,
+                &mut Vec::new(),
+                &mut samples,
+                &mut output,
+                |_| {},
+            );
             if let Some(n) = expected {
                 result.unwrap();
                 assert_eq!(samples.len(), 1);
                 assert_eq!(output.len(), n);
-                if n == 1 { assert_eq!(output[0].metric_family_name, "m"); }
+                if n == 1 {
+                    assert_eq!(output[0].metric_family_name, "m");
+                }
             } else {
                 assert_eq!(result.err(), Some(DecodeError::OddNumberOfLabelRefs));
             }
@@ -6138,7 +6199,12 @@ mod tests {
         let mut saw_encoded_len = usize::MAX;
         let mut ex_raw_val: Option<Vec<u8>> = None;
         let mut bad_ex_wire = Vec::new();
-        for sym in [b"".as_slice(), b"__name__".as_slice(), b"m".as_slice(), b"trace_id".as_slice()] {
+        for sym in [
+            b"".as_slice(),
+            b"__name__".as_slice(),
+            b"m".as_slice(),
+            b"trace_id".as_slice(),
+        ] {
             bad_ex_wire.push(0x22);
             bad_ex_wire.push(sym.len() as u8);
             bad_ex_wire.extend_from_slice(sym);
@@ -6206,9 +6272,8 @@ mod tests {
                     data = &data[1..];
                     l
                 } else {
-                    let l = (data[1] as usize)
-                        | ((data[2] as usize) << 8)
-                        | ((data[3] as usize) << 16);
+                    let l =
+                        (data[1] as usize) | ((data[2] as usize) << 8) | ((data[3] as usize) << 16);
                     data = &data[4..];
                     l
                 };
@@ -6360,7 +6425,10 @@ mod tests {
         .unwrap();
 
         for s in &seen {
-            assert_eq!(s.encoded_labels.as_slice(), &label_bytes_arena[s.label_range.clone()]);
+            assert_eq!(
+                s.encoded_labels.as_slice(),
+                &label_bytes_arena[s.label_range.clone()]
+            );
         }
 
         assert_eq!(hdr.source, ref_dec.source);
@@ -6523,7 +6591,10 @@ mod tests {
                         hdr.skip_label_count_validation,
                         ref_b.skip_label_count_validation
                     );
-                    assert_eq!(scratch.metadata(&buf).collect::<Vec<_>>(), ref_b.metadata().collect::<Vec<_>>());
+                    assert_eq!(
+                        scratch.metadata(&buf).collect::<Vec<_>>(),
+                        ref_b.metadata().collect::<Vec<_>>()
+                    );
                 }
                 (Err(e1), Err(e2)) => {
                     assert_eq!(e1, e2, "error mismatch on fuzz iter {iter}");
@@ -6699,7 +6770,13 @@ mod tests {
             ..Default::default()
         };
         let mut kv2_wire = Vec::new();
-        encode_write_request_rw2_bytes(&rw1, V2_RECORD_SYMBOL_OFFSET, Some(v2_common_symbols()), &mut kv2_wire).unwrap();
+        encode_write_request_rw2_bytes(
+            &rw1,
+            V2_RECORD_SYMBOL_OFFSET,
+            Some(v2_common_symbols()),
+            &mut kv2_wire,
+        )
+        .unwrap();
         decode_write_request(&kv2_wire, DecodeOptions::kafka_v2(), &mut scratch).unwrap();
         let metas: Vec<_> = scratch.metadata(&kv2_wire).collect();
         assert_eq!(metas.len(), 1);
@@ -6813,7 +6890,10 @@ mod tests {
         let rw1 = cortexpb::WriteRequest {
             timeseries: vec![cortexpb::TimeSeries {
                 labels: vec![cortexpb::LabelPair::from_static("__name__", "m")],
-                samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: 10 }],
+                samples: vec![cortexpb::Sample {
+                    value: 1.0,
+                    timestamp_ms: 10,
+                }],
                 ..Default::default()
             }],
             ..Default::default()
@@ -7030,15 +7110,16 @@ mod tests {
             let decoded = decode_write_request(&wire, opts, &mut scratch).unwrap();
             let ts = decoded.timeseries().next().unwrap();
             assert!(!ts.is_labels_utf8_validated());
-            let lbls: Vec<(&[u8], &[u8])> =
-                ts.labels().map(|l| (l.name, l.value)).collect();
+            let lbls: Vec<(&[u8], &[u8])> = ts.labels().map(|l| (l.name, l.value)).collect();
             assert_eq!(
                 lbls,
-                vec![(&b"__name__"[..], &b"non_utf8_rw2_metric"[..]), (bad_name, bad_val)]
+                vec![
+                    (&b"__name__"[..], &b"non_utf8_rw2_metric"[..]),
+                    (bad_name, bad_val)
+                ]
             );
             let ex = ts.exemplars().next().unwrap();
-            let ex_lbls: Vec<(&[u8], &[u8])> =
-                ex.labels().map(|l| (l.name, l.value)).collect();
+            let ex_lbls: Vec<(&[u8], &[u8])> = ex.labels().map(|l| (l.name, l.value)).collect();
             assert_eq!(ex_lbls, vec![(bad_ex_name, bad_ex_val)]);
         }
     }
@@ -7084,7 +7165,11 @@ mod tests {
             Some(v2_common_symbols()),
         )
         .unwrap();
-        assert!(parts.len() > 1, "expected split into >1 parts, got {}", parts.len());
+        assert!(
+            parts.len() > 1,
+            "expected split into >1 parts, got {}",
+            parts.len()
+        );
 
         let mut scratch = WriteRequestScratch::new();
         let mut decoded_series = 0usize;
@@ -7093,14 +7178,12 @@ mod tests {
                 decode_write_request(part, DecodeOptions::kafka_v2(), &mut scratch).unwrap();
             assert!(decoded.skip_label_validation);
             for ts in decoded.timeseries() {
-                let lbls: Vec<(&[u8], &[u8])> =
-                    ts.labels().map(|l| (l.name, l.value)).collect();
+                let lbls: Vec<(&[u8], &[u8])> = ts.labels().map(|l| (l.name, l.value)).collect();
                 assert_eq!(lbls[0], (&b"__name__"[..], &b"raw_split_metric"[..]));
                 assert_eq!(lbls[1].0, &b"k\xff"[..]);
                 assert_eq!(lbls[1].1[0..4], [b'v', b'_', 0xff, 0xfe]);
                 let ex = ts.exemplars().next().unwrap();
-                let ex_lbls: Vec<(&[u8], &[u8])> =
-                    ex.labels().map(|l| (l.name, l.value)).collect();
+                let ex_lbls: Vec<(&[u8], &[u8])> = ex.labels().map(|l| (l.name, l.value)).collect();
                 assert_eq!(ex_lbls[0].0, &b"ex\xfe"[..]);
                 assert_eq!(ex_lbls[0].1[0..2], [b'e', 0x80]);
                 decoded_series += 1;
@@ -7164,8 +7247,24 @@ mod tests {
             .unwrap() as u32;
 
         // S0 & S1: same schema (__name__, app, z_lbl)
-        push_ld(&mut raw, 5, &build_ts(&[name_idx, base + 1, base + 2, base + 3, base + 5, base + 6], 1000, 1.0));
-        push_ld(&mut raw, 5, &build_ts(&[name_idx, base + 1, base + 2, base + 4, base + 5, base + 6], 1000, 2.0));
+        push_ld(
+            &mut raw,
+            5,
+            &build_ts(
+                &[name_idx, base + 1, base + 2, base + 3, base + 5, base + 6],
+                1000,
+                1.0,
+            ),
+        );
+        push_ld(
+            &mut raw,
+            5,
+            &build_ts(
+                &[name_idx, base + 1, base + 2, base + 4, base + 5, base + 6],
+                1000,
+                2.0,
+            ),
+        );
         // S2: >16 labels schema switch
         let mut wide_refs = vec![name_idx, base + 1];
         for i in 0..18u32 {
@@ -7174,12 +7273,32 @@ mod tests {
         }
         push_ld(&mut raw, 5, &build_ts(&wide_refs, 1000, 3.0));
         // S3: empty value (ref 0 = "") -> dropped_empty slow path
-        push_ld(&mut raw, 5, &build_ts(&[name_idx, base + 1, base + 2, 0, base + 5, base + 6], 1000, 4.0));
+        push_ld(
+            &mut raw,
+            5,
+            &build_ts(
+                &[name_idx, base + 1, base + 2, 0, base + 5, base + 6],
+                1000,
+                4.0,
+            ),
+        );
         // S4: unsorted names (z_lbl before app)
-        push_ld(&mut raw, 5, &build_ts(&[name_idx, base + 1, base + 5, base + 6, base + 2, base + 3], 1000, 5.0));
+        push_ld(
+            &mut raw,
+            5,
+            &build_ts(
+                &[name_idx, base + 1, base + 5, base + 6, base + 2, base + 3],
+                1000,
+                5.0,
+            ),
+        );
         // Late field 4 symbol + S5 referencing it
         push_ld(&mut raw, 4, b"late_val");
-        push_ld(&mut raw, 5, &build_ts(&[name_idx, base + 1, base + 2, base + 26], 1000, 6.0));
+        push_ld(
+            &mut raw,
+            5,
+            &build_ts(&[name_idx, base + 1, base + 2, base + 26], 1000, 6.0),
+        );
 
         let mut scratch = WriteRequestScratch::new();
         let mut resolved = Rw2ResolvedScratch::new();
@@ -7212,7 +7331,8 @@ mod tests {
         assert!(got[3].0.len() < got[3].1.len());
 
         let mut ref_scratch = WriteRequestScratch::new();
-        let ref_wr = decode_write_request(&raw, DecodeOptions::kafka_v2(), &mut ref_scratch).unwrap();
+        let ref_wr =
+            decode_write_request(&raw, DecodeOptions::kafka_v2(), &mut ref_scratch).unwrap();
         assert_eq!(ref_wr.timeseries_len(), 6);
         for (idx, ts) in ref_wr.timeseries().enumerate() {
             let pairs: Vec<(&[u8], &[u8])> = ts.labels().map(|l| (l.name, l.value)).collect();
@@ -7220,7 +7340,10 @@ mod tests {
             for (k, v) in &pairs {
                 append_stringlabel_pair_proto(&mut expected_raw, k, v).unwrap();
             }
-            assert_eq!(got[idx].1, expected_raw, "raw labels mismatch at series {idx}");
+            assert_eq!(
+                got[idx].1, expected_raw,
+                "raw labels mismatch at series {idx}"
+            );
         }
 
         drop(meta_out);
@@ -7249,7 +7372,10 @@ mod tests {
                     |_| {},
                 )
                 .err(),
-                Some(DecodeError::InvalidLabelRef { index: 999, offset: 0 })
+                Some(DecodeError::InvalidLabelRef {
+                    index: 999,
+                    offset: 0
+                })
             );
         }
 

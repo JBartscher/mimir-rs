@@ -13,7 +13,9 @@ use mimir_storage::bucket::s3::{S3Bucket, MAX_SINGLE_COPY_SIZE};
 use mimir_storage::bucket::s3utils::{self, EndpointUrl};
 use mimir_storage::bucket::BucketClient;
 
-use crate::client::sigv4::{process_env, resolve_base_credentials, sign_parts, Credentials, SigV4Config};
+use crate::client::sigv4::{
+    process_env, resolve_base_credentials, sign_parts, Credentials, SigV4Config,
+};
 
 use super::undelete::{Version, VersionInfo};
 
@@ -114,9 +116,15 @@ impl S3Versions {
         let host = s3utils::target_host(&self.endpoint, &self.region, false);
         let escaped = path_escape(name);
         let mut url = if virtual_host {
-            format!("{}://{}.{host}/{escaped}", self.endpoint.scheme, self.bucket)
+            format!(
+                "{}://{}.{host}/{escaped}",
+                self.endpoint.scheme, self.bucket
+            )
         } else {
-            format!("{}://{host}/{}/{escaped}", self.endpoint.scheme, self.bucket)
+            format!(
+                "{}://{host}/{}/{escaped}",
+                self.endpoint.scheme, self.bucket
+            )
         };
         if name.is_empty() && !virtual_host {
             url = format!("{}://{host}/{}/", self.endpoint.scheme, self.bucket);
@@ -156,7 +164,12 @@ impl S3Versions {
             true,
         )
         .map_err(|err| anyhow!(err))?;
-        Ok(self.http.request(method, url).headers(headers).send().await?)
+        Ok(self
+            .http
+            .request(method, url)
+            .headers(headers)
+            .send()
+            .await?)
     }
 
     async fn checked(&self, response: reqwest::Response) -> Result<reqwest::Response> {
@@ -165,7 +178,10 @@ impl S3Versions {
             return Ok(response);
         }
         let body = response.text().await.unwrap_or_default();
-        Err(anyhow!("S3 request failed with status {status}: {}", body.trim()))
+        Err(anyhow!(
+            "S3 request failed with status {status}: {}",
+            body.trim()
+        ))
     }
 
     /// `List(Prefix, Recursive, Versioned)`: every version and delete marker under `prefix/`.
@@ -233,7 +249,9 @@ impl S3Versions {
             key_marker = xml_text(&body, "NextKeyMarker").unwrap_or_default();
             version_marker = xml_text(&body, "NextVersionIdMarker").unwrap_or_default();
             if key_marker.is_empty() && version_marker.is_empty() {
-                return Err(anyhow!("truncated S3 version listing without a continuation marker"));
+                return Err(anyhow!(
+                    "truncated S3 version listing without a continuation marker"
+                ));
             }
         }
         Ok((versions, prefixes))
@@ -312,7 +330,9 @@ fn xml_elements<'a>(body: &'a str, tag: &str) -> Vec<&'a str> {
 }
 
 fn xml_text(element: &str, tag: &str) -> Option<String> {
-    xml_elements(element, tag).first().map(|text| xml_unescape(text))
+    xml_elements(element, tag)
+        .first()
+        .map(|text| xml_unescape(text))
 }
 
 fn xml_unescape(text: &str) -> String {
@@ -417,12 +437,16 @@ pub(crate) mod mock {
             let mut state = self.state.lock().unwrap();
             state.counter += 1;
             let version_id = format!("v{}", state.counter);
-            state.objects.entry(key.to_string()).or_default().push(Entry {
-                version_id,
-                delete_marker,
-                body,
-                modified,
-            });
+            state
+                .objects
+                .entry(key.to_string())
+                .or_default()
+                .push(Entry {
+                    version_id,
+                    delete_marker,
+                    body,
+                    modified,
+                });
         }
 
         pub(crate) fn current(&self, key: &str) -> Option<Vec<u8>> {
@@ -527,12 +551,17 @@ pub(crate) mod mock {
                 .find(|(n, _)| n == name)
                 .map(|(_, v)| v.clone())
         };
-        let authorized = header("authorization")
-            .is_some_and(|auth| auth.starts_with("AWS4-HMAC-SHA256 Credential=") && auth.contains("/s3/aws4_request"))
-            && header("x-amz-content-sha256").is_some()
+        let authorized = header("authorization").is_some_and(|auth| {
+            auth.starts_with("AWS4-HMAC-SHA256 Credential=") && auth.contains("/s3/aws4_request")
+        }) && header("x-amz-content-sha256").is_some()
             && header("x-amz-date").is_some();
         if !authorized {
-            respond(&mut stream, "403 Forbidden", "text/plain", b"missing SigV4 signature");
+            respond(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain",
+                b"missing SigV4 signature",
+            );
             return;
         }
         let (raw_path, raw_query) = target.split_once('?').unwrap_or((target.as_str(), ""));
@@ -561,7 +590,10 @@ pub(crate) mod mock {
             ("DELETE", _, Some(_)) => " abort".to_string(),
             _ => String::new(),
         };
-        let line = format!("{method} {key} {}{detail}", param("versionId").unwrap_or_default());
+        let line = format!(
+            "{method} {key} {}{detail}",
+            param("versionId").unwrap_or_default()
+        );
         state.log.push(line);
 
         if method == "GET" && query.iter().any(|(k, _)| k == "versions") {
@@ -603,14 +635,20 @@ pub(crate) mod mock {
                     items.drain(..=pos);
                 }
             }
-            let page = if state.page_size == 0 { 1000 } else { state.page_size };
+            let page = if state.page_size == 0 {
+                1000
+            } else {
+                state.page_size
+            };
             let truncated = items.len() > page;
             items.truncate(page);
             let mut xml = String::from("<ListVersionsResult>");
             xml.push_str(&format!("<IsTruncated>{truncated}</IsTruncated>"));
             if param("key-marker").is_none() {
                 for common in &common_prefixes {
-                    xml.push_str(&format!("<CommonPrefixes><Prefix>{common}</Prefix></CommonPrefixes>"));
+                    xml.push_str(&format!(
+                        "<CommonPrefixes><Prefix>{common}</Prefix></CommonPrefixes>"
+                    ));
                 }
             }
             if truncated {
@@ -624,7 +662,11 @@ pub(crate) mod mock {
                 let modified = chrono::DateTime::from_timestamp(modified, 0)
                     .unwrap()
                     .format("%Y-%m-%dT%H:%M:%S.000Z");
-                let tag = if delete_marker { "DeleteMarker" } else { "Version" };
+                let tag = if delete_marker {
+                    "DeleteMarker"
+                } else {
+                    "Version"
+                };
                 xml.push_str(&format!(
                     "<{tag}><Key>{name}</Key><VersionId>{version_id}</VersionId><IsLatest>{latest}</IsLatest><LastModified>{modified}</LastModified>"
                 ));
@@ -679,24 +721,36 @@ pub(crate) mod mock {
             "POST" if param("uploads").is_some() => {
                 state.counter += 1;
                 let upload_id = format!("upload-{}", state.counter);
-                state.uploads.insert(upload_id.clone(), (key.to_string(), BTreeMap::new()));
+                state
+                    .uploads
+                    .insert(upload_id.clone(), (key.to_string(), BTreeMap::new()));
                 let xml = format!("<InitiateMultipartUploadResult><Bucket>{bucket}</Bucket><Key>{key}</Key><UploadId>{upload_id}</UploadId></InitiateMultipartUploadResult>");
                 respond(&mut stream, "200 OK", "application/xml", xml.as_bytes());
             }
             "POST" => {
-                let Some((_, parts)) = param("uploadId").and_then(|id| state.uploads.remove(&id)) else {
-                    respond(&mut stream, "404 Not Found", "application/xml", b"<Error><Code>NoSuchUpload</Code></Error>");
+                let Some((_, parts)) = param("uploadId").and_then(|id| state.uploads.remove(&id))
+                else {
+                    respond(
+                        &mut stream,
+                        "404 Not Found",
+                        "application/xml",
+                        b"<Error><Code>NoSuchUpload</Code></Error>",
+                    );
                     return;
                 };
                 state.counter += 1;
                 let version_id = format!("v{}", state.counter);
                 let modified = 1_000_000 + state.counter as i64;
-                state.objects.entry(key.to_string()).or_default().push(Entry {
-                    version_id,
-                    delete_marker: false,
-                    body: parts.into_values().flatten().collect(),
-                    modified,
-                });
+                state
+                    .objects
+                    .entry(key.to_string())
+                    .or_default()
+                    .push(Entry {
+                        version_id,
+                        delete_marker: false,
+                        body: parts.into_values().flatten().collect(),
+                        modified,
+                    });
                 let xml = format!("<CompleteMultipartUploadResult><Bucket>{bucket}</Bucket><Key>{key}</Key><ETag>&quot;done&quot;</ETag></CompleteMultipartUploadResult>");
                 respond(&mut stream, "200 OK", "application/xml", xml.as_bytes());
             }
@@ -707,41 +761,67 @@ pub(crate) mod mock {
                     None => entries.last(),
                 });
                 match entry {
-                    Some(entry) if entry.delete_marker && param("versionId").is_none() => {
-                        respond(&mut stream, "404 Not Found", "application/xml", b"<Error><Code>NoSuchKey</Code></Error>")
-                    }
-                    Some(entry) if entry.delete_marker => {
-                        respond(&mut stream, "405 Method Not Allowed", "application/xml", b"<Error><Code>MethodNotAllowed</Code></Error>")
-                    }
-                    Some(entry) => respond(&mut stream, "200 OK", "application/octet-stream", &entry.body),
-                    None => respond(&mut stream, "404 Not Found", "application/xml", b"<Error><Code>NoSuchKey</Code></Error>"),
+                    Some(entry) if entry.delete_marker && param("versionId").is_none() => respond(
+                        &mut stream,
+                        "404 Not Found",
+                        "application/xml",
+                        b"<Error><Code>NoSuchKey</Code></Error>",
+                    ),
+                    Some(entry) if entry.delete_marker => respond(
+                        &mut stream,
+                        "405 Method Not Allowed",
+                        "application/xml",
+                        b"<Error><Code>MethodNotAllowed</Code></Error>",
+                    ),
+                    Some(entry) => respond(
+                        &mut stream,
+                        "200 OK",
+                        "application/octet-stream",
+                        &entry.body,
+                    ),
+                    None => respond(
+                        &mut stream,
+                        "404 Not Found",
+                        "application/xml",
+                        b"<Error><Code>NoSuchKey</Code></Error>",
+                    ),
                 }
             }
             "PUT" => {
                 let Some(source) = header("x-amz-copy-source") else {
                     let mut body = buffer[end + 4..end + 4 + content_length].to_vec();
-                    if header("x-amz-content-sha256").as_deref() == Some("STREAMING-AWS4-HMAC-SHA256-PAYLOAD") {
+                    if header("x-amz-content-sha256").as_deref()
+                        == Some("STREAMING-AWS4-HMAC-SHA256-PAYLOAD")
+                    {
                         body = decode_aws_chunked(&body);
                     }
                     state.counter += 1;
                     let version_id = format!("v{}", state.counter);
                     let modified = 1_000_000 + state.counter as i64;
-                    state.objects.entry(key.to_string()).or_default().push(Entry {
-                        version_id,
-                        delete_marker: false,
-                        body,
-                        modified,
-                    });
+                    state
+                        .objects
+                        .entry(key.to_string())
+                        .or_default()
+                        .push(Entry {
+                            version_id,
+                            delete_marker: false,
+                            body,
+                            modified,
+                        });
                     respond(&mut stream, "200 OK", "text/plain", b"");
                     return;
                 };
                 let source = percent_decode(&source);
-                let (source_path, source_query) = source.split_once('?').unwrap_or((source.as_str(), ""));
+                let (source_path, source_query) =
+                    source.split_once('?').unwrap_or((source.as_str(), ""));
                 let source_key = source_path
                     .strip_prefix(&format!("/{bucket}/"))
                     .unwrap_or(source_path)
                     .to_string();
-                let version = source_query.strip_prefix("versionId=").unwrap_or_default().to_string();
+                let version = source_query
+                    .strip_prefix("versionId=")
+                    .unwrap_or_default()
+                    .to_string();
                 let body = state
                     .objects
                     .get(&source_key)
@@ -755,38 +835,69 @@ pub(crate) mod mock {
                     .filter(|e| !e.delete_marker)
                     .map(|e| e.body.clone());
                 let Some(mut body) = body else {
-                    respond(&mut stream, "404 Not Found", "application/xml", b"<Error><Code>NoSuchVersion</Code></Error>");
+                    respond(
+                        &mut stream,
+                        "404 Not Found",
+                        "application/xml",
+                        b"<Error><Code>NoSuchVersion</Code></Error>",
+                    );
                     return;
                 };
                 if let Some(part) = param("partNumber") {
                     let part: u64 = part.parse().unwrap();
                     if state.fail_part == Some(part) {
-                        respond(&mut stream, "403 Forbidden", "application/xml", b"<Error><Code>AccessDenied</Code><Message>denied</Message></Error>");
+                        respond(
+                            &mut stream,
+                            "403 Forbidden",
+                            "application/xml",
+                            b"<Error><Code>AccessDenied</Code><Message>denied</Message></Error>",
+                        );
                         return;
                     }
                     if let Some(range) = header("x-amz-copy-source-range") {
-                        let (start, end) = range.trim_start_matches("bytes=").split_once('-').unwrap();
-                        body = body[start.parse::<usize>().unwrap()..=end.parse::<usize>().unwrap()].to_vec();
+                        let (start, end) =
+                            range.trim_start_matches("bytes=").split_once('-').unwrap();
+                        body = body
+                            [start.parse::<usize>().unwrap()..=end.parse::<usize>().unwrap()]
+                            .to_vec();
                     }
-                    let Some((_, parts)) = param("uploadId").and_then(|id| state.uploads.get_mut(&id)) else {
-                        respond(&mut stream, "404 Not Found", "application/xml", b"<Error><Code>NoSuchUpload</Code></Error>");
+                    let Some((_, parts)) =
+                        param("uploadId").and_then(|id| state.uploads.get_mut(&id))
+                    else {
+                        respond(
+                            &mut stream,
+                            "404 Not Found",
+                            "application/xml",
+                            b"<Error><Code>NoSuchUpload</Code></Error>",
+                        );
                         return;
                     };
                     parts.insert(part, body);
-                    let xml = format!("<CopyPartResult><ETag>&quot;part-{part}&quot;</ETag></CopyPartResult>");
+                    let xml = format!(
+                        "<CopyPartResult><ETag>&quot;part-{part}&quot;</ETag></CopyPartResult>"
+                    );
                     respond(&mut stream, "200 OK", "application/xml", xml.as_bytes());
                     return;
                 }
                 state.counter += 1;
                 let version_id = format!("v{}", state.counter);
                 let modified = 1_000_000 + state.counter as i64;
-                state.objects.entry(key.to_string()).or_default().push(Entry {
-                    version_id,
-                    delete_marker: false,
-                    body,
-                    modified,
-                });
-                respond(&mut stream, "200 OK", "application/xml", b"<CopyObjectResult></CopyObjectResult>");
+                state
+                    .objects
+                    .entry(key.to_string())
+                    .or_default()
+                    .push(Entry {
+                        version_id,
+                        delete_marker: false,
+                        body,
+                        modified,
+                    });
+                respond(
+                    &mut stream,
+                    "200 OK",
+                    "application/xml",
+                    b"<CopyObjectResult></CopyObjectResult>",
+                );
             }
             "DELETE" => {
                 if let Some(upload_id) = param("uploadId") {
@@ -804,12 +915,16 @@ pub(crate) mod mock {
                         state.counter += 1;
                         let version_id = format!("v{}", state.counter);
                         let modified = 1_000_000 + state.counter as i64;
-                        state.objects.entry(key.to_string()).or_default().push(Entry {
-                            version_id,
-                            delete_marker: true,
-                            body: Vec::new(),
-                            modified,
-                        });
+                        state
+                            .objects
+                            .entry(key.to_string())
+                            .or_default()
+                            .push(Entry {
+                                version_id,
+                                delete_marker: true,
+                                body: Vec::new(),
+                                modified,
+                            });
                     }
                 }
                 respond(&mut stream, "204 No Content", "text/plain", b"");
@@ -851,7 +966,10 @@ mod tests {
         mock.put("t/other/index", b"x", 10);
         let versions = client(&mock).list_versions("t/b").await.unwrap();
         assert_eq!(5, versions.len(), "{versions:?}");
-        let index: Vec<_> = versions.iter().filter(|v| v.object_name == "t/b/index").collect();
+        let index: Vec<_> = versions
+            .iter()
+            .filter(|v| v.object_name == "t/b/index")
+            .collect();
         assert_eq!(2, index.len());
         let marker = index.iter().find(|v| v.info.is_delete_marker).unwrap();
         assert!(marker.info.is_current);
@@ -867,13 +985,29 @@ mod tests {
         mock.put("t/b/index", b"old", 10);
         mock.put_delete_marker("t/b/index", 30);
         let store = client(&mock);
-        assert!(store.get("t/b/index", "").await.is_err(), "current is a delete marker");
+        assert!(
+            store.get("t/b/index", "").await.is_err(),
+            "current is a delete marker"
+        );
         let versions = store.list_versions("t/b").await.unwrap();
         let live = versions.iter().find(|v| !v.info.is_delete_marker).unwrap();
         let marker = versions.iter().find(|v| v.info.is_delete_marker).unwrap();
-        assert_eq!(b"old".as_slice(), store.get("t/b/index", &live.info.version_id).await.unwrap().as_ref());
-        assert!(store.restore_version("t/b/index", &marker.info).await.is_err());
-        store.restore_version("t/b/index", &live.info).await.unwrap();
+        assert_eq!(
+            b"old".as_slice(),
+            store
+                .get("t/b/index", &live.info.version_id)
+                .await
+                .unwrap()
+                .as_ref()
+        );
+        assert!(store
+            .restore_version("t/b/index", &marker.info)
+            .await
+            .is_err());
+        store
+            .restore_version("t/b/index", &live.info)
+            .await
+            .unwrap();
         assert_eq!(Some(b"old".to_vec()), mock.current("t/b/index"));
     }
 
@@ -885,7 +1019,10 @@ mod tests {
         let store = client(&mock);
         let versions = store.list_versions("t/b").await.unwrap();
         let marker = versions.iter().find(|v| v.info.is_delete_marker).unwrap();
-        store.delete_version(&marker.object_name, &marker.info.version_id).await.unwrap();
+        store
+            .delete_version(&marker.object_name, &marker.info.version_id)
+            .await
+            .unwrap();
         assert_eq!(Some(b"{}".to_vec()), mock.current("t/b/meta.json"));
     }
 
@@ -903,8 +1040,17 @@ mod tests {
         mock.put("t/b/index", b"0123456789", 10);
         mock.put_delete_marker("t/b/index", 30);
         let store = client(&mock).with_max_single_copy_size(10);
-        let live = store.list_versions("t/b").await.unwrap().into_iter().find(|v| !v.info.is_delete_marker).unwrap();
-        store.restore_version("t/b/index", &live.info).await.unwrap();
+        let live = store
+            .list_versions("t/b")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|v| !v.info.is_delete_marker)
+            .unwrap();
+        store
+            .restore_version("t/b/index", &live.info)
+            .await
+            .unwrap();
         assert_eq!(Some(b"0123456789".to_vec()), mock.current("t/b/index"));
         assert_eq!(1, mock.mutations().len(), "{:?}", log_of(&mock));
     }
@@ -916,8 +1062,17 @@ mod tests {
         mock.put("t/b/chunks/000001", &body, 10);
         mock.put_delete_marker("t/b/chunks/000001", 30);
         let store = client(&mock).with_max_single_copy_size(10);
-        let live = store.list_versions("t/b").await.unwrap().into_iter().find(|v| !v.info.is_delete_marker).unwrap();
-        store.restore_version("t/b/chunks/000001", &live.info).await.unwrap();
+        let live = store
+            .list_versions("t/b")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|v| !v.info.is_delete_marker)
+            .unwrap();
+        store
+            .restore_version("t/b/chunks/000001", &live.info)
+            .await
+            .unwrap();
         assert_eq!(Some(body), mock.current("t/b/chunks/000001"));
         let version = &live.info.version_id;
         let mutations: Vec<String> = mock.mutations();
@@ -933,7 +1088,10 @@ mod tests {
             "source version {version}"
         );
         assert!(
-            log_of(&mock).iter().any(|line| line.starts_with("HEAD t/b/chunks/000001 ") && line.contains(version.as_str())),
+            log_of(&mock)
+                .iter()
+                .any(|line| line.starts_with("HEAD t/b/chunks/000001 ")
+                    && line.contains(version.as_str())),
             "the source version is stat-ed first: {:?}",
             log_of(&mock)
         );
@@ -946,9 +1104,22 @@ mod tests {
         mock.put_delete_marker("t/b/chunks/000001", 30);
         mock.state.lock().unwrap().fail_part = Some(2);
         let store = client(&mock).with_max_single_copy_size(10);
-        let live = store.list_versions("t/b").await.unwrap().into_iter().find(|v| !v.info.is_delete_marker).unwrap();
-        let err = store.restore_version("t/b/chunks/000001", &live.info).await.unwrap_err().to_string();
-        assert!(err.starts_with("S3 copy failed:") && err.contains("denied"), "{err}");
+        let live = store
+            .list_versions("t/b")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|v| !v.info.is_delete_marker)
+            .unwrap();
+        let err = store
+            .restore_version("t/b/chunks/000001", &live.info)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("S3 copy failed:") && err.contains("denied"),
+            "{err}"
+        );
         assert!(mock.current("t/b/chunks/000001").is_none());
         assert_eq!(
             Some("DELETE t/b/chunks/000001  abort"),
@@ -971,11 +1142,17 @@ mod tests {
         let store = client(&mock);
         let root = store.list_dir_versions("").await.unwrap();
         assert_eq!(vec!["loose-object".to_string()], root.objects);
-        assert_eq!(vec!["tenant-a/".to_string(), "tenant-b/".to_string()], root.prefixes);
+        assert_eq!(
+            vec!["tenant-a/".to_string(), "tenant-b/".to_string()],
+            root.prefixes
+        );
         let tenant = store.list_dir_versions("tenant-a").await.unwrap();
         assert!(tenant.objects.is_empty());
         assert_eq!(
-            vec!["tenant-a/block-1/".to_string(), "tenant-a/block-2/".to_string()],
+            vec![
+                "tenant-a/block-1/".to_string(),
+                "tenant-a/block-2/".to_string()
+            ],
             tenant.prefixes
         );
     }

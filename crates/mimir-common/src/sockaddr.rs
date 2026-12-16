@@ -38,13 +38,18 @@ struct Net {
 }
 
 const fn v4(a: u8, b: u8, c: u8, d: u8, prefix_len: u8) -> Net {
-    Net { ip: IpAddr::V4(Ipv4Addr::new(a, b, c, d)), prefix_len }
+    Net {
+        ip: IpAddr::V4(Ipv4Addr::new(a, b, c, d)),
+        prefix_len,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 const fn v6(s: [u16; 8], prefix_len: u8) -> Net {
     Net {
-        ip: IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7])),
+        ip: IpAddr::V6(Ipv6Addr::new(
+            s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+        )),
         prefix_len,
     }
 }
@@ -136,9 +141,10 @@ pub fn get_all_interfaces() -> std::io::Result<Vec<IfAddr>> {
         .into_iter()
         .flat_map(|i| {
             let iface = i.iface;
-            i.addrs
-                .into_iter()
-                .map(move |addr| IfAddr { addr, iface: iface.clone() })
+            i.addrs.into_iter().map(move |addr| IfAddr {
+                addr,
+                iface: iface.clone(),
+            })
         })
         .collect())
 }
@@ -164,7 +170,11 @@ fn which_ip() -> Option<String> {
     use std::os::unix::fs::PermissionsExt;
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
-        let dir = if dir.as_os_str().is_empty() { std::path::PathBuf::from(".") } else { dir };
+        let dir = if dir.as_os_str().is_empty() {
+            std::path::PathBuf::from(".")
+        } else {
+            dir
+        };
         let cand = dir.join("ip");
         if let Ok(meta) = std::fs::metadata(&cand) {
             if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
@@ -243,11 +253,19 @@ fn asc_if_type(p1: &IfAddr, p2: &IfAddr) -> i32 {
 /// `AscIfNetworkSize`: `bytes.Compare` of the network masks.
 fn asc_if_network_size(p1: &IfAddr, p2: &IfAddr) -> i32 {
     let mask = |a: &IfAddr| -> Vec<u8> {
-        let (bits, width) = if a.addr.ip.is_ipv4() { (a.addr.prefix_len, 4) } else { (a.addr.prefix_len, 16) };
+        let (bits, width) = if a.addr.ip.is_ipv4() {
+            (a.addr.prefix_len, 4)
+        } else {
+            (a.addr.prefix_len, 16)
+        };
         let mut m = vec![0u8; width];
         for (i, b) in m.iter_mut().enumerate() {
             let remaining = (bits as i32 - (i as i32) * 8).clamp(0, 8);
-            *b = if remaining == 0 { 0 } else { 0xffu8 << (8 - remaining) };
+            *b = if remaining == 0 {
+                0
+            } else {
+                0xffu8 << (8 - remaining)
+            };
         }
         m
     };
@@ -300,7 +318,11 @@ pub fn get_private_interfaces() -> std::io::Result<Vec<IfAddr>> {
     // AscIfDefault calls NewRouteInfo().GetDefaultInterfaceName() and defers on error; it is
     // only invoked when there is something to sort.
     let needs_sort = all.len() > 1;
-    let default_if = if needs_sort { get_default_interface_name().ok() } else { None };
+    let default_if = if needs_sort {
+        get_default_interface_name().ok()
+    } else {
+        None
+    };
     Ok(private_interfaces_from(all, default_if))
 }
 
@@ -309,7 +331,10 @@ pub fn get_private_interfaces() -> std::io::Result<Vec<IfAddr>> {
 /// an empty string will be returned instead.
 pub fn get_private_ip() -> std::io::Result<String> {
     let private_ifs = get_private_interfaces()?;
-    Ok(private_ifs.first().map(|a| a.addr.ip.to_string()).unwrap_or_default())
+    Ok(private_ifs
+        .first()
+        .map(|a| a.addr.ip.to_string())
+        .unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -319,8 +344,15 @@ mod tests {
     fn ifa(name: &str, flags_: u32, cidr: &str) -> IfAddr {
         let (ip, len) = cidr.split_once('/').unwrap();
         IfAddr {
-            addr: InterfaceAddr { ip: ip.parse().unwrap(), prefix_len: len.parse().unwrap() },
-            iface: Interface { index: 0, name: name.into(), flags: flags_ },
+            addr: InterfaceAddr {
+                ip: ip.parse().unwrap(),
+                prefix_len: len.parse().unwrap(),
+            },
+            iface: Interface {
+                index: 0,
+                name: name.into(),
+                flags: flags_,
+            },
         }
     }
 
@@ -328,7 +360,8 @@ mod tests {
 
     #[test]
     fn parse_default_route() {
-        let out = "default via 192.168.178.1 dev enp5s0 proto dhcp src 192.168.178.22 metric 100 \n\
+        let out =
+            "default via 192.168.178.1 dev enp5s0 proto dhcp src 192.168.178.22 metric 100 \n\
                    10.88.0.0/16 dev bruh-sb0 proto kernel scope link src 10.88.0.1 \n";
         assert_eq!(parse_default_if_name_from_ip_cmd(out), Ok("enp5s0".into()));
         assert!(parse_default_if_name_from_ip_cmd("10.0.0.0/8 dev eth0 proto kernel\n").is_err());
@@ -359,7 +392,12 @@ mod tests {
             ifa("cgnat0", UP, "100.117.159.3/32"),
         ];
         let got = private_interfaces_from(all, None);
-        assert_eq!(got.iter().map(|a| a.addr.ip.to_string()).collect::<Vec<_>>(), vec!["100.117.159.3"]);
+        assert_eq!(
+            got.iter()
+                .map(|a| a.addr.ip.to_string())
+                .collect::<Vec<_>>(),
+            vec!["100.117.159.3"]
+        );
     }
 
     /// The interface's whole network must lie inside the RFC 6890 block (`ContainsNetwork`).
@@ -380,10 +418,28 @@ mod tests {
         ];
         let got = private_interfaces_from(all.clone(), Some("eth0".into()));
         let ips: Vec<String> = got.iter().map(|a| a.addr.ip.to_string()).collect();
-        assert_eq!(ips, vec!["192.168.1.10", "fd12::10", "172.17.0.1", "10.8.0.1", "fd00::1"]);
+        assert_eq!(
+            ips,
+            vec![
+                "192.168.1.10",
+                "fd12::10",
+                "172.17.0.1",
+                "10.8.0.1",
+                "fd00::1"
+            ]
+        );
         let got = private_interfaces_from(all, None);
         let ips: Vec<String> = got.iter().map(|a| a.addr.ip.to_string()).collect();
         // Ties keep input order (Go's pdqsort uses insertion sort for n <= 12).
-        assert_eq!(ips, vec!["172.17.0.1", "10.8.0.1", "192.168.1.10", "fd00::1", "fd12::10"]);
+        assert_eq!(
+            ips,
+            vec![
+                "172.17.0.1",
+                "10.8.0.1",
+                "192.168.1.10",
+                "fd00::1",
+                "fd12::10"
+            ]
+        );
     }
 }

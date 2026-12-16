@@ -34,9 +34,7 @@ use mimir_storage::lazyquery::{
     SearchResultSet, SelectHints,
 };
 use mimir_storage::series::{Annotations, Labels, Series, SeriesIterator, SeriesSet, ValueType};
-use mimir_storage::sharding::{
-    parse_shard_id_label_value, shard_from_matchers, ShardSelector,
-};
+use mimir_storage::sharding::{parse_shard_id_label_value, shard_from_matchers, ShardSelector};
 use mimir_storage::tsdb_blocks::bucketindex::{Blocks, Metadata};
 use mimir_tsdb::matcher::LabelMatcher as TsdbMatcher;
 use mimir_tsdb::matcher::MatchType;
@@ -874,16 +872,17 @@ impl Drop for BlocksStoreQuerier {
     }
 }
 
+fn convert_block_hint_id_to_ulid(id: &str) -> Result<Ulid, QueryError> {
+    Ulid::from_string(id)
+        .map_err(|err| QueryError::new(format!("failed to parse block ID {id}: {err}")))
+}
+
 fn convert_block_hints_to_ulids(
     hints: &[mimir_proto::storepb::Block],
 ) -> Result<Vec<Ulid>, QueryError> {
     hints
         .iter()
-        .map(|block| {
-            Ulid::from_string(&block.id).map_err(|err| {
-                QueryError::new(format!("failed to parse block ID {}: {err}", block.id))
-            })
-        })
+        .map(|block| convert_block_hint_id_to_ulid(&block.id))
         .collect()
 }
 
@@ -942,9 +941,7 @@ impl BlocksStoreQuerier {
         ctx: &mimir_storage::lazyquery::Context,
     ) -> crate::block_streaming::StreamContext {
         match crate::query_context::query_cancellation(&ctx.propagation) {
-            Some(request) => {
-                crate::block_streaming::StreamContext::linked(&request, &self.cancel)
-            }
+            Some(request) => crate::block_streaming::StreamContext::linked(&request, &self.cancel),
             None => self.cancel.child(),
         }
     }
@@ -986,7 +983,13 @@ impl mimir_storage::lazyquery::SearchQuerier for BlocksStoreQuerier {
         hints: Option<&SearchHints>,
         matchers: &[TsdbMatcher],
     ) -> Box<dyn SearchResultSet> {
-        self.search_label_values(&self.search_query_context(ctx), name, params, hints, matchers)
+        self.search_label_values(
+            &self.search_query_context(ctx),
+            name,
+            params,
+            hints,
+            matchers,
+        )
     }
 }
 
@@ -1047,8 +1050,13 @@ impl mimir_storage::lazyquery::Querier for BlocksStoreQuerier {
         {
             query_ctx.deduplicator = deduplicator;
         }
-        self.label_values(&query_ctx, name, hints.map_or(0, |hints| hints.limit), matchers)
-            .map_err(|err| err.to_string())
+        self.label_values(
+            &query_ctx,
+            name,
+            hints.map_or(0, |hints| hints.limit),
+            matchers,
+        )
+        .map_err(|err| err.to_string())
     }
 
     fn label_names(
@@ -1299,7 +1307,10 @@ impl BlocksStoreQuerier {
     }
 
     fn is_closed(&self) -> bool {
-        self.closed || self.closed_atomic.load(std::sync::atomic::Ordering::Acquire)
+        self.closed
+            || self
+                .closed_atomic
+                .load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn close_shared(&self) {
@@ -1379,9 +1390,9 @@ enum BufferedSample {
 impl BufferedSample {
     fn t(&self) -> i64 {
         match self {
-            Self::Float { t, .. }
-            | Self::Histogram { t, .. }
-            | Self::FloatHistogram { t, .. } => *t,
+            Self::Float { t, .. } | Self::Histogram { t, .. } | Self::FloatHistogram { t, .. } => {
+                *t
+            }
         }
     }
 
@@ -1407,20 +1418,20 @@ impl BufferedSample {
         let unknown = mimir_proto::compat::CounterResetHint::UnknownCounterReset as i32;
         match self {
             Self::Histogram { histogram, .. } => {
-                if histogram.counter_reset_hint != gauge && histogram.counter_reset_hint != unknown {
+                if histogram.counter_reset_hint != gauge && histogram.counter_reset_hint != unknown
+                {
                     histogram.counter_reset_hint = unknown;
                 }
             }
             Self::FloatHistogram { histogram, .. } => {
-                if histogram.counter_reset_hint != gauge && histogram.counter_reset_hint != unknown {
+                if histogram.counter_reset_hint != gauge && histogram.counter_reset_hint != unknown
+                {
                     histogram.counter_reset_hint = unknown;
                 }
             }
             Self::Float { .. } => {}
         }
     }
-
-
 }
 
 fn prom_histogram_to_float(
@@ -1459,7 +1470,10 @@ impl BufferedSeries {
                 Ok(chunks) => chunks,
                 Err(err) => return mimir_storage::series::new_err_iterator(err.to_string()),
             };
-            return new_block_querier_series_iterator_from_aggr_chunks(self.labels.clone(), &chunks);
+            return new_block_querier_series_iterator_from_aggr_chunks(
+                self.labels.clone(),
+                &chunks,
+            );
         }
         if !self.chunks.is_empty() {
             if !self
@@ -1468,8 +1482,7 @@ impl BufferedSeries {
                 .map(|slot| slot.swap(true, std::sync::atomic::Ordering::AcqRel))
                 .unwrap_or(false)
             {
-                let chunk_bytes: usize =
-                    self.chunks.iter().map(|chunk| chunk.raw.data.len()).sum();
+                let chunk_bytes: usize = self.chunks.iter().map(|chunk| chunk.raw.data.len()).sum();
                 if let Some(limiter) = &self.query_limiter {
                     if let Err(err) = limiter.add_chunks(self.chunks.len()) {
                         return mimir_storage::series::new_err_iterator(err.to_string());
@@ -1616,7 +1629,10 @@ impl Series for ChainedSeries {
         match self.sources.len() {
             0 => empty_series_iterator(),
             _ => Box::new(ChainedSampleIterator::new(
-                self.sources.iter().map(|source| source.iterator()).collect(),
+                self.sources
+                    .iter()
+                    .map(|source| source.iterator())
+                    .collect(),
             )),
         }
     }
@@ -1649,7 +1665,11 @@ struct ChainedSampleIterator {
 impl ChainedSampleIterator {
     fn new(iterators: Vec<Box<dyn SeriesIterator>>) -> Self {
         Self {
-            heap: Vec::with_capacity(if iterators.len() > 1 { iterators.len() } else { 0 }),
+            heap: Vec::with_capacity(if iterators.len() > 1 {
+                iterators.len()
+            } else {
+                0
+            }),
             iterators,
             seek_scratch: Vec::new(),
             curr: None,
@@ -1800,7 +1820,11 @@ impl SeriesIterator for ChainedSampleIterator {
     /// Lets the active source decode its float run up to the next timestamp held by the heap in
     /// one go; only the sample that ends the run goes through the heap logic. Equivalent to the
     /// default `next()` / `at()` loop.
-    fn next_float_batch(&mut self, dst: &mut [(i64, f64)], stop_after_t: i64) -> (usize, ValueType) {
+    fn next_float_batch(
+        &mut self,
+        dst: &mut [(i64, f64)],
+        stop_after_t: i64,
+    ) -> (usize, ValueType) {
         let mut n = 0;
         while n < dst.len() {
             let curr = match self.curr {
@@ -2733,13 +2757,11 @@ impl BlocksStoreQuerier {
                         .iter()
                         .filter_map(|id| Ulid::from_string(id).ok()),
                 );
-                result
-                    .sources
-                    .push(SearchStreamResult::new(
-                        stream,
-                        header.warnings,
-                        ctx.cancellation.clone(),
-                    ));
+                result.sources.push(SearchStreamResult::new(
+                    stream,
+                    header.warnings,
+                    ctx.cancellation.clone(),
+                ));
             }
         }
         Ok(result)
@@ -2792,13 +2814,11 @@ impl BlocksStoreQuerier {
                         .iter()
                         .filter_map(|id| Ulid::from_string(id).ok()),
                 );
-                result
-                    .sources
-                    .push(SearchStreamResult::new(
-                        stream,
-                        header.warnings,
-                        ctx.cancellation.clone(),
-                    ));
+                result.sources.push(SearchStreamResult::new(
+                    stream,
+                    header.warnings,
+                    ctx.cancellation.clone(),
+                ));
             }
         }
         Ok(result)
@@ -2930,7 +2950,15 @@ impl BlocksStoreQuerier {
             chunks_received_at_error: 0,
         };
         let outcome = self.fetch_series_from_stores_into(
-            &mut result, ctx, hints, clients, min_t, max_t, tenant_id, matchers, index_meta,
+            &mut result,
+            ctx,
+            hints,
+            clients,
+            min_t,
+            max_t,
+            tenant_id,
+            matchers,
+            index_meta,
         );
         if let Err(err) = outcome {
             for reader in &result.stream_readers {
@@ -2979,8 +3007,7 @@ impl BlocksStoreQuerier {
                         chunks_received: 0,
                         chunks_received_at_error: 0,
                     };
-                    let err =
-                        fetch_series_task(&mut result, ctx, client, block_ids, &params).err();
+                    let err = fetch_series_task(&mut result, ctx, client, block_ids, &params).err();
                     SeriesTaskOut { result, err }
                 })
                 .collect();
@@ -3019,8 +3046,7 @@ impl BlocksStoreQuerier {
                         chunks_received: 0,
                         chunks_received_at_error: 0,
                     };
-                    let err =
-                        fetch_series_task(&mut result, ctx, client, block_ids, &params).err();
+                    let err = fetch_series_task(&mut result, ctx, client, block_ids, &params).err();
                     SeriesTaskOut { result, err }
                 },
             )
@@ -3377,9 +3403,10 @@ impl StoreTaskPool {
                                     st.idle_workers -= 1;
                                 }
                             };
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                                move || job.run(),
-                            ));
+                            let _ =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                                    job.run()
+                                }));
                         }
                     })
             };
@@ -3479,7 +3506,8 @@ where
                         self.store(idx, out);
                     }));
                     if let Err(panic) = res {
-                        self.req_cancel.cancel_with("store-gateway request panicked");
+                        self.req_cancel
+                            .cancel_with("store-gateway request panicked");
                         let mut guard = self.first_panic.lock();
                         if guard.is_none() {
                             *guard = Some(panic);
@@ -3640,7 +3668,9 @@ where
             }));
             batch.finish_in_flight();
             if let Err(panic) = res {
-                batch.req_cancel.cancel_with("store-gateway request panicked");
+                batch
+                    .req_cancel
+                    .cancel_with("store-gateway request panicked");
                 std::panic::resume_unwind(panic);
             }
         }
@@ -3729,7 +3759,13 @@ fn fetch_series_task(
         Err(err) => return Err(err),
     };
     let mut chunks_received = 0;
-    match receive_series(ctx, stream, p.skip_chunks, p.streaming_metrics, &mut chunks_received) {
+    match receive_series(
+        ctx,
+        stream,
+        p.skip_chunks,
+        p.streaming_metrics,
+        &mut chunks_received,
+    ) {
         Ok((series, hints_blocks, warnings, estimate, stream_reader)) => {
             result.queried_blocks.extend(hints_blocks);
             result.warnings.merge(&warnings);
@@ -3862,16 +3898,16 @@ fn receive_series(
                 let batches: Vec<&[(&str, &str)]> =
                     ranges.iter().map(|r| &flat_pairs[r.clone()]).collect();
                 let mut deduped = Vec::with_capacity(batch_len);
-                ctx.deduplicator
-                    .deduplicate_str_pairs_batch_with(
-                        &batches,
-                        &ctx.memory_tracker,
-                        &mut deduped,
-                        |_, (_, fingerprint)| {
-                            ctx.query_limiter.add_series_hash(*fingerprint)
-                        },
-                    )
-                    .map_err(QueryError::from)?;
+                ctx.deduplicator.deduplicate_str_pairs_batch_with(
+                    &batches,
+                    &ctx.memory_tracker,
+                    &mut deduped,
+                    |_, (shared, fingerprint)| {
+                        ctx.query_limiter.add_series_hash(*fingerprint)?;
+                        shared.try_valid_stringlabels().map_err(QueryError::new)?;
+                        Ok::<(), QueryError>(())
+                    },
+                )?;
                 if series.len() + batch_len > accounted_len {
                     let new_len = (series.len() + batch_len).next_power_of_two();
                     let mut next = Vec::with_capacity(new_len);
@@ -3909,7 +3945,9 @@ fn receive_series(
             Some(mimir_proto::storepb_dec::RawSeriesResult::StreamingChunks(batch)) => {
                 for item in batch {
                     *chunks_received += item.chunks.len();
-                    let entry = chunks.entry(item.series_index as usize).or_insert_with(Vec::new);
+                    let entry = chunks
+                        .entry(item.series_index as usize)
+                        .or_insert_with(Vec::new);
                     entry.extend(item.chunks.iter().cloned().map(raw_aggr_chunk_into_owned));
                 }
             }
@@ -3965,11 +4003,7 @@ fn raw_aggr_chunk_into_owned(
 
 fn convert_block_hints_to_ulids_from_ids(ids: &[&str]) -> Result<Vec<Ulid>, QueryError> {
     ids.iter()
-        .map(|id| {
-            Ulid::from_string(id).map_err(|_| {
-                QueryError::new(format!("invalid block ID in response hints: {id}"))
-            })
-        })
+        .map(|id| convert_block_hint_id_to_ulid(id))
         .collect()
 }
 
@@ -4183,7 +4217,10 @@ mod fan_out_tests {
         }
 
         fn assert_concurrent(&self, what: &str) {
-            assert!(!self.timed_out.load(Ordering::SeqCst), "{what}: a participant timed out");
+            assert!(
+                !self.timed_out.load(Ordering::SeqCst),
+                "{what}: a participant timed out"
+            );
             assert!(self.met.load(Ordering::SeqCst), "{what}");
         }
     }
@@ -4208,7 +4245,10 @@ mod fan_out_tests {
 
     impl MockClient {
         fn series(series_fn: SeriesFn) -> Arc<dyn BlocksStoreClient> {
-            Arc::new(Self { series_fn, label_rendezvous: None })
+            Arc::new(Self {
+                series_fn,
+                label_rendezvous: None,
+            })
         }
 
         fn labels(rendezvous: &Arc<Rendezvous>) -> Arc<dyn BlocksStoreClient> {
@@ -4321,7 +4361,10 @@ mod fan_out_tests {
             dynamic_replication: Arc::new(
                 mimir_storegateway::dynamic_replication::NopDynamicReplication::new(3),
             ),
-            metrics: Arc::new(BlocksStoreQueryableMetrics::new(CompartmentsConfig::default(), None)),
+            metrics: Arc::new(BlocksStoreQueryableMetrics::new(
+                CompartmentsConfig::default(),
+                None,
+            )),
             limits: Arc::new(|_tenant_id: &str| Duration::ZERO),
             consistency: Arc::new(BlocksConsistency::new(Duration::ZERO, None)),
             streaming_chunks_batch_size: 0,
@@ -4382,9 +4425,17 @@ mod fan_out_tests {
                 }) as Box<dyn SeriesStream>)
             }))
         };
-        let err = fetch_series(&two(failing, blocking)).err().expect("must fail");
-        assert!(err.to_string().contains("sg1 failed non-retryably"), "{err}");
-        assert!(cancelled.load(Ordering::SeqCst), "sibling was not cancelled");
+        let err = fetch_series(&two(failing, blocking))
+            .err()
+            .expect("must fail");
+        assert!(
+            err.to_string().contains("sg1 failed non-retryably"),
+            "{err}"
+        );
+        assert!(
+            cancelled.load(Ordering::SeqCst),
+            "sibling was not cancelled"
+        );
     }
 
     #[test]
@@ -4409,22 +4460,34 @@ mod fan_out_tests {
             }))
         };
         let result = fetch_series(&two(failing, healthy)).unwrap_or_else(|e| panic!("{e}"));
-        assert!(!cancelled.load(Ordering::SeqCst), "sibling must not be cancelled");
-        assert!(!result.warnings.is_empty(), "sibling's result must be returned");
+        assert!(
+            !cancelled.load(Ordering::SeqCst),
+            "sibling must not be cancelled"
+        );
+        assert!(
+            !result.warnings.is_empty(),
+            "sibling's result must be returned"
+        );
     }
 
     #[test]
     fn label_fetches_run_store_gateways_concurrently() {
         let ctx = BlocksStoreQueryContext::for_tenant("user");
         let rendezvous = Rendezvous::new();
-        let clients = two(MockClient::labels(&rendezvous), MockClient::labels(&rendezvous));
+        let clients = two(
+            MockClient::labels(&rendezvous),
+            MockClient::labels(&rendezvous),
+        );
         querier()
             .fetch_label_names_from_store(&ctx, &clients, 0, 1000, "user", 0, &[], None)
             .unwrap_or_else(|e| panic!("{e}"));
         rendezvous.assert_concurrent("label names not concurrent");
 
         let rendezvous = Rendezvous::new();
-        let clients = two(MockClient::labels(&rendezvous), MockClient::labels(&rendezvous));
+        let clients = two(
+            MockClient::labels(&rendezvous),
+            MockClient::labels(&rendezvous),
+        );
         querier()
             .fetch_label_values_from_store(&ctx, &clients, "job", 0, 1000, "user", 0, &[], None)
             .unwrap_or_else(|e| panic!("{e}"));
@@ -4452,7 +4515,12 @@ mod fan_out_tests {
                 let barrier = Arc::new(std::sync::Barrier::new(2));
                 let worker_entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let tasks: Vec<(Arc<dyn BlocksStoreClient>, Vec<Ulid>)> = (0..2)
-                    .map(|i| (Arc::clone(&client_outer), vec![Ulid::from_parts(i as u64, 0)]))
+                    .map(|i| {
+                        (
+                            Arc::clone(&client_outer),
+                            vec![Ulid::from_parts(i as u64, 0)],
+                        )
+                    })
                     .collect();
                 let pool_in = Arc::clone(&pool_outer);
                 let b_in = Arc::clone(&barrier);
@@ -4588,7 +4656,12 @@ mod fan_out_tests {
                 let task0_release_rx = Arc::new(std::sync::Mutex::new(task0_release_rx));
                 let worker_release_rx = Arc::new(std::sync::Mutex::new(worker_release_rx));
                 let tasks: Vec<(Arc<dyn BlocksStoreClient>, Vec<Ulid>)> = (0..2)
-                    .map(|i| (Arc::clone(&client_blocker), vec![Ulid::from_parts(i as u64, 0)]))
+                    .map(|i| {
+                        (
+                            Arc::clone(&client_blocker),
+                            vec![Ulid::from_parts(i as u64, 0)],
+                        )
+                    })
                     .collect();
                 let _ = run_store_tasks_on_pool(
                     &pool_blocker,
@@ -4602,7 +4675,9 @@ mod fan_out_tests {
                                 .lock()
                                 .unwrap()
                                 .recv_timeout(std::time::Duration::from_secs(5))
-                                .expect("blocker task 0 must stay parked until explicitly released");
+                                .expect(
+                                    "blocker task 0 must stay parked until explicitly released",
+                                );
                         } else {
                             assert_ne!(
                                 std::thread::current().id(),
@@ -4616,7 +4691,9 @@ mod fan_out_tests {
                                 .lock()
                                 .unwrap()
                                 .recv_timeout(std::time::Duration::from_secs(5))
-                                .expect("sole store worker must stay parked until explicitly released");
+                                .expect(
+                                    "sole store worker must stay parked until explicitly released",
+                                );
                         }
                         0usize
                     },
@@ -4657,9 +4734,7 @@ mod fan_out_tests {
             worker_release_tx
                 .send(())
                 .expect("release sole store worker");
-            task0_release_tx
-                .send(())
-                .expect("release blocker task 0");
+            task0_release_tx.send(()).expect("release blocker task 0");
             blocker.join().unwrap();
         }
 
@@ -4747,7 +4822,12 @@ mod fan_out_tests {
             // 3. Submit target 2-store batch C while the active queue is full:
             //    store 0 waits for cancellation; store 1 returns a non-retriable error.
             let (c0_entered_tx, c0_entered_rx) = std::sync::mpsc::sync_channel::<()>(1);
-            let (c_done_tx, c_done_rx) = std::sync::mpsc::sync_channel::<(Vec<Result<(), String>>, Option<usize>, bool, bool)>(1);
+            let (c_done_tx, c_done_rx) = std::sync::mpsc::sync_channel::<(
+                Vec<Result<(), String>>,
+                Option<usize>,
+                bool,
+                bool,
+            )>(1);
             let pool_c = Arc::clone(&pool);
             let ctx_c = ctx.clone();
             let client_c = Arc::clone(&client);
@@ -4768,7 +4848,8 @@ mod fan_out_tests {
                     move |req_ctx, _, block_ids| {
                         if block_ids[0].timestamp_ms() == 0 {
                             c0_entered_tx.send(()).expect("signal C0 entered");
-                            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                            let deadline =
+                                std::time::Instant::now() + std::time::Duration::from_secs(5);
                             while !req_ctx.cancellation.is_cancelled() {
                                 assert!(
                                     std::time::Instant::now() < deadline,
@@ -4797,7 +4878,11 @@ mod fan_out_tests {
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .expect("target C must block in store 0");
             assert_eq!(pool.queue_len(), 1);
-            assert_eq!(pool.waitlist_len(), 1, "target C must be discoverable on waitlist");
+            assert_eq!(
+                pool.waitlist_len(),
+                1,
+                "target C must be discoverable on waitlist"
+            );
 
             // 4. Release blocker A so the worker finishes A1, drains B1, discovers C on the waitlist,
             //    runs store 1, cancels store 0, and returns store 1's error.
@@ -4807,7 +4892,10 @@ mod fan_out_tests {
             let (outs, failed, c0_saw_cancel, c1_ran_on_worker) = c_done_rx
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .expect("waitlisted batch C must complete once worker capacity returns");
-            assert!(c0_saw_cancel, "store 0 must observe cancellation from store 1");
+            assert!(
+                c0_saw_cancel,
+                "store 0 must observe cancellation from store 1"
+            );
             assert!(c1_ran_on_worker, "store 1 must execute on pool worker");
             assert_eq!(failed, Some(1));
             assert_eq!(outs[1], Err("store 1 non-retriable error".to_string()));
@@ -4889,7 +4977,11 @@ mod fan_out_tests {
 
         // 1. One-sample equal overlap: A at [0, 10, 20], B identical at [10].
         // Go's ChainedSeriesMerge switches to B at 10 and returns to A at 20, marking 20 non-consecutive.
-        let a_one = vec![mk(0, 1, not_reset), mk(10, 2, not_reset), mk(20, 3, not_reset)];
+        let a_one = vec![
+            mk(0, 1, not_reset),
+            mk(10, 2, not_reset),
+            mk(20, 3, not_reset),
+        ];
         let b_one = vec![mk(10, 2, not_reset)];
         let hints_one: Vec<i32> = merge_chained_samples(&[a_one, b_one])
             .iter()
@@ -5015,9 +5107,8 @@ mod fan_out_tests {
         let rv1_in = Arc::clone(&rv1);
         let wt1_in = Arc::clone(&worker_tid_1);
 
-        let (captured, failed) = mimir_common::tracing::with_sync_trace_context(
-            expected_tc.clone(),
-            || {
+        let (captured, failed) =
+            mimir_common::tracing::with_sync_trace_context(expected_tc.clone(), || {
                 run_store_tasks_on_pool(
                     &pool,
                     &ctx,
@@ -5036,8 +5127,7 @@ mod fan_out_tests {
                         mimir_common::tracing::current_propagation_context()
                     },
                 )
-            },
-        );
+            });
         rv1.assert_concurrent("traced store batch must meet helper worker");
         assert!(failed.is_none());
         let first_helper_tid = worker_tid_1.lock().expect("helper ran task 1");
@@ -5053,9 +5143,8 @@ mod fan_out_tests {
             .map(|i| (Arc::clone(&client), vec![Ulid::from_parts(i as u64, 0)]))
             .collect();
         let rv_bag_in = Arc::clone(&rv_bag);
-        let (captured_bag, failed_bag) = mimir_common::tracing::with_sync_trace_context(
-            baggage_only.clone(),
-            || {
+        let (captured_bag, failed_bag) =
+            mimir_common::tracing::with_sync_trace_context(baggage_only.clone(), || {
                 run_store_tasks_on_pool(
                     &pool,
                     &ctx,
@@ -5069,8 +5158,7 @@ mod fan_out_tests {
                         mimir_common::tracing::current_propagation_context()
                     },
                 )
-            },
-        );
+            });
         rv_bag.assert_concurrent("baggage-only store batch must meet helper worker");
         assert!(failed_bag.is_none());
         assert_eq!(
@@ -5134,7 +5222,15 @@ mod chained_sample_iterator_tests {
 
     fn random_sources(rng: &mut Rng, with_histograms: bool) -> Vec<Vec<BufferedSample>> {
         let n_sources = 2 + rng.below(3) as usize;
-        let floats = [0.0, -0.0, 1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 7.0];
+        let floats = [
+            0.0,
+            -0.0,
+            1.5,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            7.0,
+        ];
         (0..n_sources)
             .map(|_| {
                 let mut t = rng.below(8) as i64;
@@ -5482,7 +5578,11 @@ mod chained_sample_iterator_tests {
                         let mut go_buf = vec![(0, 0.0); len];
                         let (ln, lvt) = lazy.next_float_batch(&mut lazy_buf, stop);
                         let (gn, gvt) = go.next_float_batch(&mut go_buf, stop);
-                        assert_eq!((ln, lvt), (gn, gvt), "round {round} step {step}: batch shape");
+                        assert_eq!(
+                            (ln, lvt),
+                            (gn, gvt),
+                            "round {round} step {step}: batch shape"
+                        );
                         let bits = |buf: &[(i64, f64)]| -> Vec<(i64, u64)> {
                             buf.iter().map(|(t, v)| (*t, v.to_bits())).collect()
                         };
@@ -5499,7 +5599,11 @@ mod chained_sample_iterator_tests {
                 if a == ValueType::None {
                     continue;
                 }
-                assert_eq!(observe(&lazy, a), observe(&go, b), "round {round} step {step}");
+                assert_eq!(
+                    observe(&lazy, a),
+                    observe(&go, b),
+                    "round {round} step {step}"
+                );
             }
         }
     }
@@ -5514,9 +5618,10 @@ mod chained_sample_iterator_tests {
         samples
             .chunks(7)
             .map(|chunk| {
-                let mut data =
-                    mimir_storage::chunk::new_for_encoding(mimir_storage::chunk::Encoding::PrometheusXorChunk)
-                        .expect("xor chunk");
+                let mut data = mimir_storage::chunk::new_for_encoding(
+                    mimir_storage::chunk::Encoding::PrometheusXorChunk,
+                )
+                .expect("xor chunk");
                 for &(timestamp, value) in chunk {
                     data.add(mimir_storage::chunk::SamplePair { timestamp, value })
                         .expect("add sample");
@@ -5572,7 +5677,11 @@ mod chained_sample_iterator_tests {
                         let mut go_buf = vec![(0, 0.0); len];
                         let (ln, lvt) = lazy.next_float_batch(&mut lazy_buf, stop);
                         let (gn, gvt) = go.next_float_batch(&mut go_buf, stop);
-                        assert_eq!((ln, lvt), (gn, gvt), "round {round} step {step}: batch shape");
+                        assert_eq!(
+                            (ln, lvt),
+                            (gn, gvt),
+                            "round {round} step {step}: batch shape"
+                        );
                         assert_eq!(
                             lazy_buf[..ln]
                                 .iter()
@@ -5590,7 +5699,11 @@ mod chained_sample_iterator_tests {
                 };
                 assert_eq!(a, b, "round {round} step {step}: value type");
                 if a != ValueType::None {
-                    assert_eq!(observe(&lazy, a), observe(&go, b), "round {round} step {step}");
+                    assert_eq!(
+                        observe(&lazy, a),
+                        observe(&go, b),
+                        "round {round} step {step}"
+                    );
                 }
             }
             assert!(lazy.err().is_none());
@@ -5638,7 +5751,9 @@ mod chained_sample_iterator_tests {
         }
 
         fn iterator(&self) -> Box<dyn SeriesIterator> {
-            boxed(std::slice::from_ref(&self.0)).pop().expect("one iterator")
+            boxed(std::slice::from_ref(&self.0))
+                .pop()
+                .expect("one iterator")
         }
     }
 
@@ -5681,7 +5796,11 @@ mod chained_sample_iterator_tests {
                 };
                 assert_eq!(a, b, "round {round} step {step}: value type");
                 if a != ValueType::None {
-                    assert_eq!(observe(&*lazy, a), observe(&go, b), "round {round} step {step}");
+                    assert_eq!(
+                        observe(&*lazy, a),
+                        observe(&go, b),
+                        "round {round} step {step}"
+                    );
                 }
             }
         }
@@ -5721,7 +5840,10 @@ mod chained_sample_iterator_tests {
             (4, 5, CounterResetHint::NotCounterReset as i32),
         ];
         assert_eq!(collect(&mut *singleton(&source)), expected);
-        assert_eq!(collect(&mut GoChain::new(boxed(std::slice::from_ref(&source)))), expected);
+        assert_eq!(
+            collect(&mut GoChain::new(boxed(std::slice::from_ref(&source)))),
+            expected
+        );
 
         // An advancing seek restarts the chain: the sample landed on is not consecutive, so a
         // non-gauge hint is downgraded; GaugeType is not.
@@ -5729,10 +5851,16 @@ mod chained_sample_iterator_tests {
         assert_eq!(it.seek(2), ValueType::Histogram);
         assert_eq!(it.at_histogram().1.counter_reset_hint, unknown);
         assert_eq!(it.next(), ValueType::Histogram);
-        assert_eq!(it.at_histogram().1.counter_reset_hint, CounterResetHint::GaugeType as i32);
+        assert_eq!(
+            it.at_histogram().1.counter_reset_hint,
+            CounterResetHint::GaugeType as i32
+        );
         let mut it = singleton(&source);
         assert_eq!(it.seek(3), ValueType::Histogram);
-        assert_eq!(it.at_histogram().1.counter_reset_hint, CounterResetHint::GaugeType as i32);
+        assert_eq!(
+            it.at_histogram().1.counter_reset_hint,
+            CounterResetHint::GaugeType as i32
+        );
         assert_eq!(
             it.at_float_histogram().1.counter_reset_hint,
             CounterResetHint::GaugeType as i32
@@ -5747,11 +5875,13 @@ mod chained_sample_iterator_tests {
 
     impl SeriesIterator for CountingIterator {
         fn next(&mut self) -> ValueType {
-            self.nexts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.nexts
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.inner.next()
         }
         fn seek(&mut self, timestamp: i64) -> ValueType {
-            self.seeks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.seeks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.inner.seek(timestamp)
         }
         fn at(&self) -> (i64, f64) {
@@ -5808,8 +5938,16 @@ mod chained_sample_iterator_tests {
         let mut buf = vec![(0_i64, 0.0_f64); 1000];
         let (n, vt) = it.next_float_batch(&mut buf, 40);
         assert_eq!((n, vt), (41, ValueType::Float));
-        assert_eq!(a_nexts.load(Ordering::Relaxed), 41, "reads stop at the stop bound");
-        assert_eq!(b_nexts.load(Ordering::Relaxed), 1, "competing head is read once");
+        assert_eq!(
+            a_nexts.load(Ordering::Relaxed),
+            41,
+            "reads stop at the stop bound"
+        );
+        assert_eq!(
+            b_nexts.load(Ordering::Relaxed),
+            1,
+            "competing head is read once"
+        );
 
         let (n, vt) = it.next_float_batch(&mut buf, i64::MAX);
         assert_eq!((n, vt), (59, ValueType::None));
@@ -5889,5 +6027,115 @@ mod chained_sample_iterator_tests {
         assert_eq!((n, vt), (3, ValueType::None));
         assert_eq!(it.err().as_deref(), Some("boom"));
         assert_eq!(it.seek(0), ValueType::None);
+    }
+}
+
+#[cfg(test)]
+mod streaming_series_accounting_tests {
+    use super::*;
+    use mimir_proto::compat::MAX_STRINGLABEL_LEN;
+
+    #[test]
+    fn raw_response_hints_ulid_error_preserves_parse_cause() {
+        let bad = "not-a-ulid";
+        let parse_err = Ulid::from_string(bad).unwrap_err();
+        let err = convert_block_hints_to_ulids_from_ids(&[bad]).unwrap_err();
+        assert_eq!(
+            err.message(),
+            format!("failed to parse block ID {bad}: {parse_err}")
+        );
+        assert!(err.message().contains(&parse_err.to_string()));
+    }
+
+    struct RawBatchStream {
+        batches: std::collections::VecDeque<RawSeriesResponse>,
+    }
+
+    impl SeriesStream for RawBatchStream {
+        fn recv(&mut self) -> Result<Option<SeriesResponse>, QueryError> {
+            Ok(None)
+        }
+
+        fn recv_raw_with_cancel(
+            &mut self,
+            _ctx: &crate::block_streaming::StreamContext,
+        ) -> Result<Option<RawSeriesResponse>, QueryError> {
+            Ok(self.batches.pop_front())
+        }
+    }
+
+    #[test]
+    fn oversized_first_series_stops_before_charging_or_deduplicating_second() {
+        let oversized_value = "x".repeat(MAX_STRINGLABEL_LEN + 1);
+        let batch = mimir_proto::storepb::StreamingSeriesBatch {
+            series: vec![
+                mimir_proto::storepb::StreamingSeries {
+                    labels: vec![
+                        mimir_proto::compat::LabelAdapter::new("__name__", "first"),
+                        mimir_proto::compat::LabelAdapter::new("huge", oversized_value.clone()),
+                    ],
+                },
+                mimir_proto::storepb::StreamingSeries {
+                    labels: vec![mimir_proto::compat::LabelAdapter::new("__name__", "second")],
+                },
+            ],
+            is_end_of_series_stream: true,
+        };
+        let response = SeriesResponse {
+            result: Some(mimir_proto::storepb::series_response::Result::StreamingSeries(batch)),
+        };
+        let raw = RawSeriesResponse::decode(response.encode_to_vec().into()).unwrap();
+        assert_eq!(raw.series_len(), 2);
+
+        let dedup_metrics = mimir_proto::client::streaming::SeriesDeduplicatorMetrics::new(None);
+        let dedup = Arc::new(
+            mimir_proto::client::streaming::SeriesLabelsDeduplicator::new(dedup_metrics.clone()),
+        );
+        let limiter = Arc::new(mimir_proto::client::streaming::QueryLimiter::new(
+            10, 0, 0, 0,
+        ));
+        let mut ctx = BlocksStoreQueryContext::for_tenant("user");
+        ctx.deduplicator = Arc::clone(&dedup);
+        ctx.query_limiter = Arc::clone(&limiter);
+        let streaming_metrics = Arc::new(StreamingMetrics::new(
+            mimir_config::CompartmentsConfig::default(),
+            None,
+        ));
+        let mut chunks_received = 0;
+        let err = match receive_series(
+            &ctx,
+            Box::new(RawBatchStream {
+                batches: std::collections::VecDeque::from([raw]),
+            }),
+            false,
+            &streaming_metrics,
+            &mut chunks_received,
+        ) {
+            Err(err) => err,
+            Ok(_) => panic!("oversized series unexpectedly succeeded"),
+        };
+
+        assert_eq!(err.message(), "string too long to encode as label");
+        assert_eq!(dedup_metrics.series_labels_total.get(), 1.0);
+        assert_eq!(dedup_metrics.series_labels_deduplicated.get(), 0.0);
+        assert_eq!(dedup.series_count(), 1);
+        assert_eq!(
+            ctx.memory_tracker
+                .current_estimated_memory_consumption_bytes(),
+            mimir_proto::compat::PromLabels {
+                labels: vec![
+                    mimir_proto::compat::PromLabel {
+                        name: "__name__".to_string(),
+                        value: "first".to_string(),
+                    },
+                    mimir_proto::compat::PromLabel {
+                        name: "huge".to_string(),
+                        value: oversized_value.clone(),
+                    },
+                ],
+            }
+            .byte_size() as u64
+        );
+        assert_eq!(limiter.unique_series_count(), 1);
     }
 }

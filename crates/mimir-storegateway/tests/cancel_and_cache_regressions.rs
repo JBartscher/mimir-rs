@@ -81,7 +81,14 @@ impl BucketReader for SlowReader {
     }
 }
 
-fn stage(series: usize) -> (tempfile::TempDir, ShipperBlockMeta, Vec<u8>, HashMap<String, Vec<u8>>) {
+fn stage(
+    series: usize,
+) -> (
+    tempfile::TempDir,
+    ShipperBlockMeta,
+    Vec<u8>,
+    HashMap<String, Vec<u8>>,
+) {
     let dir = tempfile::tempdir().unwrap();
     let block = stage_block(dir.path(), 0, 400, series_specs(series), 20, 0);
     let index = std::fs::read(block.dir.join("index")).unwrap();
@@ -90,7 +97,10 @@ fn stage(series: usize) -> (tempfile::TempDir, ShipperBlockMeta, Vec<u8>, HashMa
     for entry in std::fs::read_dir(block.dir.join("chunks")).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name().to_string_lossy().into_owned();
-        objects.insert(format!("{}/chunks/{name}", block.id), std::fs::read(entry.path()).unwrap());
+        objects.insert(
+            format!("{}/chunks/{name}", block.id),
+            std::fs::read(entry.path()).unwrap(),
+        );
         segments.push(name);
     }
     segments.sort();
@@ -114,7 +124,12 @@ fn new_block(
         "unused".to_string(),
         cache,
         Arc::new(IndexBytesHeaderReader::new(index).unwrap()),
-        mimir_storegateway::partitioner::new_gap_based_partitioners(512 * 1024, 512 * 1024, 512 * 1024, None),
+        mimir_storegateway::partitioner::new_gap_based_partitioners(
+            512 * 1024,
+            512 * 1024,
+            512 * 1024,
+            None,
+        ),
     )
 }
 
@@ -151,7 +166,10 @@ fn canceled_follower_returns_promptly_while_leader_is_stalled() {
     };
     let deadline = Instant::now() + Duration::from_secs(5);
     while reader.index_reads.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < deadline, "the leader never reached the bucket");
+        assert!(
+            Instant::now() < deadline,
+            "the leader never reached the bucket"
+        );
         std::thread::sleep(Duration::from_millis(2));
     }
 
@@ -220,16 +238,18 @@ fn follower_retries_after_its_leader_was_canceled() {
         let (calls, waiting) = (leader_calls.clone(), follower_waiting.clone());
         std::thread::spawn(move || {
             let stats = SafeQueryStats::new();
-            block.index_reader(strategy()).expanded_postings_promise_cancelable(&matchers, &stats, &|| {
-                if calls.fetch_add(1, Ordering::SeqCst) < 1 {
-                    return false;
-                }
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while !waiting.load(Ordering::SeqCst) && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                true
-            })
+            block
+                .index_reader(strategy())
+                .expanded_postings_promise_cancelable(&matchers, &stats, &|| {
+                    if calls.fetch_add(1, Ordering::SeqCst) < 1 {
+                        return false;
+                    }
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !waiting.load(Ordering::SeqCst) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    true
+                })
         })
     };
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -242,13 +262,18 @@ fn follower_retries_after_its_leader_was_canceled() {
         let matchers = matchers.clone();
         std::thread::spawn(move || {
             let stats = SafeQueryStats::new();
-            block.index_reader(strategy()).expanded_postings_promise_cancelable(&matchers, &stats, &|| false)
+            block
+                .index_reader(strategy())
+                .expanded_postings_promise_cancelable(&matchers, &stats, &|| false)
         })
     };
     std::thread::sleep(Duration::from_millis(100));
     follower_waiting.store(true, Ordering::SeqCst);
 
-    assert_eq!(Err(ERR_CONTEXT_CANCELED.to_string()), leader.join().unwrap().map(|_| ()));
+    assert_eq!(
+        Err(ERR_CONTEXT_CANCELED.to_string()),
+        leader.join().unwrap().map(|_| ())
+    );
     let (refs, _) = follower.join().unwrap().unwrap();
     assert_eq!(20, refs.len());
     assert_eq!(0, block.pending_readers.load(Ordering::SeqCst));
@@ -261,7 +286,13 @@ fn series_cancels_during_chunk_fetch_and_releases_pins() {
     let bucket: Arc<dyn BucketReader> = reader.clone();
     let cache: Arc<dyn IndexCache> = mimir_storegateway::bucket::new_noop_index_cache();
     let metrics = Arc::new(BucketStoreMetrics::new(None));
-    let store = BucketStore::new(TENANT, bucket.clone(), "unused", metrics, Default::default());
+    let store = BucketStore::new(
+        TENANT,
+        bucket.clone(),
+        "unused",
+        metrics,
+        Default::default(),
+    );
     let block = Arc::new(new_block(meta, index, bucket, cache));
     store.block_set.add(block.clone()).unwrap();
 
@@ -277,11 +308,19 @@ fn series_cancels_during_chunk_fetch_and_releases_pins() {
     );
     assert_eq!(Err(ERR_CONTEXT_CANCELED.to_string()), result);
     assert!(reader.chunk_reads.load(Ordering::SeqCst) >= 1);
-    assert_eq!(0, block.pending_readers.load(Ordering::SeqCst), "canceled query leaked a block pin");
+    assert_eq!(
+        0,
+        block.pending_readers.load(Ordering::SeqCst),
+        "canceled query leaked a block pin"
+    );
 
     reader.cancel_on_chunk_read.store(false, Ordering::SeqCst);
     let responses = store.series(&series_request("metric", 0, 400, false, 0));
-    assert_eq!(100, decode_series(&responses.unwrap()).len(), "the store must stay usable after a canceled query");
+    assert_eq!(
+        100,
+        decode_series(&responses.unwrap()).len(),
+        "the store must stay usable after a canceled query"
+    );
 }
 
 #[test]
@@ -309,7 +348,11 @@ fn empty_expanded_postings_are_cached_like_upstream() {
         .unwrap();
     assert!(refs.is_empty() && pending.is_empty());
     assert_eq!(2.0, cache.requests(CACHE_TYPE_EXPANDED_POSTINGS));
-    assert_eq!(1.0, cache.hits(CACHE_TYPE_EXPANDED_POSTINGS), "the empty result must be served from the cache");
+    assert_eq!(
+        1.0,
+        cache.hits(CACHE_TYPE_EXPANDED_POSTINGS),
+        "the empty result must be served from the cache"
+    );
     assert_eq!(reads_before, reader.index_reads.load(Ordering::SeqCst));
 }
 
@@ -320,7 +363,13 @@ fn label_names_with_matchers_use_series_for_postings_cache() {
     let bucket: Arc<dyn BucketReader> = reader.clone();
     let cache = Arc::new(RemoteIndexCache::new(Arc::new(MockRemoteCache::new()), None).unwrap());
     let metrics = Arc::new(BucketStoreMetrics::new(None));
-    let store = BucketStore::new(TENANT, bucket.clone(), "unused", metrics, Default::default());
+    let store = BucketStore::new(
+        TENANT,
+        bucket.clone(),
+        "unused",
+        metrics,
+        Default::default(),
+    );
     store
         .block_set
         .add(Arc::new(new_block(meta, index, bucket, cache.clone())))
@@ -360,7 +409,13 @@ fn blocks_queried_metric_reports_out_of_order_from_compaction_hint() {
     let bucket: Arc<dyn BucketReader> = reader.clone();
     let registry = prometheus::Registry::new();
     let metrics = Arc::new(BucketStoreMetrics::new(Some(&registry)));
-    let store = BucketStore::new(TENANT, bucket.clone(), "unused", metrics, Default::default());
+    let store = BucketStore::new(
+        TENANT,
+        bucket.clone(),
+        "unused",
+        metrics,
+        Default::default(),
+    );
     store
         .block_set
         .add(Arc::new(new_block(
@@ -450,13 +505,20 @@ fn assert_stalled_load_is_canceled(stall_from_call: usize, first_response: Vec<u
     canceler.join().unwrap();
 
     assert_eq!(ERR_CONTEXT_CANCELED, err);
-    assert!(elapsed < Duration::from_millis(200), "cancel took {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_millis(200),
+        "cancel took {elapsed:?}"
+    );
     assert!(
         stalled.calls.load(Ordering::SeqCst) > stall_from_call,
         "the stalled read was never reached"
     );
     drop(reader);
-    assert_eq!(0, block.pending_readers.load(Ordering::SeqCst), "canceled load leaked a block pin");
+    assert_eq!(
+        0,
+        block.pending_readers.load(Ordering::SeqCst),
+        "canceled load leaked a block pin"
+    );
 
     let (lock, cv) = &*release;
     *lock.lock().unwrap() = true;

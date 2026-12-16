@@ -142,7 +142,9 @@ impl Collector for JobCollector {
         self.duration
             .with_label_values(&[method, status_code])
             .set(start.elapsed().as_secs_f64());
-        self.completed.with_label_values(&[method, status_code]).inc();
+        self.completed
+            .with_label_values(&[method, status_code])
+            .inc();
     }
 }
 

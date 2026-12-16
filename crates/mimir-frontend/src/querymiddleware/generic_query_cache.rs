@@ -177,9 +177,15 @@ pub trait CacheRequestOptions {
 }
 
 pub(super) fn has_no_store(headers: &http::HeaderMap) -> bool {
-    headers.get_all(http::header::CACHE_CONTROL).iter().any(|value| {
-        value.as_bytes().windows(NO_STORE_VALUE.len()).any(|w| w == NO_STORE_VALUE.as_bytes())
-    })
+    headers
+        .get_all(http::header::CACHE_CONTROL)
+        .iter()
+        .any(|value| {
+            value
+                .as_bytes()
+                .windows(NO_STORE_VALUE.len())
+                .any(|w| w == NO_STORE_VALUE.as_bytes())
+        })
 }
 
 impl CacheRequestOptions for http::Request<Vec<u8>> {

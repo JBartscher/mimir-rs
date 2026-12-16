@@ -12,8 +12,8 @@ use mimir_ingester::query::ACTIVE_SERIES_MAX_SIZE_BYTES;
 use mimir_ingester::Ingester;
 use mimir_proto::cortexpb;
 use mimir_proto::ingesterpb;
-use mimir_tsdb::matcher::{LabelMatcher, MatchType};
 use mimir_proto::prost::Message;
+use mimir_tsdb::matcher::{LabelMatcher, MatchType};
 use tonic::metadata::MetadataMap;
 
 const USER_ID: &str = "test";
@@ -107,8 +107,14 @@ fn fmt_matchers(matchers: &[LabelMatcher]) -> String {
 /// `mimirpb.FromHistogramToHistogramProto(1_000, ...)`.
 fn test_histogram_proto(ts: i64, i: i64) -> cortexpb::Histogram {
     let spans = vec![
-        cortexpb::BucketSpan { offset: 0, length: 2 },
-        cortexpb::BucketSpan { offset: 1, length: 2 },
+        cortexpb::BucketSpan {
+            offset: 0,
+            length: 2,
+        },
+        cortexpb::BucketSpan {
+            offset: 1,
+            length: 2,
+        },
     ];
     let deltas = vec![i + 1, 1, -1, 0];
     cortexpb::Histogram {
@@ -127,7 +133,11 @@ fn test_histogram_proto(ts: i64, i: i64) -> cortexpb::Histogram {
     }
 }
 
-fn series_with_labels_of_size(size: usize, index: usize, histogram: Option<bool>) -> cortexpb::TimeSeries {
+fn series_with_labels_of_size(
+    size: usize,
+    index: usize,
+    histogram: Option<bool>,
+) -> cortexpb::TimeSeries {
     // 24 bytes of static strings and slice overhead, the remaining bytes are used to
     // pad the value of the "lbl" label.
     assert!(size > 24, "minimum message size is 24 bytes");

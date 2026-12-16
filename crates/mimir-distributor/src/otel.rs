@@ -1458,14 +1458,7 @@ impl OtlpMimirConverter {
                     return;
                 }
                 for point in &gauge.data_points {
-                    self.append_number_point(
-                        point,
-                        opts,
-                        resource,
-                        scope,
-                        &append_opts,
-                        false,
-                    );
+                    self.append_number_point(point, opts, resource, scope, &append_opts, false);
                 }
             }
             Some(otlp::MetricData::Sum(sum)) => {
@@ -1473,14 +1466,7 @@ impl OtlpMimirConverter {
                     return;
                 }
                 for point in &sum.data_points {
-                    self.append_number_point(
-                        point,
-                        opts,
-                        resource,
-                        scope,
-                        &append_opts,
-                        true,
-                    );
+                    self.append_number_point(point, opts, resource, scope, &append_opts, true);
                 }
             }
             Some(otlp::MetricData::Histogram(histogram)) => {
@@ -3821,12 +3807,7 @@ where
                     value_trunc,
                     series_trunc,
                 );
-                return write_error_response(
-                    response_content_type.as_deref(),
-                    400,
-                    3,
-                    &msg,
-                );
+                return write_error_response(response_content_type.as_deref(), 400, 3, &msg);
             }
             let status = if let Some(otlp_err) = err.downcast_ref::<OtlpHttpError>() {
                 otlp_err.clone()

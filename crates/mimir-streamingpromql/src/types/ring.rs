@@ -571,10 +571,7 @@ impl FPointRingBufferView {
         let end_of_head_segment = start_index + self.size;
         if end_of_head_segment > points.len() {
             let end_of_tail_segment = end_of_head_segment - points.len();
-            (
-                &points[start_index..],
-                &points[..end_of_tail_segment],
-            )
+            (&points[start_index..], &points[..end_of_tail_segment])
         } else {
             (&points[start_index..end_of_head_segment], &[])
         }
@@ -1059,10 +1056,7 @@ impl HPointRingBufferView {
         let end_of_head_segment = start_index + self.size;
         if end_of_head_segment > points.len() {
             let end_of_tail_segment = end_of_head_segment - points.len();
-            (
-                &points[start_index..],
-                &points[..end_of_tail_segment],
-            )
+            (&points[start_index..], &points[..end_of_tail_segment])
         } else {
             (&points[start_index..end_of_head_segment], &[])
         }
@@ -1078,10 +1072,7 @@ impl HPointRingBufferView {
         let end_of_head_segment = start_index + size;
         if end_of_head_segment > points.len() {
             let end_of_tail_segment = end_of_head_segment - points.len();
-            (
-                &points[start_index..],
-                &points[..end_of_tail_segment],
-            )
+            (&points[start_index..], &points[..end_of_tail_segment])
         } else {
             (&points[start_index..end_of_head_segment], &[])
         }

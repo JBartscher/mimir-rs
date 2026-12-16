@@ -382,7 +382,8 @@ async fn test_gcs_credential_http_timeout_recovers_instead_of_stalling() -> Resu
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_azure_shared_key_429_408_x_ms_retry_after_ms_and_fresh_date_resigning() -> Result<()> {
+async fn test_azure_shared_key_429_408_x_ms_retry_after_ms_and_fresh_date_resigning() -> Result<()>
+{
     let port = free_test_port();
     let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let put_headers = Arc::new(parking_lot::Mutex::new(Vec::<(String, String)>::new()));
@@ -448,7 +449,10 @@ async fn test_azure_shared_key_429_408_x_ms_retry_after_ms_and_fresh_date_resign
 
     let log = put_headers.lock().clone();
     assert_eq!(log.len(), 3, "{log:?}");
-    assert_ne!(log[1].0, log[2].0, "Date header was frozen across retry: {log:?}");
+    assert_ne!(
+        log[1].0, log[2].0,
+        "Date header was frozen across retry: {log:?}"
+    );
     assert_ne!(
         log[1].1, log[2].1,
         "SharedKey Authorization was not re-signed on retry: {log:?}"
@@ -457,7 +461,8 @@ async fn test_azure_shared_key_429_408_x_ms_retry_after_ms_and_fresh_date_resign
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_s3_expired_token_refresh_no_anonymous_fallback_and_200_ok_complete_retry() -> Result<()> {
+async fn test_s3_expired_token_refresh_no_anonymous_fallback_and_200_ok_complete_retry(
+) -> Result<()> {
     let _env_guard = ENV_LOCK.lock().await;
 
     let sts_port = free_test_port();
@@ -515,7 +520,10 @@ async fn test_s3_expired_token_refresh_no_anonymous_fallback_and_200_ok_complete
                     let method = parts.next().unwrap_or("");
                     let target = parts.next().unwrap_or("");
                     let auth = hdrs.get("authorization").cloned().unwrap_or_default();
-                    let sec_tok = hdrs.get("x-amz-security-token").cloned().unwrap_or_default();
+                    let sec_tok = hdrs
+                        .get("x-amz-security-token")
+                        .cloned()
+                        .unwrap_or_default();
                     auths.lock().push(auth);
 
                     let resp = if target.contains("?location") {
@@ -524,9 +532,13 @@ async fn test_s3_expired_token_refresh_no_anonymous_fallback_and_200_ok_complete
                     } else if method == "PUT" && !target.contains("partNumber") {
                         if sec_tok == "sts-tok-1" {
                             let b = "<Error><Code>ExpiredToken</Code><Message>The provided token has expired.</Message></Error>";
-                            format!("HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\n\r\n{b}", b.len())
+                            format!(
+                                "HTTP/1.1 403 Forbidden\r\nContent-Length: {}\r\n\r\n{b}",
+                                b.len()
+                            )
                         } else {
-                            "HTTP/1.1 200 OK\r\nETag: \"e1\"\r\nContent-Length: 0\r\n\r\n".to_string()
+                            "HTTP/1.1 200 OK\r\nETag: \"e1\"\r\nContent-Length: 0\r\n\r\n"
+                                .to_string()
                         }
                     } else if method == "POST" && target.contains("uploads") {
                         let b = "<InitiateMultipartUploadResult><Bucket>bkt</Bucket><Key>k</Key><UploadId>u1</UploadId></InitiateMultipartUploadResult>";
@@ -537,7 +549,8 @@ async fn test_s3_expired_token_refresh_no_anonymous_fallback_and_200_ok_complete
                             .and_then(|v| v.parse::<usize>().ok())
                             .unwrap_or(body.len());
                         plen.fetch_add(decoded, Ordering::SeqCst);
-                        "HTTP/1.1 200 OK\r\nETag: \"part-etag\"\r\nContent-Length: 0\r\n\r\n".to_string()
+                        "HTTP/1.1 200 OK\r\nETag: \"part-etag\"\r\nContent-Length: 0\r\n\r\n"
+                            .to_string()
                     } else if method == "POST" && target.contains("uploadId=") {
                         match completes.fetch_add(1, Ordering::SeqCst) {
                             0 => "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string(),
@@ -594,7 +607,9 @@ async fn test_s3_expired_token_refresh_no_anonymous_fallback_and_200_ok_complete
     };
     let client = BucketClient::from_config(&cfg)?;
 
-    client.upload("small.txt", Bytes::from_static(b"hi")).await?;
+    client
+        .upload("small.txt", Bytes::from_static(b"hi"))
+        .await?;
     assert_eq!(sts_calls.load(Ordering::SeqCst), 2);
 
     let big = vec![42u8; 17 * 1024 * 1024 + 5];
@@ -650,14 +665,18 @@ async fn test_multipart_upload_aborts_on_complete_error_and_drop_cancellation() 
                             "<InitiateMultipartUploadResult><Bucket>bkt</Bucket><Key>k</Key><UploadId>{uid}</UploadId></InitiateMultipartUploadResult>"
                         );
                         format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len())
-                    } else if method == "PUT" && target.contains("partNumber=2") && !fail_c.load(Ordering::SeqCst) {
+                    } else if method == "PUT"
+                        && target.contains("partNumber=2")
+                        && !fail_c.load(Ordering::SeqCst)
+                    {
                         p2_notify.notify_waiters();
                         // Hold part 2 open until client cancels/drops the upload future.
                         tokio::time::sleep(Duration::from_secs(30)).await;
                         break;
                     } else if method == "PUT" && target.contains("partNumber=") {
                         parts_cnt.fetch_add(1, Ordering::SeqCst);
-                        "HTTP/1.1 200 OK\r\nETag: \"p-etag\"\r\nContent-Length: 0\r\n\r\n".to_string()
+                        "HTTP/1.1 200 OK\r\nETag: \"p-etag\"\r\nContent-Length: 0\r\n\r\n"
+                            .to_string()
                     } else if method == "POST" && target.contains("uploadId=") {
                         "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_string()
                     } else if method == "DELETE" && target.contains("uploadId=") {
@@ -696,8 +715,14 @@ async fn test_multipart_upload_aborts_on_complete_error_and_drop_cancellation() 
     let big = Bytes::from(vec![9u8; 17 * 1024 * 1024]);
 
     // Part A: UploadSource::Bytes > 16 MiB streams 3 multipart parts, complete() fails -> abort() called!
-    let err = client.upload("fail-complete.bin", big.clone()).await.unwrap_err();
-    assert!(err.to_string().contains("403") || err.to_string().contains("Permission"), "{err}");
+    let err = client
+        .upload("fail-complete.bin", big.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("403") || err.to_string().contains("Permission"),
+        "{err}"
+    );
     assert_eq!(part_uploads.load(Ordering::SeqCst), 3);
     assert_eq!(aborted_ids.lock().as_slice(), &["uid-1"]);
 
@@ -801,9 +826,13 @@ async fn start_mock_sasl_kafka(
                         break;
                     };
                     let req_hdr_ver = match api_key {
-                        ApiKey::ApiVersions => kafka_protocol::messages::ApiVersionsRequest::header_version(api_ver),
+                        ApiKey::ApiVersions => {
+                            kafka_protocol::messages::ApiVersionsRequest::header_version(api_ver)
+                        }
                         ApiKey::SaslHandshake => SaslHandshakeRequest::header_version(api_ver),
-                        ApiKey::SaslAuthenticate => SaslAuthenticateRequest::header_version(api_ver),
+                        ApiKey::SaslAuthenticate => {
+                            SaslAuthenticateRequest::header_version(api_ver)
+                        }
                         ApiKey::Metadata => {
                             kafka_protocol::messages::MetadataRequest::header_version(api_ver)
                         }
@@ -811,7 +840,9 @@ async fn start_mock_sasl_kafka(
                             kafka_protocol::messages::ProduceRequest::header_version(api_ver)
                         }
                         ApiKey::FindCoordinator => {
-                            kafka_protocol::messages::FindCoordinatorRequest::header_version(api_ver)
+                            kafka_protocol::messages::FindCoordinatorRequest::header_version(
+                                api_ver,
+                            )
                         }
                         ApiKey::OffsetCommit => {
                             kafka_protocol::messages::OffsetCommitRequest::header_version(api_ver)
@@ -979,10 +1010,9 @@ async fn test_kafka_sasl_expiry_singleflight_no_leaked_tasks_and_f7_fixes() -> R
     .abort_handle();
 
     let sock_str = sock_path.to_str().context("utf8 sock path")?.to_string();
-    let parsed: KafkaOauthbearerAuth =
-        request_json_from_socket(&sock_str, Duration::from_secs(2))
-            .await
-            .map_err(|e| anyhow::anyhow!(e))?;
+    let parsed: KafkaOauthbearerAuth = request_json_from_socket(&sock_str, Duration::from_secs(2))
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
     assert_eq!(parsed.token, "sidecar-tok-1");
 
     let (addr, stats, broker_abort) = start_mock_sasl_kafka(Arc::new(MockKafkaBehavior {
@@ -1000,7 +1030,9 @@ async fn test_kafka_sasl_expiry_singleflight_no_leaked_tasks_and_f7_fixes() -> R
         ..Default::default()
     };
 
-    let baseline_tasks = tokio::runtime::Handle::current().metrics().num_alive_tasks();
+    let baseline_tasks = tokio::runtime::Handle::current()
+        .metrics()
+        .num_alive_tasks();
     let writer = KafkaWriterClient::new(
         &cfg,
         16,
@@ -1063,19 +1095,20 @@ async fn test_kafka_sasl_expiry_singleflight_no_leaked_tasks_and_f7_fixes() -> R
         0,
         "expired/closed sockets were not torn down cleanly"
     );
-    let after_tasks = tokio::runtime::Handle::current().metrics().num_alive_tasks();
+    let after_tasks = tokio::runtime::Handle::current()
+        .metrics()
+        .num_alive_tasks();
     assert!(
         after_tasks <= baseline_tasks + 1,
         "leaked tasks after close: before={baseline_tasks}, after={after_tasks}"
     );
     broker_abort.abort();
 
-    let (addr_retry, stats_retry, b_abort_2) =
-        start_mock_sasl_kafka(Arc::new(MockKafkaBehavior {
-            fail_first_sasl_auth: true,
-            ..Default::default()
-        }))
-        .await?;
+    let (addr_retry, stats_retry, b_abort_2) = start_mock_sasl_kafka(Arc::new(MockKafkaBehavior {
+        fail_first_sasl_auth: true,
+        ..Default::default()
+    }))
+    .await?;
     let mut cfg2 = cfg.clone();
     cfg2.address = StringSliceCSV(vec![addr_retry]);
     let kc2 = KafkaClient::from_config(&cfg2)?;
@@ -1084,12 +1117,11 @@ async fn test_kafka_sasl_expiry_singleflight_no_leaked_tasks_and_f7_fixes() -> R
     kc2.close().await;
     b_abort_2.abort();
 
-    let (addr_chal, stats_chal, b_abort_3) =
-        start_mock_sasl_kafka(Arc::new(MockKafkaBehavior {
-            oauth_error_challenge: true,
-            ..Default::default()
-        }))
-        .await?;
+    let (addr_chal, stats_chal, b_abort_3) = start_mock_sasl_kafka(Arc::new(MockKafkaBehavior {
+        oauth_error_challenge: true,
+        ..Default::default()
+    }))
+    .await?;
     let mut cfg3 = cfg.clone();
     cfg3.address = StringSliceCSV(vec![addr_chal]);
     cfg3.sasl_oauthbearer_http_socket_path.clear();
@@ -1105,12 +1137,11 @@ async fn test_kafka_sasl_expiry_singleflight_no_leaked_tasks_and_f7_fixes() -> R
     kc3.close().await;
     b_abort_3.abort();
 
-    let (addr_hang, stats_hang, b_abort_4) =
-        start_mock_sasl_kafka(Arc::new(MockKafkaBehavior {
-            hang_first_find_coordinator: true,
-            ..Default::default()
-        }))
-        .await?;
+    let (addr_hang, stats_hang, b_abort_4) = start_mock_sasl_kafka(Arc::new(MockKafkaBehavior {
+        hang_first_find_coordinator: true,
+        ..Default::default()
+    }))
+    .await?;
     let cfg4 = KafkaConfig {
         address: StringSliceCSV(vec![addr_hang]),
         topic: "mimir-ingest".into(),

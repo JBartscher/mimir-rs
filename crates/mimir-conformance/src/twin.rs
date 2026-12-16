@@ -45,16 +45,21 @@ pub fn binary(which: Impl) -> PathBuf {
         }
         Impl::Rust => BUILT
             .get_or_init(|| {
-                if let Some(bin) = std::env::var_os("MIMIR_CONFORMANCE_RUST_BIN").filter(|v| !v.is_empty()) {
+                if let Some(bin) =
+                    std::env::var_os("MIMIR_CONFORMANCE_RUST_BIN").filter(|v| !v.is_empty())
+                {
                     return Ok(PathBuf::from(bin));
                 }
-                let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-                    .args(["build", "--release", "-p", "mimir-cmd"])
-                    .current_dir(workspace_root())
-                    .status()
-                    .map_err(|e| format!("spawn cargo build --release -p mimir-cmd: {e}"))?;
+                let status =
+                    Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+                        .args(["build", "--release", "-p", "mimir-cmd"])
+                        .current_dir(workspace_root())
+                        .status()
+                        .map_err(|e| format!("spawn cargo build --release -p mimir-cmd: {e}"))?;
                 if !status.success() {
-                    return Err(format!("cargo build --release -p mimir-cmd exited with {status}"));
+                    return Err(format!(
+                        "cargo build --release -p mimir-cmd exited with {status}"
+                    ));
                 }
                 Ok(rust_mimir_release_bin())
             })
@@ -246,7 +251,11 @@ pub async fn wait_ready(client: &reqwest::Client, proc: &mut Proc, port: u16, ti
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(s) = proc.try_wait() {
-            panic!("{} exited ({s}) before becoming ready:\n{}", proc.name, proc.log());
+            panic!(
+                "{} exited ({s}) before becoming ready:\n{}",
+                proc.name,
+                proc.log()
+            );
         }
         let last = match http_get(client, port, "/ready", false).await {
             Ok((200, _, _)) => return,
@@ -290,7 +299,10 @@ pub async fn ingester_ring(
 }
 
 /// `GET /services` (JSON): module -> state.
-pub async fn services(client: &reqwest::Client, port: u16) -> Result<BTreeMap<String, String>, String> {
+pub async fn services(
+    client: &reqwest::Client,
+    port: u16,
+) -> Result<BTreeMap<String, String>, String> {
     let (code, _, body) = http_get(client, port, "/services", true).await?;
     if code != 200 {
         return Err(format!("{code} {body}"));
@@ -360,7 +372,12 @@ pub fn ring_metric_series(exposition: &str) -> std::collections::BTreeSet<String
             }
             let mut kept: Vec<&str> = labels
                 .split(',')
-                .filter(|kv| !kv.is_empty() && !kv.starts_with("le=") && !kv.starts_with("operation=") && !kv.starts_with("status_code="))
+                .filter(|kv| {
+                    !kv.is_empty()
+                        && !kv.starts_with("le=")
+                        && !kv.starts_with("operation=")
+                        && !kv.starts_with("status_code=")
+                })
                 .collect();
             kept.sort_unstable();
             Some(format!("{name}{{{}}}", kept.join(",")))
@@ -395,19 +412,21 @@ impl FakeS3 {
     pub async fn start(port: u16, put_hook: Option<PutHook>) -> Self {
         let requests: Arc<Mutex<Vec<S3Request>>> = Arc::new(Mutex::new(Vec::new()));
         let reqs = Arc::clone(&requests);
-        let app = axum::Router::new().fallback(move |method: Method, uri: Uri, _h: HeaderMap, _body: Bytes| {
-            let reqs = Arc::clone(&reqs);
-            let put_hook = put_hook.clone();
-            async move {
-                let path = uri.path().to_string();
-                reqs.lock().unwrap().push(S3Request {
-                    method: method.to_string(),
-                    path: path.clone(),
-                    at: Instant::now(),
-                });
-                fake_s3_response(method, &uri, &path, put_hook).await
-            }
-        });
+        let app = axum::Router::new().fallback(
+            move |method: Method, uri: Uri, _h: HeaderMap, _body: Bytes| {
+                let reqs = Arc::clone(&reqs);
+                let put_hook = put_hook.clone();
+                async move {
+                    let path = uri.path().to_string();
+                    reqs.lock().unwrap().push(S3Request {
+                        method: method.to_string(),
+                        path: path.clone(),
+                        at: Instant::now(),
+                    });
+                    fake_s3_response(method, &uri, &path, put_hook).await
+                }
+            },
+        );
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
             .await
             .expect("bind fake S3");
@@ -430,7 +449,12 @@ impl FakeS3 {
     }
 }
 
-async fn fake_s3_response(method: Method, uri: &Uri, path: &str, put_hook: Option<PutHook>) -> Response {
+async fn fake_s3_response(
+    method: Method,
+    uri: &Uri,
+    path: &str,
+    put_hook: Option<PutHook>,
+) -> Response {
     let query = uri.query().unwrap_or_default();
     let xml = |code: StatusCode, body: String| {
         (code, [("Content-Type", "application/xml")], body).into_response()
@@ -441,7 +465,11 @@ async fn fake_s3_response(method: Method, uri: &Uri, path: &str, put_hook: Optio
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">us-east-1</LocationConstraint>".to_string(),
         );
     }
-    if method == Method::GET && (query.contains("list-type") || query.contains("prefix") || path.trim_matches('/').split('/').count() == 1) {
+    if method == Method::GET
+        && (query.contains("list-type")
+            || query.contains("prefix")
+            || path.trim_matches('/').split('/').count() == 1)
+    {
         let bucket = path.trim_matches('/').split('/').next().unwrap_or_default();
         return xml(
             StatusCode::OK,

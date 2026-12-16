@@ -4,18 +4,18 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use mimir_proto::cortexpb::WriteRequest;
-use mimir_proto::rulespb::{RuleDesc, RuleGroupDesc};
 use crate::engine::{
     expand_template, Alert, AlertState, AlertTemplateData, AlertingRule, EvalContext,
-    RecordingRule, Rule, RuleHealth, RuleState, ALERT_FOR_STATE_METRIC_NAME,
-    ALERT_METRIC_NAME, ERR_DUPLICATE_ALERT_LABEL_SET, ERR_DUPLICATE_RECORDING_LABEL_SET,
+    RecordingRule, Rule, RuleHealth, RuleState, ALERT_FOR_STATE_METRIC_NAME, ALERT_METRIC_NAME,
+    ERR_DUPLICATE_ALERT_LABEL_SET, ERR_DUPLICATE_RECORDING_LABEL_SET,
 };
 use crate::query::{
     DistributorRulePusher, QueryResult, RulePusher, RuleQueryable, RuleSample, RuleWrite,
 };
 use crate::test_support::{RecordingPusher, ScriptedQueryable};
 use crate::RuleGroup;
+use mimir_proto::cortexpb::WriteRequest;
+use mimir_proto::rulespb::{RuleDesc, RuleGroupDesc};
 use mimir_tsdb::chunkenc::{CounterResetHint, FloatHistogram, HistogramSpan};
 use mimir_tsdb::labels::{Labels, LabelsBuilder, METRIC_NAME};
 
@@ -31,13 +31,8 @@ fn sample(pairs: &[(&str, &str)], value: f64, timestamp_ms: i64) -> RuleSample {
     RuleSample::float(labels(pairs), value, timestamp_ms)
 }
 
-fn ctx<'a>(
-    queryable: &'a dyn RuleQueryable,
-    timestamp_ms: i64,
-    limit: usize,
-) -> EvalContext<'a> {
-    static EMPTY: std::sync::OnceLock<BTreeMap<String, String>> =
-        std::sync::OnceLock::new();
+fn ctx<'a>(queryable: &'a dyn RuleQueryable, timestamp_ms: i64, limit: usize) -> EvalContext<'a> {
+    static EMPTY: std::sync::OnceLock<BTreeMap<String, String>> = std::sync::OnceLock::new();
     EvalContext {
         queryable,
         timestamp_ms,
@@ -67,13 +62,14 @@ fn alert_rule(name: &str, expr: &str, hold_secs: u64) -> AlertingRule {
 fn test_pusher_appendable() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen_by = seen.clone();
-    let pusher = DistributorRulePusher::new("user-1", move |_user_id: String, request: WriteRequest| {
-        let seen = seen_by.clone();
-        async move {
-            seen.lock().unwrap().push(request);
-            Ok(())
-        }
-    });
+    let pusher =
+        DistributorRulePusher::new("user-1", move |_user_id: String, request: WriteRequest| {
+            let seen = seen_by.clone();
+            async move {
+                seen.lock().unwrap().push(request);
+                Ok(())
+            }
+        });
     assert_eq!(pusher.user(), "user-1");
     let response = futures::executor::block_on(pusher.push(RuleWrite {
         samples: vec![sample(&[("__name__", "r"), ("job", "api")], 1.0, 1234)],
@@ -81,17 +77,24 @@ fn test_pusher_appendable() {
     .unwrap();
     assert_eq!(response.accepted_samples, 1);
     let requests = seen.lock().unwrap();
-    assert_eq!(requests[0].source, mimir_proto::cortexpb::write_request::SourceEnum::Rule as i32);
+    assert_eq!(
+        requests[0].source,
+        mimir_proto::cortexpb::write_request::SourceEnum::Rule as i32
+    );
     assert_eq!(requests[0].timeseries[0].samples[0].timestamp_ms, 1234);
-    assert_eq!(requests[0].timeseries[0].labels[0].name.as_ref(), b"__name__");
+    assert_eq!(
+        requests[0].timeseries[0].labels[0].name.as_ref(),
+        b"__name__"
+    );
 }
 
 // Upstream: pkg/ruler/compat_test.go::TestPusherErrors
 #[test]
 fn test_pusher_errors() {
-    let pusher = DistributorRulePusher::new("user-1", |_user_id: String, _request: WriteRequest| async move {
-        Err("push failed".to_string())
-    });
+    let pusher = DistributorRulePusher::new(
+        "user-1",
+        |_user_id: String, _request: WriteRequest| async move { Err("push failed".to_string()) },
+    );
     let error = futures::executor::block_on(pusher.push(RuleWrite {
         samples: vec![sample(&[("__name__", "r")], 1.0, 1)],
     }))
@@ -109,8 +112,14 @@ fn test_copy_vector_deep_copies_float_histogram() {
         zero_count: 2.0,
         count: 10.0,
         sum: 20.0,
-        positive_spans: vec![HistogramSpan { offset: 1, length: 2 }],
-        negative_spans: vec![HistogramSpan { offset: -1, length: 1 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 1,
+            length: 2,
+        }],
+        negative_spans: vec![HistogramSpan {
+            offset: -1,
+            length: 1,
+        }],
         positive_buckets: vec![1.0, 2.0],
         negative_buckets: vec![3.0],
         custom_values: vec![4.0],
@@ -200,7 +209,12 @@ fn test_record_and_report_rule_query_metrics_logging() {
         true,
         true,
     );
-    assert_eq!(stats.failed_queries.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(
+        stats
+            .failed_queries
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
     assert_eq!(
         stats
             .zero_fetched_series
@@ -272,15 +286,16 @@ fn test_default_manager_factory_should_inject_read_consistency_to_context_based_
 #[test]
 fn test_default_manager_factory_should_inject_strong_read_consistency_for_alerts_for_state() {
     let context = crate::query_utils::QueryContext::default();
-    let context = crate::query_utils::force_strong_read_consistency_if_querying_alerts_for_state_metric(
-        &context,
-        &[mimir_tsdb::matcher::LabelMatcher::new(
-            mimir_tsdb::matcher::MatchType::Equal,
-            METRIC_NAME,
-            ALERT_FOR_STATE_METRIC_NAME,
-        )
-        .unwrap()],
-    );
+    let context =
+        crate::query_utils::force_strong_read_consistency_if_querying_alerts_for_state_metric(
+            &context,
+            &[mimir_tsdb::matcher::LabelMatcher::new(
+                mimir_tsdb::matcher::MatchType::Equal,
+                METRIC_NAME,
+                ALERT_FOR_STATE_METRIC_NAME,
+            )
+            .unwrap()],
+        );
     assert_eq!(
         context.read_consistency,
         Some(crate::query_utils::ReadConsistencyLevel::Strong)
@@ -303,7 +318,10 @@ fn test_ruler_error_classifier_is_operator_controllable() {
 #[test]
 fn test_prometheus_error_strings_for_duplicate_labelsets() {
     let queryable = ScriptedQueryable::new(vec![Ok(QueryResult {
-        samples: vec![sample(&[("job", "api")], 1.0, 1), sample(&[("job", "api")], 2.0, 1)],
+        samples: vec![
+            sample(&[("job", "api")], 1.0, 1),
+            sample(&[("job", "api")], 2.0, 1),
+        ],
         ..Default::default()
     })]);
     let mut recording = RecordingRule::new("r".into(), "up".into(), Labels::empty());
@@ -314,21 +332,23 @@ fn test_prometheus_error_strings_for_duplicate_labelsets() {
     );
 
     let queryable = ScriptedQueryable::new(vec![Ok(QueryResult {
-        samples: vec![sample(&[("job", "api")], 1.0, 1), sample(&[("job", "api")], 2.0, 1)],
+        samples: vec![
+            sample(&[("job", "api")], 1.0, 1),
+            sample(&[("job", "api")], 2.0, 1),
+        ],
         ..Default::default()
     })]);
     let mut alerting = alert_rule("a", "up", 0);
     let result = futures::executor::block_on(alerting.eval(&ctx(&queryable, 1, 0)));
-    assert_eq!(
-        result.error.as_deref(),
-        Some(ERR_DUPLICATE_ALERT_LABEL_SET)
-    );
+    assert_eq!(result.error.as_deref(), Some(ERR_DUPLICATE_ALERT_LABEL_SET));
 }
 
 // Upstream: pkg/ruler/compat_test.go::TestRulerErrorClassifier_ErrorClassificationDuringRuleEvaluation
 #[test]
 fn test_ruler_error_classifier_error_classification_during_rule_evaluation() {
-    let queryable = ScriptedQueryable::new(vec![Err("rpc error: code = InvalidArgument desc = bad query".into())]);
+    let queryable = ScriptedQueryable::new(vec![Err(
+        "rpc error: code = InvalidArgument desc = bad query".into(),
+    )]);
     let mut rule = alert_rule("a", "bad", 0);
     let result = futures::executor::block_on(rule.eval(&ctx(&queryable, 1, 0)));
     assert_eq!(rule.health(), RuleHealth::Bad);
@@ -342,8 +362,14 @@ fn test_ruler_error_classifier_error_classification_during_rule_evaluation() {
 fn test_alert_state_desc_to_prometheus_alert() {
     let desc = mimir_proto::rulerpb::AlertStateDesc {
         state: "firing".into(),
-        labels: vec![mimir_proto::compat::LabelAdapter { name: "alertname".into(), value: "a".into() }],
-        annotations: vec![mimir_proto::compat::LabelAdapter { name: "summary".into(), value: "s".into() }],
+        labels: vec![mimir_proto::compat::LabelAdapter {
+            name: "alertname".into(),
+            value: "a".into(),
+        }],
+        annotations: vec![mimir_proto::compat::LabelAdapter {
+            name: "summary".into(),
+            value: "s".into(),
+        }],
         value: 1.25,
         active_at: mimir_proto::well_known::GoTimestamp::from(1_700_000_000_000_000_000i128),
         keep_firing_since: mimir_proto::well_known::GoTimestamp::GO_ZERO,
@@ -372,11 +398,17 @@ fn alert_rule_evaluation_produces_alerts_for_state_and_alerts_metrics() {
     assert_eq!(result.alerts_to_send.len(), 1);
     assert_eq!(result.samples.len(), 2);
     assert_eq!(result.samples[0].labels.get(METRIC_NAME), ALERT_METRIC_NAME);
-    assert_eq!(result.samples[1].labels.get(METRIC_NAME), ALERT_FOR_STATE_METRIC_NAME);
+    assert_eq!(
+        result.samples[1].labels.get(METRIC_NAME),
+        ALERT_FOR_STATE_METRIC_NAME
+    );
     assert_eq!(result.samples[1].value, 10.0);
     // ValidUntil = ts + 5 * max(interval, resend_delay).
     assert_eq!(result.alerts_to_send[0].valid_until_ms, 10_000 + 5 * 60_000);
-    assert_eq!(result.alerts_to_send[0].labels.get("alertname"), "HighErrors");
+    assert_eq!(
+        result.alerts_to_send[0].labels.get("alertname"),
+        "HighErrors"
+    );
 }
 
 #[test]
@@ -388,7 +420,12 @@ fn template_errors_are_inline_and_external_labels_are_used() {
         value: 2.0,
     };
     assert_eq!(
-        expand_template("{{ .Labels.instance }} {{ .ExternalLabels.cluster }} {{ $value }}", &data, "a").unwrap(),
+        expand_template(
+            "{{ .Labels.instance }} {{ .ExternalLabels.cluster }} {{ $value }}",
+            &data,
+            "a"
+        )
+        .unwrap(),
         "i-1 prod 2"
     );
     assert_eq!(
@@ -424,8 +461,16 @@ fn rule_group_eval_orders_rules_and_tracks_state() {
         name: "g".into(),
         interval: mimir_proto::well_known::GoDuration(60_000_000_000),
         rules: vec![
-            RuleDesc { record: "r1".into(), expr: "up".into(), ..Default::default() },
-            RuleDesc { alert: "a1".into(), expr: "up > 0".into(), ..Default::default() },
+            RuleDesc {
+                record: "r1".into(),
+                expr: "up".into(),
+                ..Default::default()
+            },
+            RuleDesc {
+                alert: "a1".into(),
+                expr: "up > 0".into(),
+                ..Default::default()
+            },
         ],
         ..Default::default()
     };
@@ -462,7 +507,11 @@ fn group_eval_propagates_pusher_error_to_rule_health() {
         user: "user-1".into(),
         namespace: "ns".into(),
         name: "g".into(),
-        rules: vec![RuleDesc { record: "r".into(), expr: "up".into(), ..Default::default() }],
+        rules: vec![RuleDesc {
+            record: "r".into(),
+            expr: "up".into(),
+            ..Default::default()
+        }],
         ..Default::default()
     };
     let mut group = RuleGroup::from_desc(&desc, "file".into(), false);

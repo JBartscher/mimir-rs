@@ -185,9 +185,7 @@ impl WorkerContext {
     }
 
     fn deadline_expired(&self) -> bool {
-        self.values
-            .deadline
-            .is_some_and(|dl| Instant::now() >= dl)
+        self.values.deadline.is_some_and(|dl| Instant::now() >= dl)
     }
 
     fn check_deadline(&self) {
@@ -375,7 +373,10 @@ mod tests {
         });
         tokio::task::yield_now().await;
         parent.cancel("stopping");
-        tokio::time::timeout(Duration::from_secs(5), waiter).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), waiter)
+            .await
+            .unwrap()
+            .unwrap();
         blocking.join().unwrap();
         assert_eq!(grandchild.cause().as_deref(), Some("stopping"));
         assert!(child.canceled_within(Duration::ZERO));
@@ -442,7 +443,10 @@ mod tests {
         let dl_child = live_parent.with_timeout(Duration::from_secs(60));
         dl_child.cancel("child-only");
         assert!(dl_child.is_canceled());
-        assert!(!live_parent.is_canceled(), "with_deadline must create independent child state");
+        assert!(
+            !live_parent.is_canceled(),
+            "with_deadline must create independent child state"
+        );
 
         let parent2 = WorkerContext::background();
         let child2 = parent2.with_timeout(Duration::from_millis(25));

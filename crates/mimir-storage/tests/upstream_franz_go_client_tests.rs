@@ -14,8 +14,8 @@ use bytes::BufMut;
 use helpers::{create_test_kafka_config, ClusterSasl, FakeKafkaCluster};
 use kafka_protocol::messages::api_versions_response::ApiVersion;
 use kafka_protocol::messages::{
-    ApiKey, ApiVersionsResponse, FindCoordinatorRequest,
-    FindCoordinatorResponse, OffsetFetchRequest, ResponseHeader,
+    ApiKey, ApiVersionsResponse, FindCoordinatorRequest, FindCoordinatorResponse,
+    OffsetFetchRequest, ResponseHeader,
 };
 use kafka_protocol::protocol::{Encodable, StrBytes};
 use mimir_config::types::SASLMechanism;
@@ -25,13 +25,15 @@ use mimir_storage::ingest::kgo_client_ext::{
     CoordinatorRegistry, Kip951MoveTarget, Kip951RecBuf, Kip951TopicsPartitions, ShareAckStatus,
     ShareConsumerCoordinator, ShareCursor, ShareGroupBrokerState, ShareMove, ShareSource,
 };
-use mimir_storage::ingest::kgo_config::{KgoConfig, KgoOpt, KgoOptKey, MaxVersions, OffsetSpec, OptValue};
-use mimir_storage::ingest::kgo_metrics::{
-    append_otel_attributes_to, validate_push_interval_millis, KgoTelemetryMetrics, MetricRate,
-    MetricTime, OtelAttrValue, DEFAULT_PUSH_INTERVAL_MILLIS,
+use mimir_storage::ingest::kgo_config::{
+    KgoConfig, KgoOpt, KgoOptKey, MaxVersions, OffsetSpec, OptValue,
 };
 use mimir_storage::ingest::kgo_consumer::{
     process_hooks, HookInput, HookPollStart, KgoHook, KgoHookWrapper, PausedTopics,
+};
+use mimir_storage::ingest::kgo_metrics::{
+    append_otel_attributes_to, validate_push_interval_millis, KgoTelemetryMetrics, MetricRate,
+    MetricTime, OtelAttrValue, DEFAULT_PUSH_INTERVAL_MILLIS,
 };
 use mimir_storage::ingest::transport::KafkaTransport;
 use mimir_storage::ingest::{KafkaClient, KafkaClientError};
@@ -70,7 +72,10 @@ async fn test_retired_broker_connection_classified_as_dead() {
         matches!(err, KafkaClientError::ChosenBrokerDead),
         "retired broker error = {err:?}, want ChosenBrokerDead"
     );
-    assert!(cxn.warnings().is_empty(), "retired broker must not log warnings");
+    assert!(
+        cxn.warnings().is_empty(),
+        "retired broker must not log warnings"
+    );
     srv.abort();
 }
 
@@ -129,7 +134,9 @@ async fn test_unexpected_first_read_still_warns() {
     );
     let warns = cxn.warnings();
     assert!(
-        warns.iter().any(|w| w.contains("0 successful responses (is SASL missing?)")),
+        warns
+            .iter()
+            .any(|w| w.contains("0 successful responses (is SASL missing?)")),
         "missing SASL warning: {warns:?}"
     );
     srv.await.unwrap();
@@ -146,7 +153,9 @@ async fn test_audit_api_versions_reset_retry_closes_conns() {
     let srv = tokio::spawn(async move {
         let mut conns = 0usize;
         loop {
-            let Ok((mut sock, _)) = ln.accept().await else { break };
+            let Ok((mut sock, _)) = ln.accept().await else {
+                break;
+            };
             conns += 1;
             let fv = Arc::clone(&fv_srv);
             tokio::spawn(async move {
@@ -230,7 +239,9 @@ async fn test_issue_1377() {
 
     let srv = tokio::spawn(async move {
         loop {
-            let Ok((mut sock, _)) = ln.accept().await else { break };
+            let Ok((mut sock, _)) = ln.accept().await else {
+                break;
+            };
             tokio::spawn(async move {
                 let mut len_buf = [0u8; 4];
                 if sock.read_exact(&mut len_buf).await.is_err() {
@@ -244,7 +255,8 @@ async fn test_issue_1377() {
                 let ver = i16::from_be_bytes(body[2..4].try_into().unwrap());
                 let corr = i32::from_be_bytes(body[4..8].try_into().unwrap());
                 let mut resp = ApiVersionsResponse::default();
-                for (k_i16, max_v) in [(ApiKey::Produce as i16, 9), (ApiKey::ApiVersions as i16, 3)] {
+                for (k_i16, max_v) in [(ApiKey::Produce as i16, 9), (ApiKey::ApiVersions as i16, 3)]
+                {
                     let mut ak = ApiVersion::default();
                     ak.api_key = k_i16;
                     ak.min_version = 0;
@@ -298,8 +310,14 @@ async fn test_issue_1377() {
     disconnects.fetch_add(1, Ordering::SeqCst);
 
     let err = cxn.request_metadata().await.unwrap_err();
-    assert!(matches!(err, KafkaClientError::ConnectionClosed | KafkaClientError::ChosenBrokerDead));
-    assert_eq!(connects.load(Ordering::SeqCst), disconnects.load(Ordering::SeqCst));
+    assert!(matches!(
+        err,
+        KafkaClientError::ConnectionClosed | KafkaClientError::ChosenBrokerDead
+    ));
+    assert_eq!(
+        connects.load(Ordering::SeqCst),
+        disconnects.load(Ordering::SeqCst)
+    );
     srv.abort();
 }
 
@@ -317,7 +335,10 @@ fn test_store_cached_meta_topic_id_change() {
     cache.store_cached_meta(&["foo"], &[("foo", id1)], true, now);
     cache.store_cached_meta(&["foo"], &[("foo", id2)], true, now);
 
-    assert!(!cache.by_id.contains_key(&id1), "stale by_id survived ID change");
+    assert!(
+        !cache.by_id.contains_key(&id1),
+        "stale by_id survived ID change"
+    );
     assert_eq!(cache.by_id.get(&id2).map(String::as_str), Some("foo"));
     assert_eq!(cache.topics["foo"].topic_id, id2);
 }
@@ -330,7 +351,10 @@ fn test_opt_values_txn_id_and_share() {
         KgoOpt::TransactionalID("txid".into()),
     ])
     .unwrap();
-    assert_eq!(cfg.opt_value(KgoOptKey::TransactionalID), Some(OptValue::Str("txid".into())));
+    assert_eq!(
+        cfg.opt_value(KgoOptKey::TransactionalID),
+        Some(OptValue::Str("txid".into()))
+    );
     assert_eq!(
         cfg.opt_values(KgoOptKey::TransactionalID),
         vec![OptValue::Str("txid".into()), OptValue::Bool(true)]
@@ -345,10 +369,22 @@ fn test_opt_values_txn_id_and_share() {
         KgoOpt::ShareAckCallback,
     ])
     .unwrap();
-    assert_eq!(sh.opt_value(KgoOptKey::ShareGroup), Some(OptValue::Str("sg".into())));
-    assert_eq!(sh.opt_value(KgoOptKey::ShareMaxRecords), Some(OptValue::Int32(10)));
-    assert_eq!(sh.opt_value(KgoOptKey::ShareMaxRecordsStrict), Some(OptValue::Bool(true)));
-    assert_eq!(sh.opt_values(KgoOptKey::ShareAckCallback), vec![OptValue::Bool(true)]);
+    assert_eq!(
+        sh.opt_value(KgoOptKey::ShareGroup),
+        Some(OptValue::Str("sg".into()))
+    );
+    assert_eq!(
+        sh.opt_value(KgoOptKey::ShareMaxRecords),
+        Some(OptValue::Int32(10))
+    );
+    assert_eq!(
+        sh.opt_value(KgoOptKey::ShareMaxRecordsStrict),
+        Some(OptValue::Bool(true))
+    );
+    assert_eq!(
+        sh.opt_values(KgoOptKey::ShareAckCallback),
+        vec![OptValue::Bool(true)]
+    );
 }
 
 // Upstream: github.com/twmb/franz-go/pkg/kgo/client_sweep_test.go::TestStoreCachedMetaEviction
@@ -357,8 +393,20 @@ fn test_store_cached_meta_eviction() {
     let now = Instant::now();
     for (_name, req_topics, resp_topics, prune, exp) in [
         ("broker only request", vec![], vec![], true, true),
-        ("targeted fetch of another topic", vec!["bar"], vec![("bar", [0u8; 16])], false, true),
-        ("interested request for another topic", vec!["bar"], vec![("bar", [0u8; 16])], true, false),
+        (
+            "targeted fetch of another topic",
+            vec!["bar"],
+            vec![("bar", [0u8; 16])],
+            false,
+            true,
+        ),
+        (
+            "interested request for another topic",
+            vec!["bar"],
+            vec![("bar", [0u8; 16])],
+            true,
+            false,
+        ),
     ] {
         let mut cache = ClientMetaCache::new(Duration::from_secs(5));
         cache.store_cached_meta(&["foo"], &[("foo", [1u8; 16])], true, now);
@@ -447,14 +495,13 @@ fn test_process_hooks() {
     let xs = vec![h(1), h(2)];
     let ys = vec![h(3), h(4), h(5)];
     let all = vec![h(1), h(2), h(3), h(4), h(5), h(10)];
-    let got = process_hooks(vec![
-        HookInput::Slice(xs),
-        HookInput::Slice(ys),
-        h(10),
-    ])
-    .unwrap();
+    let got = process_hooks(vec![HookInput::Slice(xs), HookInput::Slice(ys), h(10)]).unwrap();
     let got_ids: Vec<usize> = got.into_iter().map(|x| x.id()).collect();
-    let all_ids: Vec<usize> = process_hooks(all).unwrap().into_iter().map(|x| x.id()).collect();
+    let all_ids: Vec<usize> = process_hooks(all)
+        .unwrap()
+        .into_iter()
+        .map(|x| x.id())
+        .collect();
     assert_eq!(got_ids, all_ids);
 }
 
@@ -680,7 +727,10 @@ fn test_audit_share_leave_waits_for_inflight_migration() {
 
     let deadline = Instant::now() + Duration::from_secs(2);
     while coord.workers.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < deadline, "migration did not register worker");
+        assert!(
+            Instant::now() < deadline,
+            "migration did not register worker"
+        );
         std::thread::sleep(Duration::from_millis(1));
     }
     drop(meta_guard);
@@ -693,7 +743,12 @@ fn test_audit_share_move_collapse_marks_cursor_unusable() {
     let coord = Arc::new(ShareConsumerCoordinator::default());
     let s0 = ShareSource::new(0);
     let s1 = ShareSource::new(1);
-    let cursor = ShareCursor::new("t", [1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0, Arc::clone(&s0));
+    let cursor = ShareCursor::new(
+        "t",
+        [1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        0,
+        Arc::clone(&s0),
+    );
     cursor.assigned.store(true, Ordering::SeqCst);
     s0.cursors.lock().unwrap().push(Arc::clone(&cursor));
 
@@ -705,7 +760,10 @@ fn test_audit_share_move_collapse_marks_cursor_unusable() {
         target_source: Arc::clone(&s1),
     }]);
     assert!(cursor.moving.load(Ordering::SeqCst));
-    assert!(s0.create_share_req().is_empty(), "moving cursor must be skipped");
+    assert!(
+        s0.create_share_req().is_empty(),
+        "moving cursor must be skipped"
+    );
     drop(meta_guard);
 
     assert!(coord.wait_leave_barrier(Duration::from_secs(2)));
@@ -719,7 +777,12 @@ fn test_audit_share_metadata_migration_waits_for_leave() {
     let coord = Arc::new(ShareConsumerCoordinator::default());
     let s0 = ShareSource::new(0);
     let s1 = ShareSource::new(1);
-    let cursor = ShareCursor::new("t", [1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0, Arc::clone(&s0));
+    let cursor = ShareCursor::new(
+        "t",
+        [1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        0,
+        Arc::clone(&s0),
+    );
     s0.cursors.lock().unwrap().push(Arc::clone(&cursor));
 
     let src_guard = coord.sources_mu.lock().unwrap();
@@ -732,7 +795,10 @@ fn test_audit_share_metadata_migration_waits_for_leave() {
 
     let deadline = Instant::now() + Duration::from_secs(2);
     while coord.workers.load(Ordering::SeqCst) == 0 {
-        assert!(Instant::now() < deadline, "metadata migration did not register worker");
+        assert!(
+            Instant::now() < deadline,
+            "metadata migration did not register worker"
+        );
         std::thread::sleep(Duration::from_millis(1));
     }
     drop(src_guard);
@@ -871,7 +937,13 @@ fn test_kip951_move_after_purge_re_add_no_panic() {
             leader_epoch: 0,
             has_sink: false,
         }));
-        tp.apply_moves(&[(staged, Kip951MoveTarget { leader: 1, leader_epoch: 3 })]);
+        tp.apply_moves(&[(
+            staged,
+            Kip951MoveTarget {
+                leader: 1,
+                leader_epoch: 3,
+            },
+        )]);
     }
 
     // Case 2: re-added topic has a new RecBuf at partition 0; stale move must not mutate it.
@@ -895,7 +967,13 @@ fn test_kip951_move_after_purge_re_add_no_panic() {
             leader_epoch: 0,
             has_sink: false,
         }));
-        tp.apply_moves(&[(staged, Kip951MoveTarget { leader: 1, leader_epoch: 3 })]);
+        tp.apply_moves(&[(
+            staged,
+            Kip951MoveTarget {
+                leader: 1,
+                leader_epoch: 3,
+            },
+        )]);
 
         let after = tp.topics.lock().unwrap();
         assert!(Arc::ptr_eq(&after["t"][0], &stranger));
@@ -1029,7 +1107,6 @@ fn test_config_rejects_int32_millis_overflow() {
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // metrics_714_test.go (5 tests)
 // ---------------------------------------------------------------------------
@@ -1160,14 +1237,25 @@ fn test_append_sum_is_monotonic() {
         m.p_conn_creation.observe();
         let (serialized, n) = m.append_to(delta);
         assert!(n > 0);
-        let rm = proto_fields(&serialized).into_iter().find(|f| f.0 == 1 && f.1 == 2).unwrap().2;
-        let sm = proto_fields(rm).into_iter().find(|f| f.0 == 2 && f.1 == 2).unwrap().2;
+        let rm = proto_fields(&serialized)
+            .into_iter()
+            .find(|f| f.0 == 1 && f.1 == 2)
+            .unwrap()
+            .2;
+        let sm = proto_fields(rm)
+            .into_iter()
+            .find(|f| f.0 == 2 && f.1 == 2)
+            .unwrap()
+            .2;
         let mut saw_sum = false;
         for (fnum, fwire, metric) in proto_fields(sm) {
             if fnum != 2 || fwire != 2 {
                 continue;
             }
-            if let Some((_, _, sum)) = proto_fields(metric).into_iter().find(|f| f.0 == 7 && f.1 == 2) {
+            if let Some((_, _, sum)) = proto_fields(metric)
+                .into_iter()
+                .find(|f| f.0 == 7 && f.1 == 2)
+            {
                 saw_sum = true;
                 let mono = proto_fields(sum)
                     .into_iter()

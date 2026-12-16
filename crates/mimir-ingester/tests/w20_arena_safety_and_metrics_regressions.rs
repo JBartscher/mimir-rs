@@ -36,11 +36,11 @@ use mimir_proto::cortexpb;
 use mimir_proto::ingesterpb;
 use mimir_proto::prost::Message;
 use mimir_proto::ref_leaks::InstrumentRefLeaksConfig;
+use mimir_proto::ringpb::{Desc, InstanceState};
 use mimir_proto::zerocopy::{
     decode_rw2_stream, decode_rw2_stream_with_limit, DecodeError, DecodeOptions,
     Rw2ResolvedScratch, WriteRequestScratch,
 };
-use mimir_proto::ringpb::{Desc, InstanceState};
 use mimir_ring::kv::inmemory::InMemoryKv;
 use mimir_ring::kv::{CasOutcome, KvClient};
 use mimir_ring::ring::model::DescExt;
@@ -521,11 +521,19 @@ async fn w20_sdw_02_multi_frame_s2_and_snappy_cumulative_decompression_capped() 
         };
 
         let status = send(two_frames.clone()).await;
-        assert_eq!(status.code(), tonic::Code::Internal, "enc={enc}: {status:?}");
+        assert_eq!(
+            status.code(),
+            tonic::Code::Internal,
+            "enc={enc}: {status:?}"
+        );
         assert_eq!(status.message(), CARDINALITY, "enc={enc}");
 
         let status = send(small_then_bomb.clone()).await;
-        assert_eq!(status.code(), tonic::Code::ResourceExhausted, "enc={enc}: {status:?}");
+        assert_eq!(
+            status.code(),
+            tonic::Code::ResourceExhausted,
+            "enc={enc}: {status:?}"
+        );
         assert!(
             status
                 .message()
@@ -534,7 +542,11 @@ async fn w20_sdw_02_multi_frame_s2_and_snappy_cumulative_decompression_capped() 
         );
 
         let status = send(three_frames.clone()).await;
-        assert_eq!(status.code(), tonic::Code::Internal, "enc={enc}: {status:?}");
+        assert_eq!(
+            status.code(),
+            tonic::Code::Internal,
+            "enc={enc}: {status:?}"
+        );
         assert_eq!(status.message(), CARDINALITY, "enc={enc}");
     }
 
@@ -550,9 +562,9 @@ async fn w20_sdw_02_multi_frame_s2_and_snappy_cumulative_decompression_capped() 
         .header("grpc-encoding", "s2")
         .header("te", "trailers")
         .header("x-scope-orgid", "tenant-a")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(Bytes::from(
-            two_small,
-        )))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+            Bytes::from(two_small),
+        ))))
         .unwrap();
     let resp3 = svc.oneshot(http_req3).await.unwrap();
     let status3 = tonic::Status::from_header_map(resp3.headers()).expect("grpc-status header");
@@ -703,7 +715,10 @@ fn m20_05_ingest_storage_consumer_pusher_metrics_parity() {
         };
         consumer.consume_records_sync(&[corrupt]).unwrap();
         assert_eq!(
-            counter_val(&reg, "cortex_ingest_storage_reader_pusher_estimated_timeseries_total"),
+            counter_val(
+                &reg,
+                "cortex_ingest_storage_reader_pusher_estimated_timeseries_total"
+            ),
             0.0
         );
         assert_eq!(
@@ -731,7 +746,10 @@ fn m20_05_ingest_storage_consumer_pusher_metrics_parity() {
         let expected_per_pusher = (r_api.value.len() + r_rule.value.len()) / 10;
         consumer.consume_records_sync(&[r_api, r_rule]).unwrap();
         assert_eq!(
-            counter_val(&reg, "cortex_ingest_storage_reader_pusher_estimated_timeseries_total"),
+            counter_val(
+                &reg,
+                "cortex_ingest_storage_reader_pusher_estimated_timeseries_total"
+            ),
             (expected_per_pusher * 2) as f64
         );
         assert_eq!(
@@ -792,13 +810,18 @@ fn m20_05_ingest_storage_consumer_pusher_metrics_parity() {
             2.0
         );
         assert_eq!(
-            hist_stats(&reg, "cortex_ingest_storage_reader_pusher_timeseries_per_flush"),
+            hist_stats(
+                &reg,
+                "cortex_ingest_storage_reader_pusher_timeseries_per_flush"
+            ),
             (2, 0.0)
         );
         let empty_proc_count = reg
             .gather()
             .iter()
-            .find(|mf| mf.get_name() == "cortex_ingest_storage_reader_pusher_processing_time_seconds")
+            .find(|mf| {
+                mf.get_name() == "cortex_ingest_storage_reader_pusher_processing_time_seconds"
+            })
             .and_then(|mf| {
                 mf.get_metric()
                     .iter()
@@ -826,7 +849,9 @@ async fn m20_09_multi_shard_push_does_not_observe_appender_durations_on_error() 
     // Populate KV ring with a remote instance owning 128 evenly-spaced tokens so
     // verify_ring_ownership fails across a 600-series multi-shard push.
     let kv: Arc<dyn KvClient> = Arc::new(InMemoryKv::new(ring_desc_codec()));
-    let remote_tokens: Vec<u32> = (0..128u32).map(|i| i.wrapping_mul(u32::MAX / 128)).collect();
+    let remote_tokens: Vec<u32> = (0..128u32)
+        .map(|i| i.wrapping_mul(u32::MAX / 128))
+        .collect();
     kv.cas(
         "collectors/ring",
         Box::new(move |in_val| {
@@ -883,7 +908,11 @@ async fn m20_09_multi_shard_push_does_not_observe_appender_durations_on_error() 
         "appender_add_duration must not be observed on error"
     );
     assert_eq!(
-        hist_stats(&reg, "cortex_ingester_tsdb_appender_commit_duration_seconds").0,
+        hist_stats(
+            &reg,
+            "cortex_ingester_tsdb_appender_commit_duration_seconds"
+        )
+        .0,
         0,
         "appender_commit_duration must not be observed on error"
     );
@@ -925,9 +954,11 @@ fn w20_sdw_09_active_native_histogram_buckets_wrapping_arithmetic() {
 #[tokio::test]
 async fn m20_07_and_w20_sdw_11_ref_leaks_compat_limit_and_extreme_timestamps() {
     // M20-07: before_reuse_period < 0 validation + Ingester::set_ref_leaks_tracker on gRPC Push.
-    assert!(InstrumentRefLeaksConfig::validate_before_reuse_period_ns(-1)
-        .unwrap_err()
-        .contains("before-reuse-period must be positive"));
+    assert!(
+        InstrumentRefLeaksConfig::validate_before_reuse_period_ns(-1)
+            .unwrap_err()
+            .contains("before-reuse-period must be positive")
+    );
     assert!(InstrumentRefLeaksConfig::validate_raw(100.0, -1).is_err());
 
     let dir = TempDir::new().unwrap();
@@ -973,13 +1004,12 @@ async fn m20_07_and_w20_sdw_11_ref_leaks_compat_limit_and_extreme_timestamps() {
     assert_eq!(tracker.inflight_instrumented_bytes(), 0.0);
 
     // W20-SDW-11 item 3: client::compat negative limit guard.
-    let (hints, _) = from_metrics_for_label_matchers_request(
-        &ingesterpb::MetricsForLabelMatchersRequest {
+    let (hints, _) =
+        from_metrics_for_label_matchers_request(&ingesterpb::MetricsForLabelMatchersRequest {
             limit: -1,
             ..Default::default()
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     assert_eq!(hints.limit, 0);
     let (_, _, ln_hints, _) = from_label_names_request(&ingesterpb::LabelNamesRequest {
         limit: -1,

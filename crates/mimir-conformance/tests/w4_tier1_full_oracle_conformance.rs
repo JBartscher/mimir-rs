@@ -14,14 +14,12 @@
 mod w4_tier1_support;
 
 use base64::Engine as _;
-use mimir_storage::tsdb_blocks::bucketcache::{
-    compose_caching_key, content_key, maybe_hash_name,
-};
+use mimir_storage::tsdb_blocks::bucketcache::{compose_caching_key, content_key, maybe_hash_name};
 use mimir_storage::tsdb_blocks::indexcache::{
     canonical_label_matchers_key, canonical_postings_key, expanded_postings_cache_key,
-    label_names_cache_key, label_values_cache_key, postings_cache_key,
-    postings_cache_key_label_id, series_for_postings_cache_key, series_for_ref_cache_key, Label,
-    LabelMatcher, MatchType, ShardSelector,
+    label_names_cache_key, label_values_cache_key, postings_cache_key, postings_cache_key_label_id,
+    series_for_postings_cache_key, series_for_ref_cache_key, Label, LabelMatcher, MatchType,
+    ShardSelector,
 };
 use w4_tier1_support::*;
 
@@ -61,27 +59,21 @@ fn rust_cache_key(req: &CacheKeyReq) -> CacheKeyResp {
             out.key = series_for_ref_cache_key(&req.user_id, id, req.postings[0]);
         }
         "expanded_postings" => {
-            out.key = expanded_postings_cache_key(
-                &req.user_id,
-                id,
-                &req.matchers_key,
-                &req.strategy,
-            );
+            out.key =
+                expanded_postings_cache_key(&req.user_id, id, &req.matchers_key, &req.strategy);
         }
         "series_for_postings" => {
             let shard = match (req.shard_index, req.shard_count) {
                 (Some(index), Some(count)) => Some(ShardSelector::new(index, count)),
                 _ => None,
             };
-            out.key =
-                series_for_postings_cache_key(&req.user_id, id, shard, &req.postings_key);
+            out.key = series_for_postings_cache_key(&req.user_id, id, shard, &req.postings_key);
         }
         "label_names" => {
             out.key = label_names_cache_key(&req.user_id, id, &req.matchers_key);
         }
         "label_values" => {
-            out.key =
-                label_values_cache_key(&req.user_id, id, &req.label_name, &req.matchers_key);
+            out.key = label_values_cache_key(&req.user_id, id, &req.label_name, &req.matchers_key);
         }
         "canonical_postings" => {
             out.key = canonical_postings_key(&req.postings);
@@ -197,8 +189,20 @@ fn slice1_cache_keys_and_compression_match_go() {
         });
     }
     for (key, strategy, shard, name, label_name) in [
-        (format!("a=b{}", char::from(0)), "inorder", Some((3, 16)), "n", "job"),
-        (format!("job=~.*example.com{}", char::from(0)), "reverse", None, "n", "instance"),
+        (
+            format!("a=b{}", char::from(0)),
+            "inorder",
+            Some((3, 16)),
+            "n",
+            "job",
+        ),
+        (
+            format!("job=~.*example.com{}", char::from(0)),
+            "reverse",
+            None,
+            "n",
+            "instance",
+        ),
     ] {
         cases.push(CacheKeyReq {
             kind: "expanded_postings".into(),
@@ -308,7 +312,12 @@ fn slice1_cache_keys_and_compression_match_go() {
 
     for case in &cases {
         let go = oracle_cache_key(case);
-        assert!(go.error.is_empty(), "go oracle error {:?}: {}", case, go.error);
+        assert!(
+            go.error.is_empty(),
+            "go oracle error {:?}: {}",
+            case,
+            go.error
+        );
         let rust = rust_cache_key(case);
         assert_eq!(rust.key, go.key, "cache key mismatch for {case:?}");
         assert_eq!(rust.label_id_b64, go.label_id_b64, "label id for {case:?}");
@@ -417,8 +426,14 @@ async fn slice2_bucket_index_bidirectional_matches_go() {
             },
         ],
         marks: vec![
-            BucketMarkJson { block_id: mark1.into(), deletion_time: 999 },
-            BucketMarkJson { block_id: mark2.into(), deletion_time: 1_700_000_000 },
+            BucketMarkJson {
+                block_id: mark1.into(),
+                deletion_time: 999,
+            },
+            BucketMarkJson {
+                block_id: mark2.into(),
+                deletion_time: 1_700_000_000,
+            },
         ],
         tenant_mark: Some(1_700_000_000),
         tenant_finished: Some(1_700_000_100),
@@ -436,11 +451,16 @@ async fn slice2_bucket_index_bidirectional_matches_go() {
     assert_eq!(go_write.tenant_finished, Some(1_700_000_100));
     assert_eq!(go_write.thanos_meta[0].hints, vec!["from-out-of-order"]);
     assert_eq!(go_write.thanos_meta[0].version, 1);
-    assert_eq!(go_write.thanos_meta[0].segment_files, vec!["000001", "000002", "000003"]);
+    assert_eq!(
+        go_write.thanos_meta[0].segment_files,
+        vec!["000001", "000002", "000003"]
+    );
     assert_eq!(go_write.thanos_meta[1].source, "receive-source");
 
     let bucket = BucketClient::new_filesystem(dir.path()).expect("fs bucket");
-    let idx = read_index(&bucket, user).await.expect("rust reads Go index");
+    let idx = read_index(&bucket, user)
+        .await
+        .expect("rust reads Go index");
     assert_eq!(idx.version, 2);
     assert_eq!(idx.updated_at, 1_700_000_000_123);
     assert_eq!(idx.blocks.0.len(), 2);
@@ -453,15 +473,33 @@ async fn slice2_bucket_index_bidirectional_matches_go() {
     assert_eq!(idx.blocks.0[0].compaction_level, 2);
     assert!(idx.blocks.0[0].out_of_order);
     assert_eq!(idx.blocks.0[0].num_series, 42);
-    assert_eq!(idx.blocks.0[0].labels.get("cluster").map(String::as_str), Some("us-east"));
+    assert_eq!(
+        idx.blocks.0[0].labels.get("cluster").map(String::as_str),
+        Some("us-east")
+    );
     assert_eq!(idx.block_deletion_marks.0.len(), 2);
     assert_eq!(idx.block_deletion_marks.0[0].deletion_time, 999);
     assert_eq!(idx.block_deletion_marks.0[1].deletion_time, 1_700_000_000);
-    assert_eq!(thanos_json(&idx.blocks.0[0].thanos_meta()), go_write.thanos_meta[0]);
-    assert_eq!(thanos_json(&idx.blocks.0[1].thanos_meta()), go_write.thanos_meta[1]);
+    assert_eq!(
+        thanos_json(&idx.blocks.0[0].thanos_meta()),
+        go_write.thanos_meta[0]
+    );
+    assert_eq!(
+        thanos_json(&idx.blocks.0[1].thanos_meta()),
+        go_write.thanos_meta[1]
+    );
 
-    let tenant_mark = read_tenant_deletion_mark(&bucket, user).await.unwrap().unwrap();
-    assert_eq!(tenant_mark, TenantDeletionMark { deletion_time: 1_700_000_000, finished_time: 1_700_000_100 });
+    let tenant_mark = read_tenant_deletion_mark(&bucket, user)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        tenant_mark,
+        TenantDeletionMark {
+            deletion_time: 1_700_000_000,
+            finished_time: 1_700_000_100
+        }
+    );
 
     // Direction 2: Rust writes; Go reads, including tenant deletion marks.
     let rust_index = Index {
@@ -482,25 +520,37 @@ async fn slice2_bucket_index_bidirectional_matches_go() {
                 num_series: u64::MAX / 2,
                 labels: BTreeMap::from([("z".into(), "last".into()), ("a".into(), "first".into())]),
             },
-            Block { id: block1.parse::<ulid::Ulid>().unwrap(), ..Block::default() },
+            Block {
+                id: block1.parse::<ulid::Ulid>().unwrap(),
+                ..Block::default()
+            },
         ]),
         block_deletion_marks: BlockDeletionMarks(vec![BlockDeletionMark {
             id: mark1.parse::<ulid::Ulid>().unwrap(),
             deletion_time: -5,
         }]),
     };
-    write_index(&bucket, user, &rust_index).await.expect("rust writes index");
+    write_index(&bucket, user, &rust_index)
+        .await
+        .expect("rust writes index");
     write_tenant_deletion_mark(
         &bucket,
         user,
-        &TenantDeletionMark { deletion_time: 1_800_000_000, finished_time: 0 },
+        &TenantDeletionMark {
+            deletion_time: 1_800_000_000,
+            finished_time: 0,
+        },
     )
     .await
     .unwrap();
 
     let go_read: BucketIndexResp = invoke_oracle(
         "bucket-index-verify",
-        &BucketIndexReq { dir: dir_path.clone(), user_id: user.into(), ..BucketIndexReq::default() },
+        &BucketIndexReq {
+            dir: dir_path.clone(),
+            user_id: user.into(),
+            ..BucketIndexReq::default()
+        },
     )
     .expect("go reads Rust index");
     assert_eq!(go_read.version, 2);
@@ -513,14 +563,20 @@ async fn slice2_bucket_index_bidirectional_matches_go() {
     assert_eq!(go_read.blocks[0].source, "compactor.repair");
     assert_eq!(go_read.blocks[0].compaction_level, 7);
     assert_eq!(go_read.blocks[0].num_series, u64::MAX / 2);
-    assert_eq!(go_read.blocks[0].labels.get("a").map(String::as_str), Some("first"));
+    assert_eq!(
+        go_read.blocks[0].labels.get("a").map(String::as_str),
+        Some("first")
+    );
     assert_eq!(go_read.blocks[1].block_id, block1);
     assert_eq!(go_read.blocks[1].min_time, 0);
     assert_eq!(go_read.marks[0].block_id, mark1);
     assert_eq!(go_read.marks[0].deletion_time, -5);
     assert_eq!(go_read.tenant_mark, Some(1_800_000_000));
     assert_eq!(go_read.thanos_meta[0].version, 1);
-    assert_eq!(go_read.thanos_meta[0].segment_files, vec!["000001", "000002"]);
+    assert_eq!(
+        go_read.thanos_meta[0].segment_files,
+        vec!["000001", "000002"]
+    );
     assert_eq!(go_read.thanos_meta[0].source, "compactor.repair");
 
     // Go's own round-trip encoder must also reproduce the same semantic index.
@@ -547,30 +603,45 @@ async fn slice2_bucket_index_bidirectional_matches_go() {
     assert_eq!(raw["blocks"][0]["block_id"], block1);
     assert_eq!(raw["blocks"][0]["segments_format"], "1b6d");
     assert_eq!(raw["blocks"][1]["source"], "receive-source");
-    assert_eq!(raw["block_deletion_marks"][1]["deletion_time"], 1_700_000_000);
+    assert_eq!(
+        raw["block_deletion_marks"][1]["deletion_time"],
+        1_700_000_000
+    );
 }
 
 fn ts_to_proto(ts: &Option<TimestampJson>) -> Option<prost_types::Timestamp> {
-    ts.as_ref().map(|t| prost_types::Timestamp { seconds: t.seconds, nanos: t.nanos })
+    ts.as_ref().map(|t| prost_types::Timestamp {
+        seconds: t.seconds,
+        nanos: t.nanos,
+    })
 }
 
 fn ts_from_proto(ts: Option<prost_types::Timestamp>) -> Option<TimestampJson> {
-    ts.map(|t| TimestampJson { seconds: t.seconds, nanos: t.nanos })
+    ts.map(|t| TimestampJson {
+        seconds: t.seconds,
+        nanos: t.nanos,
+    })
 }
 
 fn decode_b64(value: &str) -> Vec<u8> {
-    if value.is_empty() { return Vec::new(); }
-    base64::engine::general_purpose::STANDARD.decode(value).expect("valid base64")
+    if value.is_empty() {
+        return Vec::new();
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .expect("valid base64")
 }
 
 fn encode_b64(value: &[u8]) -> String {
-    if value.is_empty() { return String::new(); }
+    if value.is_empty() {
+        return String::new();
+    }
     std_b64(value)
 }
 
 fn nflog_to_proto(entry: &NflogEntryJson) -> mimir_alertmanager::nflog::nflogpb::Entry {
-    use mimir_alertmanager::nflog::nflogpb::{Receiver, ReceiverDataValue};
     use mimir_alertmanager::nflog::nflogpb::receiver_data_value::Value;
+    use mimir_alertmanager::nflog::nflogpb::{Receiver, ReceiverDataValue};
     let mut out = mimir_alertmanager::nflog::nflogpb::Entry {
         group_key: decode_b64(&entry.group_key_b64),
         receiver: entry.receiver.as_ref().map(|r| Receiver {
@@ -592,7 +663,8 @@ fn nflog_to_proto(entry: &NflogEntryJson) -> mimir_alertmanager::nflog::nflogpb:
             "double" => Some(Value::DoubleVal(value.double)),
             _ => None,
         };
-        out.receiver_data.insert(key.clone(), ReceiverDataValue { value });
+        out.receiver_data
+            .insert(key.clone(), ReceiverDataValue { value });
     }
     out
 }
@@ -615,9 +687,21 @@ fn nflog_from_proto(entry: &mimir_alertmanager::nflog::nflogpb::Entry) -> NflogE
     };
     for (key, value) in &entry.receiver_data {
         let data = match &value.value {
-            Some(Value::StrVal(v)) => ReceiverDataJson { kind: "str".into(), str: v.clone(), ..ReceiverDataJson::default() },
-            Some(Value::IntVal(v)) => ReceiverDataJson { kind: "int".into(), int: *v, ..ReceiverDataJson::default() },
-            Some(Value::DoubleVal(v)) => ReceiverDataJson { kind: "double".into(), double: *v, ..ReceiverDataJson::default() },
+            Some(Value::StrVal(v)) => ReceiverDataJson {
+                kind: "str".into(),
+                str: v.clone(),
+                ..ReceiverDataJson::default()
+            },
+            Some(Value::IntVal(v)) => ReceiverDataJson {
+                kind: "int".into(),
+                int: *v,
+                ..ReceiverDataJson::default()
+            },
+            Some(Value::DoubleVal(v)) => ReceiverDataJson {
+                kind: "double".into(),
+                double: *v,
+                ..ReceiverDataJson::default()
+            },
             None => ReceiverDataJson::default(),
         };
         out.receiver_data.insert(key.clone(), data);
@@ -628,11 +712,13 @@ fn nflog_from_proto(entry: &mimir_alertmanager::nflog::nflogpb::Entry) -> NflogE
 fn silence_to_proto(silence: &SilenceJson) -> mimir_alertmanager::silence::silencepb::Silence {
     use mimir_alertmanager::silence::silencepb::{Comment, Matcher, MatcherSet};
     let matchers = |list: &[MatcherJson]| -> Vec<Matcher> {
-        list.iter().map(|m| Matcher {
-            r#type: m.match_type as i32,
-            name: m.name.clone(),
-            pattern: m.pattern.clone(),
-        }).collect()
+        list.iter()
+            .map(|m| Matcher {
+                r#type: m.match_type as i32,
+                name: m.name.clone(),
+                pattern: m.pattern.clone(),
+            })
+            .collect()
     };
     mimir_alertmanager::silence::silencepb::Silence {
         id: silence.id.clone(),
@@ -640,16 +726,32 @@ fn silence_to_proto(silence: &SilenceJson) -> mimir_alertmanager::silence::silen
         starts_at: ts_to_proto(&silence.starts_at),
         ends_at: ts_to_proto(&silence.ends_at),
         updated_at: ts_to_proto(&silence.updated_at),
-        comments: silence.comments.iter().map(|c| Comment {
-            author: c.author.clone(),
-            comment: c.comment.clone(),
-            timestamp: ts_to_proto(&c.timestamp),
-        }).collect(),
+        comments: silence
+            .comments
+            .iter()
+            .map(|c| Comment {
+                author: c.author.clone(),
+                comment: c.comment.clone(),
+                timestamp: ts_to_proto(&c.timestamp),
+            })
+            .collect(),
         created_by: silence.created_by.clone(),
         comment: silence.comment.clone(),
         annotations: silence.annotations.clone().into_iter().collect(),
-        matcher_sets: silence.matcher_sets.iter().map(|s| MatcherSet { matchers: matchers(&s.matchers) }).collect(),
-        receiver_matcher_sets: silence.receiver_matcher_sets.iter().map(|s| MatcherSet { matchers: matchers(&s.matchers) }).collect(),
+        matcher_sets: silence
+            .matcher_sets
+            .iter()
+            .map(|s| MatcherSet {
+                matchers: matchers(&s.matchers),
+            })
+            .collect(),
+        receiver_matcher_sets: silence
+            .receiver_matcher_sets
+            .iter()
+            .map(|s| MatcherSet {
+                matchers: matchers(&s.matchers),
+            })
+            .collect(),
     }
 }
 
@@ -665,43 +767,70 @@ fn silence_from_proto(silence: &mimir_alertmanager::silence::silencepb::Silence)
         starts_at: ts_from_proto(silence.starts_at),
         ends_at: ts_from_proto(silence.ends_at),
         updated_at: ts_from_proto(silence.updated_at),
-        comments: silence.comments.iter().map(|c| CommentJson {
-            author: c.author.clone(),
-            comment: c.comment.clone(),
-            timestamp: ts_from_proto(c.timestamp),
-        }).collect(),
+        comments: silence
+            .comments
+            .iter()
+            .map(|c| CommentJson {
+                author: c.author.clone(),
+                comment: c.comment.clone(),
+                timestamp: ts_from_proto(c.timestamp),
+            })
+            .collect(),
         created_by: silence.created_by.clone(),
         comment: silence.comment.clone(),
-        annotations: silence.annotations.clone().into_iter().collect::<std::collections::BTreeMap<_, _>>(),
-        matcher_sets: silence.matcher_sets.iter().map(|s| MatcherSetJson {
-            matchers: s.matchers.iter().map(matcher_json).collect(),
-        }).collect(),
-        receiver_matcher_sets: silence.receiver_matcher_sets.iter().map(|s| MatcherSetJson {
-            matchers: s.matchers.iter().map(matcher_json).collect(),
-        }).collect(),
+        annotations: silence
+            .annotations
+            .clone()
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>(),
+        matcher_sets: silence
+            .matcher_sets
+            .iter()
+            .map(|s| MatcherSetJson {
+                matchers: s.matchers.iter().map(matcher_json).collect(),
+            })
+            .collect(),
+        receiver_matcher_sets: silence
+            .receiver_matcher_sets
+            .iter()
+            .map(|s| MatcherSetJson {
+                matchers: s.matchers.iter().map(matcher_json).collect(),
+            })
+            .collect(),
     }
 }
 
 fn full_state_to_proto(state: &FullStateJson) -> mimir_alertmanager::clusterpb::FullState {
     mimir_alertmanager::clusterpb::FullState {
-        parts: state.parts.iter().map(|p| mimir_alertmanager::clusterpb::Part {
-            key: p.key.clone(),
-            data: decode_b64(&p.data_b64),
-        }).collect(),
+        parts: state
+            .parts
+            .iter()
+            .map(|p| mimir_alertmanager::clusterpb::Part {
+                key: p.key.clone(),
+                data: decode_b64(&p.data_b64),
+            })
+            .collect(),
     }
 }
 
 fn full_state_from_proto(state: &mimir_alertmanager::clusterpb::FullState) -> FullStateJson {
     FullStateJson {
-        parts: state.parts.iter().map(|p| PartJson {
-            key: p.key.clone(),
-            data_b64: encode_b64(&p.data),
-        }).collect(),
+        parts: state
+            .parts
+            .iter()
+            .map(|p| PartJson {
+                key: p.key.clone(),
+                data_b64: encode_b64(&p.data),
+            })
+            .collect(),
     }
 }
 
 fn zero_time_ts() -> Option<TimestampJson> {
-    Some(TimestampJson { seconds: -62_135_596_800, nanos: 0 })
+    Some(TimestampJson {
+        seconds: -62_135_596_800,
+        nanos: 0,
+    })
 }
 
 fn alertmanager_rust_encode(req: &AlertmanagerReq) -> Vec<u8> {
@@ -713,7 +842,8 @@ fn alertmanager_rust_encode(req: &AlertmanagerReq) -> Vec<u8> {
             mimir_alertmanager::nflog::nflogpb::MeshEntry {
                 entry: mesh.entry.as_ref().map(nflog_to_proto),
                 expires_at: ts_to_proto(&mesh.expires_at),
-            }.encode_to_vec()
+            }
+            .encode_to_vec()
         }
         "silence" => {
             let mut silence = req.silence.clone().unwrap();
@@ -737,18 +867,21 @@ fn alertmanager_rust_encode(req: &AlertmanagerReq) -> Vec<u8> {
             mimir_alertmanager::silence::silencepb::MeshSilence {
                 silence: silence.as_ref().map(silence_to_proto),
                 expires_at: ts_to_proto(&mesh.expires_at),
-            }.encode_to_vec()
+            }
+            .encode_to_vec()
         }
         "full_state" => full_state_to_proto(req.full_state.as_ref().unwrap()).encode_to_vec(),
         "alertmanager_update_response" => mimir_alertmanager::alertmanagerpb::UpdateStateResponse {
             status: req.update_status.unwrap_or(0),
             error: req.update_error.clone(),
-        }.encode_to_vec(),
+        }
+        .encode_to_vec(),
         "alertmanager_read_response" => mimir_alertmanager::alertmanagerpb::ReadStateResponse {
             status: req.read_status.unwrap_or(1),
             error: req.read_error.clone(),
             state: req.read_state.as_ref().map(full_state_to_proto),
-        }.encode_to_vec(),
+        }
+        .encode_to_vec(),
         other => panic!("unknown alertmanager kind {other}"),
     }
 }
@@ -756,41 +889,53 @@ fn alertmanager_rust_encode(req: &AlertmanagerReq) -> Vec<u8> {
 fn alertmanager_rust_decode(req: &AlertmanagerReq) -> AlertmanagerReq {
     use prost::Message;
     let data = decode_b64(&req.data_b64);
-    let mut out = AlertmanagerReq { kind: req.kind.clone(), ..AlertmanagerReq::default() };
+    let mut out = AlertmanagerReq {
+        kind: req.kind.clone(),
+        ..AlertmanagerReq::default()
+    };
     match req.kind.as_str() {
         "nflog_entry" => {
-            let msg = mimir_alertmanager::nflog::nflogpb::Entry::decode(data.as_slice()).expect("decode nflog entry");
+            let msg = mimir_alertmanager::nflog::nflogpb::Entry::decode(data.as_slice())
+                .expect("decode nflog entry");
             out.nflog_entry = Some(nflog_from_proto(&msg));
         }
         "mesh_entry" => {
-            let msg = mimir_alertmanager::nflog::nflogpb::MeshEntry::decode(data.as_slice()).expect("decode mesh entry");
+            let msg = mimir_alertmanager::nflog::nflogpb::MeshEntry::decode(data.as_slice())
+                .expect("decode mesh entry");
             out.mesh_entry = Some(MeshEntryJson {
                 entry: msg.entry.as_ref().map(nflog_from_proto),
                 expires_at: ts_from_proto(msg.expires_at),
             });
         }
         "silence" => {
-            let msg = mimir_alertmanager::silence::silencepb::Silence::decode(data.as_slice()).expect("decode silence");
+            let msg = mimir_alertmanager::silence::silencepb::Silence::decode(data.as_slice())
+                .expect("decode silence");
             out.silence = Some(silence_from_proto(&msg));
         }
         "mesh_silence" => {
-            let msg = mimir_alertmanager::silence::silencepb::MeshSilence::decode(data.as_slice()).expect("decode mesh silence");
+            let msg = mimir_alertmanager::silence::silencepb::MeshSilence::decode(data.as_slice())
+                .expect("decode mesh silence");
             out.mesh_silence = Some(MeshSilenceJson {
                 silence: msg.silence.as_ref().map(silence_from_proto),
                 expires_at: ts_from_proto(msg.expires_at),
             });
         }
         "full_state" => {
-            let msg = mimir_alertmanager::clusterpb::FullState::decode(data.as_slice()).expect("decode full state");
+            let msg = mimir_alertmanager::clusterpb::FullState::decode(data.as_slice())
+                .expect("decode full state");
             out.full_state = Some(full_state_from_proto(&msg));
         }
         "alertmanager_update_response" => {
-            let msg = mimir_alertmanager::alertmanagerpb::UpdateStateResponse::decode(data.as_slice()).expect("decode update");
+            let msg =
+                mimir_alertmanager::alertmanagerpb::UpdateStateResponse::decode(data.as_slice())
+                    .expect("decode update");
             out.update_status = Some(msg.status);
             out.update_error = msg.error;
         }
         "alertmanager_read_response" => {
-            let msg = mimir_alertmanager::alertmanagerpb::ReadStateResponse::decode(data.as_slice()).expect("decode read");
+            let msg =
+                mimir_alertmanager::alertmanagerpb::ReadStateResponse::decode(data.as_slice())
+                    .expect("decode read");
             out.read_status = Some(msg.status);
             out.read_error = msg.error;
             out.read_state = msg.state.as_ref().map(full_state_from_proto);
@@ -803,7 +948,11 @@ fn alertmanager_rust_decode(req: &AlertmanagerReq) -> AlertmanagerReq {
 fn check_alertmanager_roundtrip(req: &AlertmanagerReq) {
     let go_encoded: AlertmanagerResp =
         invoke_oracle("alertmanager-encode", req).expect("go alertmanager-encode");
-    assert!(go_encoded.error.is_empty(), "go error: {}", go_encoded.error);
+    assert!(
+        go_encoded.error.is_empty(),
+        "go error: {}",
+        go_encoded.error
+    );
 
     // Go encode -> Go decode is the canonical semantic expectation.
     let go_decoded: AlertmanagerResp = invoke_oracle(
@@ -815,7 +964,11 @@ fn check_alertmanager_roundtrip(req: &AlertmanagerReq) {
         },
     )
     .expect("go alertmanager-decode");
-    assert!(go_decoded.error.is_empty(), "go decode error: {}", go_decoded.error);
+    assert!(
+        go_decoded.error.is_empty(),
+        "go decode error: {}",
+        go_decoded.error
+    );
     let go_decoded = go_decoded.decoded.unwrap();
 
     // Go bytes must decode identically in Rust.
@@ -824,16 +977,56 @@ fn check_alertmanager_roundtrip(req: &AlertmanagerReq) {
         data_b64: go_encoded.data_b64.clone(),
         ..AlertmanagerReq::default()
     });
-    assert_eq!(rust_decoded.nflog_entry, go_decoded.nflog_entry, "{} rust decode", req.kind);
-    assert_eq!(rust_decoded.mesh_entry, go_decoded.mesh_entry, "{} rust decode", req.kind);
-    assert_eq!(rust_decoded.silence, go_decoded.silence, "{} rust decode", req.kind);
-    assert_eq!(rust_decoded.mesh_silence, go_decoded.mesh_silence, "{} rust decode", req.kind);
-    assert_eq!(rust_decoded.full_state, go_decoded.full_state, "{} rust decode", req.kind);
-    assert_eq!(rust_decoded.update_status, go_decoded.update_status, "{} rust decode", req.kind);
-    assert_eq!(rust_decoded.update_error, go_decoded.update_error, "{} rust decode", req.kind);
-    assert_eq!(rust_decoded.read_status, go_decoded.read_status, "{} rust decode", req.kind);
-    assert_eq!(rust_decoded.read_error, go_decoded.read_error, "{} rust decode", req.kind);
-    assert_eq!(rust_decoded.read_state, go_decoded.read_state, "{} rust decode", req.kind);
+    assert_eq!(
+        rust_decoded.nflog_entry, go_decoded.nflog_entry,
+        "{} rust decode",
+        req.kind
+    );
+    assert_eq!(
+        rust_decoded.mesh_entry, go_decoded.mesh_entry,
+        "{} rust decode",
+        req.kind
+    );
+    assert_eq!(
+        rust_decoded.silence, go_decoded.silence,
+        "{} rust decode",
+        req.kind
+    );
+    assert_eq!(
+        rust_decoded.mesh_silence, go_decoded.mesh_silence,
+        "{} rust decode",
+        req.kind
+    );
+    assert_eq!(
+        rust_decoded.full_state, go_decoded.full_state,
+        "{} rust decode",
+        req.kind
+    );
+    assert_eq!(
+        rust_decoded.update_status, go_decoded.update_status,
+        "{} rust decode",
+        req.kind
+    );
+    assert_eq!(
+        rust_decoded.update_error, go_decoded.update_error,
+        "{} rust decode",
+        req.kind
+    );
+    assert_eq!(
+        rust_decoded.read_status, go_decoded.read_status,
+        "{} rust decode",
+        req.kind
+    );
+    assert_eq!(
+        rust_decoded.read_error, go_decoded.read_error,
+        "{} rust decode",
+        req.kind
+    );
+    assert_eq!(
+        rust_decoded.read_state, go_decoded.read_state,
+        "{} rust decode",
+        req.kind
+    );
 
     // Rust bytes must decode identically in Go. Protobuf has multiple valid
     // encodings (e.g. empty map values); semantic equality is the contract.
@@ -847,18 +1040,62 @@ fn check_alertmanager_roundtrip(req: &AlertmanagerReq) {
         },
     )
     .expect("go decode rust bytes");
-    assert!(rust_via_go.error.is_empty(), "go decode rust error: {}", rust_via_go.error);
+    assert!(
+        rust_via_go.error.is_empty(),
+        "go decode rust error: {}",
+        rust_via_go.error
+    );
     let rust_via_go = rust_via_go.decoded.unwrap();
-    assert_eq!(rust_via_go.nflog_entry, go_decoded.nflog_entry, "{} rust encode", req.kind);
-    assert_eq!(rust_via_go.mesh_entry, go_decoded.mesh_entry, "{} rust encode", req.kind);
-    assert_eq!(rust_via_go.silence, go_decoded.silence, "{} rust encode", req.kind);
-    assert_eq!(rust_via_go.mesh_silence, go_decoded.mesh_silence, "{} rust encode", req.kind);
-    assert_eq!(rust_via_go.full_state, go_decoded.full_state, "{} rust encode", req.kind);
-    assert_eq!(rust_via_go.update_status, go_decoded.update_status, "{} rust encode", req.kind);
-    assert_eq!(rust_via_go.update_error, go_decoded.update_error, "{} rust encode", req.kind);
-    assert_eq!(rust_via_go.read_status, go_decoded.read_status, "{} rust encode", req.kind);
-    assert_eq!(rust_via_go.read_error, go_decoded.read_error, "{} rust encode", req.kind);
-    assert_eq!(rust_via_go.read_state, go_decoded.read_state, "{} rust encode", req.kind);
+    assert_eq!(
+        rust_via_go.nflog_entry, go_decoded.nflog_entry,
+        "{} rust encode",
+        req.kind
+    );
+    assert_eq!(
+        rust_via_go.mesh_entry, go_decoded.mesh_entry,
+        "{} rust encode",
+        req.kind
+    );
+    assert_eq!(
+        rust_via_go.silence, go_decoded.silence,
+        "{} rust encode",
+        req.kind
+    );
+    assert_eq!(
+        rust_via_go.mesh_silence, go_decoded.mesh_silence,
+        "{} rust encode",
+        req.kind
+    );
+    assert_eq!(
+        rust_via_go.full_state, go_decoded.full_state,
+        "{} rust encode",
+        req.kind
+    );
+    assert_eq!(
+        rust_via_go.update_status, go_decoded.update_status,
+        "{} rust encode",
+        req.kind
+    );
+    assert_eq!(
+        rust_via_go.update_error, go_decoded.update_error,
+        "{} rust encode",
+        req.kind
+    );
+    assert_eq!(
+        rust_via_go.read_status, go_decoded.read_status,
+        "{} rust encode",
+        req.kind
+    );
+    assert_eq!(
+        rust_via_go.read_error, go_decoded.read_error,
+        "{} rust encode",
+        req.kind
+    );
+    assert_eq!(
+        rust_via_go.read_state, go_decoded.read_state,
+        "{} rust encode",
+        req.kind
+    );
 }
 
 #[test]
@@ -874,15 +1111,41 @@ fn slice3_alertmanager_protobuf_matches_go_bidirectionally() {
         }),
         group_hash_b64: std_b64(&[0, 1, 2, 255, 254]),
         resolved: true,
-        timestamp: Some(TimestampJson { seconds: 1_700_000_000, nanos: 123_456_789 }),
+        timestamp: Some(TimestampJson {
+            seconds: 1_700_000_000,
+            nanos: 123_456_789,
+        }),
         firing_alerts: vec![0, 1, u64::MAX],
         resolved_alerts: vec![9, 8],
         receiver_data: [
-            ("str".to_string(), ReceiverDataJson { kind: "str".into(), str: "value".into(), ..ReceiverDataJson::default() }),
-            ("int".to_string(), ReceiverDataJson { kind: "int".into(), int: -42, ..ReceiverDataJson::default() }),
-            ("double".to_string(), ReceiverDataJson { kind: "double".into(), double: -0.5, ..ReceiverDataJson::default() }),
+            (
+                "str".to_string(),
+                ReceiverDataJson {
+                    kind: "str".into(),
+                    str: "value".into(),
+                    ..ReceiverDataJson::default()
+                },
+            ),
+            (
+                "int".to_string(),
+                ReceiverDataJson {
+                    kind: "int".into(),
+                    int: -42,
+                    ..ReceiverDataJson::default()
+                },
+            ),
+            (
+                "double".to_string(),
+                ReceiverDataJson {
+                    kind: "double".into(),
+                    double: -0.5,
+                    ..ReceiverDataJson::default()
+                },
+            ),
             ("empty".to_string(), ReceiverDataJson::default()),
-        ].into_iter().collect(),
+        ]
+        .into_iter()
+        .collect(),
     };
     check_alertmanager_roundtrip(&AlertmanagerReq {
         kind: "nflog_entry".into(),
@@ -891,14 +1154,20 @@ fn slice3_alertmanager_protobuf_matches_go_bidirectionally() {
     });
     check_alertmanager_roundtrip(&AlertmanagerReq {
         kind: "nflog_entry".into(),
-        nflog_entry: Some(NflogEntryJson { timestamp: None, ..NflogEntryJson::default() }),
+        nflog_entry: Some(NflogEntryJson {
+            timestamp: None,
+            ..NflogEntryJson::default()
+        }),
         ..AlertmanagerReq::default()
     });
     check_alertmanager_roundtrip(&AlertmanagerReq {
         kind: "mesh_entry".into(),
         mesh_entry: Some(MeshEntryJson {
             entry: Some(rich_nflog.clone()),
-            expires_at: Some(TimestampJson { seconds: 1_800_000_000, nanos: 1 }),
+            expires_at: Some(TimestampJson {
+                seconds: 1_800_000_000,
+                nanos: 1,
+            }),
         }),
         ..AlertmanagerReq::default()
     });
@@ -906,30 +1175,74 @@ fn slice3_alertmanager_protobuf_matches_go_bidirectionally() {
     let rich_silence = SilenceJson {
         id: "silence-1".into(),
         matchers: vec![
-            MatcherJson { match_type: 0, name: "alertname".into(), pattern: "HighErrors".into() },
-            MatcherJson { match_type: 1, name: "job".into(), pattern: "api".into() },
-            MatcherJson { match_type: 2, name: "instance".into(), pattern: "i-.*".into() },
-            MatcherJson { match_type: 3, name: "cluster".into(), pattern: "dev-.*".into() },
+            MatcherJson {
+                match_type: 0,
+                name: "alertname".into(),
+                pattern: "HighErrors".into(),
+            },
+            MatcherJson {
+                match_type: 1,
+                name: "job".into(),
+                pattern: "api".into(),
+            },
+            MatcherJson {
+                match_type: 2,
+                name: "instance".into(),
+                pattern: "i-.*".into(),
+            },
+            MatcherJson {
+                match_type: 3,
+                name: "cluster".into(),
+                pattern: "dev-.*".into(),
+            },
         ],
-        starts_at: Some(TimestampJson { seconds: 1_700_000_000, nanos: 10 }),
-        ends_at: Some(TimestampJson { seconds: 1_700_003_600, nanos: 20 }),
-        updated_at: Some(TimestampJson { seconds: 1_700_000_100, nanos: 30 }),
+        starts_at: Some(TimestampJson {
+            seconds: 1_700_000_000,
+            nanos: 10,
+        }),
+        ends_at: Some(TimestampJson {
+            seconds: 1_700_003_600,
+            nanos: 20,
+        }),
+        updated_at: Some(TimestampJson {
+            seconds: 1_700_000_100,
+            nanos: 30,
+        }),
         comments: vec![CommentJson {
             author: "oncall".into(),
             comment: "maintenance".into(),
-            timestamp: Some(TimestampJson { seconds: 1_700_000_000, nanos: 0 }),
+            timestamp: Some(TimestampJson {
+                seconds: 1_700_000_000,
+                nanos: 0,
+            }),
         }],
         created_by: "alice".into(),
         comment: "legacy comment".into(),
-        annotations: [("summary".to_string(), "silence summary".to_string())].into_iter().collect(),
+        annotations: [("summary".to_string(), "silence summary".to_string())]
+            .into_iter()
+            .collect(),
         matcher_sets: vec![MatcherSetJson {
             matchers: vec![
-                MatcherJson { match_type: 0, name: "a".into(), pattern: "b".into() },
-                MatcherJson { match_type: 2, name: "c".into(), pattern: "d.*".into() },
+                MatcherJson {
+                    match_type: 0,
+                    name: "a".into(),
+                    pattern: "b".into(),
+                },
+                MatcherJson {
+                    match_type: 2,
+                    name: "c".into(),
+                    pattern: "d.*".into(),
+                },
             ],
         }],
         receiver_matcher_sets: vec![
-            MatcherSetJson { matchers: vec![MatcherJson { match_type: 0, name: "receiver".into(), pattern: "ops".into() }] },
+            MatcherSetJson {
+                matchers: vec![MatcherJson {
+                    match_type: 0,
+                    name: "receiver".into(),
+                    pattern: "ops".into(),
+                }],
+            },
             MatcherSetJson { matchers: vec![] },
         ],
     };
@@ -955,15 +1268,24 @@ fn slice3_alertmanager_protobuf_matches_go_bidirectionally() {
         kind: "mesh_silence".into(),
         mesh_silence: Some(MeshSilenceJson {
             silence: Some(rich_silence.clone()),
-            expires_at: Some(TimestampJson { seconds: 1_900_000_000, nanos: 999_999_999 }),
+            expires_at: Some(TimestampJson {
+                seconds: 1_900_000_000,
+                nanos: 999_999_999,
+            }),
         }),
         ..AlertmanagerReq::default()
     });
 
     let state = FullStateJson {
         parts: vec![
-            PartJson { key: "nflog".into(), data_b64: std_b64(&[0, 255, 1, 2, 3]) },
-            PartJson { key: "silences".into(), data_b64: std_b64(b"payload") },
+            PartJson {
+                key: "nflog".into(),
+                data_b64: std_b64(&[0, 255, 1, 2, 3]),
+            },
+            PartJson {
+                key: "silences".into(),
+                data_b64: std_b64(b"payload"),
+            },
         ],
     };
     check_alertmanager_roundtrip(&AlertmanagerReq {
@@ -990,4 +1312,3 @@ fn slice3_alertmanager_protobuf_matches_go_bidirectionally() {
         ..AlertmanagerReq::default()
     });
 }
-

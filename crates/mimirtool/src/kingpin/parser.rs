@@ -110,15 +110,22 @@ impl<'a> ParseContext<'a> {
             return t;
         }
         if self.args.is_empty() {
-            return Token { ty: TokenType::Eol, value: String::new() };
+            return Token {
+                ty: TokenType::Eol,
+                value: String::new(),
+            };
         }
-        if self.argi > 0 && self.argi <= self.raw_args.len() && self.raw_args[self.argi - 1] == "--" {
+        if self.argi > 0 && self.argi <= self.raw_args.len() && self.raw_args[self.argi - 1] == "--"
+        {
             self.args_only = true;
         }
         let arg = self.args[0].clone();
         self.advance();
         if self.args_only {
-            return Token { ty: TokenType::Arg, value: arg };
+            return Token {
+                ty: TokenType::Arg,
+                value: arg,
+            };
         }
         if arg == "--" {
             return self.next();
@@ -127,31 +134,54 @@ impl<'a> ParseContext<'a> {
             let mut parts = rest.splitn(2, '=');
             let name = parts.next().unwrap_or_default().to_string();
             if let Some(v) = parts.next() {
-                self.peek.push(Token { ty: TokenType::Arg, value: v.to_string() });
+                self.peek.push(Token {
+                    ty: TokenType::Arg,
+                    value: v.to_string(),
+                });
             }
-            return Token { ty: TokenType::Long, value: name };
+            return Token {
+                ty: TokenType::Long,
+                value: name,
+            };
         }
         if let Some(rest) = arg.strip_prefix('-') {
             let Some(c) = rest.chars().next() else {
-                return Token { ty: TokenType::Arg, value: String::new() };
+                return Token {
+                    ty: TokenType::Arg,
+                    value: String::new(),
+                };
             };
             let short = c.to_string();
             let tail = &rest[c.len_utf8()..];
             let is_bool = self.short.get(&short).map(|f| f.bool);
             if is_bool == Some(false) {
                 if !tail.is_empty() {
-                    self.peek.push(Token { ty: TokenType::Arg, value: tail.to_string() });
+                    self.peek.push(Token {
+                        ty: TokenType::Arg,
+                        value: tail.to_string(),
+                    });
                 }
-                return Token { ty: TokenType::Short, value: short };
+                return Token {
+                    ty: TokenType::Short,
+                    value: short,
+                };
             }
             if !tail.is_empty() {
                 self.args.insert(0, format!("-{tail}"));
             }
-            return Token { ty: TokenType::Short, value: short };
+            return Token {
+                ty: TokenType::Short,
+                value: short,
+            };
         }
         if let Some(file) = arg.strip_prefix('@') {
             match expand_args_from_file(file) {
-                Err(e) => return Token { ty: TokenType::Error, value: e },
+                Err(e) => {
+                    return Token {
+                        ty: TokenType::Error,
+                        value: e,
+                    }
+                }
                 Ok(expanded) => {
                     let rest = std::mem::take(&mut self.args);
                     self.args = expanded;
@@ -160,7 +190,10 @@ impl<'a> ParseContext<'a> {
                 }
             }
         }
-        Token { ty: TokenType::Arg, value: arg }
+        Token {
+            ty: TokenType::Arg,
+            value: arg,
+        }
     }
 
     fn peek_token(&mut self) -> Token {
@@ -168,7 +201,10 @@ impl<'a> ParseContext<'a> {
             let t = self.next();
             self.peek.push(t);
         }
-        self.peek.last().cloned().unwrap_or(Token { ty: TokenType::Eol, value: String::new() })
+        self.peek.last().cloned().unwrap_or(Token {
+            ty: TokenType::Eol,
+            value: String::new(),
+        })
     }
 
     fn eol(&mut self) -> bool {
@@ -180,7 +216,11 @@ impl<'a> ParseContext<'a> {
     }
 
     fn full_command(&self) -> String {
-        self.selected.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(" ")
+        self.selected
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// `flagGroup.parse`.
@@ -217,7 +257,10 @@ impl<'a> ParseContext<'a> {
             let t = self.peek_token();
             if t.ty != TokenType::Arg {
                 self.peek.push(t);
-                return Err(format!("expected argument for flag '{}'", flag_token.display()));
+                return Err(format!(
+                    "expected argument for flag '{}'",
+                    flag_token.display()
+                ));
             }
             self.next();
             t.value
@@ -275,14 +318,21 @@ fn parse<'a>(ctx: &mut ParseContext<'a>, app: &'a Cmd, ignore_default: bool) -> 
                     let cmd = match cmds.command(&token.display()) {
                         Some(c) => c,
                         None => {
-                            let d = if ignore_default { None } else { cmds.default_subcommand() };
+                            let d = if ignore_default {
+                                None
+                            } else {
+                                cmds.default_subcommand()
+                            };
                             match d {
                                 Some(c) => {
                                     selected_default = true;
                                     c
                                 }
                                 None => {
-                                    return Err(format!("expected command but got {:?}", token.display()))
+                                    return Err(format!(
+                                        "expected command but got {:?}",
+                                        token.display()
+                                    ))
                                 }
                             }
                         }
@@ -296,7 +346,9 @@ fn parse<'a>(ctx: &mut ParseContext<'a>, app: &'a Cmd, ignore_default: bool) -> 
                         ctx.next();
                     }
                 } else if ctx.argumenti < ctx.arguments.len() {
-                    let Some(arg) = ctx.next_arg() else { break 'outer };
+                    let Some(arg) = ctx.next_arg() else {
+                        break 'outer;
+                    };
                     ctx.elements.push(Element::Arg(arg, token.display()));
                     ctx.next();
                 } else {
@@ -341,17 +393,29 @@ pub enum Outcome {
     /// Run the selected command's action.
     Run(Context),
     /// Print and exit (help, usage, errors).
-    Exit { code: i32, stdout: String, stderr: String },
+    Exit {
+        code: i32,
+        stdout: String,
+        stderr: String,
+    },
 }
 
 fn exit_err(argv0: &str, err: &str) -> Outcome {
     // kingpin.MustParse: `Fatalf("%s, try --help", err)` on the global CommandLine, whose name
     // is filepath.Base(os.Args[0]).
-    Outcome::Exit { code: 1, stdout: String::new(), stderr: format!("{argv0}: error: {err}, try --help\n") }
+    Outcome::Exit {
+        code: 1,
+        stdout: String::new(),
+        stderr: format!("{argv0}: error: {err}, try --help\n"),
+    }
 }
 
 fn usage(path: &str) -> Outcome {
-    Outcome::Exit { code: 0, stdout: String::new(), stderr: help::usage(path) }
+    Outcome::Exit {
+        code: 0,
+        stdout: String::new(),
+        stderr: help::usage(path),
+    }
 }
 
 #[derive(Default)]
@@ -408,9 +472,10 @@ pub fn parse_command_line(argv0: &str, args: &[String], hooks: &mut dyn Hooks) -
 
     // setDefaults (skipped entirely when --help or --version was given).
     let mut vals = Values::default();
-    let help_or_version = ctx.elements.iter().any(|e| {
-        matches!(e, Element::Flag(f, _) if f.name == "help" || f.name == "version")
-    });
+    let help_or_version = ctx
+        .elements
+        .iter()
+        .any(|e| matches!(e, Element::Flag(f, _) if f.name == "help" || f.name == "version"));
     if !help_or_version {
         let given: BTreeSet<&str> = ctx
             .elements
@@ -425,7 +490,15 @@ pub fn parse_command_line(argv0: &str, args: &[String], hooks: &mut dyn Hooks) -
                 continue;
             }
             let slot = vals.flags.entry(f.name.clone()).or_default();
-            match set_default(&f.ty, &f.enum_options, f.stat.as_deref(), f.cumulative, &f.envar, &f.default, slot) {
+            match set_default(
+                &f.ty,
+                &f.enum_options,
+                f.stat.as_deref(),
+                f.cumulative,
+                &f.envar,
+                &f.default,
+                slot,
+            ) {
                 Ok(true) => {
                     vals.explicit.insert(f.name.clone());
                 }
@@ -446,7 +519,15 @@ pub fn parse_command_line(argv0: &str, args: &[String], hooks: &mut dyn Hooks) -
                 continue;
             }
             let slot = vals.args.entry(a.name.clone()).or_default();
-            if let Err(e) = set_default(&a.ty, &a.enum_options, a.stat.as_deref(), a.cumulative, &a.envar, &a.default, slot) {
+            if let Err(e) = set_default(
+                &a.ty,
+                &a.enum_options,
+                a.stat.as_deref(),
+                a.cumulative,
+                &a.envar,
+                &a.default,
+                slot,
+            ) {
                 return exit_err(argv0, &e);
             }
         }
@@ -480,23 +561,28 @@ pub fn parse_command_line(argv0: &str, args: &[String], hooks: &mut dyn Hooks) -
                     }
                     seen.insert(f.name.as_str());
                 }
-                Element::Arg(a, v) => match values::set(&a.ty, &a.enum_options, a.stat.as_deref(), v) {
-                    Ok(v) => {
-                        let slot = vals.args.entry(a.name.clone()).or_default();
-                        record(slot, a.cumulative, v);
+                Element::Arg(a, v) => {
+                    match values::set(&a.ty, &a.enum_options, a.stat.as_deref(), v) {
+                        Ok(v) => {
+                            let slot = vals.args.entry(a.name.clone()).or_default();
+                            record(slot, a.cumulative, v);
+                        }
+                        Err(err) => {
+                            set_values_err = Some(err);
+                            break;
+                        }
                     }
-                    Err(err) => {
-                        set_values_err = Some(err);
-                        break;
-                    }
-                },
+                }
                 Element::Cmd(c) => last_cmd = Some(c),
             }
         }
         if set_values_err.is_none() {
             if let Some(c) = last_cmd {
                 if !c.commands.is_empty() {
-                    set_values_err = Some(format!("must select a subcommand of '{}'", ctx.full_command()));
+                    set_values_err = Some(format!(
+                        "must select a subcommand of '{}'",
+                        ctx.full_command()
+                    ));
                 }
             }
         }
@@ -511,17 +597,26 @@ pub fn parse_command_line(argv0: &str, args: &[String], hooks: &mut dyn Hooks) -
     let mut path: Vec<&str> = Vec::new();
     for e in &ctx.elements {
         match e {
-            Element::Flag(f, v) if std::ptr::eq(*f, flag_of(app, &f.name)) => match f.name.as_str() {
+            Element::Flag(f, v) if std::ptr::eq(*f, flag_of(app, &f.name)) => match f.name.as_str()
+            {
                 "log.level" => {
                     if let Err(err) = hooks.pre_action(PreAction::LogLevel(v), &context) {
                         return exit_err(argv0, &err);
                     }
                 }
                 "help-long" => {
-                    return Outcome::Exit { code: 0, stdout: help::help_long(&ctx.full_command()), stderr: String::new() }
+                    return Outcome::Exit {
+                        code: 0,
+                        stdout: help::help_long(&ctx.full_command()),
+                        stderr: String::new(),
+                    }
                 }
                 "help-man" => {
-                    return Outcome::Exit { code: 0, stdout: help::man(), stderr: String::new() }
+                    return Outcome::Exit {
+                        code: 0,
+                        stdout: help::man(),
+                        stderr: String::new(),
+                    }
                 }
                 _ => {}
             },
@@ -544,7 +639,9 @@ pub fn parse_command_line(argv0: &str, args: &[String], hooks: &mut dyn Hooks) -
     }
 
     // maybeHelp: usage for the context re-parsed with ignoreDefault.
-    if ctx.elements.iter().any(|e| matches!(e, Element::Flag(f, _) if f.name == "help" && std::ptr::eq(*f, &app.flags[0]))) {
+    if ctx.elements.iter().any(
+        |e| matches!(e, Element::Flag(f, _) if f.name == "help" && std::ptr::eq(*f, &app.flags[0])),
+    ) {
         let mut reparsed = ParseContext::new(&ctx.raw_args);
         let _ = parse(&mut reparsed, app, true);
         return usage(&reparsed.full_command());
@@ -575,7 +672,10 @@ pub fn parse_command_line(argv0: &str, args: &[String], hooks: &mut dyn Hooks) -
         .map(|f| format!("'--{}'", f.name))
         .collect();
     if !missing.is_empty() {
-        return exit_err(argv0, &format!("required flag(s) {} not provided", missing.join(", ")));
+        return exit_err(
+            argv0,
+            &format!("required flag(s) {} not provided", missing.join(", ")),
+        );
     }
     let given_args: BTreeSet<&str> = ctx
         .elements
@@ -586,8 +686,15 @@ pub fn parse_command_line(argv0: &str, args: &[String], hooks: &mut dyn Hooks) -
         })
         .collect();
     for a in &ctx.arguments {
-        if !given_args.contains(a.name.as_str()) && a.required && a.default.is_empty() && envar_value(&a.envar).is_none() {
-            return exit_err(argv0, &format!("required argument '{}' not provided", a.name));
+        if !given_args.contains(a.name.as_str())
+            && a.required
+            && a.default.is_empty()
+            && envar_value(&a.envar).is_none()
+        {
+            return exit_err(
+                argv0,
+                &format!("required argument '{}' not provided", a.name),
+            );
         }
     }
 
@@ -599,7 +706,10 @@ pub fn parse_command_line(argv0: &str, args: &[String], hooks: &mut dyn Hooks) -
 }
 
 fn flag_of<'a>(app: &'a Cmd, name: &str) -> &'a Flag {
-    app.flags.iter().find(|f| f.name == name).unwrap_or(&app.flags[0])
+    app.flags
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap_or(&app.flags[0])
 }
 
 /// The `help [<command>...]` command's PreAction: `Application.Usage(command)`.
@@ -609,7 +719,11 @@ fn help_command(vals: &Values) -> Outcome {
     let mut ctx = ParseContext::new(&command);
     if let Err(e) = parse(&mut ctx, app, true) {
         // FatalIfError uses the application's own name.
-        return Outcome::Exit { code: 1, stdout: String::new(), stderr: format!("mimirtool: error: {e}\n") };
+        return Outcome::Exit {
+            code: 1,
+            stdout: String::new(),
+            stderr: format!("mimirtool: error: {e}\n"),
+        };
     }
     usage(&ctx.full_command())
 }

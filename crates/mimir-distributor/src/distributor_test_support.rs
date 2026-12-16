@@ -25,10 +25,10 @@ use mimir_proto::ingesterpb::{
 use mimir_proto::ringpb::{
     Desc, InstanceDesc, InstanceState, OwnerDesc, OwnerState, PartitionRingDesc, PartitionState,
 };
-use prost::Message;
 use mimir_ring::partition_ring::{InstanceRingReader, PartitionRing, PartitionRingDescExt};
 use mimir_ring::ring::replication_strategy::{DefaultReplicationStrategy, ReplicationSet};
 use mimir_ring::ring::{Ring, RingError, RingSettings};
+use prost::Message;
 
 use crate::distributor::{
     Config, Distributor, DistributorQueryPartitionRing, IngesterPushClient, IngesterPushPool,
@@ -88,7 +88,10 @@ impl PartitionWriter for MockPartitionWriter {
         requests: Vec<PartitionWriteRequestOwned>,
         timeout: Option<std::time::Duration>,
     ) -> BoxFuture<'a, Result<(), BoxDynError>> {
-        self.timeouts.lock().expect("partition timeouts").push(timeout);
+        self.timeouts
+            .lock()
+            .expect("partition timeouts")
+            .push(timeout);
         let oversized = self.max_record_size.load(Ordering::SeqCst) > 0
             && requests.iter().any(|r| {
                 r.write_request.encoded_len() > self.max_record_size.load(Ordering::SeqCst)

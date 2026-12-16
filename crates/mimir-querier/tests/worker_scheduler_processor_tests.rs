@@ -939,14 +939,22 @@ async fn test_querier_loop_unblocks_on_cancellation_after_a_scheduler_stream_fai
     let loop_client = client.clone();
     let looped = tokio::spawn(async move {
         worker
-            .querier_loop(&loop_ctx, loop_client, "127.0.0.1", &Arc::new(AtomicBool::new(false)))
+            .querier_loop(
+                &loop_ctx,
+                loop_client,
+                "127.0.0.1",
+                &Arc::new(AtomicBool::new(false)),
+            )
             .await
     });
     while !handler.entered.load(Ordering::Acquire) {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(!looped.is_finished(), "the loop must wait for the in-flight query");
+    assert!(
+        !looped.is_finished(),
+        "the loop must wait for the in-flight query"
+    );
 
     ctx.cancel("worker shutting down");
     let result = tokio::time::timeout(Duration::from_secs(2), looped)

@@ -12,7 +12,13 @@ use serde_json::Value;
 pub type SeriesSpec = (Vec<(String, String)>, Vec<(i64, f64)>);
 
 /// Writes one block with `series` into `bucket/<tenant>/<ulid>` and returns its meta.
-pub fn write_block(bucket: &Path, tenant: &str, mint: i64, maxt: i64, series: &[SeriesSpec]) -> BlockMeta {
+pub fn write_block(
+    bucket: &Path,
+    tenant: &str,
+    mint: i64,
+    maxt: i64,
+    series: &[SeriesSpec],
+) -> BlockMeta {
     let series = series
         .iter()
         .map(|(labels, samples)| {
@@ -66,12 +72,19 @@ pub fn write_block(bucket: &Path, tenant: &str, mint: i64, maxt: i64, series: &[
 pub async fn write_bucket_index(bucket: &Path, tenant: &str, metas: &[BlockMeta]) {
     let index = Index {
         version: bucketindex::INDEX_VERSION_2,
-        blocks: Blocks(metas.iter().map(bucketindex::block_from_thanos_meta).collect()),
+        blocks: Blocks(
+            metas
+                .iter()
+                .map(bucketindex::block_from_thanos_meta)
+                .collect(),
+        ),
         block_deletion_marks: Default::default(),
         updated_at: super::common::now_ms() / 1000,
     };
     let bkt = mimir_storage::BucketClient::new_filesystem(bucket).unwrap();
-    bucketindex::write_index(&bkt, tenant, &index).await.unwrap();
+    bucketindex::write_index(&bkt, tenant, &index)
+        .await
+        .unwrap();
 }
 
 /// Decodes `<tenant>/bucket-index.json.gz` as raw JSON (gzip via the system tool, so neither
@@ -86,7 +99,12 @@ pub fn read_bucket_index_json(bucket: &Path, tenant: &str) -> Option<Value> {
         .arg(&path)
         .output()
         .unwrap();
-    assert!(out.status.success(), "gzip -dc {}: {:?}", path.display(), out);
+    assert!(
+        out.status.success(),
+        "gzip -dc {}: {:?}",
+        path.display(),
+        out
+    );
     Some(serde_json::from_slice(&out.stdout).unwrap())
 }
 

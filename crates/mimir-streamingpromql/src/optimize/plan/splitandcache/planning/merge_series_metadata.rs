@@ -6,7 +6,9 @@ use std::sync::Arc;
 use mimir_proto::client::streaming::MemoryConsumptionTracker;
 use mimir_tsdb::labels::Labels;
 
-use crate::types::pool::{get_series_metadata_slice, put_series_metadata_slice, LabelsMemoryAccounting};
+use crate::types::pool::{
+    get_series_metadata_slice, put_series_metadata_slice, LabelsMemoryAccounting,
+};
 use crate::types::{Error, Matcher, SeriesMetadata};
 
 pub(crate) trait SeriesMetadataSource {

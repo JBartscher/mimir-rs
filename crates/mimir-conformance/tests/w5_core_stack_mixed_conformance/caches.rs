@@ -23,7 +23,12 @@ use super::common::*;
 
 const TENANT: &str = "tenant-a";
 const H2: i64 = 2 * 3_600_000;
-pub const CACHES: [&str; 4] = ["frontend-cache", "chunks-cache", "index-cache", "metadata-cache"];
+pub const CACHES: [&str; 4] = [
+    "frontend-cache",
+    "chunks-cache",
+    "index-cache",
+    "metadata-cache",
+];
 
 pub struct Memcached {
     id: String,
@@ -73,7 +78,9 @@ impl Memcached {
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", self.port))
             .await
             .map_err(|e| e.to_string())?;
-        s.write_all(cmd.as_bytes()).await.map_err(|e| e.to_string())?;
+        s.write_all(cmd.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
         let mut buf = Vec::new();
         let mut chunk = [0u8; 65536];
         loop {
@@ -82,7 +89,10 @@ impl Memcached {
                 .map_err(|_| "memcached read timeout".to_string())?
                 .map_err(|e| e.to_string())?;
             if n == 0 {
-                return Err(format!("memcached closed: {}", String::from_utf8_lossy(&buf)));
+                return Err(format!(
+                    "memcached closed: {}",
+                    String::from_utf8_lossy(&buf)
+                ));
             }
             buf.extend_from_slice(&chunk[..n]);
             if buf.ends_with(terminator.as_bytes()) {
@@ -102,7 +112,10 @@ impl Memcached {
     }
 
     pub async fn keys(&self) -> BTreeSet<String> {
-        let out = self.command("lru_crawler metadump all\r\n", "END\r\n").await.unwrap();
+        let out = self
+            .command("lru_crawler metadump all\r\n", "END\r\n")
+            .await
+            .unwrap();
         out.lines()
             .filter_map(|l| l.strip_prefix("key="))
             .map(|l| percent_decode(l.split(' ').next().unwrap_or_default()))
@@ -178,7 +191,10 @@ pub fn seed(bucket: &Path, base: i64) -> Vec<mimir_storage::BlockMeta> {
             .map(|i| {
                 let labels = vec![
                     ("__name__".to_string(), "w5_cache_total".to_string()),
-                    ("job".to_string(), ["api", "db", "web", "lb"][i % 4].to_string()),
+                    (
+                        "job".to_string(),
+                        ["api", "db", "web", "lb"][i % 4].to_string(),
+                    ),
                     ("pod".to_string(), format!("p{i:02}")),
                 ];
                 let samples = (0..240)
@@ -262,7 +278,10 @@ pub async fn start_stack(which: Impl, root: &Path, bucket: &Path) -> Stack {
         which,
         "store-gateway",
         &root,
-        &merged(&[&base_layer("store-gateway", "store-gateway-0", &gp, seed_ml), &st("sg")]),
+        &merged(&[
+            &base_layer("store-gateway", "store-gateway-0", &gp, seed_ml),
+            &st("sg"),
+        ]),
         gp,
         true,
     )
@@ -275,7 +294,11 @@ pub async fn start_stack(which: Impl, root: &Path, bucket: &Path) -> Stack {
         which,
         "query-scheduler",
         &root,
-        &merged(&[&base_layer("query-scheduler", "scheduler-0", &sp, seed_ml), &st("sched"), &fl]),
+        &merged(&[
+            &base_layer("query-scheduler", "scheduler-0", &sp, seed_ml),
+            &st("sched"),
+            &fl,
+        ]),
         sp,
         true,
     )
@@ -284,7 +307,11 @@ pub async fn start_stack(which: Impl, root: &Path, bucket: &Path) -> Stack {
         which,
         "querier",
         &root,
-        &merged(&[&base_layer("querier", "querier-0", &qp, seed_ml), &st("querier"), &fl]),
+        &merged(&[
+            &base_layer("querier", "querier-0", &qp, seed_ml),
+            &st("querier"),
+            &fl,
+        ]),
         qp,
         true,
     )
@@ -293,7 +320,11 @@ pub async fn start_stack(which: Impl, root: &Path, bucket: &Path) -> Stack {
         which,
         "query-frontend",
         &root,
-        &merged(&[&base_layer("query-frontend", "frontend-0", &fp, seed_ml), &st("fe"), &fl]),
+        &merged(&[
+            &base_layer("query-frontend", "frontend-0", &fp, seed_ml),
+            &st("fe"),
+            &fl,
+        ]),
         fp,
         true,
     )
@@ -314,7 +345,10 @@ pub struct CacheCounters {
     pub sets: f64,
 }
 
-pub async fn counters(client: &reqwest::Client, stack: &Stack) -> BTreeMap<&'static str, CacheCounters> {
+pub async fn counters(
+    client: &reqwest::Client,
+    stack: &Stack,
+) -> BTreeMap<&'static str, CacheCounters> {
     let fe = stack.frontend.metrics(client).await;
     let sg = stack.gateway.metrics(client).await;
     let mut out = BTreeMap::new();
@@ -325,15 +359,26 @@ pub async fn counters(client: &reqwest::Client, stack: &Stack) -> BTreeMap<&'sta
             CacheCounters {
                 requests: metric_sum(m, "thanos_cache_requests_total", &[("name", name)]),
                 hits: metric_sum(m, "thanos_cache_hits_total", &[("name", name)]),
-                sets: metric_sum(m, "thanos_cache_operations_total", &[("name", name), ("operation", "set")])
-                    + metric_sum(m, "thanos_cache_operations_total", &[("name", name), ("operation", "add")]),
+                sets: metric_sum(
+                    m,
+                    "thanos_cache_operations_total",
+                    &[("name", name), ("operation", "set")],
+                ) + metric_sum(
+                    m,
+                    "thanos_cache_operations_total",
+                    &[("name", name), ("operation", "add")],
+                ),
             },
         );
     }
     out
 }
 
-pub async fn reads(client: &reqwest::Client, stack: &Stack, base: i64) -> Vec<(String, u16, String)> {
+pub async fn reads(
+    client: &reqwest::Client,
+    stack: &Stack,
+    base: i64,
+) -> Vec<(String, u16, String)> {
     let mut out = Vec::new();
     for p in read_paths(base) {
         let (code, body) = get(client, stack.frontend.p.http, &p, TENANT, &[]).await;
@@ -380,7 +425,13 @@ pub async fn observe(client: &reqwest::Client, stack: &Stack, base: i64) -> Obse
     let c0 = counters(client, stack).await;
     let warm = reads(client, stack, base).await;
     let c1 = counters(client, stack).await;
-    let items_after_warm = stack.mc.stats().await.get("curr_items").copied().unwrap_or(0);
+    let items_after_warm = stack
+        .mc
+        .stats()
+        .await
+        .get("curr_items")
+        .copied()
+        .unwrap_or(0);
     let repeat = reads(client, stack, base).await;
     let mut direct = Vec::new();
     for p in read_paths(base) {
@@ -389,7 +440,9 @@ pub async fn observe(client: &reqwest::Client, stack: &Stack, base: i64) -> Obse
     }
     let mut c2 = counters(client, stack).await;
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while c2["metadata-cache"].hits <= c1["metadata-cache"].hits && std::time::Instant::now() < deadline {
+    while c2["metadata-cache"].hits <= c1["metadata-cache"].hits
+        && std::time::Instant::now() < deadline
+    {
         tokio::time::sleep(Duration::from_millis(500)).await;
         c2 = counters(client, stack).await;
     }
@@ -423,23 +476,33 @@ pub fn check_stack(label: &str, o: &Observed) -> Vec<String> {
     }
     for ((p, wc, wb), (_, rc, rb)) in o.warm.iter().zip(&o.repeat) {
         if wc != rc || wb != rb {
-            errs.push(format!("[{label}] repeat differs for {p}:\n  warm:   {wc} {wb}\n  repeat: {rc} {rb}"));
+            errs.push(format!(
+                "[{label}] repeat differs for {p}:\n  warm:   {wc} {wb}\n  repeat: {rc} {rb}"
+            ));
         }
     }
     for name in CACHES {
         let (a, b, c) = (&o.c0[name], &o.c1[name], &o.c2[name]);
         if b.requests - a.requests <= 0.0 {
-            errs.push(format!("[{label}] warm pass made no {name} requests ({a:?} -> {b:?})"));
+            errs.push(format!(
+                "[{label}] warm pass made no {name} requests ({a:?} -> {b:?})"
+            ));
         }
         if b.sets - a.sets <= 0.0 {
-            errs.push(format!("[{label}] warm pass stored nothing in {name} ({a:?} -> {b:?})"));
+            errs.push(format!(
+                "[{label}] warm pass stored nothing in {name} ({a:?} -> {b:?})"
+            ));
         }
         if c.hits - b.hits <= 0.0 {
-            errs.push(format!("[{label}] repeat pass had no {name} hits ({b:?} -> {c:?})"));
+            errs.push(format!(
+                "[{label}] repeat pass had no {name} hits ({b:?} -> {c:?})"
+            ));
         }
     }
     if o.items_after_warm == 0 {
-        errs.push(format!("[{label}] memcached holds no items after the warm pass"));
+        errs.push(format!(
+            "[{label}] memcached holds no items after the warm pass"
+        ));
     }
     errs
 }
@@ -511,7 +574,12 @@ pub fn run() {
                 "query-frontend results cache memcached keys differ:\n  go:   {gfe:?}\n  rust: {rfe:?}"
             ));
         }
-        assert!(errs.is_empty(), "{} mismatches:\n{}", errs.len(), errs.join("\n"));
+        assert!(
+            errs.is_empty(),
+            "{} mismatches:\n{}",
+            errs.len(),
+            errs.join("\n")
+        );
     });
 }
 
@@ -520,12 +588,26 @@ fn known_object_names(metas: &[mimir_storage::BlockMeta]) -> Vec<(String, String
     let mut out = Vec::new();
     for tenant_obj in ["bucket-index.json.gz", "markers/", ""] {
         let name = format!("{TENANT}/{tenant_obj}");
-        out.push((mimir_storage::tsdb_blocks::bucketcache::maybe_hash_name(&name), name));
+        out.push((
+            mimir_storage::tsdb_blocks::bucketcache::maybe_hash_name(&name),
+            name,
+        ));
     }
     for m in metas {
-        for obj in ["meta.json", "index", "chunks/000001", "chunks/", "deletion-mark.json", "no-compact-mark.json", ""] {
+        for obj in [
+            "meta.json",
+            "index",
+            "chunks/000001",
+            "chunks/",
+            "deletion-mark.json",
+            "no-compact-mark.json",
+            "",
+        ] {
             let name = format!("{TENANT}/{}/{obj}", m.ulid);
-            out.push((mimir_storage::tsdb_blocks::bucketcache::maybe_hash_name(&name), name));
+            out.push((
+                mimir_storage::tsdb_blocks::bucketcache::maybe_hash_name(&name),
+                name,
+            ));
         }
     }
     out

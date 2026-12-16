@@ -96,7 +96,13 @@ impl Running {
     fn wait_for_line(&mut self, needle: &str, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         loop {
-            if self.stderr.lock().unwrap().iter().any(|l| l.contains(needle)) {
+            if self
+                .stderr
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains(needle))
+            {
                 return;
             }
             if let Some(status) = self.child.try_wait().unwrap() {
@@ -156,12 +162,22 @@ fn assert_go_logfmt_prefix(line: &str) {
         ts.starts_with("ts=20") && ts.ends_with('Z') && ts.contains('T'),
         "bad ts in {line:?}"
     );
-    let c = caller.strip_prefix("caller=").unwrap_or_else(|| panic!("no caller in {line:?}"));
-    let (file, lineno) = c.rsplit_once(':').unwrap_or_else(|| panic!("bad caller in {line:?}"));
-    assert!(file.ends_with(".rs") && !file.contains('/'), "bad caller file in {line:?}");
+    let c = caller
+        .strip_prefix("caller=")
+        .unwrap_or_else(|| panic!("no caller in {line:?}"));
+    let (file, lineno) = c
+        .rsplit_once(':')
+        .unwrap_or_else(|| panic!("bad caller in {line:?}"));
+    assert!(
+        file.ends_with(".rs") && !file.contains('/'),
+        "bad caller file in {line:?}"
+    );
     assert!(lineno.parse::<u32>().is_ok(), "bad caller line in {line:?}");
     assert!(
-        matches!(level, "level=debug" | "level=info" | "level=warn" | "level=error"),
+        matches!(
+            level,
+            "level=debug" | "level=info" | "level=warn" | "level=error"
+        ),
         "bad level in {line:?}"
     );
 }
@@ -188,7 +204,10 @@ fn test_binary_logs_tracing_events_in_go_logfmt_through_sigterm() {
     run.wait_for_line("msg=\"Application started\"", Duration::from_secs(30));
     // The retrying join runs in the background (abort_if_cluster_join_fails=false): wait for its
     // final outcome before stopping.
-    run.wait_for_line("msg=\"joining memberlist cluster failed\"", Duration::from_secs(30));
+    run.wait_for_line(
+        "msg=\"joining memberlist cluster failed\"",
+        Duration::from_secs(30),
+    );
     let (code, lines) = run.sigterm_and_wait();
     assert_eq!(code, Some(0), "stderr:\n{}", lines.join("\n"));
 
@@ -275,8 +294,8 @@ fn test_binary_log_format_json_and_level_filter() {
 
     let mut saw_join_warn = false;
     for l in &lines {
-        let v: serde_json::Value = serde_json::from_str(l)
-            .unwrap_or_else(|e| panic!("not a JSON log line ({e}): {l:?}"));
+        let v: serde_json::Value =
+            serde_json::from_str(l).unwrap_or_else(|e| panic!("not a JSON log line ({e}): {l:?}"));
         let obj = v.as_object().unwrap();
         for key in ["ts", "caller", "level", "msg"] {
             assert!(obj.contains_key(key), "missing {key} in {l:?}");
@@ -294,7 +313,10 @@ fn test_binary_log_format_json_and_level_filter() {
             saw_join_warn = true;
             assert_eq!(obj["component"], "memberlist");
             assert_eq!(obj["phase"], "startup");
-            assert!(obj["attempts"].is_u64(), "integers stay JSON numbers: {l:?}");
+            assert!(
+                obj["attempts"].is_u64(),
+                "integers stay JSON numbers: {l:?}"
+            );
         }
     }
     assert!(saw_join_warn, "stderr:\n{}", lines.join("\n"));

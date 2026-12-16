@@ -501,13 +501,21 @@ async fn enqueue_after_inactive_user_cleanup_updates_the_registered_queue_length
     );
     assert_eq!(
         1.0,
-        metric_value(reg, "cortex_query_scheduler_queue_length", &[("user", "test")])
+        metric_value(
+            reg,
+            "cortex_query_scheduler_queue_length",
+            &[("user", "test")]
+        )
     );
 
     test.scheduler.cleanup_metrics_for_inactive_user("test");
     assert_eq!(
         0.0,
-        metric_value(reg, "cortex_query_scheduler_queue_length", &[("user", "test")])
+        metric_value(
+            reg,
+            "cortex_query_scheduler_queue_length",
+            &[("user", "test")]
+        )
     );
 
     frontend
@@ -519,7 +527,11 @@ async fn enqueue_after_inactive_user_cleanup_updates_the_registered_queue_length
         frontend.recv().await.unwrap().status
     );
     assert!(
-        metric_value(reg, "cortex_query_scheduler_queue_length", &[("user", "test")]) >= 1.0,
+        metric_value(
+            reg,
+            "cortex_query_scheduler_queue_length",
+            &[("user", "test")]
+        ) >= 1.0,
         "the enqueue after cleanup must update the registered gauge, not a detached handle"
     );
     drain_scheduler(&test.scheduler).await;

@@ -813,7 +813,12 @@ impl XorState {
 
     #[inline(always)]
     fn refill(&mut self, data: &[u8]) {
-        refill_inline(data, &mut self.byte_pos, &mut self.bit_buf, &mut self.valid_bits);
+        refill_inline(
+            data,
+            &mut self.byte_pos,
+            &mut self.bit_buf,
+            &mut self.valid_bits,
+        );
     }
 
     #[inline]
@@ -1304,7 +1309,11 @@ fn reduce_int_side_wide(
             bucket_i += 1;
             cur_abs = cur_abs.wrapping_add(d);
             let shifted = if shift >= 64 {
-                if orig_idx <= 0 { -1 } else { 0 }
+                if orig_idx <= 0 {
+                    -1
+                } else {
+                    0
+                }
             } else {
                 (orig_idx - 1) >> shift
             };
@@ -1423,7 +1432,11 @@ fn reduce_float_side_wide(
             };
             bucket_i += 1;
             let shifted = if shift >= 64 {
-                if orig_idx <= 0 { -1 } else { 0 }
+                if orig_idx <= 0 {
+                    -1
+                } else {
+                    0
+                }
             } else {
                 (orig_idx - 1) >> shift
             };
@@ -1566,7 +1579,12 @@ impl Xor2State {
     #[inline(always)]
     fn read_bit(&mut self, data: &[u8]) -> Result<bool, TsdbChunkError> {
         if self.valid_bits == 0 {
-            refill_inline(data, &mut self.byte_pos, &mut self.bit_buf, &mut self.valid_bits);
+            refill_inline(
+                data,
+                &mut self.byte_pos,
+                &mut self.bit_buf,
+                &mut self.valid_bits,
+            );
             if self.valid_bits == 0 {
                 return Err(TsdbChunkError::UnexpectedEof);
             }
@@ -1926,11 +1944,19 @@ impl Iterator for StreamingXor2Iterator {
     }
 
     fn timestamp(&self) -> i64 {
-        if self.st.has_current { self.st.t } else { 0 }
+        if self.st.has_current {
+            self.st.t
+        } else {
+            0
+        }
     }
 
     fn at_st(&self) -> i64 {
-        if self.st.has_current { self.st.st } else { 0 }
+        if self.st.has_current {
+            self.st.st
+        } else {
+            0
+        }
     }
 
     fn batch(&mut self, size: usize, value_type: ValueType) -> Batch {
@@ -2102,7 +2128,10 @@ impl HistogramState {
         self.reduced_for_num_read = self.num_read;
     }
 
-    fn decode_next_br(&mut self, br: &mut chunkenc::bstream::BitReader<'_>) -> Result<bool, TsdbChunkError> {
+    fn decode_next_br(
+        &mut self,
+        br: &mut chunkenc::bstream::BitReader<'_>,
+    ) -> Result<bool, TsdbChunkError> {
         if self.num_read == self.num_total {
             return Ok(false);
         }
@@ -2187,7 +2216,12 @@ impl HistogramState {
         self.current.zero_count =
             (self.current.zero_count as i64).wrapping_add(self.z_cnt_delta) as u64;
 
-        xor_read_bits(br, &mut self.current.sum, &mut self.leading, &mut self.trailing)?;
+        xor_read_bits(
+            br,
+            &mut self.current.sum,
+            &mut self.leading,
+            &mut self.trailing,
+        )?;
 
         if !chunkenc::is_stale_nan(self.current.sum) {
             for i in 0..self.current.positive_buckets.len() {
@@ -2270,7 +2304,11 @@ impl StreamingHistogramIterator {
 
 impl Iterator for StreamingHistogramIterator {
     fn scan(&mut self) -> ValueType {
-        let payload = self.chunk.as_bytes().get(HISTOGRAM_HEADER_SIZE..).unwrap_or(&[]);
+        let payload = self
+            .chunk
+            .as_bytes()
+            .get(HISTOGRAM_HEADER_SIZE..)
+            .unwrap_or(&[]);
         if self.st.advance_one(payload) {
             ValueType::Histogram
         } else {
@@ -2294,7 +2332,11 @@ impl Iterator for StreamingHistogramIterator {
         if self.st.num_read == self.st.num_total {
             return ValueType::None;
         }
-        let payload = self.chunk.as_bytes().get(HISTOGRAM_HEADER_SIZE..).unwrap_or(&[]);
+        let payload = self
+            .chunk
+            .as_bytes()
+            .get(HISTOGRAM_HEADER_SIZE..)
+            .unwrap_or(&[]);
         let mut br = match self.st.cursor.reader(payload) {
             Ok(br) => br,
             Err(e) => {
@@ -2366,7 +2408,11 @@ impl Iterator for StreamingHistogramIterator {
     }
 
     fn timestamp(&self) -> i64 {
-        if self.st.has_current { self.st.t } else { 0 }
+        if self.st.has_current {
+            self.st.t
+        } else {
+            0
+        }
     }
 
     fn at_st(&self) -> i64 {
@@ -2402,7 +2448,11 @@ impl Iterator for StreamingHistogramIterator {
             value_type,
             ValueType::Histogram
         );
-        let payload = self.chunk.as_bytes().get(HISTOGRAM_HEADER_SIZE..).unwrap_or(&[]);
+        let payload = self
+            .chunk
+            .as_bytes()
+            .get(HISTOGRAM_HEADER_SIZE..)
+            .unwrap_or(&[]);
         let mut br = match self.st.cursor.reader(payload) {
             Ok(br) => br,
             Err(e) => {
@@ -2578,7 +2628,10 @@ impl FloatHistogramState {
         self.reduced_for_num_read = self.num_read;
     }
 
-    fn decode_next_br(&mut self, br: &mut chunkenc::bstream::BitReader<'_>) -> Result<bool, TsdbChunkError> {
+    fn decode_next_br(
+        &mut self,
+        br: &mut chunkenc::bstream::BitReader<'_>,
+    ) -> Result<bool, TsdbChunkError> {
         if self.num_read == self.num_total {
             return Ok(false);
         }
@@ -2762,7 +2815,11 @@ impl StreamingFloatHistogramIterator {
 
 impl Iterator for StreamingFloatHistogramIterator {
     fn scan(&mut self) -> ValueType {
-        let payload = self.chunk.as_bytes().get(HISTOGRAM_HEADER_SIZE..).unwrap_or(&[]);
+        let payload = self
+            .chunk
+            .as_bytes()
+            .get(HISTOGRAM_HEADER_SIZE..)
+            .unwrap_or(&[]);
         if self.st.advance_one(payload) {
             ValueType::FloatHistogram
         } else {
@@ -2786,7 +2843,11 @@ impl Iterator for StreamingFloatHistogramIterator {
         if self.st.num_read == self.st.num_total {
             return ValueType::None;
         }
-        let payload = self.chunk.as_bytes().get(HISTOGRAM_HEADER_SIZE..).unwrap_or(&[]);
+        let payload = self
+            .chunk
+            .as_bytes()
+            .get(HISTOGRAM_HEADER_SIZE..)
+            .unwrap_or(&[]);
         let mut br = match self.st.cursor.reader(payload) {
             Ok(br) => br,
             Err(e) => {
@@ -2845,7 +2906,11 @@ impl Iterator for StreamingFloatHistogramIterator {
     }
 
     fn timestamp(&self) -> i64 {
-        if self.st.has_current { self.st.t } else { 0 }
+        if self.st.has_current {
+            self.st.t
+        } else {
+            0
+        }
     }
 
     fn at_st(&self) -> i64 {
@@ -2881,7 +2946,11 @@ impl Iterator for StreamingFloatHistogramIterator {
             value_type,
             ValueType::FloatHistogram
         );
-        let payload = self.chunk.as_bytes().get(HISTOGRAM_HEADER_SIZE..).unwrap_or(&[]);
+        let payload = self
+            .chunk
+            .as_bytes()
+            .get(HISTOGRAM_HEADER_SIZE..)
+            .unwrap_or(&[]);
         let mut br = match self.st.cursor.reader(payload) {
             Ok(br) => br,
             Err(e) => {
@@ -3042,7 +3111,10 @@ fn decode_chunk(
             while let Some((timestamp, histogram)) = it.next_float_histogram()? {
                 values.push((timestamp, 0, Box::new(histogram)));
             }
-            Ok((DecodedValues::FloatHistogram(values), ValueType::FloatHistogram))
+            Ok((
+                DecodedValues::FloatHistogram(values),
+                ValueType::FloatHistogram,
+            ))
         }
         C::FloatHistogramSt(c) => {
             let mut values = Vec::with_capacity(cap);
@@ -3050,7 +3122,10 @@ fn decode_chunk(
             while let Some((timestamp, histogram)) = it.next_float_histogram()? {
                 values.push((timestamp, it.at_st(), Box::new(histogram)));
             }
-            Ok((DecodedValues::FloatHistogram(values), ValueType::FloatHistogram))
+            Ok((
+                DecodedValues::FloatHistogram(values),
+                ValueType::FloatHistogram,
+            ))
         }
     }
 }
@@ -3121,7 +3196,12 @@ mod streaming_xor_tests {
         ];
         out.push(
             (0..50)
-                .map(|i| (i * 10 + if i % 9 == 0 { 100_000 } else { 0 }, (i % 3) as f64))
+                .map(|i| {
+                    (
+                        i * 10 + if i % 9 == 0 { 100_000 } else { 0 },
+                        (i % 3) as f64,
+                    )
+                })
                 .scan(i64::MIN, |last, (t, v)| {
                     let t = t.max(last.saturating_add(1));
                     *last = t;
@@ -3327,7 +3407,11 @@ mod streaming_xor_tests {
 
     #[test]
     fn fill_float_samples_truncated_sets_error() {
-        let full = build(&(0..50).map(|i| (i * 1000, i as f64 * 1.1)).collect::<Vec<_>>());
+        let full = build(
+            &(0..50)
+                .map(|i| (i * 1000, i as f64 * 1.1))
+                .collect::<Vec<_>>(),
+        );
         let cut = truncated(&full, full.as_bytes().len() - 3);
         let mut it = StreamingXorIterator::new(cut);
         let mut dst = [(0i64, 0f64); 64];
@@ -3344,7 +3428,9 @@ mod streaming_xor_tests {
         assert_eq!(c.len(), 2);
         assert_eq!(c.as_bytes(), chunk.as_bytes());
         assert_eq!(
-            new_from_encoding_id_and_bytes(99, &[]).unwrap_err().to_string(),
+            new_from_encoding_id_and_bytes(99, &[])
+                .unwrap_err()
+                .to_string(),
             "unknown chunk encoding: 99"
         );
     }
@@ -3373,7 +3459,10 @@ mod streaming_xor_tests {
                 schema,
                 count: (i as u64 + 1) * 5,
                 sum: (i as f64 + 1.0) * 12.5,
-                positive_spans: vec![chunkenc::HistogramSpan { offset: 0, length: 3 }],
+                positive_spans: vec![chunkenc::HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                }],
                 positive_buckets: vec![i + 1, 2, 1],
                 custom_values: vec![0.1, 0.5, 1.0],
                 ..Default::default()
@@ -3385,9 +3474,15 @@ mod streaming_xor_tests {
             zero_count: (i as u64 + 1) * 2,
             count: (i as u64 + 1) * 10,
             sum: (i as f64 + 1.0) * 42.25,
-            positive_spans: vec![chunkenc::HistogramSpan { offset: 0, length: 3 }],
+            positive_spans: vec![chunkenc::HistogramSpan {
+                offset: 0,
+                length: 3,
+            }],
             positive_buckets: vec![i + 2, 1, 3],
-            negative_spans: vec![chunkenc::HistogramSpan { offset: 0, length: 2 }],
+            negative_spans: vec![chunkenc::HistogramSpan {
+                offset: 0,
+                length: 2,
+            }],
             negative_buckets: vec![i + 1, 0],
             ..Default::default()
         }
@@ -3406,7 +3501,10 @@ mod streaming_xor_tests {
                 schema,
                 count: (i as f64 + 1.0) * 5.5,
                 sum: (i as f64 + 1.0) * 12.75,
-                positive_spans: vec![chunkenc::HistogramSpan { offset: 0, length: 3 }],
+                positive_spans: vec![chunkenc::HistogramSpan {
+                    offset: 0,
+                    length: 3,
+                }],
                 positive_buckets: vec![(i as f64) + 1.5, 2.25, 1.75],
                 custom_values: vec![0.1, 0.5, 1.0],
                 ..Default::default()
@@ -3418,9 +3516,15 @@ mod streaming_xor_tests {
             zero_count: (i as f64 + 1.0) * 2.5,
             count: (i as f64 + 1.0) * 10.5,
             sum: (i as f64 + 1.0) * 42.125,
-            positive_spans: vec![chunkenc::HistogramSpan { offset: 0, length: 3 }],
+            positive_spans: vec![chunkenc::HistogramSpan {
+                offset: 0,
+                length: 3,
+            }],
             positive_buckets: vec![(i as f64) + 2.5, 1.25, 3.0],
-            negative_spans: vec![chunkenc::HistogramSpan { offset: 0, length: 2 }],
+            negative_spans: vec![chunkenc::HistogramSpan {
+                offset: 0,
+                length: 2,
+            }],
             negative_buckets: vec![(i as f64) + 1.0, 0.5],
             ..Default::default()
         }
@@ -3509,8 +3613,16 @@ mod streaming_xor_tests {
             zc: h.zero_count,
             cnt: h.count,
             sum: h.sum.to_bits(),
-            ps: h.positive_spans.iter().map(|s| (s.offset, s.length)).collect(),
-            ns: h.negative_spans.iter().map(|s| (s.offset, s.length)).collect(),
+            ps: h
+                .positive_spans
+                .iter()
+                .map(|s| (s.offset, s.length))
+                .collect(),
+            ns: h
+                .negative_spans
+                .iter()
+                .map(|s| (s.offset, s.length))
+                .collect(),
             pb: h.positive_buckets.clone(),
             nb: h.negative_buckets.clone(),
             cv: h.custom_values.iter().map(|v| v.to_bits()).collect(),
@@ -3540,8 +3652,16 @@ mod streaming_xor_tests {
             zc: h.zero_count.to_bits(),
             cnt: h.count.to_bits(),
             sum: h.sum.to_bits(),
-            ps: h.positive_spans.iter().map(|s| (s.offset, s.length)).collect(),
-            ns: h.negative_spans.iter().map(|s| (s.offset, s.length)).collect(),
+            ps: h
+                .positive_spans
+                .iter()
+                .map(|s| (s.offset, s.length))
+                .collect(),
+            ns: h
+                .negative_spans
+                .iter()
+                .map(|s| (s.offset, s.length))
+                .collect(),
             pb: h.positive_buckets.iter().map(|v| v.to_bits()).collect(),
             nb: h.negative_buckets.iter().map(|v| v.to_bits()).collect(),
             cv: h.custom_values.iter().map(|v| v.to_bits()).collect(),
@@ -3554,12 +3674,25 @@ mod streaming_xor_tests {
             vec![],
             vec![(0, 1000, 1.5)],
             vec![(500, 1000, 1.5), (500, 2000, 2.5)],
-            vec![(500, 1000, 1.5), (1500, 2000, 2.5), (1500, 3000, f64::from_bits(STALE_NAN)), (2500, 4000, 4.5)],
+            vec![
+                (500, 1000, 1.5),
+                (1500, 2000, 2.5),
+                (1500, 3000, f64::from_bits(STALE_NAN)),
+                (2500, 4000, 4.5),
+            ],
             (0..120)
                 .map(|i| {
-                    let st = if i < 20 { 1_700_000_000_000 } else { 1_700_000_000_000 + (i / 15) * 10_000 };
+                    let st = if i < 20 {
+                        1_700_000_000_000
+                    } else {
+                        1_700_000_000_000 + (i / 15) * 10_000
+                    };
                     let t = 1_700_000_000_000 + i * 15_000 + if i % 11 == 0 { 5000 } else { 0 };
-                    let v = if i % 17 == 5 { f64::from_bits(STALE_NAN) } else { (i as f64) * 1.375 };
+                    let v = if i % 17 == 5 {
+                        f64::from_bits(STALE_NAN)
+                    } else {
+                        (i as f64) * 1.375
+                    };
                     (st, t, v)
                 })
                 .collect(),
@@ -3657,12 +3790,16 @@ mod streaming_xor_tests {
         }
 
         // Byte-by-byte truncation parity.
-        let full = build_xor2(&(0..25).map(|i| (1000 + i * 10, 2000 + i * 1000, i as f64 * 0.5)).collect::<Vec<_>>());
+        let full = build_xor2(
+            &(0..25)
+                .map(|i| (1000 + i * 10, 2000 + i * 1000, i as f64 * 0.5))
+                .collect::<Vec<_>>(),
+        );
         let raw = full.as_bytes();
         for cut in 0..raw.len() {
-            let trunc = Arc::new(chunkenc::EncodedChunk::Xor2(chunkenc::Xor2Chunk::from_bytes(
-                raw[..cut].to_vec(),
-            )));
+            let trunc = Arc::new(chunkenc::EncodedChunk::Xor2(
+                chunkenc::Xor2Chunk::from_bytes(raw[..cut].to_vec()),
+            ));
             let mut dec = new_decoded_iterator(&trunc);
             let mut strm = new_streaming_iterator(Arc::clone(&trunc), None);
             while strm.scan() == ValueType::Float {}
@@ -3711,7 +3848,11 @@ mod streaming_xor_tests {
                 let float_st_samples: Vec<(i64, i64, FloatHistogram)> = (0..20)
                     .map(|i| {
                         let st = if i < 5 { 5_000 } else { 5_000 + (i / 5) * 1000 };
-                        (st, 10_000 + i * 15_000, sample_float_hist(i, schema, i == 19))
+                        (
+                            st,
+                            10_000 + i * 15_000,
+                            sample_float_hist(i, schema, i == 19),
+                        )
                     })
                     .collect();
                 chunks.push(build_fhist_st_chunk(&float_st_samples, cr));
@@ -3781,7 +3922,10 @@ mod streaming_xor_tests {
                     assert_eq!(sv, dv);
                     assert_eq!(strm.at_st(), dec.at_st());
                     if dv == ValueType::Histogram {
-                        assert_eq!(hist_bits(&strm.at_histogram().1), hist_bits(&dec.at_histogram().1));
+                        assert_eq!(
+                            hist_bits(&strm.at_histogram().1),
+                            hist_bits(&dec.at_histogram().1)
+                        );
                     } else if dv == ValueType::FloatHistogram {
                         assert_eq!(
                             fhist_bits(&strm.at_float_histogram().1),
@@ -3805,8 +3949,15 @@ mod streaming_xor_tests {
                     for (a, b) in sb.histogram_values.iter().zip(db.histogram_values.iter()) {
                         assert_eq!(hist_bits(a), hist_bits(b));
                     }
-                    assert_eq!(sb.float_histogram_values.len(), db.float_histogram_values.len());
-                    for (a, b) in sb.float_histogram_values.iter().zip(db.float_histogram_values.iter()) {
+                    assert_eq!(
+                        sb.float_histogram_values.len(),
+                        db.float_histogram_values.len()
+                    );
+                    for (a, b) in sb
+                        .float_histogram_values
+                        .iter()
+                        .zip(db.float_histogram_values.iter())
+                    {
                         assert_eq!(fhist_bits(a), fhist_bits(b));
                     }
                 }
@@ -3818,36 +3969,73 @@ mod streaming_xor_tests {
 
         // Byte-by-byte truncation parity for all 4 histogram chunk encodings.
         let full_h = build_hist_chunk(
-            &(0..10).map(|i| (10_000 + i * 1000, sample_int_hist(i, 0, false))).collect::<Vec<_>>(),
+            &(0..10)
+                .map(|i| (10_000 + i * 1000, sample_int_hist(i, 0, false)))
+                .collect::<Vec<_>>(),
             chunkenc::CounterResetHeader::NotCounterReset,
         );
         let full_hst = build_hist_st_chunk(
-            &(0..10).map(|i| (5_000 + i * 10, 10_000 + i * 1000, sample_int_hist(i, 0, false))).collect::<Vec<_>>(),
+            &(0..10)
+                .map(|i| {
+                    (
+                        5_000 + i * 10,
+                        10_000 + i * 1000,
+                        sample_int_hist(i, 0, false),
+                    )
+                })
+                .collect::<Vec<_>>(),
             chunkenc::CounterResetHeader::NotCounterReset,
         );
         let full_fh = build_fhist_chunk(
-            &(0..10).map(|i| (10_000 + i * 1000, sample_float_hist(i, 0, false))).collect::<Vec<_>>(),
+            &(0..10)
+                .map(|i| (10_000 + i * 1000, sample_float_hist(i, 0, false)))
+                .collect::<Vec<_>>(),
             chunkenc::CounterResetHeader::NotCounterReset,
         );
         let full_fhst = build_fhist_st_chunk(
-            &(0..10).map(|i| (5_000 + i * 10, 10_000 + i * 1000, sample_float_hist(i, 0, false))).collect::<Vec<_>>(),
+            &(0..10)
+                .map(|i| {
+                    (
+                        5_000 + i * 10,
+                        10_000 + i * 1000,
+                        sample_float_hist(i, 0, false),
+                    )
+                })
+                .collect::<Vec<_>>(),
             chunkenc::CounterResetHeader::NotCounterReset,
         );
-        for (kind, full) in [("h", full_h), ("hst", full_hst), ("fh", full_fh), ("fhst", full_fhst)] {
+        for (kind, full) in [
+            ("h", full_h),
+            ("hst", full_hst),
+            ("fh", full_fh),
+            ("fhst", full_fhst),
+        ] {
             let raw = full.as_bytes();
             for cut in 0..raw.len() {
                 let bytes = raw[..cut].to_vec();
                 let trunc = Arc::new(match kind {
-                    "h" => chunkenc::EncodedChunk::Histogram(chunkenc::HistogramChunk::from_bytes(bytes)),
-                    "hst" => chunkenc::EncodedChunk::HistogramSt(chunkenc::HistogramStChunk::from_bytes(bytes)),
-                    "fh" => chunkenc::EncodedChunk::FloatHistogram(chunkenc::FloatHistogramChunk::from_bytes(bytes)),
-                    _ => chunkenc::EncodedChunk::FloatHistogramSt(chunkenc::FloatHistogramStChunk::from_bytes(bytes)),
+                    "h" => chunkenc::EncodedChunk::Histogram(chunkenc::HistogramChunk::from_bytes(
+                        bytes,
+                    )),
+                    "hst" => chunkenc::EncodedChunk::HistogramSt(
+                        chunkenc::HistogramStChunk::from_bytes(bytes),
+                    ),
+                    "fh" => chunkenc::EncodedChunk::FloatHistogram(
+                        chunkenc::FloatHistogramChunk::from_bytes(bytes),
+                    ),
+                    _ => chunkenc::EncodedChunk::FloatHistogramSt(
+                        chunkenc::FloatHistogramStChunk::from_bytes(bytes),
+                    ),
                 });
                 let mut dec = new_decoded_iterator(&trunc);
                 let mut strm = new_streaming_iterator(Arc::clone(&trunc), None);
                 while strm.scan() != ValueType::None {}
                 while dec.scan() != ValueType::None {}
-                assert_eq!(strm.err().is_some(), dec.err().is_some(), "{kind} cut={cut}");
+                assert_eq!(
+                    strm.err().is_some(),
+                    dec.err().is_some(),
+                    "{kind} cut={cut}"
+                );
             }
         }
     }
@@ -3856,7 +4044,13 @@ mod streaming_xor_tests {
     fn bench_streaming_vs_decoded_iterators() {
         let xor2 = build_xor2(
             &(0..120)
-                .map(|i| (1_700_000_000_000, 1_700_000_000_000 + i * 15_000, i as f64 * 1.25))
+                .map(|i| {
+                    (
+                        1_700_000_000_000,
+                        1_700_000_000_000 + i * 15_000,
+                        i as f64 * 1.25,
+                    )
+                })
                 .collect::<Vec<_>>(),
         );
         let hist = build_hist_chunk(
@@ -3867,14 +4061,23 @@ mod streaming_xor_tests {
         );
         let fhist = build_fhist_chunk(
             &(0..120)
-                .map(|i| (1_700_000_000_000 + i * 15_000, sample_float_hist(i, 3, false)))
+                .map(|i| {
+                    (
+                        1_700_000_000_000 + i * 15_000,
+                        sample_float_hist(i, 3, false),
+                    )
+                })
                 .collect::<Vec<_>>(),
             chunkenc::CounterResetHeader::NotCounterReset,
         );
         let target_t = 1_700_000_000_000 + 10 * 15_000;
         let iters = 200usize;
 
-        for (label, chunk) in [("xor2", xor2), ("histogram", hist), ("float_histogram", fhist)] {
+        for (label, chunk) in [
+            ("xor2", xor2),
+            ("histogram", hist),
+            ("float_histogram", fhist),
+        ] {
             // Verify exact seek return type and timestamp on fresh and reused iterators outside the timing loop.
             let expected_vt = match label {
                 "xor2" => ValueType::Float,
@@ -3964,9 +4167,15 @@ mod streaming_xor_tests {
                 zero_count: 1,
                 count: 7,
                 sum: 15.5,
-                positive_spans: vec![chunkenc::HistogramSpan { offset: 2, length: 1 }],
+                positive_spans: vec![chunkenc::HistogramSpan {
+                    offset: 2,
+                    length: 1,
+                }],
                 positive_buckets: vec![6],
-                negative_spans: vec![chunkenc::HistogramSpan { offset: 2, length: 1 }],
+                negative_spans: vec![chunkenc::HistogramSpan {
+                    offset: 2,
+                    length: 1,
+                }],
                 negative_buckets: vec![3],
                 ..Default::default()
             };
@@ -3976,16 +4185,28 @@ mod streaming_xor_tests {
                 zero_count: 1.5,
                 count: 7.5,
                 sum: 15.5,
-                positive_spans: vec![chunkenc::HistogramSpan { offset: 2, length: 1 }],
+                positive_spans: vec![chunkenc::HistogramSpan {
+                    offset: 2,
+                    length: 1,
+                }],
                 positive_buckets: vec![6.0],
-                negative_spans: vec![chunkenc::HistogramSpan { offset: 2, length: 1 }],
+                negative_spans: vec![chunkenc::HistogramSpan {
+                    offset: 2,
+                    length: 1,
+                }],
                 negative_buckets: vec![3.0],
                 ..Default::default()
             };
 
             let int_chunks = [
-                build_hist_chunk(&[(1000, h_int.clone())], chunkenc::CounterResetHeader::NotCounterReset),
-                build_hist_st_chunk(&[(500, 1000, h_int)], chunkenc::CounterResetHeader::NotCounterReset),
+                build_hist_chunk(
+                    &[(1000, h_int.clone())],
+                    chunkenc::CounterResetHeader::NotCounterReset,
+                ),
+                build_hist_st_chunk(
+                    &[(500, 1000, h_int)],
+                    chunkenc::CounterResetHeader::NotCounterReset,
+                ),
             ];
             for chunk in int_chunks {
                 let mut dec = new_decoded_iterator(&chunk);
@@ -3996,16 +4217,34 @@ mod streaming_xor_tests {
                 let (st, sh) = strm.at_histogram();
                 assert_eq!(st, dt);
                 assert_eq!(sh.schema, chunkenc::EXPONENTIAL_SCHEMA_MAX);
-                assert_eq!(sh.positive_spans, vec![chunkenc::HistogramSpan { offset: 1, length: 1 }]);
+                assert_eq!(
+                    sh.positive_spans,
+                    vec![chunkenc::HistogramSpan {
+                        offset: 1,
+                        length: 1
+                    }]
+                );
                 assert_eq!(sh.positive_buckets, vec![6]);
-                assert_eq!(sh.negative_spans, vec![chunkenc::HistogramSpan { offset: 1, length: 1 }]);
+                assert_eq!(
+                    sh.negative_spans,
+                    vec![chunkenc::HistogramSpan {
+                        offset: 1,
+                        length: 1
+                    }]
+                );
                 assert_eq!(sh.negative_buckets, vec![3]);
                 assert_eq!(hist_bits(&sh), hist_bits(&dh));
             }
 
             let float_chunks = [
-                build_fhist_chunk(&[(1000, h_float.clone())], chunkenc::CounterResetHeader::NotCounterReset),
-                build_fhist_st_chunk(&[(500, 1000, h_float)], chunkenc::CounterResetHeader::NotCounterReset),
+                build_fhist_chunk(
+                    &[(1000, h_float.clone())],
+                    chunkenc::CounterResetHeader::NotCounterReset,
+                ),
+                build_fhist_st_chunk(
+                    &[(500, 1000, h_float)],
+                    chunkenc::CounterResetHeader::NotCounterReset,
+                ),
             ];
             for chunk in float_chunks {
                 let mut dec = new_decoded_iterator(&chunk);
@@ -4016,9 +4255,21 @@ mod streaming_xor_tests {
                 let (st, sh) = strm.at_float_histogram();
                 assert_eq!(st, dt);
                 assert_eq!(sh.schema, chunkenc::EXPONENTIAL_SCHEMA_MAX);
-                assert_eq!(sh.positive_spans, vec![chunkenc::HistogramSpan { offset: 1, length: 1 }]);
+                assert_eq!(
+                    sh.positive_spans,
+                    vec![chunkenc::HistogramSpan {
+                        offset: 1,
+                        length: 1
+                    }]
+                );
                 assert_eq!(sh.positive_buckets, vec![6.0]);
-                assert_eq!(sh.negative_spans, vec![chunkenc::HistogramSpan { offset: 1, length: 1 }]);
+                assert_eq!(
+                    sh.negative_spans,
+                    vec![chunkenc::HistogramSpan {
+                        offset: 1,
+                        length: 1
+                    }]
+                );
                 assert_eq!(sh.negative_buckets, vec![3.0]);
                 assert_eq!(fhist_bits(&sh), fhist_bits(&dh));
             }
@@ -4052,9 +4303,18 @@ mod streaming_xor_tests {
 
             let chunks = [
                 build_hist_chunk(&int_samples, chunkenc::CounterResetHeader::NotCounterReset),
-                build_hist_st_chunk(&int_st_samples, chunkenc::CounterResetHeader::NotCounterReset),
-                build_fhist_chunk(&float_samples, chunkenc::CounterResetHeader::NotCounterReset),
-                build_fhist_st_chunk(&float_st_samples, chunkenc::CounterResetHeader::NotCounterReset),
+                build_hist_st_chunk(
+                    &int_st_samples,
+                    chunkenc::CounterResetHeader::NotCounterReset,
+                ),
+                build_fhist_chunk(
+                    &float_samples,
+                    chunkenc::CounterResetHeader::NotCounterReset,
+                ),
+                build_fhist_st_chunk(
+                    &float_st_samples,
+                    chunkenc::CounterResetHeader::NotCounterReset,
+                ),
             ];
 
             for chunk in chunks {
@@ -4075,7 +4335,8 @@ mod streaming_xor_tests {
                     match expected_vt {
                         ValueType::Histogram => {
                             let (dt, dh) = ref_dec.at_histogram();
-                            let (st_ref, sh_ref) = strm.at_histogram_ref().expect("reduced ref present");
+                            let (st_ref, sh_ref) =
+                                strm.at_histogram_ref().expect("reduced ref present");
                             assert_eq!(st_ref, dt);
                             assert_eq!(hist_bits(sh_ref), hist_bits(&dh));
                             let (st, sh) = strm.at_histogram();
@@ -4106,35 +4367,38 @@ mod streaming_xor_tests {
             PrometheusHistogramChunk, PrometheusHistogramSTChunk, PrometheusXor2Chunk,
         };
 
-        let find_tail_cut = |full: &Arc<chunkenc::EncodedChunk>, raw: &[u8]| -> (usize, ChunkError) {
-            let mut dec = new_decoded_iterator(full);
-            assert_ne!(dec.scan(), ValueType::None);
-            let cut = raw.len() - 1;
-            let trunc_tsdb = match &**full {
-                chunkenc::EncodedChunk::Xor2(_) => {
-                    chunkenc::EncodedChunk::Xor2(chunkenc::Xor2Chunk::from_bytes(raw[..cut].to_vec()))
-                }
-                chunkenc::EncodedChunk::Histogram(_) => chunkenc::EncodedChunk::Histogram(
-                    chunkenc::HistogramChunk::from_bytes(raw[..cut].to_vec()),
-                ),
-                chunkenc::EncodedChunk::HistogramSt(_) => chunkenc::EncodedChunk::HistogramSt(
-                    chunkenc::HistogramStChunk::from_bytes(raw[..cut].to_vec()),
-                ),
-                chunkenc::EncodedChunk::FloatHistogram(_) => chunkenc::EncodedChunk::FloatHistogram(
-                    chunkenc::FloatHistogramChunk::from_bytes(raw[..cut].to_vec()),
-                ),
-                chunkenc::EncodedChunk::FloatHistogramSt(_) => {
-                    chunkenc::EncodedChunk::FloatHistogramSt(
-                        chunkenc::FloatHistogramStChunk::from_bytes(raw[..cut].to_vec()),
-                    )
-                }
-                _ => unreachable!(),
+        let find_tail_cut =
+            |full: &Arc<chunkenc::EncodedChunk>, raw: &[u8]| -> (usize, ChunkError) {
+                let mut dec = new_decoded_iterator(full);
+                assert_ne!(dec.scan(), ValueType::None);
+                let cut = raw.len() - 1;
+                let trunc_tsdb = match &**full {
+                    chunkenc::EncodedChunk::Xor2(_) => chunkenc::EncodedChunk::Xor2(
+                        chunkenc::Xor2Chunk::from_bytes(raw[..cut].to_vec()),
+                    ),
+                    chunkenc::EncodedChunk::Histogram(_) => chunkenc::EncodedChunk::Histogram(
+                        chunkenc::HistogramChunk::from_bytes(raw[..cut].to_vec()),
+                    ),
+                    chunkenc::EncodedChunk::HistogramSt(_) => chunkenc::EncodedChunk::HistogramSt(
+                        chunkenc::HistogramStChunk::from_bytes(raw[..cut].to_vec()),
+                    ),
+                    chunkenc::EncodedChunk::FloatHistogram(_) => {
+                        chunkenc::EncodedChunk::FloatHistogram(
+                            chunkenc::FloatHistogramChunk::from_bytes(raw[..cut].to_vec()),
+                        )
+                    }
+                    chunkenc::EncodedChunk::FloatHistogramSt(_) => {
+                        chunkenc::EncodedChunk::FloatHistogramSt(
+                            chunkenc::FloatHistogramStChunk::from_bytes(raw[..cut].to_vec()),
+                        )
+                    }
+                    _ => unreachable!(),
+                };
+                let expected_err = new_decoded_iterator(&trunc_tsdb)
+                    .err()
+                    .expect("truncated tail must produce a terminal error");
+                (cut, expected_err)
             };
-            let expected_err = new_decoded_iterator(&trunc_tsdb)
-                .err()
-                .expect("truncated tail must produce a terminal error");
-            (cut, expected_err)
-        };
 
         // 1. Xor2 via public PrometheusXor2Chunk
         {
@@ -4148,12 +4412,18 @@ mod streaming_xor_tests {
             let mut wrapped = PrometheusXor2Chunk::new();
             wrapped.unmarshal_from_buf(&raw[..cut]).unwrap();
             let mut it = wrapped.new_iterator(None);
-            assert!(it.err().is_none(), "lazy constructor must not fail eagerly on tail corruption");
+            assert!(
+                it.err().is_none(),
+                "lazy constructor must not fail eagerly on tail corruption"
+            );
             assert_eq!(it.find_at_or_after(samples[0].1), ValueType::Float);
             assert_eq!(it.value().timestamp, samples[0].1);
             assert_eq!(it.value().value.to_bits(), samples[0].2.to_bits());
             assert_eq!(it.at_st(), samples[0].0);
-            assert!(it.err().is_none(), "seeking intact prefix must not observe tail error");
+            assert!(
+                it.err().is_none(),
+                "seeking intact prefix must not observe tail error"
+            );
             while it.scan() == ValueType::Float {}
             assert_eq!(it.err(), Some(expected_err));
         }
@@ -4184,7 +4454,13 @@ mod streaming_xor_tests {
         // 3. HistogramSt via public PrometheusHistogramSTChunk
         {
             let samples: Vec<(i64, i64, Histogram)> = (0..6)
-                .map(|i| (5_000 + i * 10, 10_000 + i * 1000, sample_int_hist(i, 0, false)))
+                .map(|i| {
+                    (
+                        5_000 + i * 10,
+                        10_000 + i * 1000,
+                        sample_int_hist(i, 0, false),
+                    )
+                })
                 .collect();
             let full = build_hist_st_chunk(&samples, chunkenc::CounterResetHeader::NotCounterReset);
             let raw = full.as_bytes();
@@ -4229,9 +4505,16 @@ mod streaming_xor_tests {
         // 5. FloatHistogramSt via public PrometheusFloatHistogramSTChunk
         {
             let samples: Vec<(i64, i64, FloatHistogram)> = (0..6)
-                .map(|i| (5_000 + i * 10, 10_000 + i * 1000, sample_float_hist(i, 0, false)))
+                .map(|i| {
+                    (
+                        5_000 + i * 10,
+                        10_000 + i * 1000,
+                        sample_float_hist(i, 0, false),
+                    )
+                })
                 .collect();
-            let full = build_fhist_st_chunk(&samples, chunkenc::CounterResetHeader::NotCounterReset);
+            let full =
+                build_fhist_st_chunk(&samples, chunkenc::CounterResetHeader::NotCounterReset);
             let raw = full.as_bytes();
             let (cut, expected_err) = find_tail_cut(&full, raw);
 
@@ -4256,8 +4539,14 @@ mod streaming_xor_tests {
         // -2 and 2147483646. Reducing schema 40 -> 8 (shift=32) must map them to buckets 0 and 1,
         // never wrapping i32::MAX + 1 into a negative bucket index.
         let wide_spans = vec![
-            chunkenc::HistogramSpan { offset: -2, length: 1 },
-            chunkenc::HistogramSpan { offset: i32::MAX, length: 1 },
+            chunkenc::HistogramSpan {
+                offset: -2,
+                length: 1,
+            },
+            chunkenc::HistogramSpan {
+                offset: i32::MAX,
+                length: 1,
+            },
         ];
         let h_int = Histogram {
             schema: 40,
@@ -4283,11 +4572,20 @@ mod streaming_xor_tests {
             negative_buckets: vec![3.0, 7.0],
             ..Default::default()
         };
-        let expected_spans = vec![chunkenc::HistogramSpan { offset: 0, length: 2 }];
+        let expected_spans = vec![chunkenc::HistogramSpan {
+            offset: 0,
+            length: 2,
+        }];
 
         let int_chunks = [
-            build_hist_chunk(&[(1000, h_int.clone())], chunkenc::CounterResetHeader::NotCounterReset),
-            build_hist_st_chunk(&[(500, 1000, h_int)], chunkenc::CounterResetHeader::NotCounterReset),
+            build_hist_chunk(
+                &[(1000, h_int.clone())],
+                chunkenc::CounterResetHeader::NotCounterReset,
+            ),
+            build_hist_st_chunk(
+                &[(500, 1000, h_int)],
+                chunkenc::CounterResetHeader::NotCounterReset,
+            ),
         ];
         for chunk in int_chunks {
             let mut strm = new_streaming_iterator(chunk, None);
@@ -4303,8 +4601,14 @@ mod streaming_xor_tests {
         }
 
         let float_chunks = [
-            build_fhist_chunk(&[(1000, h_float.clone())], chunkenc::CounterResetHeader::NotCounterReset),
-            build_fhist_st_chunk(&[(500, 1000, h_float)], chunkenc::CounterResetHeader::NotCounterReset),
+            build_fhist_chunk(
+                &[(1000, h_float.clone())],
+                chunkenc::CounterResetHeader::NotCounterReset,
+            ),
+            build_fhist_st_chunk(
+                &[(500, 1000, h_float)],
+                chunkenc::CounterResetHeader::NotCounterReset,
+            ),
         ];
         for chunk in float_chunks {
             let mut strm = new_streaming_iterator(chunk, None);
@@ -4395,19 +4699,31 @@ mod streaming_xor_tests {
         let xor2_a = build_xor2(&[(500, 1000, 10.0), (500, 2000, 20.0)]);
         let xor2_b = build_xor2(&[(600, 3000, 30.0), (600, 4000, 40.0)]);
         let hist_a = build_hist_chunk(
-            &[(1000, sample_int_hist(0, 1, false)), (2000, sample_int_hist(1, 1, false))],
+            &[
+                (1000, sample_int_hist(0, 1, false)),
+                (2000, sample_int_hist(1, 1, false)),
+            ],
             chunkenc::CounterResetHeader::NotCounterReset,
         );
         let hist_st_b = build_hist_st_chunk(
-            &[(500, 3000, sample_int_hist(2, 1, false)), (500, 4000, sample_int_hist(3, 1, false))],
+            &[
+                (500, 3000, sample_int_hist(2, 1, false)),
+                (500, 4000, sample_int_hist(3, 1, false)),
+            ],
             chunkenc::CounterResetHeader::NotCounterReset,
         );
         let fhist_a = build_fhist_chunk(
-            &[(1000, sample_float_hist(0, 1, false)), (2000, sample_float_hist(1, 1, false))],
+            &[
+                (1000, sample_float_hist(0, 1, false)),
+                (2000, sample_float_hist(1, 1, false)),
+            ],
             chunkenc::CounterResetHeader::NotCounterReset,
         );
         let fhist_st_b = build_fhist_st_chunk(
-            &[(500, 3000, sample_float_hist(2, 1, false)), (500, 4000, sample_float_hist(3, 1, false))],
+            &[
+                (500, 3000, sample_float_hist(2, 1, false)),
+                (500, 4000, sample_float_hist(3, 1, false)),
+            ],
             chunkenc::CounterResetHeader::NotCounterReset,
         );
 
@@ -4430,9 +4746,16 @@ mod streaming_xor_tests {
 
             let mut reused = new_streaming_iterator(Arc::clone(&second_chunk), Some(wrapped));
             let addr_after = &*reused as *const dyn Iterator as *const () as usize;
-            assert_eq!(accepted.load(Ordering::Relaxed), 1, "compatible chunk must accept reset_chunk");
+            assert_eq!(
+                accepted.load(Ordering::Relaxed),
+                1,
+                "compatible chunk must accept reset_chunk"
+            );
             assert_eq!(rejected.load(Ordering::Relaxed), 0);
-            assert_eq!(addr_after, addr_before, "compatible reset must reuse the exact same Box");
+            assert_eq!(
+                addr_after, addr_before,
+                "compatible reset must reuse the exact same Box"
+            );
 
             let mut dec = new_decoded_iterator(&second_chunk);
             loop {
@@ -4447,7 +4770,10 @@ mod streaming_xor_tests {
                 match sv {
                     ValueType::Float => assert_eq!(reused.value(), dec.value()),
                     ValueType::Histogram => {
-                        assert_eq!(hist_bits(&reused.at_histogram().1), hist_bits(&dec.at_histogram().1));
+                        assert_eq!(
+                            hist_bits(&reused.at_histogram().1),
+                            hist_bits(&dec.at_histogram().1)
+                        );
                     }
                     ValueType::FloatHistogram => {
                         assert_eq!(
@@ -4477,7 +4803,11 @@ mod streaming_xor_tests {
 
             let mut fallback = new_streaming_iterator(Arc::clone(&other_chunk), Some(wrapped));
             assert_eq!(accepted.load(Ordering::Relaxed), 0);
-            assert_eq!(rejected.load(Ordering::Relaxed), 1, "encoding change must reject reset_chunk");
+            assert_eq!(
+                rejected.load(Ordering::Relaxed),
+                1,
+                "encoding change must reject reset_chunk"
+            );
 
             let mut dec = new_decoded_iterator(&other_chunk);
             loop {

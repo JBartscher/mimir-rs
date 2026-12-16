@@ -143,11 +143,7 @@ impl PartitionInstanceRing {
         Ok(result)
     }
 
-    pub fn shuffle_shard(
-        &self,
-        identifier: &str,
-        size: usize,
-    ) -> Result<Self, PartitionRingError> {
+    pub fn shuffle_shard(&self, identifier: &str, size: usize) -> Result<Self, PartitionRingError> {
         let sub = self.partition_ring().shuffle_shard(identifier, size)?;
         Ok(Self::new(
             Arc::new(StaticPartitionRingReader { ring: sub }),
@@ -163,9 +159,12 @@ impl PartitionInstanceRing {
         lookback_period: Duration,
         now: SystemTime,
     ) -> Result<Self, PartitionRingError> {
-        let sub = self
-            .partition_ring()
-            .shuffle_shard_with_lookback(identifier, size, lookback_period, now)?;
+        let sub = self.partition_ring().shuffle_shard_with_lookback(
+            identifier,
+            size,
+            lookback_period,
+            now,
+        )?;
         Ok(Self::new(
             Arc::new(StaticPartitionRingReader { ring: sub }),
             self.instances_ring.clone(),
@@ -250,7 +249,9 @@ impl MultiPartitionInstanceRing {
         op: Operation,
         now: SystemTime,
     ) -> Result<ReplicationSet, PartitionRingError> {
-        let owner_ids = self.partition_ring().multi_partition_owner_ids(partition_id);
+        let owner_ids = self
+            .partition_ring()
+            .multi_partition_owner_ids(partition_id);
         if owner_ids.is_empty() {
             return Err(PartitionRingError::EmptyRing);
         }
@@ -281,8 +282,11 @@ impl MultiPartitionInstanceRing {
             }
         }
         let unique_zones = zones_buf.len();
-        let picked =
-            highest_preferably_non_read_only_from_each_zone(&instances, &healthy_owner_ids, &zones_buf);
+        let picked = highest_preferably_non_read_only_from_each_zone(
+            &instances,
+            &healthy_owner_ids,
+            &zones_buf,
+        );
 
         Ok(ReplicationSet {
             instances: picked,
@@ -354,7 +358,9 @@ fn index_from_instance_suffix(instance: &str) -> usize {
 mod tests {
     use super::*;
     use crate::partition_ring::ring::PartitionRingOptions;
-    use mimir_proto::ringpb::{OwnerDesc, OwnerState, PartitionDesc, PartitionRingDesc, PartitionState};
+    use mimir_proto::ringpb::{
+        OwnerDesc, OwnerState, PartitionDesc, PartitionRingDesc, PartitionState,
+    };
 
     #[test]
     fn unhealthy_error_includes_partition_id() {

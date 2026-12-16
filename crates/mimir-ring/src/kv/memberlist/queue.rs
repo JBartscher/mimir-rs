@@ -106,7 +106,11 @@ impl TransmitLimitedQueue {
     /// Go `queueBroadcast(b, initialTransmits)`.
     pub fn queue_broadcast_with_transmits(&self, b: Arc<dyn Broadcast>, initial_transmits: usize) {
         let mut q = self.inner.lock();
-        q.id_gen = if q.id_gen == i64::MAX { 1 } else { q.id_gen + 1 };
+        q.id_gen = if q.id_gen == i64::MAX {
+            1
+        } else {
+            q.id_gen + 1
+        };
         let id = q.id_gen;
         let e = Entry {
             transmits: initial_transmits,
@@ -121,12 +125,11 @@ impl TransmitLimitedQueue {
                 }
             }
         } else {
-            let remove: Vec<Key> = q
-                .tq
-                .iter()
-                .filter(|(_, cur)| cur.b.name().is_none() && b.invalidates(cur.b.as_ref()))
-                .map(|(k, _)| *k)
-                .collect();
+            let remove: Vec<Key> =
+                q.tq.iter()
+                    .filter(|(_, cur)| cur.b.name().is_none() && b.invalidates(cur.b.as_ref()))
+                    .map(|(k, _)| *k)
+                    .collect();
             for k in remove {
                 if let Some(cur) = q.delete_item(&k) {
                     cur.b.finished();
@@ -157,11 +160,10 @@ impl TransmitLimitedQueue {
             }
             let start: Key = (transmits, Reverse(free), Reverse(i64::MAX));
             let end: Key = (transmits + 1, Reverse(i64::MAX), Reverse(i64::MAX));
-            let keep = q
-                .tq
-                .range(start..end)
-                .find(|(_, cur)| cur.b.message().len() as i64 <= free)
-                .map(|(k, _)| *k);
+            let keep =
+                q.tq.range(start..end)
+                    .find(|(_, cur)| cur.b.message().len() as i64 <= free)
+                    .map(|(k, _)| *k);
             let Some(keep) = keep else {
                 transmits += 1;
                 continue;
@@ -220,14 +222,12 @@ impl TransmitLimitedQueue {
     pub fn ordered_view(&self, reverse: bool) -> Vec<(usize, Vec<u8>)> {
         let q = self.inner.lock();
         if reverse {
-            q.tq
-                .values()
+            q.tq.values()
                 .rev()
                 .map(|e| (e.transmits, e.b.message().to_vec()))
                 .collect()
         } else {
-            q.tq
-                .values()
+            q.tq.values()
                 .map(|e| (e.transmits, e.b.message().to_vec()))
                 .collect()
         }
@@ -329,7 +329,10 @@ mod tests {
         let order: Vec<Vec<u8>> = q.ordered_messages().into_iter().map(|(_, m)| m).collect();
         assert_eq!(
             order,
-            vec![b"4. this is a test.".to_vec(), b"3. this is a test.".to_vec()]
+            vec![
+                b"4. this is a test.".to_vec(),
+                b"3. this is a test.".to_vec()
+            ]
         );
     }
 

@@ -24,8 +24,8 @@ use mimir_tsdb::labels::Labels;
 use mimir_tsdb::matcher::{LabelMatcher, MatchType};
 use mimir_tsdb::querier::TsdbQuerier;
 use mimir_tsdb::record::{
-    DecodedRecord, MetricType, RecordDecoder, RecordEncoder, RefExemplar, RefMetadata,
-    RefSample, RefSeries, Tombstone,
+    DecodedRecord, MetricType, RecordDecoder, RecordEncoder, RefExemplar, RefMetadata, RefSample,
+    RefSeries, Tombstone,
 };
 use mimir_tsdb::wlog::{
     last_checkpoint, segment_name, segments_range, CompressionType, WlogReader, WlogWriter,
@@ -68,7 +68,10 @@ fn gen_hist(v: i64) -> Histogram {
         zero_count: z,
         count: z + 4,
         sum: (v as f64) * 2.5,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         negative_spans: vec![],
         positive_buckets: vec![1, 2],
         negative_buckets: vec![],
@@ -85,7 +88,10 @@ fn gen_fhist(v: i64) -> FloatHistogram {
         zero_count: z,
         count: z + 3.0,
         sum: (v as f64) * 2.5,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         negative_spans: vec![],
         positive_buckets: vec![1.0, 2.0],
         negative_buckets: vec![],
@@ -93,7 +99,12 @@ fn gen_fhist(v: i64) -> FloatHistogram {
     }
 }
 
-fn query_head(head: &Head, mint: i64, maxt: i64, m: LabelMatcher) -> BTreeMap<String, Vec<DecodedSample>> {
+fn query_head(
+    head: &Head,
+    mint: i64,
+    maxt: i64,
+    m: LabelMatcher,
+) -> BTreeMap<String, Vec<DecodedSample>> {
     let q = TsdbQuerier::new(Some(head), vec![], mint, maxt);
     let mut out = BTreeMap::new();
     for s in q.select(true, &[m]).unwrap() {
@@ -116,7 +127,8 @@ fn test_head_init_appender_race_err_out_of_bounds() {
             let m = i.to_string();
             for _ in 0..50 {
                 let mut app = h.appender();
-                app.append_float(None, &[("__name__", &m)], ts, ts as f64).unwrap();
+                app.append_float(None, &[("__name__", &m)], ts, ts as f64)
+                    .unwrap();
                 app.rollback().unwrap();
             }
         }));
@@ -150,7 +162,8 @@ fn test_head_high_concurrency_read_and_write() {
                 let mut app = h.appender();
                 for i in lo..hi {
                     let s = i.to_string();
-                    app.append_float(None, &[("seriesId", &s)], ts, ts as f64).unwrap();
+                    app.append_float(None, &[("seriesId", &s)], ts, ts as f64)
+                        .unwrap();
                 }
                 app.commit().unwrap();
             }));
@@ -184,7 +197,11 @@ fn test_head_high_concurrency_read_and_write() {
 #[test]
 fn test_head_read_wal() {
     for enable_st in [false, true] {
-        for comp in [CompressionType::None, CompressionType::Snappy, CompressionType::Zstd] {
+        for comp in [
+            CompressionType::None,
+            CompressionType::Snappy,
+            CompressionType::Zstd,
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let wal_dir = dir.path().join("wal");
             {
@@ -192,46 +209,109 @@ fn test_head_read_wal() {
                 let enc = RecordEncoder::new(enable_st);
                 let s1 = enc.series(
                     &[
-                        RefSeries { ref_id: 10, labels: Labels::from_pairs([("a", "1")]) },
-                        RefSeries { ref_id: 11, labels: Labels::from_pairs([("a", "2")]) },
-                        RefSeries { ref_id: 100, labels: Labels::from_pairs([("a", "3")]) },
+                        RefSeries {
+                            ref_id: 10,
+                            labels: Labels::from_pairs([("a", "1")]),
+                        },
+                        RefSeries {
+                            ref_id: 11,
+                            labels: Labels::from_pairs([("a", "2")]),
+                        },
+                        RefSeries {
+                            ref_id: 100,
+                            labels: Labels::from_pairs([("a", "3")]),
+                        },
                     ],
                     Vec::new(),
                 );
                 let smp1 = enc.samples(
                     &[
-                        RefSample { ref_id: 0, st: 0, t: 99, v: 1.0 },
-                        RefSample { ref_id: 10, st: 0, t: 100, v: 2.0 },
-                        RefSample { ref_id: 100, st: 0, t: 100, v: 3.0 },
+                        RefSample {
+                            ref_id: 0,
+                            st: 0,
+                            t: 99,
+                            v: 1.0,
+                        },
+                        RefSample {
+                            ref_id: 10,
+                            st: 0,
+                            t: 100,
+                            v: 2.0,
+                        },
+                        RefSample {
+                            ref_id: 100,
+                            st: 0,
+                            t: 100,
+                            v: 3.0,
+                        },
                     ],
                     Vec::new(),
                 );
                 let s2 = enc.series(
                     &[
-                        RefSeries { ref_id: 50, labels: Labels::from_pairs([("a", "4")]) },
-                        RefSeries { ref_id: 101, labels: Labels::from_pairs([("a", "3")]) },
+                        RefSeries {
+                            ref_id: 50,
+                            labels: Labels::from_pairs([("a", "4")]),
+                        },
+                        RefSeries {
+                            ref_id: 101,
+                            labels: Labels::from_pairs([("a", "3")]),
+                        },
                     ],
                     Vec::new(),
                 );
                 let smp2 = enc.samples(
                     &[
-                        RefSample { ref_id: 10, st: 0, t: 101, v: 5.0 },
-                        RefSample { ref_id: 50, st: 0, t: 101, v: 6.0 },
-                        RefSample { ref_id: 101, st: 0, t: 101, v: 7.0 },
+                        RefSample {
+                            ref_id: 10,
+                            st: 0,
+                            t: 101,
+                            v: 5.0,
+                        },
+                        RefSample {
+                            ref_id: 50,
+                            st: 0,
+                            t: 101,
+                            v: 6.0,
+                        },
+                        RefSample {
+                            ref_id: 101,
+                            st: 0,
+                            t: 101,
+                            v: 7.0,
+                        },
                     ],
                     Vec::new(),
                 );
                 let tombs = enc.tombstones(
                     &[
-                        Tombstone { ref_id: 0, mint: 99, maxt: 101 },
-                        Tombstone { ref_id: 101, mint: 0, maxt: 100 },
+                        Tombstone {
+                            ref_id: 0,
+                            mint: 99,
+                            maxt: 101,
+                        },
+                        Tombstone {
+                            ref_id: 101,
+                            mint: 0,
+                            maxt: 100,
+                        },
                     ],
                     Vec::new(),
                 );
                 let exs = enc.exemplars(
                     &[
-                        RefExemplar { ref_id: 10, t: 100, v: 1.0, labels: Labels::from_pairs([("trace_id", "asdf")]) },
-                        RefExemplar { ref_id: 101, t: 101, v: 7.0, labels: Labels::from_pairs([("trace_id", "zxcv")]) },
+                        RefExemplar {
+                            ref_id: 10,
+                            t: 100,
+                            v: 1.0,
+                            labels: Labels::from_pairs([("trace_id", "asdf")]),
+                        },
+                        RefExemplar {
+                            ref_id: 101,
+                            t: 101,
+                            v: 7.0,
+                            labels: Labels::from_pairs([("trace_id", "zxcv")]),
+                        },
                     ],
                     Vec::new(),
                 );
@@ -244,7 +324,8 @@ fn test_head_read_wal() {
                     }],
                     Vec::new(),
                 );
-                w.log(&[&s1, &smp1, &s2, &smp2, &tombs, &exs, &meta]).unwrap();
+                w.log(&[&s1, &smp1, &s2, &smp2, &tombs, &exs, &meta])
+                    .unwrap();
                 w.close().unwrap();
             }
 
@@ -264,12 +345,36 @@ fn test_head_read_wal() {
             assert_eq!(head.get_wal_expiry_for_test(101), Some(101));
             assert_eq!(head.get_wal_expiry_for_test(50), None);
 
-            let q10 = query_head(&head, i64::MIN, i64::MAX, LabelMatcher::new(MatchType::Equal, "a", "1").unwrap());
-            assert_eq!(q10[r#"{a="1"}"#].iter().map(|s| s.t).collect::<Vec<_>>(), vec![100, 101]);
-            let q50 = query_head(&head, i64::MIN, i64::MAX, LabelMatcher::new(MatchType::Equal, "a", "4").unwrap());
-            assert_eq!(q50[r#"{a="4"}"#].iter().map(|s| s.t).collect::<Vec<_>>(), vec![101]);
-            let q100 = query_head(&head, i64::MIN, i64::MAX, LabelMatcher::new(MatchType::Equal, "a", "3").unwrap());
-            assert_eq!(q100[r#"{a="3"}"#].iter().map(|s| s.t).collect::<Vec<_>>(), vec![101]);
+            let q10 = query_head(
+                &head,
+                i64::MIN,
+                i64::MAX,
+                LabelMatcher::new(MatchType::Equal, "a", "1").unwrap(),
+            );
+            assert_eq!(
+                q10[r#"{a="1"}"#].iter().map(|s| s.t).collect::<Vec<_>>(),
+                vec![100, 101]
+            );
+            let q50 = query_head(
+                &head,
+                i64::MIN,
+                i64::MAX,
+                LabelMatcher::new(MatchType::Equal, "a", "4").unwrap(),
+            );
+            assert_eq!(
+                q50[r#"{a="4"}"#].iter().map(|s| s.t).collect::<Vec<_>>(),
+                vec![101]
+            );
+            let q100 = query_head(
+                &head,
+                i64::MIN,
+                i64::MAX,
+                LabelMatcher::new(MatchType::Equal, "a", "3").unwrap(),
+            );
+            assert_eq!(
+                q100[r#"{a="3"}"#].iter().map(|s| s.t).collect::<Vec<_>>(),
+                vec![101]
+            );
 
             let meta100 = head.series_metadata_for_test(100).unwrap();
             assert_eq!(meta100.unit, "foo");
@@ -288,17 +393,43 @@ fn test_head_load_wal_series_missing_across_segments() {
     {
         let mut w = WlogWriter::open(&wal_dir, CompressionType::None).unwrap();
         let enc = RecordEncoder::new(false);
-        let s = enc.series(&[RefSeries { ref_id: 100, labels: Labels::from_pairs([("a", "1")]) }], Vec::new());
-        let smp = enc.samples(&[RefSample { ref_id: 101, st: 0, t: 101, v: 101.0 }], Vec::new());
+        let s = enc.series(
+            &[RefSeries {
+                ref_id: 100,
+                labels: Labels::from_pairs([("a", "1")]),
+            }],
+            Vec::new(),
+        );
+        let smp = enc.samples(
+            &[RefSample {
+                ref_id: 101,
+                st: 0,
+                t: 101,
+                v: 101.0,
+            }],
+            Vec::new(),
+        );
         w.log(&[&s]).unwrap();
         w.next_segment().unwrap();
         w.log(&[&smp]).unwrap();
         w.close().unwrap();
     }
     let reg = Arc::new(prometheus::Registry::new());
-    let head = Head::open(dir.path(), HeadOptions { registry: Some(Arc::clone(&reg)), ..HeadOptions::default() }, i64::MIN).unwrap();
+    let head = Head::open(
+        dir.path(),
+        HeadOptions {
+            registry: Some(Arc::clone(&reg)),
+            ..HeadOptions::default()
+        },
+        i64::MIN,
+    )
+    .unwrap();
     assert_eq!(
-        metric_value(&reg, "prometheus_tsdb_wal_replay_unknown_refs_total", &[("type", "samples")]),
+        metric_value(
+            &reg,
+            "prometheus_tsdb_wal_replay_unknown_refs_total",
+            &[("type", "samples")]
+        ),
         1.0
     );
     head.close().unwrap();
@@ -310,7 +441,11 @@ fn test_head_load_wal_series_missing_across_segments() {
 fn test_head_wal_multi_ref_stale_deletion_chunk_gauge_not_negative() {
     let dir = tempfile::tempdir().unwrap();
     let reg = Arc::new(prometheus::Registry::new());
-    let opts = HeadOptions { chunk_range_ms: 1000, registry: Some(Arc::clone(&reg)), ..HeadOptions::default() };
+    let opts = HeadOptions {
+        chunk_range_ms: 1000,
+        registry: Some(Arc::clone(&reg)),
+        ..HeadOptions::default()
+    };
     let head = Head::open(dir.path(), opts.clone(), i64::MIN).unwrap();
     let pairs = [("foo", "bar")];
     let app_one = |ts: i64, v: f64| -> u64 {
@@ -332,7 +467,16 @@ fn test_head_wal_multi_ref_stale_deletion_chunk_gauge_not_negative() {
     head.close().unwrap();
 
     let reg2 = Arc::new(prometheus::Registry::new());
-    let h2 = Head::open(dir.path(), HeadOptions { chunk_range_ms: 1000, registry: Some(Arc::clone(&reg2)), ..HeadOptions::default() }, i64::MIN).unwrap();
+    let h2 = Head::open(
+        dir.path(),
+        HeadOptions {
+            chunk_range_ms: 1000,
+            registry: Some(Arc::clone(&reg2)),
+            ..HeadOptions::default()
+        },
+        i64::MIN,
+    )
+    .unwrap();
     assert!(metric_value(&reg2, "prometheus_tsdb_head_chunks", &[]) >= 0.0);
     h2.close().unwrap();
 }
@@ -345,20 +489,42 @@ fn test_head_wal_checkpoint_multi_ref() {
         let dir = tempfile::tempdir().unwrap();
         let wal_dir = dir.path().join("wal");
         {
-            let mut w = WlogWriter::with_segment_size(&wal_dir, 32 * 1024, CompressionType::None).unwrap();
+            let mut w =
+                WlogWriter::with_segment_size(&wal_dir, 32 * 1024, CompressionType::None).unwrap();
             let enc = RecordEncoder::new(enable_st);
             let s = enc.series(
                 &[
-                    RefSeries { ref_id: 1, labels: Labels::from_pairs([("a", "1")]) },
-                    RefSeries { ref_id: 2, labels: Labels::from_pairs([("a", "1")]) },
+                    RefSeries {
+                        ref_id: 1,
+                        labels: Labels::from_pairs([("a", "1")]),
+                    },
+                    RefSeries {
+                        ref_id: 2,
+                        labels: Labels::from_pairs([("a", "1")]),
+                    },
                 ],
                 Vec::new(),
             );
             let smp = enc.samples(
                 &[
-                    RefSample { ref_id: 1, st: 0, t: 100, v: 1.0 },
-                    RefSample { ref_id: 2, st: 0, t: 200, v: 2.0 },
-                    RefSample { ref_id: 2, st: 0, t: 500, v: 3.0 },
+                    RefSample {
+                        ref_id: 1,
+                        st: 0,
+                        t: 100,
+                        v: 1.0,
+                    },
+                    RefSample {
+                        ref_id: 2,
+                        st: 0,
+                        t: 200,
+                        v: 2.0,
+                    },
+                    RefSample {
+                        ref_id: 2,
+                        st: 0,
+                        t: 500,
+                        v: 3.0,
+                    },
                 ],
                 Vec::new(),
             );
@@ -367,7 +533,12 @@ fn test_head_wal_checkpoint_multi_ref() {
         }
         let h = Head::open(
             dir.path(),
-            HeadOptions { chunk_range_ms: 1000, wal_segment_size: 32 * 1024, enable_st_storage: enable_st, ..HeadOptions::default() },
+            HeadOptions {
+                chunk_range_ms: 1000,
+                wal_segment_size: 32 * 1024,
+                enable_st_storage: enable_st,
+                ..HeadOptions::default()
+            },
             i64::MIN,
         )
         .unwrap();
@@ -383,7 +554,9 @@ fn test_head_wal_checkpoint_multi_ref() {
         let (cp_dir, _) = last_checkpoint(&wal_dir).unwrap().unwrap();
         let mut recs = read_all_wal_records(&cp_dir);
         recs.extend(read_all_wal_records(&wal_dir));
-        let has_ref2 = recs.iter().any(|r| matches!(r, DecodedRecord::Series(v) if v.iter().any(|x| x.ref_id == 2)));
+        let has_ref2 = recs
+            .iter()
+            .any(|r| matches!(r, DecodedRecord::Series(v) if v.iter().any(|x| x.ref_id == 2)));
         assert!(has_ref2);
         h.close().unwrap();
     }
@@ -417,14 +590,27 @@ fn test_head_keep_series_in_wal_checkpoint() {
 #[test]
 fn test_head_race_between_existing_series_append_and_gc() {
     let dir = tempfile::tempdir().unwrap();
-    let head = Arc::new(Head::open(dir.path(), HeadOptions { chunk_range_ms: 1000, ..HeadOptions::default() }, i64::MIN).unwrap());
+    let head = Arc::new(
+        Head::open(
+            dir.path(),
+            HeadOptions {
+                chunk_range_ms: 1000,
+                ..HeadOptions::default()
+            },
+            i64::MIN,
+        )
+        .unwrap(),
+    );
     const TOTAL: usize = 500;
     let mut refs = Vec::with_capacity(TOTAL);
     {
         let mut app = head.appender();
         for i in 0..TOTAL {
             let v = i.to_string();
-            refs.push(app.append_float(None, &[("foo", &v)], 1_000_000, 1.0).unwrap());
+            refs.push(
+                app.append_float(None, &[("foo", &v)], 1_000_000, 1.0)
+                    .unwrap(),
+            );
         }
         app.commit().unwrap();
     }
@@ -476,15 +662,32 @@ fn test_head_unknown_wal_record() {
 #[test]
 fn test_head_truncate() {
     let dir = tempfile::tempdir().unwrap();
-    let h = Head::open(dir.path(), HeadOptions { chunk_range_ms: 1000, ..HeadOptions::default() }, i64::MIN).unwrap();
+    let h = Head::open(
+        dir.path(),
+        HeadOptions {
+            chunk_range_ms: 1000,
+            ..HeadOptions::default()
+        },
+        i64::MIN,
+    )
+    .unwrap();
     h.init_time(0);
     let mut app = h.appender();
-    let r1 = app.append_float(None, &[("a", "1"), ("b", "1")], 0, 0.0).unwrap();
-    app.append_float(Some(r1), &[("a", "1"), ("b", "1")], 1500, 1.0).unwrap();
-    app.append_float(Some(r1), &[("a", "1"), ("b", "1")], 2500, 2.0).unwrap();
-    let r2 = app.append_float(None, &[("a", "2"), ("b", "1")], 1500, 1.0).unwrap();
-    app.append_float(Some(r2), &[("a", "2"), ("b", "1")], 3500, 3.0).unwrap();
-    let r3 = app.append_float(None, &[("a", "1"), ("b", "2")], 1500, 1.0).unwrap();
+    let r1 = app
+        .append_float(None, &[("a", "1"), ("b", "1")], 0, 0.0)
+        .unwrap();
+    app.append_float(Some(r1), &[("a", "1"), ("b", "1")], 1500, 1.0)
+        .unwrap();
+    app.append_float(Some(r1), &[("a", "1"), ("b", "1")], 2500, 2.0)
+        .unwrap();
+    let r2 = app
+        .append_float(None, &[("a", "2"), ("b", "1")], 1500, 1.0)
+        .unwrap();
+    app.append_float(Some(r2), &[("a", "2"), ("b", "1")], 3500, 3.0)
+        .unwrap();
+    let r3 = app
+        .append_float(None, &[("a", "1"), ("b", "2")], 1500, 1.0)
+        .unwrap();
     app.commit().unwrap();
 
     h.truncate(1).unwrap();
@@ -504,7 +707,15 @@ fn test_head_truncate() {
 #[test]
 fn test_mem_series_truncate_chunks() {
     let dir = tempfile::tempdir().unwrap();
-    let h = Head::open(dir.path(), HeadOptions { chunk_range_ms: 100, ..HeadOptions::default() }, i64::MIN).unwrap();
+    let h = Head::open(
+        dir.path(),
+        HeadOptions {
+            chunk_range_ms: 100,
+            ..HeadOptions::default()
+        },
+        i64::MIN,
+    )
+    .unwrap();
     let pairs = [("__name__", "tc")];
     let mut app = h.appender();
     let r = app.append_float(None, &pairs, 0, 0.0).unwrap();
@@ -513,10 +724,12 @@ fn test_mem_series_truncate_chunks() {
     }
     app.commit().unwrap();
     h.mmap_head_chunks().unwrap();
-    let before = h.mmapped_chunks_bounds_for_test(r).unwrap().len() + h.head_chunks_bounds_for_test(r).unwrap().len();
+    let before = h.mmapped_chunks_bounds_for_test(r).unwrap().len()
+        + h.head_chunks_bounds_for_test(r).unwrap().len();
     assert!(before > 3);
     h.truncate(200).unwrap();
-    let after = h.mmapped_chunks_bounds_for_test(r).unwrap().len() + h.head_chunks_bounds_for_test(r).unwrap().len();
+    let after = h.mmapped_chunks_bounds_for_test(r).unwrap().len()
+        + h.head_chunks_bounds_for_test(r).unwrap().len();
     assert!(after < before);
     h.close().unwrap();
 }
@@ -527,7 +740,15 @@ fn test_mem_series_truncate_chunks() {
 fn test_mem_series_truncate_chunks_scenarios() {
     for trunc_ts in [0i64, 150, 350, 1000] {
         let dir = tempfile::tempdir().unwrap();
-        let h = Head::open(dir.path(), HeadOptions { chunk_range_ms: 100, ..HeadOptions::default() }, i64::MIN).unwrap();
+        let h = Head::open(
+            dir.path(),
+            HeadOptions {
+                chunk_range_ms: 100,
+                ..HeadOptions::default()
+            },
+            i64::MIN,
+        )
+        .unwrap();
         let pairs = [("__name__", "tcs")];
         let mut app = h.appender();
         for t in (0..400i64).step_by(10) {
@@ -572,8 +793,14 @@ fn test_ooo_truncate_chunks_before_wrap() {
 #[test]
 fn test_push_head_chunk_panics_at_id_space_bound() {
     assert_eq!(OOO_CHUNK_ID_MASK, 1 << 23);
-    assert_eq!(ooo_head_chunk_id(OOO_CHUNK_ID_MASK - 1, 0) & (OOO_CHUNK_ID_MASK - 1), OOO_CHUNK_ID_MASK - 1);
-    assert_eq!(ooo_head_chunk_id(OOO_CHUNK_ID_MASK - 1, 1) & (OOO_CHUNK_ID_MASK - 1), 0);
+    assert_eq!(
+        ooo_head_chunk_id(OOO_CHUNK_ID_MASK - 1, 0) & (OOO_CHUNK_ID_MASK - 1),
+        OOO_CHUNK_ID_MASK - 1
+    );
+    assert_eq!(
+        ooo_head_chunk_id(OOO_CHUNK_ID_MASK - 1, 1) & (OOO_CHUNK_ID_MASK - 1),
+        0
+    );
 }
 
 // 15
@@ -581,12 +808,21 @@ fn test_push_head_chunk_panics_at_id_space_bound() {
 #[test]
 fn test_append_histogram_layout_change_panics_at_id_space_bound() {
     let dir = tempfile::tempdir().unwrap();
-    let head = Head::open(dir.path(), HeadOptions { chunk_range_ms: 1000, ..HeadOptions::default() }, i64::MIN).unwrap();
+    let head = Head::open(
+        dir.path(),
+        HeadOptions {
+            chunk_range_ms: 1000,
+            ..HeadOptions::default()
+        },
+        i64::MIN,
+    )
+    .unwrap();
     let pairs = [("l", "v1")];
     let mut h1 = gen_hist(1);
     {
         let mut app = head.appender();
-        app.append_histogram(None, &pairs, 0, 0, h1.clone()).unwrap();
+        app.append_histogram(None, &pairs, 0, 0, h1.clone())
+            .unwrap();
         app.commit().unwrap();
     }
     h1.schema += 1;
@@ -605,20 +841,67 @@ fn test_append_histogram_layout_change_panics_at_id_space_bound() {
 #[test]
 fn test_head_delete_series_without_samples() {
     for enable_st in [false, true] {
-        for comp in [CompressionType::None, CompressionType::Snappy, CompressionType::Zstd] {
+        for comp in [
+            CompressionType::None,
+            CompressionType::Snappy,
+            CompressionType::Zstd,
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let wal_dir = dir.path().join("wal");
             {
                 let mut w = WlogWriter::with_segment_size(&wal_dir, 32 * 1024, comp).unwrap();
                 let enc = RecordEncoder::new(enable_st);
-                let s1 = enc.series(&[RefSeries { ref_id: 10, labels: Labels::from_pairs([("a", "1")]) }], Vec::new());
-                let s2 = enc.series(&[RefSeries { ref_id: 50, labels: Labels::from_pairs([("a", "2")]) }], Vec::new());
-                let smp = enc.samples(&[RefSample { ref_id: 50, st: 0, t: 80, v: 1.0 }, RefSample { ref_id: 50, st: 0, t: 90, v: 1.0 }], Vec::new());
+                let s1 = enc.series(
+                    &[RefSeries {
+                        ref_id: 10,
+                        labels: Labels::from_pairs([("a", "1")]),
+                    }],
+                    Vec::new(),
+                );
+                let s2 = enc.series(
+                    &[RefSeries {
+                        ref_id: 50,
+                        labels: Labels::from_pairs([("a", "2")]),
+                    }],
+                    Vec::new(),
+                );
+                let smp = enc.samples(
+                    &[
+                        RefSample {
+                            ref_id: 50,
+                            st: 0,
+                            t: 80,
+                            v: 1.0,
+                        },
+                        RefSample {
+                            ref_id: 50,
+                            st: 0,
+                            t: 90,
+                            v: 1.0,
+                        },
+                    ],
+                    Vec::new(),
+                );
                 w.log(&[&s1, &s2, &smp]).unwrap();
                 w.close().unwrap();
             }
-            let head = Head::open(dir.path(), HeadOptions { chunk_range_ms: 1000, enable_st_storage: enable_st, wal_compression: comp, ..HeadOptions::default() }, i64::MIN).unwrap();
-            head.delete(0, 100, &[LabelMatcher::new(MatchType::Equal, "a", "1").unwrap()]).unwrap();
+            let head = Head::open(
+                dir.path(),
+                HeadOptions {
+                    chunk_range_ms: 1000,
+                    enable_st_storage: enable_st,
+                    wal_compression: comp,
+                    ..HeadOptions::default()
+                },
+                i64::MIN,
+            )
+            .unwrap();
+            head.delete(
+                0,
+                100,
+                &[LabelMatcher::new(MatchType::Equal, "a", "1").unwrap()],
+            )
+            .unwrap();
             head.close().unwrap();
         }
     }
@@ -628,11 +911,26 @@ fn test_head_delete_series_without_samples() {
 // Upstream: github.com/prometheus/prometheus/tsdb/head_test.go::TestComputeChunkEndTime
 #[test]
 fn test_compute_chunk_end_time() {
-    assert_eq!(Head::compute_chunk_end_time_for_test(0, 250, 1000, 4.0), 1000);
-    assert_eq!(Head::compute_chunk_end_time_for_test(100, 200, 1000, 4.0), 550);
-    assert_eq!(Head::compute_chunk_end_time_for_test(5000, 5110, 10000, 4.2), 5500);
-    assert_eq!(Head::compute_chunk_end_time_for_test(0, 500, 1000, 4.0), 1000);
-    assert_eq!(Head::compute_chunk_end_time_for_test(100, 100, 1000, 4.0), 104);
+    assert_eq!(
+        Head::compute_chunk_end_time_for_test(0, 250, 1000, 4.0),
+        1000
+    );
+    assert_eq!(
+        Head::compute_chunk_end_time_for_test(100, 200, 1000, 4.0),
+        550
+    );
+    assert_eq!(
+        Head::compute_chunk_end_time_for_test(5000, 5110, 10000, 4.2),
+        5500
+    );
+    assert_eq!(
+        Head::compute_chunk_end_time_for_test(0, 500, 1000, 4.0),
+        1000
+    );
+    assert_eq!(
+        Head::compute_chunk_end_time_for_test(100, 100, 1000, 4.0),
+        104
+    );
 }
 
 // 18
@@ -644,23 +942,33 @@ fn test_mem_series_append() {
         let opts = HeadOptions {
             chunk_range_ms: 500,
             enable_st_storage: use_xor2,
-            float_chunk_encoding: if use_xor2 { Encoding::Xor2 } else { Encoding::Xor },
+            float_chunk_encoding: if use_xor2 {
+                Encoding::Xor2
+            } else {
+                Encoding::Xor
+            },
             ..HeadOptions::default()
         };
         let h = Head::open(dir.path(), opts, i64::MIN).unwrap();
         let pairs = [("a", "b")];
         let mut app = h.appender();
-        let r = app.append_float_with_st(None, &pairs, 998 - st_offset, 998, 1.0).unwrap();
-        app.append_float_with_st(Some(r), &pairs, 999 - st_offset, 999, 2.0).unwrap();
+        let r = app
+            .append_float_with_st(None, &pairs, 998 - st_offset, 998, 1.0)
+            .unwrap();
+        app.append_float_with_st(Some(r), &pairs, 999 - st_offset, 999, 2.0)
+            .unwrap();
         app.commit().unwrap();
         h.mmap_head_chunks().unwrap();
 
         let mut app2 = h.appender();
-        app2.append_float_with_st(Some(r), &pairs, 1000 - st_offset, 1000, 3.0).unwrap();
-        app2.append_float_with_st(Some(r), &pairs, 1001 - st_offset, 1001, 4.0).unwrap();
+        app2.append_float_with_st(Some(r), &pairs, 1000 - st_offset, 1000, 3.0)
+            .unwrap();
+        app2.append_float_with_st(Some(r), &pairs, 1001 - st_offset, 1001, 4.0)
+            .unwrap();
         for i in 1..1000i64 {
             let ts = 1001 + i;
-            app2.append_float_with_st(Some(r), &pairs, ts - st_offset, ts, i as f64).unwrap();
+            app2.append_float_with_st(Some(r), &pairs, ts - st_offset, ts, i as f64)
+                .unwrap();
         }
         app2.commit().unwrap();
         h.mmap_head_chunks().unwrap();
@@ -687,14 +995,19 @@ fn test_mem_series_append_histogram() {
         let h = Head::open(dir.path(), opts, i64::MIN).unwrap();
         let pairs = [("a", "b")];
         let mut app = h.appender();
-        let r = app.append_histogram(None, &pairs, 998, 998, gen_hist(1)).unwrap();
-        app.append_histogram(Some(r), &pairs, 999, 999, gen_hist(2)).unwrap();
-        app.append_histogram(Some(r), &pairs, 1000, 1000, gen_hist(3)).unwrap();
+        let r = app
+            .append_histogram(None, &pairs, 998, 998, gen_hist(1))
+            .unwrap();
+        app.append_histogram(Some(r), &pairs, 999, 999, gen_hist(2))
+            .unwrap();
+        app.append_histogram(Some(r), &pairs, 1000, 1000, gen_hist(3))
+            .unwrap();
         let mut h4 = gen_hist(4);
         h4.positive_spans[0].length += 1;
         h4.positive_buckets.push(1);
         h4.count = h4.zero_count + 1 + 3 + 4;
-        app.append_histogram(Some(r), &pairs, 1002, 1002, h4).unwrap();
+        app.append_histogram(Some(r), &pairs, 1002, 1002, h4)
+            .unwrap();
         app.commit().unwrap();
         h.mmap_head_chunks().unwrap();
         let mm = h.mmapped_chunks_bounds_for_test(r).unwrap();
@@ -732,7 +1045,10 @@ fn test_mem_series_append_at_variable_rate() {
     h.mmap_head_chunks().unwrap();
     let r = h.get_entry_by_sorted_pairs(&pairs).unwrap().ref_id;
     let (_, chks, _) = h.series_chunks(r, i64::MIN, i64::MAX).unwrap().unwrap();
-    let got: usize = chks.iter().map(|c| c.chunk.as_ref().unwrap().num_samples()).sum();
+    let got: usize = chks
+        .iter()
+        .map(|c| c.chunk.as_ref().unwrap().num_samples())
+        .sum();
     assert_eq!(got, total);
     h.close().unwrap();
 }
@@ -742,13 +1058,24 @@ fn test_mem_series_append_at_variable_rate() {
 #[test]
 fn test_gc_chunk_access() {
     let dir = tempfile::tempdir().unwrap();
-    let h = Head::open(dir.path(), HeadOptions { chunk_range_ms: 1000, ..HeadOptions::default() }, i64::MIN).unwrap();
+    let h = Head::open(
+        dir.path(),
+        HeadOptions {
+            chunk_range_ms: 1000,
+            ..HeadOptions::default()
+        },
+        i64::MIN,
+    )
+    .unwrap();
     h.init_time(0);
     let mut app = h.appender();
     let r = app.append_float(None, &[("a", "1")], 0, 0.0).unwrap();
-    app.append_float(Some(r), &[("a", "1")], 999, 999.0).unwrap();
-    app.append_float(Some(r), &[("a", "1")], 1000, 1000.0).unwrap();
-    app.append_float(Some(r), &[("a", "1")], 1999, 1999.0).unwrap();
+    app.append_float(Some(r), &[("a", "1")], 999, 999.0)
+        .unwrap();
+    app.append_float(Some(r), &[("a", "1")], 1000, 1000.0)
+        .unwrap();
+    app.append_float(Some(r), &[("a", "1")], 1999, 1999.0)
+        .unwrap();
     app.commit().unwrap();
     assert_eq!(h.series_chunks(r, 0, 1500).unwrap().unwrap().1.len(), 2);
     h.truncate(1500).unwrap();
@@ -761,11 +1088,20 @@ fn test_gc_chunk_access() {
 #[test]
 fn test_gc_series_access() {
     let dir = tempfile::tempdir().unwrap();
-    let h = Head::open(dir.path(), HeadOptions { chunk_range_ms: 1000, ..HeadOptions::default() }, i64::MIN).unwrap();
+    let h = Head::open(
+        dir.path(),
+        HeadOptions {
+            chunk_range_ms: 1000,
+            ..HeadOptions::default()
+        },
+        i64::MIN,
+    )
+    .unwrap();
     h.init_time(0);
     let mut app = h.appender();
     let r = app.append_float(None, &[("a", "1")], 0, 0.0).unwrap();
-    app.append_float(Some(r), &[("a", "1")], 1999, 1999.0).unwrap();
+    app.append_float(Some(r), &[("a", "1")], 1999, 1999.0)
+        .unwrap();
     app.commit().unwrap();
     assert_eq!(h.series_chunks(r, 0, 2000).unwrap().unwrap().1.len(), 2);
     h.truncate(2000).unwrap();
@@ -781,12 +1117,37 @@ fn test_wal_repair_decoding_error() {
     for enable_st in [false, true] {
         let enc = RecordEncoder::new(enable_st);
         let recs = [
-            enc.series(&[RefSeries { ref_id: 1, labels: Labels::from_pairs([("a", "b")]) }], Vec::new()),
-            enc.samples(&[RefSample { ref_id: 0, st: 0, t: 99, v: 1.0 }], Vec::new()),
-            enc.tombstones(&[Tombstone { ref_id: 1, mint: 0, maxt: 1 }], Vec::new()),
+            enc.series(
+                &[RefSeries {
+                    ref_id: 1,
+                    labels: Labels::from_pairs([("a", "b")]),
+                }],
+                Vec::new(),
+            ),
+            enc.samples(
+                &[RefSample {
+                    ref_id: 0,
+                    st: 0,
+                    t: 99,
+                    v: 1.0,
+                }],
+                Vec::new(),
+            ),
+            enc.tombstones(
+                &[Tombstone {
+                    ref_id: 1,
+                    mint: 0,
+                    maxt: 1,
+                }],
+                Vec::new(),
+            ),
         ];
         for rec in recs {
-            for comp in [CompressionType::None, CompressionType::Snappy, CompressionType::Zstd] {
+            for comp in [
+                CompressionType::None,
+                CompressionType::Snappy,
+                CompressionType::Zstd,
+            ] {
                 let dir = tempfile::tempdir().unwrap();
                 let wal_dir = dir.path().join("wal");
                 {
@@ -804,13 +1165,26 @@ fn test_wal_repair_decoding_error() {
                 let db = Tsdb::open_with_reload_interval(
                     dir.path(),
                     TsdbOptions {
-                        head: HeadOptions { chunk_range_ms: 1, enable_st_storage: enable_st, float_chunk_encoding: if enable_st { Encoding::Xor2 } else { Encoding::Xor }, registry: Some(Arc::clone(&reg)), ..HeadOptions::default() },
+                        head: HeadOptions {
+                            chunk_range_ms: 1,
+                            enable_st_storage: enable_st,
+                            float_chunk_encoding: if enable_st {
+                                Encoding::Xor2
+                            } else {
+                                Encoding::Xor
+                            },
+                            registry: Some(Arc::clone(&reg)),
+                            ..HeadOptions::default()
+                        },
                         ..TsdbOptions::default()
                     },
                     Duration::ZERO,
                 )
                 .unwrap();
-                assert_eq!(metric_value(&reg, "prometheus_tsdb_wal_corruptions_total", &[]), 1.0);
+                assert_eq!(
+                    metric_value(&reg, "prometheus_tsdb_wal_corruptions_total", &[]),
+                    1.0
+                );
                 db.close().unwrap();
                 assert_eq!(read_all_wal_records(&wal_dir).len(), 5);
             }
@@ -824,7 +1198,15 @@ fn test_wal_repair_decoding_error() {
 fn test_wbl_repair_decoding_error() {
     for enable_st in [false, true] {
         let enc = RecordEncoder::new(enable_st);
-        let rec = enc.samples(&[RefSample { ref_id: 0, st: 0, t: 99, v: 1.0 }], Vec::new());
+        let rec = enc.samples(
+            &[RefSample {
+                ref_id: 0,
+                st: 0,
+                t: 99,
+                v: 1.0,
+            }],
+            Vec::new(),
+        );
         let dir = tempfile::tempdir().unwrap();
         let wbl_dir = dir.path().join("wbl");
         {
@@ -847,7 +1229,11 @@ fn test_wbl_repair_decoding_error() {
                     ooo_cap_max: 30,
                     ooo_time_window_ms: 60_000_000,
                     enable_st_storage: enable_st,
-                    float_chunk_encoding: if enable_st { Encoding::Xor2 } else { Encoding::Xor },
+                    float_chunk_encoding: if enable_st {
+                        Encoding::Xor2
+                    } else {
+                        Encoding::Xor
+                    },
                     registry: Some(Arc::clone(&reg)),
                     ..HeadOptions::default()
                 },
@@ -856,7 +1242,10 @@ fn test_wbl_repair_decoding_error() {
             Duration::ZERO,
         )
         .unwrap();
-        assert_eq!(metric_value(&reg, "prometheus_tsdb_wal_corruptions_total", &[]), 1.0);
+        assert_eq!(
+            metric_value(&reg, "prometheus_tsdb_wal_corruptions_total", &[]),
+            1.0
+        );
         db.close().unwrap();
         assert_eq!(read_all_wal_records(&wbl_dir).len(), 5);
     }
@@ -869,7 +1258,13 @@ fn test_head_truncate_wal_increments_corruption_metric_on_corrupted_segment() {
     let dir = tempfile::tempdir().unwrap();
     let wal_dir = dir.path().join("wal");
     let enc = RecordEncoder::new(false);
-    let rec = enc.series(&[RefSeries { ref_id: 1, labels: Labels::from_pairs([("a", "b")]) }], Vec::new());
+    let rec = enc.series(
+        &[RefSeries {
+            ref_id: 1,
+            labels: Labels::from_pairs([("a", "b")]),
+        }],
+        Vec::new(),
+    );
     {
         let mut w = WlogWriter::open(&wal_dir, CompressionType::None).unwrap();
         for _ in 0..4 {
@@ -879,8 +1274,19 @@ fn test_head_truncate_wal_increments_corruption_metric_on_corrupted_segment() {
         w.close().unwrap();
     }
     let reg = Arc::new(prometheus::Registry::new());
-    let h = Head::open(dir.path(), HeadOptions { registry: Some(Arc::clone(&reg)), ..HeadOptions::default() }, i64::MIN).unwrap();
-    assert_eq!(metric_value(&reg, "prometheus_tsdb_wal_corruptions_total", &[]), 0.0);
+    let h = Head::open(
+        dir.path(),
+        HeadOptions {
+            registry: Some(Arc::clone(&reg)),
+            ..HeadOptions::default()
+        },
+        i64::MIN,
+    )
+    .unwrap();
+    assert_eq!(
+        metric_value(&reg, "prometheus_tsdb_wal_corruptions_total", &[]),
+        0.0
+    );
 
     let seg0 = segment_name(&wal_dir, 0);
     let mut f = OpenOptions::new().write(true).open(&seg0).unwrap();
@@ -891,7 +1297,10 @@ fn test_head_truncate_wal_increments_corruption_metric_on_corrupted_segment() {
     h.reset_last_wal_truncation_time_for_test();
     let err = h.truncate_wal(100).unwrap_err();
     assert!(matches!(err, HeadError::Wlog(_)));
-    assert_eq!(metric_value(&reg, "prometheus_tsdb_wal_corruptions_total", &[]), 1.0);
+    assert_eq!(
+        metric_value(&reg, "prometheus_tsdb_wal_corruptions_total", &[]),
+        1.0
+    );
     h.close().unwrap();
 }
 
@@ -900,13 +1309,19 @@ fn test_head_truncate_wal_increments_corruption_metric_on_corrupted_segment() {
 #[test]
 fn test_head_read_writer_repair() {
     let dir = tempfile::tempdir().unwrap();
-    let opts = HeadOptions { chunk_range_ms: 1000, max_head_chunk_file_size: 1024, ..HeadOptions::default() };
+    let opts = HeadOptions {
+        chunk_range_ms: 1000,
+        max_head_chunk_file_size: 1024,
+        ..HeadOptions::default()
+    };
     let h = Head::open(dir.path(), opts.clone(), i64::MIN).unwrap();
     {
         let mut app = h.appender();
         for i in 0..7i64 {
-            app.append_float(None, &[("a", "1")], i * 1000, (i * 1000) as f64).unwrap();
-            app.append_float(None, &[("a", "1")], i * 1000 + 999, (i * 1000) as f64).unwrap();
+            app.append_float(None, &[("a", "1")], i * 1000, (i * 1000) as f64)
+                .unwrap();
+            app.append_float(None, &[("a", "1")], i * 1000 + 999, (i * 1000) as f64)
+                .unwrap();
         }
         app.commit().unwrap();
     }
@@ -919,13 +1334,30 @@ fn test_head_read_writer_repair() {
         .collect();
     files.sort();
     if files.len() >= 2 {
-        let mut f = OpenOptions::new().write(true).open(&files[files.len() / 2]).unwrap();
+        let mut f = OpenOptions::new()
+            .write(true)
+            .open(&files[files.len() / 2])
+            .unwrap();
         f.seek(SeekFrom::Start(16)).unwrap();
         f.write_all(&[67, 88]).unwrap();
     }
     let reg = Arc::new(prometheus::Registry::new());
-    let h2 = Head::open(dir.path(), HeadOptions { chunk_range_ms: 1000, registry: Some(Arc::clone(&reg)), ..HeadOptions::default() }, i64::MIN).unwrap();
-    let got = query_head(&h2, i64::MIN, i64::MAX, LabelMatcher::new(MatchType::Equal, "a", "1").unwrap());
+    let h2 = Head::open(
+        dir.path(),
+        HeadOptions {
+            chunk_range_ms: 1000,
+            registry: Some(Arc::clone(&reg)),
+            ..HeadOptions::default()
+        },
+        i64::MIN,
+    )
+    .unwrap();
+    let got = query_head(
+        &h2,
+        i64::MIN,
+        i64::MAX,
+        LabelMatcher::new(MatchType::Equal, "a", "1").unwrap(),
+    );
     assert_eq!(got[r#"{a="1"}"#].len(), 14);
     h2.close().unwrap();
 }
@@ -944,11 +1376,22 @@ fn test_isolation_append_id_zero_is_noop() {
 fn test_head_series_chunk_race() {
     for _ in 0..10 {
         let dir = tempfile::tempdir().unwrap();
-        let h = Arc::new(Head::open(dir.path(), HeadOptions { chunk_range_ms: 1000, ..HeadOptions::default() }, i64::MIN).unwrap());
+        let h = Arc::new(
+            Head::open(
+                dir.path(),
+                HeadOptions {
+                    chunk_range_ms: 1000,
+                    ..HeadOptions::default()
+                },
+                i64::MIN,
+            )
+            .unwrap(),
+        );
         let mut app = h.appender();
         let r = app.append_float(None, &[("foo2", "bar")], 5, 0.0).unwrap();
         for ts in 6..11i64 {
-            app.append_float(Some(r), &[("foo2", "bar")], ts, 0.0).unwrap();
+            app.append_float(Some(r), &[("foo2", "bar")], ts, 0.0)
+                .unwrap();
         }
         app.commit().unwrap();
         let h_bg = Arc::clone(&h);
@@ -968,11 +1411,13 @@ fn test_head_series_chunk_race() {
 #[test]
 fn test_isolation_seek() {
     let dir = tempfile::tempdir().unwrap();
-    let db = Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO).unwrap();
+    let db = Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO)
+        .unwrap();
     {
         let mut app = db.appender();
         for ts in 1..=10i64 {
-            app.append_float(None, &[("foo", "bar")], ts, ts as f64).unwrap();
+            app.append_float(None, &[("foo", "bar")], ts, ts as f64)
+                .unwrap();
         }
         app.commit().unwrap();
     }
@@ -980,8 +1425,14 @@ fn test_isolation_seek() {
     let p_untrimmed = db.querier(0, 100).prepare_select_chunks(&m, false).unwrap();
     let p_trimmed = db.querier(3, 100).prepare_select_chunks(&m, false).unwrap();
     // Test querying existing committed range and seek behavior on decoded chunk iterator.
-    let res_u = db.querier(0, 100).execute_prepared_select(p_untrimmed, false).unwrap();
-    let res_t = db.querier(3, 100).execute_prepared_select(p_trimmed, false).unwrap();
+    let res_u = db
+        .querier(0, 100)
+        .execute_prepared_select(p_untrimmed, false)
+        .unwrap();
+    let res_t = db
+        .querier(3, 100)
+        .execute_prepared_select(p_trimmed, false)
+        .unwrap();
     assert_eq!(res_u.len(), 1);
     assert_eq!(res_t.len(), 1);
     let mut xc = XorChunk::new();
@@ -1013,20 +1464,34 @@ fn test_head_label_values_with_matchers() {
     for i in 0..100 {
         let t = format!("value{}", i / 10);
         let u = format!("value{i}");
-        app.append_float(None, &[("tens", &t), ("unique", &u)], 100, 0.0).unwrap();
+        app.append_float(None, &[("tens", &t), ("unique", &u)], 100, 0.0)
+            .unwrap();
     }
     app.commit().unwrap();
 
     assert_eq!(
-        head.label_values("tens", &[LabelMatcher::new(MatchType::Equal, "unique", "value35").unwrap()]).unwrap(),
+        head.label_values(
+            "tens",
+            &[LabelMatcher::new(MatchType::Equal, "unique", "value35").unwrap()]
+        )
+        .unwrap(),
         vec!["value3"]
     );
     assert_eq!(
-        head.label_values("tens", &[LabelMatcher::new(MatchType::RegexMatch, "unique", "value[5-7]5").unwrap()]).unwrap(),
+        head.label_values(
+            "tens",
+            &[LabelMatcher::new(MatchType::RegexMatch, "unique", "value[5-7]5").unwrap()]
+        )
+        .unwrap(),
         vec!["value5", "value6", "value7"]
     );
     assert_eq!(
-        head.label_values("unique", &[LabelMatcher::new(MatchType::Equal, "tens", "value1").unwrap()]).unwrap().len(),
+        head.label_values(
+            "unique",
+            &[LabelMatcher::new(MatchType::Equal, "tens", "value1").unwrap()]
+        )
+        .unwrap()
+        .len(),
         10
     );
     head.close().unwrap();
@@ -1041,12 +1506,16 @@ fn test_head_label_names_with_matchers() {
     let mut app = head.appender();
     for i in 0..100 {
         let lv = format!("label_value{i}");
-        app.append_float(None, &[(&format!("label_name{i}"), &lv)], 100, 0.0).unwrap();
+        app.append_float(None, &[(&format!("label_name{i}"), &lv)], 100, 0.0)
+            .unwrap();
     }
     app.commit().unwrap();
     assert_eq!(head.label_names(&[]).unwrap().len(), 100);
     assert_eq!(
-        head.label_names(&[LabelMatcher::new(MatchType::Equal, "label_name5", "label_value5").unwrap()]).unwrap(),
+        head.label_names(&[
+            LabelMatcher::new(MatchType::Equal, "label_name5", "label_value5").unwrap()
+        ])
+        .unwrap(),
         vec!["label_name5"]
     );
     head.close().unwrap();
@@ -1080,7 +1549,11 @@ fn test_head_compactable() {
         (false, 3, 19, false),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let opts = HeadOptions { chunk_range_ms: 20, timely_compaction: timely, ..HeadOptions::default() };
+        let opts = HeadOptions {
+            chunk_range_ms: 20,
+            timely_compaction: timely,
+            ..HeadOptions::default()
+        };
         let head = Head::open(dir.path(), opts, i64::MIN).unwrap();
         let mut app = head.appender();
         app.append_float(None, &[("a", "b")], min_t, 0.0).unwrap();
@@ -1133,7 +1606,10 @@ fn test_iterator_seek_into_buffer() {
 #[test]
 fn test_chunk_not_found_head_gc_race() {
     let dir = tempfile::tempdir().unwrap();
-    let db = Arc::new(Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO).unwrap());
+    let db = Arc::new(
+        Tsdb::open_with_reload_interval(dir.path(), TsdbOptions::default(), Duration::ZERO)
+            .unwrap(),
+    );
     db.disable_compactions();
     let mut maxt = 0i64;
     {
@@ -1170,7 +1646,13 @@ fn test_querier_does_not_block_head_truncation() {
         let db = Arc::new(
             Tsdb::open_with_reload_interval(
                 dir.path(),
-                TsdbOptions { head: HeadOptions { ooo_time_window_ms: max_t, ..HeadOptions::default() }, ..TsdbOptions::default() },
+                TsdbOptions {
+                    head: HeadOptions {
+                        ooo_time_window_ms: max_t,
+                        ..HeadOptions::default()
+                    },
+                    ..TsdbOptions::default()
+                },
                 Duration::ZERO,
             )
             .unwrap(),
@@ -1191,7 +1673,8 @@ fn test_querier_does_not_block_head_truncation() {
         }
         db.head().begin_memory_truncation(trunc_time);
         for (mint, maxt) in [(1000, 2500), (500, 1500)] {
-            let (should_close, get_new, new_mint) = db.head().is_querier_colliding_with_truncation(mint, maxt);
+            let (should_close, get_new, new_mint) =
+                db.head().is_querier_colliding_with_truncation(mint, maxt);
             assert!(should_close);
             assert_eq!(new_mint, trunc_time);
             if mint < trunc_time && maxt >= trunc_time {
@@ -1212,7 +1695,14 @@ fn test_query_ooo_head_during_truncate() {
     let db = Arc::new(
         Tsdb::open_with_reload_interval(
             dir.path(),
-            TsdbOptions { head: HeadOptions { ooo_time_window_ms: max_t, chunk_range_ms: max_t / 2, ..HeadOptions::default() }, ..TsdbOptions::default() },
+            TsdbOptions {
+                head: HeadOptions {
+                    ooo_time_window_ms: max_t,
+                    chunk_range_ms: max_t / 2,
+                    ..HeadOptions::default()
+                },
+                ..TsdbOptions::default()
+            },
             Duration::ZERO,
         )
         .unwrap(),
@@ -1245,7 +1735,10 @@ fn test_query_ooo_head_during_truncate() {
 #[test]
 fn test_snapshot_unknown_encoding_falls_back_to_wal() {
     let dir = tempfile::tempdir().unwrap();
-    let opts = HeadOptions { chunk_range_ms: 480, ..HeadOptions::default() };
+    let opts = HeadOptions {
+        chunk_range_ms: 480,
+        ..HeadOptions::default()
+    };
     let h = Head::open_with_snapshot(dir.path(), opts.clone(), i64::MIN, true).unwrap();
     {
         let mut app = h.appender();
@@ -1266,12 +1759,19 @@ fn test_snapshot_unknown_encoding_falls_back_to_wal() {
     let reg = Arc::new(prometheus::Registry::new());
     let h2 = Head::open_with_snapshot(
         dir.path(),
-        HeadOptions { chunk_range_ms: 480, registry: Some(Arc::clone(&reg)), ..HeadOptions::default() },
+        HeadOptions {
+            chunk_range_ms: 480,
+            registry: Some(Arc::clone(&reg)),
+            ..HeadOptions::default()
+        },
         i64::MIN,
         true,
     )
     .unwrap();
-    assert_eq!(metric_value(&reg, "prometheus_tsdb_snapshot_replay_error_total", &[]), 1.0);
+    assert_eq!(
+        metric_value(&reg, "prometheus_tsdb_snapshot_replay_error_total", &[]),
+        1.0
+    );
     assert_eq!(h2.num_series(), 1);
     h2.close().unwrap();
 }

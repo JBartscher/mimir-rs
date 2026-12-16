@@ -135,7 +135,8 @@ fn write_format_v1_index(
     }
 
     // Deliberately reverse postings order so the V1 postings offset table is unsorted on disk.
-    let mut postings_entries: Vec<((String, String), Vec<u32>)> = postings_acc.into_iter().collect();
+    let mut postings_entries: Vec<((String, String), Vec<u32>)> =
+        postings_acc.into_iter().collect();
     postings_entries.reverse();
 
     let toc_label_indices = buf.len() as u64;
@@ -263,7 +264,10 @@ fn s4_02_format_v1_block_open_query_tombstones_and_compact_to_v2() {
 
     let q = TsdbQuerier::new(None, vec![Arc::clone(&blk)], 0, 5_000);
     assert_eq!(q.label_names(&[]).unwrap(), vec!["__name__", "job"]);
-    assert_eq!(q.label_values("job", None, &[]).unwrap(), vec!["api", "worker"]);
+    assert_eq!(
+        q.label_values("job", None, &[]).unwrap(),
+        vec!["api", "worker"]
+    );
 
     let m_all = [LabelMatcher::new(MatchType::Equal, "__name__", "v1_http_reqs").unwrap()];
     let res = q.select(true, &m_all).unwrap();

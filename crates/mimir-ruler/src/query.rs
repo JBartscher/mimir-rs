@@ -140,7 +140,11 @@ pub trait RuleQueryable: Send + Sync {
 
     /// Evaluates a range-selector expression at `timestamp_ms` and returns the
     /// raw matrix. Used by RestoreForState to read `ALERTS_FOR_STATE`.
-    async fn select_series(&self, _query: &str, _timestamp_ms: i64) -> Result<Vec<RuleSeries>, String> {
+    async fn select_series(
+        &self,
+        _query: &str,
+        _timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
         Err("this queryable does not support selecting series".into())
     }
 
@@ -224,7 +228,10 @@ impl RuleQueryable for TenantRuleQueryable {
 
     async fn instant_query(&self, query: &str, timestamp_ms: i64) -> Result<QueryResult, String> {
         if let Some(metrics) = &self.metrics {
-            metrics.total_queries.with_label_values(&[&self.tenant]).inc();
+            metrics
+                .total_queries
+                .with_label_values(&[&self.tenant])
+                .inc();
         }
         let result = self
             .inner
@@ -241,7 +248,11 @@ impl RuleQueryable for TenantRuleQueryable {
         result
     }
 
-    async fn select_series(&self, query: &str, timestamp_ms: i64) -> Result<Vec<RuleSeries>, String> {
+    async fn select_series(
+        &self,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
         self.inner
             .select_series_for_tenant(&self.tenant, query, timestamp_ms)
             .await
@@ -254,7 +265,10 @@ impl RuleQueryable for TenantRuleQueryable {
         timestamp_ms: i64,
     ) -> Result<QueryResult, String> {
         if let Some(metrics) = &self.metrics {
-            metrics.total_queries.with_label_values(&[&self.tenant]).inc();
+            metrics
+                .total_queries
+                .with_label_values(&[&self.tenant])
+                .inc();
         }
         let result = self
             .inner
@@ -420,7 +434,9 @@ pub trait RulePusher: Send + Sync {
         tenant: &str,
         write: RuleWrite,
     ) -> Result<RuleWriteResponse, (String, bool)> {
-        self.push_for_tenant(tenant, write).await.map_err(|err| (err, false))
+        self.push_for_tenant(tenant, write)
+            .await
+            .map_err(|err| (err, false))
     }
 }
 
@@ -537,10 +553,8 @@ impl RuleQueryable for ClassicRuleQueryable {
                 timestamp_ms,
             )
             .map_err(|e| e.to_string())?;
-        let result = mimir_proto::client::streaming::with_unlimited_memory_tracker(
-            async { q.exec() },
-        )
-        .await;
+        let result =
+            mimir_proto::client::streaming::with_unlimited_memory_tracker(async { q.exec() }).await;
         if let Some(error) = result.error {
             return Err(error.to_string());
         }
@@ -577,7 +591,11 @@ impl RuleQueryable for ClassicRuleQueryable {
         })
     }
 
-    async fn select_series(&self, query: &str, timestamp_ms: i64) -> Result<Vec<RuleSeries>, String> {
+    async fn select_series(
+        &self,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
         let q = self
             .engine
             .new_instant_query(
@@ -587,10 +605,8 @@ impl RuleQueryable for ClassicRuleQueryable {
                 timestamp_ms,
             )
             .map_err(|e| e.to_string())?;
-        let result = mimir_proto::client::streaming::with_unlimited_memory_tracker(
-            async { q.exec() },
-        )
-        .await;
+        let result =
+            mimir_proto::client::streaming::with_unlimited_memory_tracker(async { q.exec() }).await;
         if let Some(error) = result.error {
             return Err(error.to_string());
         }
@@ -665,10 +681,8 @@ impl RuleQueryable for StreamingRuleQueryable {
             .engine
             .new_instant_query(Arc::clone(&self.storage), query, timestamp_ms)
             .map_err(|e| e.to_string())?;
-        let result = mimir_proto::client::streaming::with_unlimited_memory_tracker(
-            async { q.exec() },
-        )
-        .await;
+        let result =
+            mimir_proto::client::streaming::with_unlimited_memory_tracker(async { q.exec() }).await;
         if let Some(error) = result.error {
             return Err(error);
         }
@@ -704,15 +718,17 @@ impl RuleQueryable for StreamingRuleQueryable {
         })
     }
 
-    async fn select_series(&self, query: &str, timestamp_ms: i64) -> Result<Vec<RuleSeries>, String> {
+    async fn select_series(
+        &self,
+        query: &str,
+        timestamp_ms: i64,
+    ) -> Result<Vec<RuleSeries>, String> {
         let mut q = self
             .engine
             .new_instant_query(Arc::clone(&self.storage), query, timestamp_ms)
             .map_err(|e| e.to_string())?;
-        let result = mimir_proto::client::streaming::with_unlimited_memory_tracker(
-            async { q.exec() },
-        )
-        .await;
+        let result =
+            mimir_proto::client::streaming::with_unlimited_memory_tracker(async { q.exec() }).await;
         q.close();
         if let Some(error) = result.error {
             return Err(error);
@@ -807,8 +823,10 @@ where
                     negative_buckets: h.negative_buckets,
                     custom_values: h.custom_values,
                 };
-                ts.histograms
-                    .push(from_histogram_to_histogram_proto(sample.timestamp_ms, &prom_h));
+                ts.histograms.push(from_histogram_to_histogram_proto(
+                    sample.timestamp_ms,
+                    &prom_h,
+                ));
             } else if let Some(fh) = sample.histogram {
                 let prom_fh = PromFloatHistogram {
                     counter_reset_hint: fh.counter_reset_hint as i32,

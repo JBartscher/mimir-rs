@@ -17,7 +17,9 @@ fn convert(ctx: &crate::kingpin::Context) -> Result<()> {
     let yaml_file = ctx.flag("yaml-file");
     let flags_file = ctx.flag("flags-file");
     if yaml_file.is_empty() && flags_file.is_empty() {
-        return Err(anyhow!("provide at least one of --yaml-file or --flags-file"));
+        return Err(anyhow!(
+            "provide at least one of --yaml-file or --flags-file"
+        ));
     }
     let yaml_contents = match std::fs::read(yaml_file) {
         Ok(bytes) => bytes,
@@ -48,11 +50,24 @@ fn convert(ctx: &crate::kingpin::Context) -> Result<()> {
     )
     .map_err(|err| anyhow!("could not convert configuration: {err}"))?;
     out_flags.sort();
-    write_output(ctx.flag("yaml-out"), &format!("{yaml}
-"))?;
-    write_output(ctx.flag("flags-out"), &format!("{}
-", out_flags.join("
-")))?;
+    write_output(
+        ctx.flag("yaml-out"),
+        &format!(
+            "{yaml}
+"
+        ),
+    )?;
+    write_output(
+        ctx.flag("flags-out"),
+        &format!(
+            "{}
+",
+            out_flags.join(
+                "
+"
+            )
+        ),
+    )?;
     if ctx.bool("verbose") {
         let mut notices_out = String::new();
         for param in notices.removed_parameters {

@@ -120,11 +120,22 @@ fn time_retention() {
             .map(|b| (b.min_time(), b.max_time()))
             .collect();
         assert_eq!(act, exp.to_vec(), "{name}");
-        assert_eq!(metric(&reg, "prometheus_tsdb_time_retentions_total"), 1.0, "{name}");
-        assert_eq!(metric(&reg, "prometheus_tsdb_blocks_loaded"), exp.len() as f64, "{name}");
+        assert_eq!(
+            metric(&reg, "prometheus_tsdb_time_retentions_total"),
+            1.0,
+            "{name}"
+        );
+        assert_eq!(
+            metric(&reg, "prometheus_tsdb_blocks_loaded"),
+            exp.len() as f64,
+            "{name}"
+        );
         assert_eq!(metric(&reg, "prometheus_tsdb_reloads_total"), 1.0, "{name}");
         let bytes: u64 = db.blocks().iter().map(|b| b.size()).sum();
-        assert_eq!(metric(&reg, "prometheus_tsdb_storage_blocks_bytes"), bytes as f64);
+        assert_eq!(
+            metric(&reg, "prometheus_tsdb_storage_blocks_bytes"),
+            bytes as f64
+        );
         assert!(bytes > 0);
         // Deleted blocks are gone from disk, without leftover `.tmp-for-deletion` dirs.
         let names: Vec<String> = fs::read_dir(dir.path())
@@ -150,7 +161,11 @@ fn open_various_block_states() {
     fs::remove_file(ignored.join("meta.json")).unwrap();
 
     // Tmp blocks during creation / deletion and pre-2.21 tmp blocks are removed on start.
-    for (mint, suffix) in [(30, ".tmp-for-creation"), (40, ".tmp-for-deletion"), (50, ".tmp")] {
+    for (mint, suffix) in [
+        (30, ".tmp-for-creation"),
+        (40, ".tmp-for-deletion"),
+        (50, ".tmp"),
+    ] {
         let d = create_block(tmp, mint, mint + 10);
         let mut t = d.clone().into_os_string();
         t.push(suffix);
@@ -164,7 +179,13 @@ fn open_various_block_states() {
     let compacted = create_block(tmp, 50, 55);
     expected_removed.push(compacted.clone());
     let mut m = read_meta_file(&ok).unwrap();
-    let compacted_id: Ulid = compacted.file_name().unwrap().to_str().unwrap().parse().unwrap();
+    let compacted_id: Ulid = compacted
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     for id in [
         compacted_id,
         Ulid::from_parts(1, 0),
@@ -186,7 +207,11 @@ fn open_various_block_states() {
     fs::create_dir_all(&tmp_chunk_snapshot).unwrap();
 
     let db = Tsdb::open(tmp, TsdbOptions::default()).unwrap();
-    let mut loaded: Vec<PathBuf> = db.blocks().iter().map(|b| tmp.join(b.ulid().to_string())).collect();
+    let mut loaded: Vec<PathBuf> = db
+        .blocks()
+        .iter()
+        .map(|b| tmp.join(b.ulid().to_string()))
+        .collect();
     loaded.sort();
     expected_loaded.sort();
     assert_eq!(loaded, expected_loaded);
@@ -196,7 +221,10 @@ fn open_various_block_states() {
     for r in &expected_removed {
         assert!(!r.exists(), "{} should have been removed", r.display());
     }
-    assert!(ignored.exists(), "dir without meta.json is ignored, not removed");
+    assert!(
+        ignored.exists(),
+        "dir without meta.json is ignored, not removed"
+    );
     assert!(!tmp_checkpoint.exists());
     assert!(!tmp_chunk_snapshot.exists());
 }
@@ -205,10 +233,34 @@ fn open_various_block_states() {
 #[test]
 fn head_compactable() {
     let cases = [
-        ("with timely compaction, compaction allowed", true, 19, 31, true),
-        ("with timely compaction, compaction not allowed", true, 9, 17, false),
-        ("without timely compaction, compaction allowed", false, 1, 32, true),
-        ("without timely compaction, compaction not allowed", false, 3, 19, false),
+        (
+            "with timely compaction, compaction allowed",
+            true,
+            19,
+            31,
+            true,
+        ),
+        (
+            "with timely compaction, compaction not allowed",
+            true,
+            9,
+            17,
+            false,
+        ),
+        (
+            "without timely compaction, compaction allowed",
+            false,
+            1,
+            32,
+            true,
+        ),
+        (
+            "without timely compaction, compaction not allowed",
+            false,
+            3,
+            19,
+            false,
+        ),
     ];
     for (name, timely, mint, maxt, exp) in cases {
         let dir = tempfile::tempdir().unwrap();
@@ -250,7 +302,8 @@ fn ooo_compaction_writes_one_block_per_aligned_range() {
     let base = 100 * DAY;
     {
         let mut app = db.appender();
-        app.append_float(None, &[("foo", "bar")], base + 10 * HOUR, 0.0).unwrap();
+        app.append_float(None, &[("foo", "bar")], base + 10 * HOUR, 0.0)
+            .unwrap();
         app.commit().unwrap();
     }
     // OOO samples crossing three 2h block boundaries: [base+1h, base+6h30m].
@@ -258,7 +311,8 @@ fn ooo_compaction_writes_one_block_per_aligned_range() {
     let mut t = base + HOUR;
     while t <= base + 6 * HOUR + 30 * 60 * 1000 {
         let mut app = db.appender();
-        app.append_float(None, &[("foo", "bar")], t, t as f64).unwrap();
+        app.append_float(None, &[("foo", "bar")], t, t as f64)
+            .unwrap();
         app.commit().unwrap();
         exp.push((t, t as f64));
         t += 30 * 60 * 1000;
@@ -316,7 +370,8 @@ fn bigger_blocks_for_old_ooo_data() {
     let mut ts = curr_day_start - 5 * DAY;
     while ts < in_order_ts {
         let mut app = db.appender();
-        app.append_float(None, &[("foo", "bar")], ts, ts as f64).unwrap();
+        app.append_float(None, &[("foo", "bar")], ts, ts as f64)
+            .unwrap();
         app.commit().unwrap();
         exp.push((ts, ts as f64));
         ts += HOUR;
@@ -326,7 +381,10 @@ fn bigger_blocks_for_old_ooo_data() {
     // 5 OOO blocks from the last 5 days + 3 OOO blocks for the 6h of curr day (2h blocks).
     let blocks = db.blocks();
     assert_eq!(blocks.len(), 8);
-    let day_blocks = blocks.iter().filter(|b| b.max_time() - b.min_time() == DAY).count();
+    let day_blocks = blocks
+        .iter()
+        .filter(|b| b.max_time() - b.min_time() == DAY)
+        .count();
     assert_eq!(day_blocks, 5);
     for b in &blocks {
         let size = b.max_time() - b.min_time();
@@ -376,12 +434,23 @@ fn truncate_wal_counts_corruption_and_failed_checkpoint() {
     f.write_all_at(&[0xff], 7).unwrap();
     drop(f);
 
-    let err = head.truncate_wal(100).expect_err("checkpoint over a corrupted segment");
+    let err = head
+        .truncate_wal(100)
+        .expect_err("checkpoint over a corrupted segment");
     assert!(err.to_string().contains("corruption"), "{err}");
     assert_eq!(metric(&reg, "prometheus_tsdb_wal_corruptions_total"), 1.0);
-    assert_eq!(metric(&reg, "prometheus_tsdb_checkpoint_creations_total"), 1.0);
-    assert_eq!(metric(&reg, "prometheus_tsdb_checkpoint_creations_failed_total"), 1.0);
-    assert_eq!(metric(&reg, "prometheus_tsdb_checkpoint_deletions_total"), 0.0);
+    assert_eq!(
+        metric(&reg, "prometheus_tsdb_checkpoint_creations_total"),
+        1.0
+    );
+    assert_eq!(
+        metric(&reg, "prometheus_tsdb_checkpoint_creations_failed_total"),
+        1.0
+    );
+    assert_eq!(
+        metric(&reg, "prometheus_tsdb_checkpoint_deletions_total"),
+        0.0
+    );
     head.close().unwrap();
 }
 
@@ -412,11 +481,23 @@ fn truncate_wal_success_metrics() {
     }
     let head = Head::open(dir.path(), opts, 0).unwrap();
     head.truncate_wal(100).unwrap();
-    assert_eq!(metric(&reg, "prometheus_tsdb_checkpoint_creations_total"), 1.0);
-    assert_eq!(metric(&reg, "prometheus_tsdb_checkpoint_creations_failed_total"), 0.0);
-    assert_eq!(metric(&reg, "prometheus_tsdb_checkpoint_deletions_total"), 1.0);
+    assert_eq!(
+        metric(&reg, "prometheus_tsdb_checkpoint_creations_total"),
+        1.0
+    );
+    assert_eq!(
+        metric(&reg, "prometheus_tsdb_checkpoint_creations_failed_total"),
+        0.0
+    );
+    assert_eq!(
+        metric(&reg, "prometheus_tsdb_checkpoint_deletions_total"),
+        1.0
+    );
     assert_eq!(metric(&reg, "prometheus_tsdb_wal_truncations_total"), 1.0);
-    assert_eq!(metric(&reg, "prometheus_tsdb_wal_truncations_failed_total"), 0.0);
+    assert_eq!(
+        metric(&reg, "prometheus_tsdb_wal_truncations_failed_total"),
+        0.0
+    );
     let s = reg
         .gather()
         .into_iter()
@@ -425,6 +506,9 @@ fn truncate_wal_success_metrics() {
     assert_eq!(s.get_metric()[0].get_summary().get_sample_count(), 1);
     // A second truncation to the same time is a no-op.
     head.truncate_wal(100).unwrap();
-    assert_eq!(metric(&reg, "prometheus_tsdb_checkpoint_creations_total"), 1.0);
+    assert_eq!(
+        metric(&reg, "prometheus_tsdb_checkpoint_creations_total"),
+        1.0
+    );
     head.close().unwrap();
 }

@@ -103,7 +103,13 @@ impl SourceIps {
     }
 
     fn get_ip(&self, headers: &HeaderMap) -> Vec<String> {
-        let get = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let get = |n: &str| {
+            headers
+                .get(n)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string()
+        };
         if let Some((header, re)) = &self.custom {
             let h = get(header);
             if h.is_empty() {
@@ -115,7 +121,8 @@ impl SourceIps {
         static XFF: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
         let fwd = get("Forwarded");
         if !fwd.is_empty() {
-            let re = FORWARDED.get_or_init(|| Regex::new(r#"(?i)(?:for=)(?: *"?([^;,]+)"? *)"#).expect("valid"));
+            let re = FORWARDED
+                .get_or_init(|| Regex::new(r#"(?i)(?:for=)(?: *"?([^;,]+)"? *)"#).expect("valid"));
             return self.extract_header(&fwd, re);
         }
         let real = get("X-Real-IP");
@@ -132,7 +139,11 @@ impl SourceIps {
 
     /// `SourceIPExtractor.Get`.
     pub fn get(&self, headers: &HeaderMap, remote: &str) -> String {
-        let hosts: Vec<String> = self.get_ip(headers).iter().map(|a| extract_host(a)).collect();
+        let hosts: Vec<String> = self
+            .get_ip(headers)
+            .iter()
+            .map(|a| extract_host(a))
+            .collect();
         let fwd = hosts.join(", ");
         if fwd.is_empty() {
             if remote.is_empty() {
@@ -159,7 +170,9 @@ fn extract_host(address: &str) -> String {
         return sa.ip().to_string();
     }
     match address.rsplit_once(':') {
-        Some((h, _)) if !h.is_empty() => h.trim_start_matches('[').trim_end_matches(']').to_string(),
+        Some((h, _)) if !h.is_empty() => {
+            h.trim_start_matches('[').trim_end_matches(']').to_string()
+        }
         _ => address.to_string(),
     }
 }
@@ -174,7 +187,12 @@ pub struct HttpClusterValidation {
 }
 
 impl HttpClusterValidation {
-    pub fn new(allowed: Vec<String>, soft: bool, excluded_paths: &[String], excluded_uas: &[String]) -> anyhow::Result<Self> {
+    pub fn new(
+        allowed: Vec<String>,
+        soft: bool,
+        excluded_paths: &[String],
+        excluded_uas: &[String],
+    ) -> anyhow::Result<Self> {
         if allowed.is_empty() {
             anyhow::bail!("no cluster labels provided");
         }
@@ -255,12 +273,14 @@ fn is_method_mismatch_before_run(req: &Request, cfg: &HttpMiddlewareConfig) -> b
         }
         "/ingester/prepare-shutdown"
         | "/ingester/prepare-partition-downscale"
-        | "/ingester/prepare-instance-ring-downscale" => {
-            !matches!(*m, http::Method::GET | http::Method::POST | http::Method::DELETE)
-        }
-        "/ingester/unregister-on-shutdown" => {
-            !matches!(*m, http::Method::GET | http::Method::PUT | http::Method::DELETE)
-        }
+        | "/ingester/prepare-instance-ring-downscale" => !matches!(
+            *m,
+            http::Method::GET | http::Method::POST | http::Method::DELETE
+        ),
+        "/ingester/unregister-on-shutdown" => !matches!(
+            *m,
+            http::Method::GET | http::Method::PUT | http::Method::DELETE
+        ),
         "/ingester/shutdown" => *m != http::Method::POST,
         "/services"
         | "/config"
@@ -291,8 +311,17 @@ fn route_name(req: &Request) -> Option<String> {
 }
 
 fn is_ws_handshake(headers: &HeaderMap) -> bool {
-    let get = |n: header::HeaderName| headers.get(n).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
-    get(header::UPGRADE) == "websocket" && get(header::CONNECTION).split(',').any(|p| p.trim() == "upgrade")
+    let get = |n: header::HeaderName| {
+        headers
+            .get(n)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    get(header::UPGRADE) == "websocket"
+        && get(header::CONNECTION)
+            .split(',')
+            .any(|p| p.trim() == "upgrade")
 }
 
 fn dump_headers(headers: &HeaderMap, exclude: &[String]) -> String {
@@ -367,7 +396,11 @@ fn build_http_span_attributes(
             value: SpanAttrValue::String(url_path.to_string()),
         });
     }
-    if let Some(ua) = req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()) {
+    if let Some(ua) = req
+        .headers()
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+    {
         if !ua.is_empty() {
             attrs.push(SpanAttribute {
                 key: "user_agent.original".to_string(),
@@ -454,7 +487,11 @@ fn build_http_span_attributes(
 }
 
 /// The dskit HTTP middleware chain (`Tracer` + `Log` + `Instrument` + cluster validation).
-pub async fn dskit_http_middleware(State(cfg): State<Arc<HttpMiddlewareConfig>>, mut req: Request, next: Next) -> Response {
+pub async fn dskit_http_middleware(
+    State(cfg): State<Arc<HttpMiddlewareConfig>>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let Some(served) = req.extensions().get::<ServedOverHttp>().copied() else {
         return next.run(req).await;
     };
@@ -475,12 +512,19 @@ pub async fn dskit_http_middleware(State(cfg): State<Arc<HttpMiddlewareConfig>>,
         .unwrap_or_else(|| req.uri().to_string());
     let ws = is_ws_handshake(req.headers());
     let remote = served.remote_addr.to_string();
-    let source_ips = cfg.log_source_ips.as_ref().map(|s| s.get(req.headers(), &remote));
-    let headers_dump = cfg.log_request_headers.then(|| dump_headers(req.headers(), &cfg.exclude_headers));
+    let source_ips = cfg
+        .log_source_ips
+        .as_ref()
+        .map(|s| s.get(req.headers(), &remote));
+    let headers_dump = cfg
+        .log_request_headers
+        .then(|| dump_headers(req.headers(), &cfg.exclude_headers));
 
     let extracted_trace = extract_from_http_headers(req.headers());
-    let (span_ctx, parent_span_id) = start_server_span_context(&extracted_trace, cfg.create_new_traces);
-    let should_export = span_ctx.is_sampled() && global_tracing().is_some_and(|t| t.exporter.is_some());
+    let (span_ctx, parent_span_id) =
+        start_server_span_context(&extracted_trace, cfg.create_new_traces);
+    let should_export =
+        span_ctx.is_sampled() && global_tracing().is_some_and(|t| t.exporter.is_some());
     let (span_attrs, span_overflow_event) = if should_export {
         build_http_span_attributes(
             &req,
@@ -528,11 +572,13 @@ pub async fn dskit_http_middleware(State(cfg): State<Arc<HttpMiddlewareConfig>>,
     let read = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let (parts, body) = req.into_parts();
     let read_c = Arc::clone(&read);
-    let body = Body::new(TrackedBody::new(body).on_frame(Box::new(move |f: &Frame<Bytes>| {
-        if let Some(d) = f.data_ref() {
-            read_c.fetch_add(d.len() as u64, std::sync::atomic::Ordering::Relaxed);
-        }
-    })));
+    let body = Body::new(
+        TrackedBody::new(body).on_frame(Box::new(move |f: &Frame<Bytes>| {
+            if let Some(d) = f.data_ref() {
+                read_c.fetch_add(d.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+        })),
+    );
     let req = Request::from_parts(parts, body);
 
     let resp = with_trace_context(span_ctx.clone(), async {
@@ -554,7 +600,8 @@ pub async fn dskit_http_middleware(State(cfg): State<Arc<HttpMiddlewareConfig>>,
         route
     };
     let code = status.as_u16();
-    let capture_body = !(100..500).contains(&code) && code != 502 && code != 503 && !(200..300).contains(&code);
+    let capture_body =
+        !(100..500).contains(&code) && code != 502 && code != 503 && !(200..300).contains(&code);
     let written = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let captured: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let (w, cap) = (Arc::clone(&written), Arc::clone(&captured));
@@ -649,10 +696,24 @@ pub async fn dskit_http_middleware(State(cfg): State<Arc<HttpMiddlewareConfig>>,
         if let Some(g) = inflight {
             g.dec();
         }
-        log_request(&cfg2, &method, &uri, code, elapsed, ws, &captured.lock(), source_ips.as_deref(), headers_dump.as_deref(), &span_ctx);
+        log_request(
+            &cfg2,
+            &method,
+            &uri,
+            code,
+            elapsed,
+            ws,
+            &captured.lock(),
+            source_ips.as_deref(),
+            headers_dump.as_deref(),
+            &span_ctx,
+        );
     });
     let (parts, body) = resp.into_parts();
-    Response::from_parts(parts, Body::new(TrackedBody::new(body).on_frame(on_frame).on_done(on_done)))
+    Response::from_parts(
+        parts,
+        Body::new(TrackedBody::new(body).on_frame(on_frame).on_done(on_done)),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -674,7 +735,11 @@ fn log_request(
     }
     let dur = GoDuration(elapsed.as_nanos() as i64).to_string();
     let (level, msg) = if (100..500).contains(&code) || code == 502 || code == 503 {
-        let lvl = if cfg.log_request_at_info_level { LogLevel::Info } else { LogLevel::Debug };
+        let lvl = if cfg.log_request_at_info_level {
+            LogLevel::Info
+        } else {
+            LogLevel::Debug
+        };
         let msg = match headers {
             Some(h) => format!("{method} {uri} ({code}) {dur} ws: {ws}; {h}"),
             None => format!("{method} {uri} ({code}) {dur}"),
@@ -713,7 +778,13 @@ fn check_cluster(
     if cv.excluded_path.is_match(path) {
         return None;
     }
-    let get = |n: &str| req.headers().get(n).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let get = |n: &str| {
+        req.headers()
+            .get(n)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    };
     if let Some(re) = &cv.excluded_user_agent {
         if re.is_match(&get("User-Agent")) {
             return None;
@@ -730,14 +801,25 @@ fn check_cluster(
     let first = cv.allowed.first().cloned().unwrap_or_default();
     let tenant = get("X-Scope-OrgID");
     let ua = get("User-Agent");
-    let host = req.uri().host().map(|h| h.to_string()).unwrap_or_else(|| get("Host"));
-    let client_addr = req.extensions().get::<ServedOverHttp>().map(|s| s.remote_addr.to_string()).unwrap_or_default();
+    let host = req
+        .uri()
+        .host()
+        .map(|h| h.to_string())
+        .unwrap_or_else(|| get("Host"));
+    let client_addr = req
+        .extensions()
+        .get::<ServedOverHttp>()
+        .map(|s| s.remote_addr.to_string())
+        .unwrap_or_default();
     let (trace_id, trace_sampled) = span_ctx.extract_sampled_trace_id();
     let log = |extra: Vec<(&str, String)>| {
         let mut kvs: Vec<(&str, LogValue<'_>)> = vec![
             ("path", LogValue::from(path)),
             ("method", LogValue::from(req.method().as_str())),
-            ("cluster_validation_labels", LogValue::from(expected.as_str())),
+            (
+                "cluster_validation_labels",
+                LogValue::from(expected.as_str()),
+            ),
             ("soft_validation", LogValue::Bool(cv.soft)),
             ("tenant", LogValue::from(tenant.as_str())),
             ("user_agent", LogValue::from(ua.as_str())),
@@ -753,18 +835,30 @@ fn check_cluster(
         cfg.logger.log_values(LogLevel::Warn, &kvs);
     };
     let err = if values.len() > 1 {
-        cfg.metrics.invalid_cluster_requests.with_label_values(&["http", &route, &first, ""]).inc();
+        cfg.metrics
+            .invalid_cluster_requests
+            .with_label_values(&["http", &route, &first, ""])
+            .inc();
         let e = format!(
             "request header should contain exactly 1 value for key \"X-Cluster\", but it contains [{}]",
             values.join(" ")
         );
-        log(vec![("msg", "detected error during cluster validation label extraction".into()), ("err", e.clone())]);
+        log(vec![
+            (
+                "msg",
+                "detected error during cluster validation label extraction".into(),
+            ),
+            ("err", e.clone()),
+        ]);
         format!("rejected request: {e}")
     } else {
         match values.first().filter(|v| !v.is_empty()) {
             Some(c) if cv.allowed.iter().any(|a| a == c) => return None,
             Some(c) => {
-                cfg.metrics.invalid_cluster_requests.with_label_values(&["http", &route, &first, c]).inc();
+                cfg.metrics
+                    .invalid_cluster_requests
+                    .with_label_values(&["http", &route, &first, c])
+                    .inc();
                 log(vec![
                     ("msg", "request with wrong cluster validation label".into()),
                     ("request_cluster_validation_label", c.clone()),
@@ -772,8 +866,14 @@ fn check_cluster(
                 format!("rejected request with wrong cluster validation label {c:?} - it should be one of {expected}")
             }
             None => {
-                cfg.metrics.invalid_cluster_requests.with_label_values(&["http", &route, &first, ""]).inc();
-                log(vec![("msg", "request with no cluster validation label".into())]);
+                cfg.metrics
+                    .invalid_cluster_requests
+                    .with_label_values(&["http", &route, &first, ""])
+                    .inc();
+                log(vec![(
+                    "msg",
+                    "request with no cluster validation label".into(),
+                )]);
                 format!("rejected request with empty cluster validation label - it should be one of {expected}")
             }
         }
@@ -781,8 +881,16 @@ fn check_cluster(
     if cv.soft {
         return None;
     }
-    let body = serde_json::json!({"cluster_validation_error_message": err, "route": route}).to_string();
-    Some((StatusCode::NETWORK_AUTHENTICATION_REQUIRED, [(header::CONTENT_TYPE, "application/json")], body).into_response())
+    let body =
+        serde_json::json!({"cluster_validation_error_message": err, "route": route}).to_string();
+    Some(
+        (
+            StatusCode::NETWORK_AUTHENTICATION_REQUIRED,
+            [(header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response(),
+    )
 }
 
 #[cfg(test)]
@@ -815,7 +923,8 @@ mod tests {
             fn log(&self, _level: LogLevel, _fields: &[(&str, &str)]) {}
         }
 
-        static SPANS: std::sync::OnceLock<Arc<Mutex<Vec<ExportedSpan>>>> = std::sync::OnceLock::new();
+        static SPANS: std::sync::OnceLock<Arc<Mutex<Vec<ExportedSpan>>>> =
+            std::sync::OnceLock::new();
         let spans = SPANS.get_or_init(|| Arc::new(Mutex::new(Vec::new())));
         {
             let _env_guard = crate::TEST_ENV_LOCK
@@ -875,8 +984,18 @@ mod tests {
                             if mf.get_name() == "cortex_inflight_requests" {
                                 for m in mf.get_metric() {
                                     if m.get_gauge().get_value() > 0.0 {
-                                        let method = m.get_label().iter().find(|l| l.get_name() == "method").map(|l| l.get_value().to_string()).unwrap_or_default();
-                                        let route = m.get_label().iter().find(|l| l.get_name() == "route").map(|l| l.get_value().to_string()).unwrap_or_default();
+                                        let method = m
+                                            .get_label()
+                                            .iter()
+                                            .find(|l| l.get_name() == "method")
+                                            .map(|l| l.get_value().to_string())
+                                            .unwrap_or_default();
+                                        let route = m
+                                            .get_label()
+                                            .iter()
+                                            .find(|l| l.get_name() == "route")
+                                            .map(|l| l.get_value().to_string())
+                                            .unwrap_or_default();
                                         inflight_seen_cb.lock().push((method, route));
                                     }
                                 }
@@ -896,7 +1015,10 @@ mod tests {
             .method(http::Method::HEAD)
             .uri("/ingester/tenants")
             .header("X-Cluster", "prod")
-            .header("traceparent", "00-11111111111111111111111111111111-2222222222222222-01")
+            .header(
+                "traceparent",
+                "00-11111111111111111111111111111111-2222222222222222-01",
+            )
             .body(Body::empty())
             .unwrap();
         req1.extensions_mut().insert(ServedOverHttp {
@@ -905,12 +1027,18 @@ mod tests {
         let resp1 = app.clone().oneshot(req1).await.unwrap();
         assert_eq!(resp1.status(), StatusCode::METHOD_NOT_ALLOWED);
         let _ = resp1.into_body().collect().await.unwrap();
-        assert_eq!(*inflight_seen.lock(), vec![("HEAD".to_string(), "other".to_string())]);
+        assert_eq!(
+            *inflight_seen.lock(),
+            vec![("HEAD".to_string(), "other".to_string())]
+        );
 
         let mut req2 = Request::builder()
             .method(http::Method::DELETE)
             .uri("/config")
-            .header("traceparent", "00-33333333333333333333333333333333-4444444444444444-01")
+            .header(
+                "traceparent",
+                "00-33333333333333333333333333333333-4444444444444444-01",
+            )
             .body(Body::empty())
             .unwrap();
         req2.extensions_mut().insert(ServedOverHttp {
@@ -918,7 +1046,16 @@ mod tests {
         });
         let resp2 = app.clone().oneshot(req2).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::NETWORK_AUTHENTICATION_REQUIRED);
-        let body2 = String::from_utf8(resp2.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        let body2 = String::from_utf8(
+            resp2
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
         let json2: serde_json::Value = serde_json::from_str(&body2).unwrap();
         assert_eq!(json2["route"], "<unknown-route>");
 
@@ -952,14 +1089,8 @@ mod tests {
             fn log(&self, _: LogLevel, _: &[(&str, &str)]) {}
         }
         let reg = Registry::new();
-        let metrics = ServerMetrics::new_with_throughput(
-            &reg,
-            false,
-            false,
-            "processed_bytes",
-            25,
-        )
-        .unwrap();
+        let metrics =
+            ServerMetrics::new_with_throughput(&reg, false, false, "processed_bytes", 25).unwrap();
         let cfg = Arc::new(HttpMiddlewareConfig {
             metrics,
             logger: Arc::new(NoopLogger),
@@ -980,14 +1111,26 @@ mod tests {
             .route(
                 "/fast",
                 get(|| async {
-                    ([(http::header::HeaderName::from_static("server-timing"), "processed_bytes;val=1000")], "ok")
+                    (
+                        [(
+                            http::header::HeaderName::from_static("server-timing"),
+                            "processed_bytes;val=1000",
+                        )],
+                        "ok",
+                    )
                 }),
             )
             .route(
                 "/slow",
                 get(|| async {
                     tokio::time::sleep(Duration::from_millis(40)).await;
-                    ([(http::header::HeaderName::from_static("server-timing"), "processed_bytes;val=2048")], "ok")
+                    (
+                        [(
+                            http::header::HeaderName::from_static("server-timing"),
+                            "processed_bytes;val=2048",
+                        )],
+                        "ok",
+                    )
                 }),
             )
             .layer(axum::middleware::from_fn_with_state(
@@ -996,7 +1139,11 @@ mod tests {
             ));
 
         // Fast request (< 25ms cutoff) must NOT observe request_throughput.
-        let mut r_fast = Request::builder().method("GET").uri("/fast").body(Body::empty()).unwrap();
+        let mut r_fast = Request::builder()
+            .method("GET")
+            .uri("/fast")
+            .body(Body::empty())
+            .unwrap();
         r_fast.extensions_mut().insert(ServedOverHttp {
             remote_addr: "127.0.0.1:12345".parse().unwrap(),
         });
@@ -1010,7 +1157,11 @@ mod tests {
         );
 
         // Slow request (> 25ms cutoff) MUST observe request_throughput with cutoff_ms="25", route="slow".
-        let mut r_slow = Request::builder().method("GET").uri("/slow").body(Body::empty()).unwrap();
+        let mut r_slow = Request::builder()
+            .method("GET")
+            .uri("/slow")
+            .body(Body::empty())
+            .unwrap();
         r_slow.extensions_mut().insert(ServedOverHttp {
             remote_addr: "127.0.0.1:12345".parse().unwrap(),
         });
@@ -1103,7 +1254,10 @@ mod tests {
             ));
 
         for (uri, expected) in [
-            ("/prometheus/api/v1/query?query=up", "prometheus_api_v1_query"),
+            (
+                "/prometheus/api/v1/query?query=up",
+                "prometheus_api_v1_query",
+            ),
             (
                 "/prometheus/api/v1/label/__name__/values",
                 "prometheus_api_v1_label_name_values",

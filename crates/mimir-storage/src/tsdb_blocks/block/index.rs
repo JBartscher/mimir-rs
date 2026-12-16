@@ -590,7 +590,10 @@ fn format_timestamp(ts: i64) -> String {
     } else {
         std::time::UNIX_EPOCH - std::time::Duration::from_millis(ts.unsigned_abs())
     };
-    format!("{ts} ({})", mimir_common::logging::format_rfc3339_nano_utc(t))
+    format!(
+        "{ts} ({})",
+        mimir_common::logging::format_rfc3339_nano_utc(t)
+    )
 }
 
 fn for_each_sample_timestamp(

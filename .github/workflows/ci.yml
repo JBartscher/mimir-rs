@@ -32,6 +32,17 @@ env:
   CARGO_PROFILE_RELEASE_DEBUG: 0
 
 jobs:
+  rustfmt:
+    name: rustfmt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
   lint:
     name: clippy
     runs-on: ubuntu-24.04

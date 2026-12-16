@@ -18,8 +18,7 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 use http_body_util::BodyExt;
 use mimir_common::tenant::LOWER_ORG_ID_HEADER_NAME;
 use mimir_conformance::oracle::{
-    ensure_go_oracle_built, ensure_rust_mimir_release_built, go_mimir_bin,
-    rust_mimir_release_bin,
+    ensure_go_oracle_built, ensure_rust_mimir_release_built, go_mimir_bin, rust_mimir_release_bin,
 };
 use mimir_proto::cortexpb;
 use mimir_proto::ingesterpb;
@@ -370,10 +369,7 @@ impl Service<http::Request<tonic::body::BoxBody>> for CompressedChannel {
     }
 }
 
-fn build_ingester_client(
-    ch: Channel,
-    mode: GrpcCompression,
-) -> IngesterClient<CompressedChannel> {
+fn build_ingester_client(ch: Channel, mode: GrpcCompression) -> IngesterClient<CompressedChannel> {
     let mut client = IngesterClient::new(CompressedChannel::new(ch, mode))
         .max_decoding_message_size(MAX_GRPC_MSG_BYTES)
         .max_encoding_message_size(MAX_GRPC_MSG_BYTES);
@@ -411,7 +407,9 @@ impl ProcessGuard {
     }
 
     fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
-        self.child.as_mut().and_then(|c| c.try_wait().ok().flatten())
+        self.child
+            .as_mut()
+            .and_then(|c| c.try_wait().ok().flatten())
     }
 
     fn dump_stderr(&mut self) -> String {
@@ -775,7 +773,13 @@ struct BenchResult {
     after_queries: ProcStats,
 }
 
-fn write_bench_yaml(path: &Path, http_port: u16, grpc_port: u16, tsdb_dir: &Path, bucket_dir: &Path) {
+fn write_bench_yaml(
+    path: &Path,
+    http_port: u16,
+    grpc_port: u16,
+    tsdb_dir: &Path,
+    bucket_dir: &Path,
+) {
     let yaml = format!(
         r#"target: ingester
 server:
@@ -1226,7 +1230,10 @@ async fn main() {
     }
     if let (Some(go_res), Some(rust_res)) = (go_res, rust_res) {
         println!();
-        println!("=== Comparison (Go / Rust, compression={}) ===", cfg.compression.as_str());
+        println!(
+            "=== Comparison (Go / Rust, compression={}) ===",
+            cfg.compression.as_str()
+        );
         println!(
             "Ingest throughput speedup:        {:.2}x",
             rust_res.throughput_samples_per_s / go_res.throughput_samples_per_s

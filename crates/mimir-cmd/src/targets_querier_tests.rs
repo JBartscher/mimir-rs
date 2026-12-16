@@ -60,7 +60,13 @@ impl Queryable for FakeQueryable {
 }
 
 impl FakeQuerier {
-    fn record(&self, method: &'static str, ctx: &LazyContext, hints: Option<&SelectHints>, label_limit: Option<usize>) {
+    fn record(
+        &self,
+        method: &'static str,
+        ctx: &LazyContext,
+        hints: Option<&SelectHints>,
+        label_limit: Option<usize>,
+    ) {
         self.recorder.calls.lock().unwrap().push(Call {
             backend: self.backend,
             method,
@@ -122,7 +128,12 @@ struct Harness {
     queryable: Arc<dyn Queryable>,
 }
 
-fn harness(limits: LimitsConfig, query_store_after: Duration, federation: bool, series_to_add: u64) -> Harness {
+fn harness(
+    limits: LimitsConfig,
+    query_store_after: Duration,
+    federation: bool,
+    series_to_add: u64,
+) -> Harness {
     let recorder = Arc::new(Recorder::default());
     let queryable = MultiQueryable {
         distributor: Some(Arc::new(FakeQueryable {
@@ -144,7 +155,10 @@ fn harness(limits: LimitsConfig, query_store_after: Duration, federation: bool, 
     } else {
         Arc::new(queryable)
     };
-    Harness { recorder, queryable }
+    Harness {
+        recorder,
+        queryable,
+    }
 }
 
 fn ctx(tenant: &str) -> LazyContext {
@@ -191,7 +205,10 @@ fn multi_querier_rejects_invalid_and_multiple_tenant_ids() {
         .label_names(&LazyContext::default(), None, &[])
         .unwrap_err();
     assert_eq!(err, "no org id");
-    assert!(h.recorder.calls().is_empty(), "no backend may see an invalid tenant");
+    assert!(
+        h.recorder.calls().is_empty(),
+        "no backend may see an invalid tenant"
+    );
 
     let federated = harness(LimitsConfig::default(), Duration::ZERO, true, 0);
     assert_eq!(select_err(&federated, "b|a", now - HOUR_MS, now), None);
@@ -221,10 +238,18 @@ fn query_extractor_propagates_label_policies_only_when_enabled() {
         "t:%7Bjob%3D%22demo%22%7D".parse().unwrap(),
     );
     let enabled = query_propagation_with(&headers, true);
-    let policies = mimir_querier::labelaccess::extract_label_matchers_propagation(&enabled).unwrap();
-    assert_eq!(policies.get("t").unwrap()[0].selector[0].to_string(), "job=\"demo\"");
+    let policies =
+        mimir_querier::labelaccess::extract_label_matchers_propagation(&enabled).unwrap();
+    assert_eq!(
+        policies.get("t").unwrap()[0].selector[0].to_string(),
+        "job=\"demo\""
+    );
     let empty = query_propagation_with(&HeaderMap::new(), true);
-    assert!(mimir_querier::labelaccess::extract_label_matchers_propagation(&empty).unwrap().is_empty());
+    assert!(
+        mimir_querier::labelaccess::extract_label_matchers_propagation(&empty)
+            .unwrap()
+            .is_empty()
+    );
     let disabled = query_propagation_with(&headers, false);
     assert_eq!(
         mimir_querier::labelaccess::extract_label_matchers_propagation(&disabled),
@@ -250,7 +275,8 @@ fn multi_querier_installs_per_tenant_query_limiter() {
     };
     let h = harness(limits, Duration::ZERO, false, 2);
     let now = now_ms();
-    let err = select_err(&h, "user", now - HOUR_MS, now).expect("series limit must fail the select");
+    let err =
+        select_err(&h, "user", now - HOUR_MS, now).expect("series limit must fail the select");
     assert!(
         err.contains("the query exceeded the maximum number of series (limit: 1 series)"),
         "{err}"
@@ -274,13 +300,30 @@ fn multi_querier_validates_query_time_range() {
     for call in &calls {
         let hints = call.hints.as_ref().unwrap();
         assert!(hints.start >= now - HOUR_MS, "start not clamped: {call:?}");
-        assert!(call.querier_min_t >= now - HOUR_MS, "querier mint not clamped: {call:?}");
+        assert!(
+            call.querier_min_t >= now - HOUR_MS,
+            "querier mint not clamped: {call:?}"
+        );
         assert_eq!(hints.end, now);
     }
 
-    let h = harness(LimitsConfig { max_query_lookback: ModelDuration::from_hours(1), ..LimitsConfig::default() }, Duration::ZERO, false, 0);
-    assert_eq!(select_err(&h, "user", now - 5 * HOUR_MS, now - 4 * HOUR_MS), None);
-    assert!(h.recorder.calls().is_empty(), "empty range after lookback clamp queries nothing");
+    let h = harness(
+        LimitsConfig {
+            max_query_lookback: ModelDuration::from_hours(1),
+            ..LimitsConfig::default()
+        },
+        Duration::ZERO,
+        false,
+        0,
+    );
+    assert_eq!(
+        select_err(&h, "user", now - 5 * HOUR_MS, now - 4 * HOUR_MS),
+        None
+    );
+    assert!(
+        h.recorder.calls().is_empty(),
+        "empty range after lookback clamp queries nothing"
+    );
 
     let h = harness(
         LimitsConfig {
@@ -302,7 +345,12 @@ fn multi_querier_validates_query_time_range() {
 #[test]
 fn multi_querier_routes_selects_and_label_calls_by_configured_store_after_and_ingesters_within() {
     let now = now_ms();
-    let h = harness(LimitsConfig::default(), Duration::from_secs(12 * 3600), false, 0);
+    let h = harness(
+        LimitsConfig::default(),
+        Duration::from_secs(12 * 3600),
+        false,
+        0,
+    );
     assert_eq!(select_err(&h, "user", now - HOUR_MS, now), None);
     let querier = h.queryable.querier(now - HOUR_MS, now).unwrap();
     let (names, _) = querier.label_names(&ctx("user"), None, &[]).unwrap();
@@ -311,8 +359,13 @@ fn multi_querier_routes_selects_and_label_calls_by_configured_store_after_and_in
 
     let h = harness(LimitsConfig::default(), Duration::ZERO, false, 0);
     let querier = h.queryable.querier(now - HOUR_MS, now).unwrap();
-    let (values, _) = querier.label_values(&ctx("user"), "job", None, &[]).unwrap();
-    assert_eq!(values, vec!["ingester".to_string(), "store-gateway".to_string()]);
+    let (values, _) = querier
+        .label_values(&ctx("user"), "job", None, &[])
+        .unwrap();
+    assert_eq!(
+        values,
+        vec!["ingester".to_string(), "store-gateway".to_string()]
+    );
 
     let h = harness(
         LimitsConfig {
@@ -323,7 +376,10 @@ fn multi_querier_routes_selects_and_label_calls_by_configured_store_after_and_in
         false,
         0,
     );
-    let querier = h.queryable.querier(now - 30 * HOUR_MS, now - 20 * HOUR_MS).unwrap();
+    let querier = h
+        .queryable
+        .querier(now - 30 * HOUR_MS, now - 20 * HOUR_MS)
+        .unwrap();
     let (names, _) = querier.label_names(&ctx("user"), None, &[]).unwrap();
     assert_eq!(names, vec!["store-gateway".to_string()]);
 }
@@ -342,7 +398,14 @@ fn multi_querier_clamps_label_limits_with_warning() {
     let now = now_ms();
     let querier = h.queryable.querier(now - HOUR_MS, now).unwrap();
     let (_, warnings) = querier
-        .label_names(&ctx("user"), Some(&LabelHints { limit: 10, ..LabelHints::default() }), &[])
+        .label_names(
+            &ctx("user"),
+            Some(&LabelHints {
+                limit: 10,
+                ..LabelHints::default()
+            }),
+            &[],
+        )
         .unwrap();
     assert_eq!(
         warnings.as_strings(),
@@ -393,7 +456,10 @@ fn standalone_querier_starts_worker_when_scheduler_address_set() {
 
     let cfg = config("target: querier\n");
     let worker = effective_worker_config(&cfg, 9095).unwrap();
-    assert!(!worker.is_scheduler_configured(), "standalone querier must not auto-configure localhost");
+    assert!(
+        !worker.is_scheduler_configured(),
+        "standalone querier must not auto-configure localhost"
+    );
     assert_eq!(worker.scheduler_address, "");
 
     let cfg = config("target: all\n");
@@ -413,7 +479,10 @@ fn standalone_querier_starts_worker_in_ring_discovery_mode_with_configured_kv() 
     assert_eq!(ring.kvstore.store, "consul");
     assert_eq!(ring.kvstore.prefix, "sched/");
     assert_eq!(ring.kvstore.consul.host, "consul:8500");
-    assert_eq!(ring.heartbeat_timeout, mimir_config::GoDuration::from_secs(120));
+    assert_eq!(
+        ring.heartbeat_timeout,
+        mimir_config::GoDuration::from_secs(120)
+    );
 
     let cfg = config(
         "target: querier\nquery_scheduler:\n  service_discovery_mode: ring\nfrontend_worker:\n  scheduler_address: sched:9095\n",
@@ -434,9 +503,17 @@ fn worker_config_reads_id_dns_period_and_grpc_clients() {
     assert_eq!(worker.querier_id, "querier-7");
     assert_eq!(worker.dns_lookup_period, Duration::from_secs(3));
     assert_eq!(worker.max_concurrent_requests, 16);
-    assert_eq!(worker.query_frontend_grpc_client_config.config.max_send_msg_size, 1234);
     assert_eq!(
-        worker.query_frontend_grpc_client_config.health_check_grace_period,
+        worker
+            .query_frontend_grpc_client_config
+            .config
+            .max_send_msg_size,
+        1234
+    );
+    assert_eq!(
+        worker
+            .query_frontend_grpc_client_config
+            .health_check_grace_period,
         Duration::from_secs(7)
     );
     let sched = &worker.query_scheduler_grpc_client_config;
@@ -449,7 +526,10 @@ fn worker_config_reads_id_dns_period_and_grpc_clients() {
         "target: querier\nfrontend_worker:\n  scheduler_address: sched:9095\n  query_scheduler_grpc_client_config:\n    tls_enabled: true\n    tls_ca_path: /etc/ca.pem\n",
     );
     let worker = effective_worker_config(&cfg, 9095).unwrap();
-    assert_eq!(worker.query_scheduler_grpc_client_config.tls_ca_path, "/etc/ca.pem");
+    assert_eq!(
+        worker.query_scheduler_grpc_client_config.tls_ca_path,
+        "/etc/ca.pem"
+    );
 }
 
 #[test]
@@ -478,7 +558,8 @@ fn store_gateway_client_and_dynamic_replication_come_from_config() {
     assert_eq!(dynamic.multiple, 3);
     assert_eq!(dynamic.max_time_threshold, Duration::from_secs(25 * 3600));
 
-    let cfg = config("target: querier\nquerier:\n  store_gateway_client:\n    tls_server_name: sg\n");
+    let cfg =
+        config("target: querier\nquerier:\n  store_gateway_client:\n    tls_server_name: sg\n");
     let client = querier_config::store_gateway_client_config(&cfg).unwrap();
     assert_eq!(client.grpc.tls_server_name, "sg");
 }
@@ -491,7 +572,10 @@ fn consistency_extractor_propagates_read_consistency_to_distributor_ring_context
     let propagation = query_propagation(&headers);
     let consistency = read_consistency(&propagation).expect("consistency extracted");
     assert_eq!(consistency.level.as_deref(), Some("strong"));
-    assert_eq!(consistency.offsets.as_ref().map(|o| o.0.as_str()), Some("1:2"));
+    assert_eq!(
+        consistency.offsets.as_ref().map(|o| o.0.as_str()),
+        Some("1:2")
+    );
 
     let lazy = LazyContext {
         tenant_id: Some("user".to_string()),
@@ -545,15 +629,35 @@ mod multi_searcher {
             Some(self)
         }
         fn as_metadata_fetcher(&self) -> Option<&dyn MetricMetadataFetcher> {
-            self.0.metadata.as_ref().map(|_| self as &dyn MetricMetadataFetcher)
+            self.0
+                .metadata
+                .as_ref()
+                .map(|_| self as &dyn MetricMetadataFetcher)
         }
-        fn select(&self, _: &LazyContext, _: bool, _: Option<&SelectHints>, _: &[LabelMatcher]) -> Box<dyn SeriesSet> {
+        fn select(
+            &self,
+            _: &LazyContext,
+            _: bool,
+            _: Option<&SelectHints>,
+            _: &[LabelMatcher],
+        ) -> Box<dyn SeriesSet> {
             Box::new(ConcreteSeriesSet::from_sorted_series(Vec::new()))
         }
-        fn label_values(&self, _: &LazyContext, _: &str, _: Option<&LabelHints>, _: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+        fn label_values(
+            &self,
+            _: &LazyContext,
+            _: &str,
+            _: Option<&LabelHints>,
+            _: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
             Ok((Vec::new(), Annotations::new()))
         }
-        fn label_names(&self, _: &LazyContext, _: Option<&LabelHints>, _: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+        fn label_names(
+            &self,
+            _: &LazyContext,
+            _: Option<&LabelHints>,
+            _: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
             Ok((Vec::new(), Annotations::new()))
         }
         fn close(&self) -> Result<(), String> {
@@ -562,13 +666,26 @@ mod multi_searcher {
     }
 
     impl SearchQuerier for MockSearchQuerier {
-        fn search_label_names(&self, _: &LazyContext, _: Option<&SearchParams>, _: Option<&SearchHints>, _: &[LabelMatcher]) -> Box<dyn SearchResultSet> {
+        fn search_label_names(
+            &self,
+            _: &LazyContext,
+            _: Option<&SearchParams>,
+            _: Option<&SearchHints>,
+            _: &[LabelMatcher],
+        ) -> Box<dyn SearchResultSet> {
             match &self.0.names_err {
                 Some(err) => new_err_search_result_set(err.clone()),
                 None => new_search_result_set_from_slice(self.0.names.clone(), Annotations::new()),
             }
         }
-        fn search_label_values(&self, _: &LazyContext, _: &str, _: Option<&SearchParams>, _: Option<&SearchHints>, _: &[LabelMatcher]) -> Box<dyn SearchResultSet> {
+        fn search_label_values(
+            &self,
+            _: &LazyContext,
+            _: &str,
+            _: Option<&SearchParams>,
+            _: Option<&SearchHints>,
+            _: &[LabelMatcher],
+        ) -> Box<dyn SearchResultSet> {
             match &self.0.values_err {
                 Some(err) => new_err_search_result_set(err.clone()),
                 None => new_search_result_set_from_slice(self.0.values.clone(), Annotations::new()),
@@ -577,9 +694,17 @@ mod multi_searcher {
     }
 
     impl MetricMetadataFetcher for MockSearchQuerier {
-        fn fetch_metric_metadata(&self, _: &LazyContext, names: &[String], _: &[Vec<LabelMatcher>]) -> Result<BTreeMap<String, MetricMetadata>, String> {
+        fn fetch_metric_metadata(
+            &self,
+            _: &LazyContext,
+            names: &[String],
+            _: &[Vec<LabelMatcher>],
+        ) -> Result<BTreeMap<String, MetricMetadata>, String> {
             let md = self.0.metadata.clone().unwrap_or_default();
-            Ok(names.iter().filter_map(|n| md.get(n).map(|m| (n.clone(), m.clone()))).collect())
+            Ok(names
+                .iter()
+                .filter_map(|n| md.get(n).map(|m| (n.clone(), m.clone())))
+                .collect())
         }
     }
 
@@ -591,7 +716,13 @@ mod multi_searcher {
         }
     }
 
-    fn build(dist: Option<MockSearch>, block: Option<MockSearch>, limits: LimitsConfig, min_t: i64, max_t: i64) -> Box<dyn Querier> {
+    fn build(
+        dist: Option<MockSearch>,
+        block: Option<MockSearch>,
+        limits: LimitsConfig,
+        min_t: i64,
+        max_t: i64,
+    ) -> Box<dyn Querier> {
         let limits = LimitsConfig {
             query_ingesters_within: ModelDuration::from_hours(0),
             ..limits
@@ -662,17 +793,30 @@ mod multi_searcher {
     }
 
     fn search_names(q: &dyn Querier, hints: SearchHints) -> Drained {
-        drain(q.as_search_querier().expect("multiQuerier implements search").search_label_names(&ctx("user-1"), None, Some(&hints), &[]))
+        drain(
+            q.as_search_querier()
+                .expect("multiQuerier implements search")
+                .search_label_names(&ctx("user-1"), None, Some(&hints), &[]),
+        )
     }
 
     fn search_values(q: &dyn Querier, hints: SearchHints) -> Drained {
-        drain(q.as_search_querier().unwrap().search_label_values(&ctx("user-1"), "env", None, Some(&hints), &[]))
+        drain(q.as_search_querier().unwrap().search_label_values(
+            &ctx("user-1"),
+            "env",
+            None,
+            Some(&hints),
+            &[],
+        ))
     }
 
     // Upstream: pkg/querier/multi_searcher_test.go::TestMultiQuerier_SearchLabelNames_BothChildrenOK
     #[test]
     fn search_label_names_both_children_ok() {
-        let q = mq(names(&[("a", 1.0), ("c", 1.0)]), names(&[("b", 1.0), ("d", 1.0)]));
+        let q = mq(
+            names(&[("a", 1.0), ("c", 1.0)]),
+            names(&[("b", 1.0), ("d", 1.0)]),
+        );
         let d = search_names(q.as_ref(), order(SearchOrdering::ValueAsc, 0));
         assert!(d.err.is_none());
         assert_eq!(d.values, vec!["a", "b", "c", "d"]);
@@ -685,7 +829,10 @@ mod multi_searcher {
             names_err: Some("boom from distributor".into()),
             ..MockSearch::default()
         };
-        let d = search_names(mq(failing, names(&[("b", 1.0)])).as_ref(), order(SearchOrdering::ValueAsc, 0));
+        let d = search_names(
+            mq(failing, names(&[("b", 1.0)])).as_ref(),
+            order(SearchOrdering::ValueAsc, 0),
+        );
         assert_eq!(d.err.as_deref(), Some("boom from distributor"));
     }
 
@@ -696,14 +843,20 @@ mod multi_searcher {
             names_err: Some("boom from blockstore".into()),
             ..MockSearch::default()
         };
-        let d = search_names(mq(names(&[("a", 1.0)]), failing).as_ref(), order(SearchOrdering::ValueAsc, 0));
+        let d = search_names(
+            mq(names(&[("a", 1.0)]), failing).as_ref(),
+            order(SearchOrdering::ValueAsc, 0),
+        );
         assert_eq!(d.err.as_deref(), Some("boom from blockstore"));
     }
 
     // Upstream: pkg/querier/multi_searcher_test.go::TestMultiQuerier_SearchLabelNames_BothChildrenEmptyReturnsEmpty
     #[test]
     fn search_label_names_both_children_empty_returns_empty() {
-        let d = search_names(mq(MockSearch::default(), MockSearch::default()).as_ref(), order(SearchOrdering::ValueAsc, 0));
+        let d = search_names(
+            mq(MockSearch::default(), MockSearch::default()).as_ref(),
+            order(SearchOrdering::ValueAsc, 0),
+        );
         assert!(d.err.is_none());
         assert!(d.values.is_empty());
     }
@@ -711,7 +864,13 @@ mod multi_searcher {
     // Upstream: pkg/querier/multi_searcher_test.go::TestMultiQuerier_SearchLabelNames_TimeRangeShortCircuit
     #[test]
     fn search_label_names_time_range_short_circuit() {
-        let q = build(Some(names(&[("a", 1.0)])), None, LimitsConfig::default(), 1000, 500);
+        let q = build(
+            Some(names(&[("a", 1.0)])),
+            None,
+            LimitsConfig::default(),
+            1000,
+            500,
+        );
         let d = search_names(q.as_ref(), order(SearchOrdering::ValueAsc, 0));
         assert!(d.err.is_none());
         assert!(d.values.is_empty());
@@ -724,7 +883,13 @@ mod multi_searcher {
             max_label_names_limit: 100,
             ..LimitsConfig::default()
         };
-        let q = build(Some(names(&[("a", 1.0), ("b", 1.0), ("c", 1.0)])), None, limits, 0, 1000);
+        let q = build(
+            Some(names(&[("a", 1.0), ("b", 1.0), ("c", 1.0)])),
+            None,
+            limits,
+            0,
+            1000,
+        );
         let d = search_names(q.as_ref(), order(SearchOrdering::ValueAsc, 10_000));
         assert!(d.err.is_none());
         assert_eq!(d.warnings.len(), 1, "expected one clamp warning");
@@ -747,18 +912,27 @@ mod multi_searcher {
     // Upstream: pkg/querier/multi_searcher_test.go::TestMultiQuerier_SearchLabelNames_DedupAcrossSourcesKeepsHighestScoreUnderValueOrder
     #[test]
     fn search_label_names_dedup_keeps_highest_score_under_value_order() {
-        let q = mq(names(&[("bar", 1.0), ("foo", 0.7)]), names(&[("baz", 1.0), ("foo", 0.9)]));
+        let q = mq(
+            names(&[("bar", 1.0), ("foo", 0.7)]),
+            names(&[("baz", 1.0), ("foo", 0.9)]),
+        );
         let d = search_names(q.as_ref(), order(SearchOrdering::ValueAsc, 0));
         assert!(d.err.is_none());
         assert_eq!(d.values, vec!["bar", "baz", "foo"]);
         assert_eq!(d.scores.len(), 3);
-        assert!((d.scores[2] - 0.9).abs() < 1e-9, "duplicate value collapses to higher score under value ordering");
+        assert!(
+            (d.scores[2] - 0.9).abs() < 1e-9,
+            "duplicate value collapses to higher score under value ordering"
+        );
     }
 
     // Upstream: pkg/querier/multi_searcher_test.go::TestMultiQuerier_SearchLabelNames_OrderByValueDesc
     #[test]
     fn search_label_names_order_by_value_desc() {
-        let q = mq(names(&[("c", 1.0), ("a", 1.0)]), names(&[("d", 1.0), ("b", 1.0)]));
+        let q = mq(
+            names(&[("c", 1.0), ("a", 1.0)]),
+            names(&[("d", 1.0), ("b", 1.0)]),
+        );
         let d = search_names(q.as_ref(), order(SearchOrdering::ValueDesc, 0));
         assert!(d.err.is_none());
         assert_eq!(d.values, vec!["d", "c", "b", "a"]);
@@ -767,7 +941,10 @@ mod multi_searcher {
     // Upstream: pkg/querier/multi_searcher_test.go::TestMultiQuerier_SearchLabelNames_OrderByScoreDesc
     #[test]
     fn search_label_names_order_by_score_desc() {
-        let q = mq(names(&[("alpha", 0.95), ("delta", 0.5)]), names(&[("beta", 0.9), ("gamma", 0.6)]));
+        let q = mq(
+            names(&[("alpha", 0.95), ("delta", 0.5)]),
+            names(&[("beta", 0.9), ("gamma", 0.6)]),
+        );
         assert_eq!(
             search_names(q.as_ref(), order(SearchOrdering::ScoreDesc, 0)).values,
             vec!["alpha", "beta", "gamma", "delta"]
@@ -820,8 +997,18 @@ mod multi_searcher {
             .unwrap();
         assert_eq!(got, BTreeMap::from([("a".to_string(), md)]));
 
-        let q = build(None, Some(MockSearch::default()), LimitsConfig::default(), 0, 1000);
-        let got = q.as_metadata_fetcher().unwrap().fetch_metric_metadata(&ctx("user-1"), &["a".into()], &[]).unwrap();
+        let q = build(
+            None,
+            Some(MockSearch::default()),
+            LimitsConfig::default(),
+            0,
+            1000,
+        );
+        let got = q
+            .as_metadata_fetcher()
+            .unwrap()
+            .fetch_metric_metadata(&ctx("user-1"), &["a".into()], &[])
+            .unwrap();
         assert!(got.is_empty(), "no metadata-capable source is queried");
     }
 }
@@ -836,13 +1023,18 @@ async fn store_queryable_service_runs_the_store_gateway_ring_client() {
     ));
     let registry = Registry::new();
     let overrides = Overrides::new(LimitsConfig::default());
-    let (_queryable, ring) = build_store_queryable(&cfg, &overrides, None, None, &registry).unwrap();
+    let (_queryable, ring) =
+        build_store_queryable(&cfg, &overrides, None, None, &registry).unwrap();
     assert_eq!(ring.state(), State::New);
     let svc = store_queryable_service(Arc::clone(&ring));
     start_and_await_running(ServiceContext::background(), svc.as_ref())
         .await
         .unwrap();
-    assert_eq!(ring.state(), State::Running, "store-gateway ring client must run with the store queryable");
+    assert_eq!(
+        ring.state(),
+        State::Running,
+        "store-gateway ring client must run with the store queryable"
+    );
     stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
         .await
         .unwrap();
@@ -864,13 +1056,19 @@ async fn build_store_queryable_wires_metadata_cache_when_configured() {
         families.iter().any(|mf| {
             mf.get_name().starts_with(prefix)
                 && mf.get_metric().iter().any(|m| {
-                    m.get_label().iter().any(|l| l.get_name() == key && l.get_value() == value)
+                    m.get_label()
+                        .iter()
+                        .any(|l| l.get_name() == key && l.get_value() == value)
                 })
         })
     };
     assert!(has_label("thanos_cache_", "component", "querier"));
     assert!(has_label("thanos_cache_", "name", "metadata-cache"));
-    assert!(has_label("thanos_store_bucket_cache_", "component", "querier"));
+    assert!(has_label(
+        "thanos_store_bucket_cache_",
+        "component",
+        "querier"
+    ));
 }
 
 fn httpgrpc_request(method: &str, url: &str, headers: &[(&str, &str)]) -> HttpRequest {
@@ -901,7 +1099,10 @@ fn header_values(request: &HttpRequest, name: &str) -> Vec<String> {
 fn worker_http_requests_get_the_no_auth_tenant_like_go_http_middleware() {
     let request = httpgrpc_request("GET", "/prometheus/api/v1/labels", &[]);
     let rewritten = worker_http_request(&request, Some("anonymous"));
-    assert_eq!(vec!["anonymous"], header_values(&rewritten, "X-Scope-OrgID"));
+    assert_eq!(
+        vec!["anonymous"],
+        header_values(&rewritten, "X-Scope-OrgID")
+    );
     assert!(
         rewritten.headers.iter().any(|h| h.key == "X-Scope-Orgid"),
         "expected literal canonical key X-Scope-Orgid, got {:?}",
@@ -914,7 +1115,10 @@ fn worker_http_requests_get_the_no_auth_tenant_like_go_http_middleware() {
         &[("x-scope-orgid", "client")],
     );
     let rewritten = worker_http_request(&request, Some("anonymous"));
-    assert_eq!(vec!["anonymous"], header_values(&rewritten, "X-Scope-OrgID"));
+    assert_eq!(
+        vec!["anonymous"],
+        header_values(&rewritten, "X-Scope-OrgID")
+    );
     assert!(
         rewritten.headers.iter().any(|h| h.key == "X-Scope-Orgid"),
         "expected literal canonical key X-Scope-Orgid, got {:?}",
@@ -963,7 +1167,9 @@ async fn range_vector_splitting_config_builds_the_querier_intermediate_results_c
         crate::targets::mimir_query_engine_config(&cfg).range_vector_splitting
     );
     let registry = Registry::new();
-    assert!(querier_intermediate_cache_client(&cfg, &registry).unwrap().is_some());
+    assert!(querier_intermediate_cache_client(&cfg, &registry)
+        .unwrap()
+        .is_some());
     let info = registry
         .gather()
         .into_iter()
@@ -975,12 +1181,23 @@ async fn range_vector_splitting_config_builds_the_querier_intermediate_results_c
         .map(|l| (l.get_name().to_string(), l.get_value().to_string()))
         .collect();
     assert_eq!(Some("querier"), labels.get("component").map(String::as_str));
-    assert_eq!(Some("intermediate-result-cache"), labels.get("name").map(String::as_str));
+    assert_eq!(
+        Some("intermediate-result-cache"),
+        labels.get("name").map(String::as_str)
+    );
     assert_eq!(Some("memcached"), labels.get("backend").map(String::as_str));
 
     let disabled = config("target: querier\n");
-    assert!(!crate::targets::mimir_query_engine_config(&disabled).range_vector_splitting.enabled);
-    assert!(querier_intermediate_cache_client(&disabled, &Registry::new()).unwrap().is_none());
+    assert!(
+        !crate::targets::mimir_query_engine_config(&disabled)
+            .range_vector_splitting
+            .enabled
+    );
+    assert!(
+        querier_intermediate_cache_client(&disabled, &Registry::new())
+            .unwrap()
+            .is_none()
+    );
 }
 
 fn querier_cfg(yaml: &str) -> MimirConfig {
@@ -1033,13 +1250,17 @@ fn querier_engine_reads_mimir_query_engine_options() {
         "mimir_query_engine:\n  range_vector_splitting:\n    enabled: true\n    split_interval: 1h\n",
     );
     assert!(querier_plan(&splitting, "sum_over_time(foo[5h])").contains("SplitFunctionCall"));
-    assert!(!querier_plan(&MimirConfig::default(), "sum_over_time(foo[5h])").contains("SplitFunctionCall"));
+    assert!(
+        !querier_plan(&MimirConfig::default(), "sum_over_time(foo[5h])")
+            .contains("SplitFunctionCall")
+    );
 }
 
 // Go NewQueryPlanner rejects multi-aggregation without common subexpression elimination.
 #[test]
 fn querier_engine_rejects_invalid_mimir_query_engine_options() {
-    let cfg = querier_cfg("mimir_query_engine:\n  enable_common_subexpression_elimination: false\n");
+    let cfg =
+        querier_cfg("mimir_query_engine:\n  enable_common_subexpression_elimination: false\n");
     let registry = Registry::new();
     let planner = querier_query_planner(&cfg, &registry).unwrap();
     let err = StreamingEngine::new_with_planner(
@@ -1049,7 +1270,10 @@ fn querier_engine_rejects_invalid_mimir_query_engine_options() {
     )
     .err()
     .unwrap();
-    assert_eq!(err, "cannot enable subset selector elimination without common subexpression elimination");
+    assert_eq!(
+        err,
+        "cannot enable subset selector elimination without common subexpression elimination"
+    );
 
     let cfg = querier_cfg(
         "mimir_query_engine:\n  enable_common_subexpression_elimination: false\n  enable_subset_selector_elimination: false\n  enable_multi_aggregation: false\n  range_vector_splitting:\n    enabled: true\n    enable_subquery_splitting: true\n",
@@ -1108,14 +1332,20 @@ querier:
     assert_eq!(rc.kvstore.prefix, "custom/");
     assert_eq!(rc.kvstore.consul.host, "consul.internal:8500");
     assert_eq!(rc.kvstore.consul.acl_token, "secret-token");
-    assert_eq!(rc.kvstore.consul.http_client_timeout.as_nanos(), 35_000_000_000);
+    assert_eq!(
+        rc.kvstore.consul.http_client_timeout.as_nanos(),
+        35_000_000_000
+    );
     assert!(rc.kvstore.consul.consistent_reads);
     assert_eq!(rc.kvstore.consul.watch_rate_limit, 2.5);
     assert_eq!(rc.kvstore.consul.watch_burst_size, 4);
     assert_eq!(rc.kvstore.consul.cas_retry_delay.as_nanos(), 2_000_000_000);
     assert_eq!(
         rc.kvstore.etcd.endpoints,
-        vec!["https://etcd-1:2379".to_string(), "https://etcd-2:2379".to_string()]
+        vec![
+            "https://etcd-1:2379".to_string(),
+            "https://etcd-2:2379".to_string()
+        ]
     );
     assert_eq!(rc.kvstore.etcd.dial_timeout.as_nanos(), 15_000_000_000);
     assert_eq!(rc.kvstore.etcd.max_retries, 7);
@@ -1181,7 +1411,10 @@ fn streaming_querier_select_is_lazy_and_streams_samples() {
             }
         }
         fn seek(&mut self, ts: i64) -> ValueType {
-            while self.pos < 0 || ((self.pos as usize) < self.samples.len() && self.samples[self.pos as usize].0 < ts) {
+            while self.pos < 0
+                || ((self.pos as usize) < self.samples.len()
+                    && self.samples[self.pos as usize].0 < ts)
+            {
                 if self.next() == ValueType::None {
                     return ValueType::None;
                 }
@@ -1240,7 +1473,9 @@ fn streaming_querier_select_is_lazy_and_streams_samples() {
             true
         }
         fn at(&mut self) -> Option<Arc<dyn Series>> {
-            self.idx.checked_sub(1).and_then(|i| self.series.get(i).cloned())
+            self.idx
+                .checked_sub(1)
+                .and_then(|i| self.series.get(i).cloned())
         }
         fn err(&self) -> Option<String> {
             None
@@ -1328,7 +1563,10 @@ fn streaming_querier_select_is_lazy_and_streams_samples() {
     assert_eq!(decoded.load(Ordering::SeqCst), 0);
 
     let item = set.at().unwrap();
-    assert!(item.samples().is_empty(), "samples() must not eagerly materialize a Vec");
+    assert!(
+        item.samples().is_empty(),
+        "samples() must not eagerly materialize a Vec"
+    );
     let mut it = item.lazy_iterator().expect("must provide lazy_iterator");
     assert_eq!(decoded.load(Ordering::SeqCst), 0);
 
@@ -1364,7 +1602,8 @@ async fn remote_store_client_series_streams_incrementally_and_stops_early_on_lim
 
     #[tonic::async_trait]
     impl StoreGateway for SlowStoreGateway {
-        type SeriesStream = tokio_stream::wrappers::ReceiverStream<Result<SeriesResponse, tonic::Status>>;
+        type SeriesStream =
+            tokio_stream::wrappers::ReceiverStream<Result<SeriesResponse, tonic::Status>>;
         async fn series(
             &self,
             _request: tonic::Request<SeriesRequest>,
@@ -1386,7 +1625,9 @@ async fn remote_store_client_series_streams_incrementally_and_stops_early_on_lim
                     sent.fetch_add(1, Ordering::SeqCst);
                 }
             });
-            Ok(tonic::Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
+            Ok(tonic::Response::new(
+                tokio_stream::wrappers::ReceiverStream::new(rx),
+            ))
         }
         async fn label_names(
             &self,
@@ -1407,7 +1648,9 @@ async fn remote_store_client_series_streams_incrementally_and_stops_early_on_lim
             _request: tonic::Request<SearchLabelNamesRequest>,
         ) -> Result<tonic::Response<Self::SearchLabelNamesStream>, tonic::Status> {
             let (_tx, rx) = tokio::sync::mpsc::channel(1);
-            Ok(tonic::Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
+            Ok(tonic::Response::new(
+                tokio_stream::wrappers::ReceiverStream::new(rx),
+            ))
         }
         type SearchLabelValuesStream =
             tokio_stream::wrappers::ReceiverStream<Result<SearchResultBatch, tonic::Status>>;
@@ -1416,7 +1659,9 @@ async fn remote_store_client_series_streams_incrementally_and_stops_early_on_lim
             _request: tonic::Request<SearchLabelValuesRequest>,
         ) -> Result<tonic::Response<Self::SearchLabelValuesStream>, tonic::Status> {
             let (_tx, rx) = tokio::sync::mpsc::channel(1);
-            Ok(tonic::Response::new(tokio_stream::wrappers::ReceiverStream::new(rx)))
+            Ok(tonic::Response::new(
+                tokio_stream::wrappers::ReceiverStream::new(rx),
+            ))
         }
     }
 
@@ -1562,7 +1807,14 @@ fn fixed_tenant_rule_queryable(
         tenant: "tenant-src",
         value: 2.0,
     });
-    rule_queryable(engine, classic_engine, streaming_engine, queryable, fallback, 0)
+    rule_queryable(
+        engine,
+        classic_engine,
+        streaming_engine,
+        queryable,
+        fallback,
+        0,
+    )
 }
 
 struct SlowProbeQueryable {
@@ -1654,8 +1906,14 @@ async fn federated_rule_queryable_honors_tenant_federation_max_concurrent() {
             .unwrap();
         peaks.push(peak.load(Ordering::SeqCst));
     }
-    assert_eq!(peaks[0], 1, "max_concurrent=1 must serialize federated rule tenants");
-    assert!(peaks[1] > 1, "max_concurrent=0 must run federated rule tenants concurrently");
+    assert_eq!(
+        peaks[0], 1,
+        "max_concurrent=1 must serialize federated rule tenants"
+    );
+    assert!(
+        peaks[1] > 1,
+        "max_concurrent=0 must run federated rule tenants concurrently"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1665,15 +1923,29 @@ async fn federated_rule_with_one_source_tenant_matches_and_adds_the_tenant_id_la
         let source = vec!["tenant-src".to_string()];
 
         let res = rq
-            .instant_query_for_tenant("owner", &source, r#"up{__tenant_id__="tenant-src"}"#, 100_000)
+            .instant_query_for_tenant(
+                "owner",
+                &source,
+                r#"up{__tenant_id__="tenant-src"}"#,
+                100_000,
+            )
             .await
             .unwrap();
         assert_eq!(res.samples.len(), 1, "engine={engine}");
-        assert_eq!(res.samples[0].labels.get("__tenant_id__"), "tenant-src", "engine={engine}");
+        assert_eq!(
+            res.samples[0].labels.get("__tenant_id__"),
+            "tenant-src",
+            "engine={engine}"
+        );
         assert_eq!(res.samples[0].value, 2.0);
 
         let other = rq
-            .instant_query_for_tenant("owner", &source, r#"up{__tenant_id__="someone-else"}"#, 100_000)
+            .instant_query_for_tenant(
+                "owner",
+                &source,
+                r#"up{__tenant_id__="someone-else"}"#,
+                100_000,
+            )
             .await
             .unwrap();
         assert!(other.samples.is_empty(), "engine={engine}");
@@ -1691,7 +1963,10 @@ async fn embedded_ruler_falls_back_to_the_classic_engine_on_not_supported() {
         .instant_query_for_tenant("tenant-src", &[], query, 100_000)
         .await
         .unwrap_err();
-    assert!(err.starts_with("not supported by streaming engine"), "{err}");
+    assert!(
+        err.starts_with("not supported by streaming engine"),
+        "{err}"
+    );
 
     let registry = prometheus::Registry::new();
     let rq = fixed_tenant_rule_queryable("mimir", true, &registry);
@@ -1709,7 +1984,10 @@ async fn embedded_ruler_falls_back_to_the_classic_engine_on_not_supported() {
         .flat_map(|f| f.get_metric().iter())
         .flat_map(|m| m.get_label().iter().map(|l| l.get_value().to_string()))
         .collect();
-    assert_eq!(reasons, vec!["'fill' modifier with __name__ in the 'on' clause".to_string()]);
+    assert_eq!(
+        reasons,
+        vec!["'fill' modifier with __name__ in the 'on' clause".to_string()]
+    );
 }
 
 // Regression test for Finding #2: local ruler supports federated source_tenants (writing to owner) AND restores ALERTS_FOR_STATE.
@@ -1745,7 +2023,10 @@ async fn local_ruler_federated_source_tenants_and_alerts_for_state_restore() {
                 .into_iter()
                 .flatten()
                 .filter(|(l, _)| matchers.iter().all(|m| m.matches(l.get(&m.name))))
-                .map(|(l, s)| Arc::new(new_concrete_series(l.clone(), s.clone(), Vec::new())) as Arc<dyn Series>)
+                .map(|(l, s)| {
+                    Arc::new(new_concrete_series(l.clone(), s.clone(), Vec::new()))
+                        as Arc<dyn Series>
+                })
                 .collect();
             out.sort_by_key(|s| s.labels());
             Box::new(ConcreteSeriesSet::from_sorted_series(out))
@@ -1778,8 +2059,14 @@ async fn local_ruler_federated_source_tenants_and_alerts_for_state_restore() {
         vec![(
             Labels::from_pairs([("__name__", "up")]),
             vec![
-                SamplePair { timestamp: 100_000, value: 2.0 },
-                SamplePair { timestamp: 395_000, value: 2.0 },
+                SamplePair {
+                    timestamp: 100_000,
+                    value: 2.0,
+                },
+                SamplePair {
+                    timestamp: 395_000,
+                    value: 2.0,
+                },
             ],
         )],
     );
@@ -1788,8 +2075,14 @@ async fn local_ruler_federated_source_tenants_and_alerts_for_state_restore() {
         vec![(
             Labels::from_pairs([("__name__", "up")]),
             vec![
-                SamplePair { timestamp: 100_000, value: 3.0 },
-                SamplePair { timestamp: 395_000, value: 3.0 },
+                SamplePair {
+                    timestamp: 100_000,
+                    value: 3.0,
+                },
+                SamplePair {
+                    timestamp: 395_000,
+                    value: 3.0,
+                },
             ],
         )],
     );
@@ -1798,15 +2091,17 @@ async fn local_ruler_federated_source_tenants_and_alerts_for_state_restore() {
         "owner".to_string(),
         vec![(
             Labels::from_pairs([("__name__", "ALERTS_FOR_STATE"), ("alertname", "HighLoad")]),
-            vec![SamplePair { timestamp: 95_000, value: 90.0 }],
+            vec![SamplePair {
+                timestamp: 95_000,
+                value: 90.0,
+            }],
         )],
     );
 
     let wrapped = wrap_ruler_queryable(Arc::new(TenantMapQueryable { data }));
     let classic_engine = Arc::new(classic::Engine::new(classic::engine::EngineOpts::default()));
-    let streaming_engine = Arc::new(
-        StreamingEngine::new(EngineOptions::default(), QueryLimits::default()).unwrap(),
-    );
+    let streaming_engine =
+        Arc::new(StreamingEngine::new(EngineOptions::default(), QueryLimits::default()).unwrap());
 
     for engine in ["mimir", "prometheus"] {
         let rq = rule_queryable(
@@ -1846,7 +2141,11 @@ async fn local_ruler_federated_source_tenants_and_alerts_for_state_restore() {
 
         // 2. RestoreForState via select_series_for_tenant restores ALERTS_FOR_STATE from owner tenant.
         let restored = rq
-            .select_series_for_tenant("owner", r#"ALERTS_FOR_STATE{alertname="HighLoad"}[5m]"#, 100_000)
+            .select_series_for_tenant(
+                "owner",
+                r#"ALERTS_FOR_STATE{alertname="HighLoad"}[5m]"#,
+                100_000,
+            )
             .await
             .unwrap();
         assert_eq!(restored.len(), 1, "engine={engine}");
@@ -1872,7 +2171,10 @@ async fn local_ruler_federated_source_tenants_and_alerts_for_state_restore() {
                 tenant: &str,
                 write: mimir_ruler::query::RuleWrite,
             ) -> Result<mimir_ruler::query::RuleWriteResponse, String> {
-                self.writes.lock().unwrap().push((tenant.to_string(), write));
+                self.writes
+                    .lock()
+                    .unwrap()
+                    .push((tenant.to_string(), write));
                 Ok(mimir_ruler::query::RuleWriteResponse::default())
             }
         }
@@ -2009,7 +2311,9 @@ fn querier_grpc_client_tls_flags_are_accepted_and_copied() {
         tls_min_version: "VersionTLS12".to_string(),
         ..Default::default()
     };
-    let p = crate::targets_querier::querier_config::proto_grpc_client(&g, "querier.frontend-client").unwrap();
+    let p =
+        crate::targets_querier::querier_config::proto_grpc_client(&g, "querier.frontend-client")
+            .unwrap();
     assert!(p.tls_enabled);
     assert_eq!(p.tls_cert_path, "/tls/cert");
     assert_eq!(p.tls_key_path, "/tls/key");
@@ -2024,7 +2328,9 @@ fn querier_grpc_client_tls_flags_are_accepted_and_copied() {
 fn querier_ring_interface_names_ipv6_and_federation_concurrency_reach_config() {
     let cli = |a: &[&str]| {
         let args: Vec<String> = a.iter().map(|s| s.to_string()).collect();
-        crate::cli::parse_cli_for_run("mimir", &args).config.expect("config")
+        crate::cli::parse_cli_for_run("mimir", &args)
+            .config
+            .expect("config")
     };
     let cfg = cli(&[
         "-target=querier",
@@ -2035,7 +2341,10 @@ fn querier_ring_interface_names_ipv6_and_federation_concurrency_reach_config() {
     let rc = querier_ring_config(&cfg, 9095).unwrap();
     assert!(rc.instance_interface_names.contains(&"ethA".to_string()));
     assert!(rc.instance_enable_ipv6);
-    assert_eq!(crate::targets_querier::tenant_federation_max_concurrent(&cfg), 4);
+    assert_eq!(
+        crate::targets_querier::tenant_federation_max_concurrent(&cfg),
+        4
+    );
     assert_eq!(
         crate::targets_querier::tenant_federation_max_concurrent(&cli(&["-target=querier"])),
         16
@@ -2065,10 +2374,15 @@ fn status_query_error_keeps_http_in_grpc_code_and_never_retries_422() {
     let canceled = status_query_error(&tonic::Status::new(tonic::Code::Cancelled, "stop"));
     assert!(canceled.is_canceled());
     let unavailable = status_query_error(&tonic::Status::new(tonic::Code::Unavailable, "down"));
-    assert!(mimir_querier::blocks_store_queryable::should_retry(&unavailable));
+    assert!(mimir_querier::blocks_store_queryable::should_retry(
+        &unavailable
+    ));
 }
 
-type SeenConsistency = Vec<(Option<String>, Option<mimir_querier::api::ReadConsistencyContext>)>;
+type SeenConsistency = Vec<(
+    Option<String>,
+    Option<mimir_querier::api::ReadConsistencyContext>,
+)>;
 
 struct ConsistencyProbe {
     seen: Arc<Mutex<SeenConsistency>>,
@@ -2145,7 +2459,9 @@ async fn local_rule_queryable_delivers_read_consistency_to_storage_for_both_engi
             engine,
             classic_engine,
             streaming_engine,
-            Arc::new(ConsistencyProbe { seen: Arc::clone(&seen) }),
+            Arc::new(ConsistencyProbe {
+                seen: Arc::clone(&seen),
+            }),
             true,
             0,
         );
@@ -2159,12 +2475,22 @@ async fn local_rule_queryable_delivers_read_consistency_to_storage_for_both_engi
         rq.instant_query_for_tenant_with_context(&unset, "tenant-a", &[], "up", 100_000)
             .await
             .unwrap();
-        rq.select_series_for_tenant_with_context(&strong, "tenant-b", "ALERTS_FOR_STATE{alertname=\"a\"}[5m]", 100_000)
-            .await
-            .unwrap();
-        rq.select_series_for_tenant_with_context(&unset, "tenant-b", "ALERTS_FOR_STATE{alertname=\"a\"}[5m]", 100_000)
-            .await
-            .unwrap();
+        rq.select_series_for_tenant_with_context(
+            &strong,
+            "tenant-b",
+            "ALERTS_FOR_STATE{alertname=\"a\"}[5m]",
+            100_000,
+        )
+        .await
+        .unwrap();
+        rq.select_series_for_tenant_with_context(
+            &unset,
+            "tenant-b",
+            "ALERTS_FOR_STATE{alertname=\"a\"}[5m]",
+            100_000,
+        )
+        .await
+        .unwrap();
 
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 5, "{engine}: one storage select per query");
@@ -2179,11 +2505,271 @@ async fn local_rule_queryable_delivers_read_consistency_to_storage_for_both_engi
             max_delay: Some(Duration::from_secs(9)),
         };
         assert_eq!(seen[0].0.as_deref(), Some("tenant-a"), "{engine}");
-        assert!(seen[0].1.as_ref() == Some(&strong_ctx), "{engine}: strong instant");
-        assert!(seen[1].1.as_ref() == Some(&delayed_ctx), "{engine}: max delay instant");
+        assert!(
+            seen[0].1.as_ref() == Some(&strong_ctx),
+            "{engine}: strong instant"
+        );
+        assert!(
+            seen[1].1.as_ref() == Some(&delayed_ctx),
+            "{engine}: max delay instant"
+        );
         assert!(seen[2].1.is_none(), "{engine}: unset instant");
         assert_eq!(seen[3].0.as_deref(), Some("tenant-b"), "{engine}");
-        assert!(seen[3].1.as_ref() == Some(&strong_ctx), "{engine}: strong restore select");
+        assert!(
+            seen[3].1.as_ref() == Some(&strong_ctx),
+            "{engine}: strong restore select"
+        );
         assert!(seen[4].1.is_none(), "{engine}: unset restore select");
     }
+}
+
+#[tokio::test]
+async fn wire_query_stream_client_recv_raw_forwards_without_reencode_and_observes_empty_eos() {
+    use bytes::{BufMut, Bytes};
+    use mimir_proto::client::streaming::QueryStreamClient;
+    use mimir_proto::ingesterpb;
+    use mimir_proto::prost::encoding::encode_key;
+    use mimir_proto::prost::{encoding::WireType, Message as _};
+
+    fn framed_body(frames: &[Bytes]) -> tonic::body::BoxBody {
+        let mut body = Vec::new();
+        for frame in frames {
+            body.push(0);
+            body.put_u32(frame.len() as u32);
+            body.extend_from_slice(frame);
+        }
+        tonic::body::boxed(http_body_util::Full::new(Bytes::from(body)))
+    }
+
+    fn response_frame(response: ingesterpb::QueryStreamResponse) -> Bytes {
+        let mut bytes = response.encode_to_vec();
+        // Unknown fields must survive verbatim through the raw forwarding path.
+        encode_key(100, WireType::LengthDelimited, &mut bytes);
+        bytes.extend_from_slice(&[3, b'r', b'a', b'w']);
+        Bytes::from(bytes)
+    }
+
+    fn raw_client(
+        frames: Vec<Bytes>,
+    ) -> (WireQueryStreamClient, Arc<std::sync::atomic::AtomicBool>) {
+        let streaming = tonic::codec::Streaming::new_response(
+            mimir_proto::query_stream_dec::RawQueryStreamDecoder,
+            framed_body(&frames),
+            http::StatusCode::OK,
+            None,
+            Some(usize::MAX),
+        );
+        let empty_eos_ok = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        (
+            WireQueryStreamClient {
+                inner: crate::ingester_query_client::TracedQueryStreamClient::new(
+                    streaming,
+                    mimir_ring::ring::replication_set_tracker::RingContext::background(),
+                    None,
+                ),
+                saw_any_series: false,
+                empty_eos_ok: Arc::clone(&empty_eos_ok),
+            },
+            empty_eos_ok,
+        )
+    }
+
+    let data = response_frame(ingesterpb::QueryStreamResponse {
+        streaming_series: vec![ingesterpb::QueryStreamSeries {
+            labels: vec![mimir_proto::cortexpb::LabelPair::from_static(
+                "__name__",
+                "wire_metric",
+            )],
+            chunk_count: 1,
+        }],
+        streaming_series_chunks: vec![ingesterpb::QueryStreamSeriesChunks {
+            series_index: 0,
+            chunks: vec![ingesterpb::Chunk {
+                data: Bytes::from_static(b"raw-payload"),
+                ..Default::default()
+            }],
+        }],
+        ..Default::default()
+    });
+    let eos = response_frame(ingesterpb::QueryStreamResponse {
+        is_end_of_series_stream: true,
+        ..Default::default()
+    });
+
+    let (mut client, empty_eos_ok) = raw_client(vec![data.clone(), eos.clone()]);
+    let mut first = client.recv_raw().await.unwrap().unwrap();
+    assert_eq!(first.frame(), &data);
+    assert!(
+        first.take_owned_chunks().is_none(),
+        "recv_raw must not fall back to recv/from_decoded"
+    );
+    let mut second = client.recv_raw().await.unwrap().unwrap();
+    assert_eq!(second.frame(), &eos);
+    assert!(second.take_owned_chunks().is_none());
+    assert!(!empty_eos_ok.load(std::sync::atomic::Ordering::Acquire));
+
+    let (mut empty_client, empty_eos_ok) = raw_client(vec![eos]);
+    let mut frame = empty_client.recv_raw().await.unwrap().unwrap();
+    assert!(frame.parsed().is_end_of_series_stream);
+    assert!(frame.take_owned_chunks().is_none());
+    assert!(empty_eos_ok.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn remote_unimplemented_does_not_issue_compat_rpc() {
+    use mimir_proto::storepb::{
+        LabelNamesRequest, LabelNamesResponse, LabelValuesRequest, LabelValuesResponse,
+        SearchLabelNamesRequest, SearchLabelValuesRequest, SearchResultBatch, SeriesRequest,
+        SeriesResponse,
+    };
+    use mimir_querier::store_gateway_client::{
+        BlocksStoreClient, StoreGatewayRequestContext, StreamMetricsGuard,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[derive(Default)]
+    struct Calls {
+        raw: AtomicUsize,
+        compat: AtomicUsize,
+    }
+
+    struct EmptySeriesDecoder;
+
+    impl tonic::codec::Decoder for EmptySeriesDecoder {
+        type Item = SeriesResponse;
+        type Error = tonic::Status;
+
+        fn decode(
+            &mut self,
+            _src: &mut tonic::codec::DecodeBuf<'_>,
+        ) -> Result<Option<Self::Item>, Self::Error> {
+            Ok(None)
+        }
+    }
+
+    struct UnimplementedRaw {
+        calls: Arc<Calls>,
+    }
+
+    #[async_trait::async_trait]
+    impl BlocksStoreClient for UnimplementedRaw {
+        fn supports_raw_series(&self) -> bool {
+            true
+        }
+
+        async fn series(
+            &self,
+            _: SeriesRequest,
+            _: StoreGatewayRequestContext,
+        ) -> Result<tonic::Response<tonic::codec::Streaming<SeriesResponse>>, tonic::Status>
+        {
+            Ok(tonic::Response::new(tonic::codec::Streaming::new_empty(
+                EmptySeriesDecoder,
+                tonic::body::boxed(http_body_util::Full::new(bytes::Bytes::new())),
+            )))
+        }
+
+        async fn series_raw_with_metrics(
+            &self,
+            _: SeriesRequest,
+            _: StoreGatewayRequestContext,
+        ) -> Result<
+            (
+                tonic::Response<
+                    tonic::codec::Streaming<mimir_proto::storepb_dec::RawSeriesResponse>,
+                >,
+                Option<StreamMetricsGuard>,
+            ),
+            tonic::Status,
+        > {
+            self.calls.raw.fetch_add(1, Ordering::SeqCst);
+            Err(tonic::Status::unimplemented("remote does not support raw"))
+        }
+
+        async fn series_with_metrics(
+            &self,
+            _: SeriesRequest,
+            _: StoreGatewayRequestContext,
+        ) -> Result<
+            (
+                tonic::Response<tonic::codec::Streaming<SeriesResponse>>,
+                Option<StreamMetricsGuard>,
+            ),
+            tonic::Status,
+        > {
+            self.calls.compat.fetch_add(1, Ordering::SeqCst);
+            self.series(
+                SeriesRequest::default(),
+                StoreGatewayRequestContext::default(),
+            )
+            .await
+            .map(|response| (response, None))
+        }
+
+        async fn label_names(
+            &self,
+            _: LabelNamesRequest,
+            _: StoreGatewayRequestContext,
+        ) -> Result<LabelNamesResponse, tonic::Status> {
+            Ok(LabelNamesResponse::default())
+        }
+
+        async fn label_values(
+            &self,
+            _: LabelValuesRequest,
+            _: StoreGatewayRequestContext,
+        ) -> Result<LabelValuesResponse, tonic::Status> {
+            Ok(LabelValuesResponse::default())
+        }
+
+        async fn search_label_names(
+            &self,
+            _: SearchLabelNamesRequest,
+            _: StoreGatewayRequestContext,
+        ) -> Result<tonic::Response<tonic::codec::Streaming<SearchResultBatch>>, tonic::Status>
+        {
+            Err(tonic::Status::unimplemented("unused"))
+        }
+
+        async fn search_label_values(
+            &self,
+            _: SearchLabelValuesRequest,
+            _: StoreGatewayRequestContext,
+        ) -> Result<tonic::Response<tonic::codec::Streaming<SearchResultBatch>>, tonic::Status>
+        {
+            Err(tonic::Status::unimplemented("unused"))
+        }
+
+        fn remote_address(&self) -> String {
+            "127.0.0.1:1".to_string()
+        }
+
+        fn remote_zone(&self) -> String {
+            "zone-a".to_string()
+        }
+    }
+
+    let calls = Arc::new(Calls::default());
+    let client = RemoteStoreClient {
+        inner: Arc::new(UnimplementedRaw {
+            calls: Arc::clone(&calls),
+        }),
+        remote_address: "127.0.0.1:1".to_string(),
+        remote_zone: "zone-a".to_string(),
+    };
+    let err = match client.series(
+        SeriesRequest::default(),
+        StoreGatewayRequestContext::default(),
+    ) {
+        Ok(_) => panic!("raw UNIMPLEMENTED must be returned to caller"),
+        Err(err) => err,
+    };
+    assert_eq!(err.status().unwrap().code(), tonic::Code::Unimplemented);
+    assert_eq!(calls.raw.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        calls.compat.load(Ordering::SeqCst),
+        0,
+        "remote UNIMPLEMENTED must not trigger a second compat RPC"
+    );
 }

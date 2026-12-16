@@ -14,11 +14,11 @@ pub mod storage;
 
 pub use extend_range_vector::{ExtendedPointsMode, RevertibleExtendedPointsState, UndoAction};
 pub use instant_vector_selector::InstantVectorSelector;
+pub use iterator::ValueType;
 pub use memory_storage::{MemorySeries, MemoryStorage};
 pub use range_vector_selector::RangeVectorSelector;
 pub use selector::{compute_queried_time_range, merge_matchers, Selector, Subset};
 pub use series_list::SeriesList;
-pub use iterator::ValueType;
 pub use storage::{
     SelectHints, Storage, StorageQuerier, StorageSample, StorageSeries, StorageSeriesIterator,
     StorageSeriesSet,

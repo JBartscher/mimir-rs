@@ -613,9 +613,21 @@ fn test_config_validate() {
 
     for mech in [SASLMechanism::ScramSha256, SASLMechanism::ScramSha512] {
         for (missing, setup) in [
-            ("username", (|cfg: &mut IngestStorageConfig| cfg.kafka.sasl_password = "supersecret".to_string()) as SetupFn),
-            ("password", (|cfg: &mut IngestStorageConfig| cfg.kafka.sasl_username = "mimir".to_string()) as SetupFn),
-            ("username and password", (|_: &mut IngestStorageConfig| {}) as SetupFn),
+            (
+                "username",
+                (|cfg: &mut IngestStorageConfig| {
+                    cfg.kafka.sasl_password = "supersecret".to_string()
+                }) as SetupFn,
+            ),
+            (
+                "password",
+                (|cfg: &mut IngestStorageConfig| cfg.kafka.sasl_username = "mimir".to_string())
+                    as SetupFn,
+            ),
+            (
+                "username and password",
+                (|_: &mut IngestStorageConfig| {}) as SetupFn,
+            ),
         ] {
             let mut cfg = IngestStorageConfig {
                 enabled: true,
@@ -673,7 +685,10 @@ fn test_config_get_consumer_group() {
             consumer_group: cg.to_string(),
             ..Default::default()
         };
-        assert_eq!(get_consumer_group(&cfg, instance_id, partition_id), expected);
+        assert_eq!(
+            get_consumer_group(&cfg, instance_id, partition_id),
+            expected
+        );
     }
 }
 
@@ -839,7 +854,10 @@ fn test_kafka_config_to_warpstream_client_options() {
         assert_eq!(opts.write_timeout, Duration::from_secs(7));
         assert_eq!(opts.linger, DEFAULT_PRODUCER_LINGER);
         assert_eq!(opts.batch_max_bytes, PRODUCER_BATCH_MAX_BYTES as i32);
-        assert_eq!(opts.metadata_refresh_interval, DEFAULT_METADATA_REFRESH_INTERVAL);
+        assert_eq!(
+            opts.metadata_refresh_interval,
+            DEFAULT_METADATA_REFRESH_INTERVAL
+        );
         assert_eq!(opts.cluster_stats_ttl, Duration::from_secs(1));
         assert_eq!(opts.health_check_slow_multiplier, 1.5);
         assert_eq!(opts.health_check_max_slow_fraction, 0.4);
@@ -849,7 +867,10 @@ fn test_kafka_config_to_warpstream_client_options() {
         assert_eq!(opts.hedger_max_hedge_agents, 4);
         assert_eq!(opts.demoter_probe_interval, Duration::from_secs(2));
         assert_eq!(opts.produce_request_timeout, Duration::from_secs(5));
-        assert_eq!(opts.produce_request_timeout_overhead, Duration::from_secs(2));
+        assert_eq!(
+            opts.produce_request_timeout_overhead,
+            Duration::from_secs(2)
+        );
         assert!(!opts.tls_enabled);
     }
 
@@ -859,7 +880,10 @@ fn test_kafka_config_to_warpstream_client_options() {
         cfg.write_timeout_overhead = GoDuration::from_secs(1);
         let opts = to_warpstream_client_options(&cfg).unwrap();
         assert_eq!(opts.produce_request_timeout, Duration::from_secs(6));
-        assert_eq!(opts.produce_request_timeout_overhead, Duration::from_secs(1));
+        assert_eq!(
+            opts.produce_request_timeout_overhead,
+            Duration::from_secs(1)
+        );
     }
 
     // Enables TLS when configured.
@@ -1095,7 +1119,10 @@ fn test_fixture_generator_generate_series_labels() {
     let gen = FixtureGenerator::new(cfg.clone(), 1, 12345).unwrap();
 
     for idx in 0..20 {
-        assert_eq!(gen.generate_series_labels(idx), gen.generate_series_labels(idx));
+        assert_eq!(
+            gen.generate_series_labels(idx),
+            gen.generate_series_labels(idx)
+        );
     }
 
     let lbls = gen.generate_series_labels(0);
@@ -1143,12 +1170,20 @@ fn test_ordered_consumption_config_validate() {
     {
         let mut cfg = valid.clone();
         cfg.max_batch_records = 0;
-        assert!(cfg.validate().unwrap_err().to_string().contains("max-batch-records"));
+        assert!(cfg
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("max-batch-records"));
     }
     {
         let mut cfg = valid;
         cfg.max_batch_wait = GoDuration(0);
-        assert!(cfg.validate().unwrap_err().to_string().contains("max-batch-wait"));
+        assert!(cfg
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("max-batch-wait"));
     }
     {
         let cfg = OrderedConsumptionConfig {
@@ -1555,7 +1590,11 @@ fn test_offset_file_read_write() {
 #[test]
 fn test_offset_file_write_creates_directory() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("nested").join("path").join("partition-1.offset");
+    let path = dir
+        .path()
+        .join("nested")
+        .join("path")
+        .join("partition-1.offset");
     let f = OffsetFile::new(&path, TEST_PARTITION_ID);
 
     f.write(1).unwrap();
@@ -1737,13 +1776,17 @@ async fn test_partition_offset_watcher() {
     {
         let w = PartitionOffsetWatcher::new();
         w.notify(10);
-        w.wait_for_offset(7, Duration::from_millis(10)).await.unwrap();
+        w.wait_for_offset(7, Duration::from_millis(10))
+            .await
+            .unwrap();
     }
 
     // 5. Immediately returns if -1
     {
         let w = PartitionOffsetWatcher::new();
-        w.wait_for_offset(-1, Duration::from_millis(10)).await.unwrap();
+        w.wait_for_offset(-1, Duration::from_millis(10))
+            .await
+            .unwrap();
     }
 
     // 6. Stop wakes waiters and notify after stop is a no-op
@@ -1864,16 +1907,8 @@ async fn test_partition_ring_watchers_disabled() {
     let kv = InMemoryPartitionKv::new();
     write_partitions_stored(&kv, TEST_RING_KEY, &[0, 1, 2]);
 
-    let w = PartitionRingWatchers::new(
-        false,
-        0,
-        TEST_RING_NAME,
-        TEST_RING_KEY,
-        kv,
-        None,
-        None,
-    )
-    .unwrap();
+    let w = PartitionRingWatchers::new(false, 0, TEST_RING_NAME, TEST_RING_KEY, kv, None, None)
+        .unwrap();
     w.start().await.unwrap();
 
     assert_eq!(w.count(), 1);
@@ -1888,23 +1923,19 @@ async fn test_partition_ring_watchers_disabled() {
 async fn test_partition_ring_watchers_enabled() {
     let kv = InMemoryPartitionKv::new();
     write_partitions_stored(&kv, &with_read_compartment_suffix(TEST_RING_KEY, 0), &[0]);
-    write_partitions_stored(&kv, &with_read_compartment_suffix(TEST_RING_KEY, 1), &[0, 1]);
+    write_partitions_stored(
+        &kv,
+        &with_read_compartment_suffix(TEST_RING_KEY, 1),
+        &[0, 1],
+    );
     write_partitions_stored(
         &kv,
         &with_read_compartment_suffix(TEST_RING_KEY, 2),
         &[0, 1, 2],
     );
 
-    let w = PartitionRingWatchers::new(
-        true,
-        3,
-        TEST_RING_NAME,
-        TEST_RING_KEY,
-        kv,
-        None,
-        None,
-    )
-    .unwrap();
+    let w =
+        PartitionRingWatchers::new(true, 3, TEST_RING_NAME, TEST_RING_KEY, kv, None, None).unwrap();
     w.start().await.unwrap();
 
     assert_eq!(w.count(), 3);
@@ -1922,20 +1953,14 @@ async fn test_partition_ring_watchers_enabled() {
 
 // Upstream: pkg/storage/ingest/partition_ring_watchers_test.go::TestPartitionRingWatchers_DoesNotPanicWithRealRegistererAndMultipleCompartments
 #[tokio::test]
-async fn test_partition_ring_watchers_does_not_panic_with_real_registerer_and_multiple_compartments() {
+async fn test_partition_ring_watchers_does_not_panic_with_real_registerer_and_multiple_compartments(
+) {
     let kv = InMemoryPartitionKv::new();
     let reg = Registry::new();
 
-    let w = PartitionRingWatchers::new(
-        true,
-        4,
-        TEST_RING_NAME,
-        TEST_RING_KEY,
-        kv,
-        None,
-        Some(&reg),
-    )
-    .unwrap();
+    let w =
+        PartitionRingWatchers::new(true, 4, TEST_RING_NAME, TEST_RING_KEY, kv, None, Some(&reg))
+            .unwrap();
     assert_eq!(w.count(), 4);
     w.start().await.unwrap();
     w.stop().await;
@@ -2008,7 +2033,10 @@ async fn test_partition_ring_watchers_resolves_derived_tokens_with_token_generat
         for c in 0..keys.len() {
             for &id in &partition_ids {
                 let expected = stored_ring.get_token_ranges_for_partition(id).unwrap();
-                let actual = w.partition_ring(c).get_token_ranges_for_partition(id).unwrap();
+                let actual = w
+                    .partition_ring(c)
+                    .get_token_ranges_for_partition(id)
+                    .unwrap();
                 assert_eq!(actual, expected, "compartment {c}, partition {id}");
             }
         }

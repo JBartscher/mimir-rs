@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use md5::{Digest, Md5};
 use mimir_common::services::{Service, ServiceContext};
 use mimir_config::ingester::EtcdConfig;
 use mimir_config::server::MemberlistConfig;
@@ -20,7 +21,6 @@ use mimir_ring::kv::memberlist::wire::{make_compound_message, MessageType};
 use mimir_ring::kv::{BoxFuture, CasFn, CasOutcome, KvClient, KvError, StringCodec};
 use mimir_ring::lifecycler::{Lifecycler, LifecyclerConfig, NoopFlushTransferer};
 use mimir_ring::ring::model::ring_desc_codec;
-use md5::{Digest, Md5};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -77,7 +77,10 @@ async fn rkw04_lifecycler_persists_registered_at_across_multiple_heartbeats_afte
                 break;
             }
         }
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for ACTIVE");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for ACTIVE"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let before = get_inst(kv.as_ref(), INSTANCE_ID).await.unwrap();
@@ -99,7 +102,10 @@ async fn rkw04_lifecycler_persists_registered_at_across_multiple_heartbeats_afte
         if let Some(inst) = get_inst(kv.as_ref(), INSTANCE_ID).await {
             break inst;
         }
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for hb1");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for hb1"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     assert!(
@@ -315,7 +321,10 @@ async fn rkw05_memberlist_tombstone_cannot_be_resurrected_and_matches_go_get_lis
     kv.merge_remote_state(&framed, false);
 
     let stored = kv.store_copy().get("ring").unwrap().clone();
-    assert!(stored.deleted, "deleted tombstone MUST NOT be resurrected by deleted=false update");
+    assert!(
+        stored.deleted,
+        "deleted tombstone MUST NOT be resurrected by deleted=false update"
+    );
     assert_eq!(stored.update_time, Some(t_del));
 
     // 4. Local CAS on tombstoned key also keeps deleted=true until obsolete_entries_timeout.
@@ -449,7 +458,10 @@ async fn rkw07_etcd_max_retries_zero_performs_zero_cas_attempts() {
     };
     let kv = EtcdKv::new(cfg, Arc::new(StringCodec)).unwrap();
     let err = kv
-        .cas("k", Box::new(|_| Ok(CasOutcome::Update(Box::new("v".to_string())))))
+        .cas(
+            "k",
+            Box::new(|_| Ok(CasOutcome::Update(Box::new("v".to_string())))),
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, KvError::CasFailed { .. }), "got: {err:?}");

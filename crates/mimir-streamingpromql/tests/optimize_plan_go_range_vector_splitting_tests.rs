@@ -16,8 +16,8 @@ use std::time::Duration;
 use mimir_proto::statspb::SafeStats;
 use mimir_proto::streamingpromqlpb::planning::EncodedQueryPlan;
 use mimir_streamingpromql::expression::RangeVectorSplittingOptions;
-use mimir_streamingpromql::optimize::plan::rangevectorsplitting::cache::CacheBackend;
 use mimir_streamingpromql::operators::selectors::{MemorySeries, StorageSample, StorageSeries};
+use mimir_streamingpromql::optimize::plan::rangevectorsplitting::cache::CacheBackend;
 use mimir_streamingpromql::optimize::plan::rangevectorsplitting::planning::functions::{
     from_histogram_proto, to_histogram_proto,
 };
@@ -81,7 +81,12 @@ fn relevant_metric(name: &str) -> bool {
 fn strings(value: &serde_json::Value) -> Vec<String> {
     value
         .as_array()
-        .map(|values| values.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+        .map(|values| {
+            values
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -151,7 +156,12 @@ fn fixture() -> Fixture {
         tenant: value["tenant"].as_str().unwrap().to_string(),
         eval_ms: value["eval_ms"].as_i64().unwrap(),
         ttl: Duration::from_nanos(value["ttl_ns"].as_u64().unwrap()),
-        queries: value["queries"].as_array().unwrap().iter().map(go_query).collect(),
+        queries: value["queries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(go_query)
+            .collect(),
         range_query: go_query(&value["range_query"]),
     }
 }
@@ -180,12 +190,19 @@ fn stored_storage(value: &serde_json::Value) -> Arc<dyn Storage> {
                     let t = s["t"].as_i64().unwrap();
                     match s["histogram_hex"].as_str().filter(|h| !h.is_empty()) {
                         Some(h) => {
-                            let proto = mimir_proto::cortexpb::Histogram::decode(decode_hex(h).as_slice()).unwrap();
-                            StorageSample::Histogram(HPoint::new(t, Some(Arc::new(from_histogram_proto(&proto)))))
+                            let proto =
+                                mimir_proto::cortexpb::Histogram::decode(decode_hex(h).as_slice())
+                                    .unwrap();
+                            StorageSample::Histogram(HPoint::new(
+                                t,
+                                Some(Arc::new(from_histogram_proto(&proto))),
+                            ))
                         }
                         None => StorageSample::Float(FPoint::new(
                             t,
-                            f64::from_bits(u64::from_str_radix(s["float_bits"].as_str().unwrap(), 16).unwrap()),
+                            f64::from_bits(
+                                u64::from_str_radix(s["float_bits"].as_str().unwrap(), 16).unwrap(),
+                            ),
                         )),
                     }
                 })
@@ -216,7 +233,11 @@ impl CacheBackend for TestCache {
         let entries = self.entries.lock().unwrap();
         Ok(keys
             .iter()
-            .filter_map(|key| entries.get(key).map(|(value, _)| (key.clone(), value.clone())))
+            .filter_map(|key| {
+                entries
+                    .get(key)
+                    .map(|(value, _)| (key.clone(), value.clone()))
+            })
             .collect())
     }
 
@@ -231,7 +252,10 @@ struct TestLimits {
 }
 
 impl LimitsProvider for TestLimits {
-    fn get_max_out_of_order_time_window(&self, _: Option<&QueryContext>) -> Result<Duration, String> {
+    fn get_max_out_of_order_time_window(
+        &self,
+        _: Option<&QueryContext>,
+    ) -> Result<Duration, String> {
         Ok(Duration::ZERO)
     }
 
@@ -269,7 +293,13 @@ impl QueryPlanOptimizationPass for ReplaceRootPass {
         mut plan: QueryPlan,
         _maximum_supported_query_plan_version: QueryPlanVersion,
     ) -> Result<QueryPlan, String> {
-        plan.root = Some(self.root.lock().unwrap().take().ok_or("Go-encoded root already used")?);
+        plan.root = Some(
+            self.root
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or("Go-encoded root already used")?,
+        );
         Ok(plan)
     }
 }
@@ -289,7 +319,9 @@ fn options(enabled: bool, registry: &prometheus::Registry) -> EngineOptions {
 fn metrics(registry: &prometheus::Registry) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for mf in registry.gather() {
-        if mf.get_field_type() != prometheus::proto::MetricType::COUNTER || !relevant_metric(mf.get_name()) {
+        if mf.get_field_type() != prometheus::proto::MetricType::COUNTER
+            || !relevant_metric(mf.get_name())
+        {
             continue;
         }
         for m in mf.get_metric() {
@@ -308,7 +340,12 @@ fn metrics(registry: &prometheus::Registry) -> BTreeMap<String, f64> {
 fn samples(value: &Value) -> Vec<(String, i64, String, String)> {
     let mut out = Vec::new();
     let mut add = |metric: String, t: i64, f: f64, h: Option<&FloatHistogram>| match h {
-        Some(h) => out.push((metric, t, String::new(), encode_hex(&to_histogram_proto(h).encode_to_vec()))),
+        Some(h) => out.push((
+            metric,
+            t,
+            String::new(),
+            encode_hex(&to_histogram_proto(h).encode_to_vec()),
+        )),
         None => out.push((metric, t, format!("{:x}", f.to_bits()), String::new())),
     };
     match value {
@@ -341,7 +378,12 @@ struct Engines {
 /// An engine evaluating `go_root` (or its own plan when absent) with the intermediate results
 /// cache backed by `cache`. Like Go's, the planner always splits; `enabled` is the engine's
 /// setting, and only an enabled engine has a cache.
-fn engines(fixture: &Fixture, enabled: bool, go_root: Option<Box<dyn Node>>, cache: Arc<TestCache>) -> Engines {
+fn engines(
+    fixture: &Fixture,
+    enabled: bool,
+    go_root: Option<Box<dyn Node>>,
+    cache: Arc<TestCache>,
+) -> Engines {
     let registry = prometheus::Registry::new();
     let mut planner = QueryPlanner::try_new(options(true, &registry)).unwrap();
     if let Some(root) = go_root {
@@ -349,7 +391,9 @@ fn engines(fixture: &Fixture, enabled: bool, go_root: Option<Box<dyn Node>>, cac
             root: Mutex::new(Some(root)),
         }));
     }
-    let engine = Engine::new_with_planner(options(enabled, &registry), QueryLimits::default(), planner).unwrap();
+    let engine =
+        Engine::new_with_planner(options(enabled, &registry), QueryLimits::default(), planner)
+            .unwrap();
     if !enabled {
         return Engines { engine, registry };
     }
@@ -362,17 +406,30 @@ fn engines(fixture: &Fixture, enabled: bool, go_root: Option<Box<dyn Node>>, cac
         &HashMap::new(),
     )
     .unwrap();
-    engine.set_range_vector_splitting_cache(factory, None).unwrap();
+    engine
+        .set_range_vector_splitting_cache(factory, None)
+        .unwrap();
     Engines { engine, registry }
 }
 
-fn run(engines: &Engines, storage: &Arc<dyn Storage>, expr: &str, time_range: QueryTimeRange) -> Run {
+fn run(
+    engines: &Engines,
+    storage: &Arc<dyn Storage>,
+    expr: &str,
+    time_range: QueryTimeRange,
+) -> Run {
     let stats = SafeStats::new();
-    let ctx: QueryContext = Arc::new(TestContext { stats: stats.clone() });
+    let ctx: QueryContext = Arc::new(TestContext {
+        stats: stats.clone(),
+    });
     let mut query = if time_range.is_instant {
-        engines
-            .engine
-            .new_instant_query_with_context(Arc::clone(storage), expr, time_range.start_t, None, ctx)
+        engines.engine.new_instant_query_with_context(
+            Arc::clone(storage),
+            expr,
+            time_range.start_t,
+            None,
+            ctx,
+        )
     } else {
         engines.engine.new_range_query_with_context(
             Arc::clone(storage),
@@ -421,9 +478,8 @@ fn written(cache: &TestCache) -> Vec<(String, Vec<u8>, i64)> {
 /// exist in every run.
 fn without_planner_metrics(run: &Run) -> Run {
     let mut run = run.clone();
-    run.metrics.retain(|name, _| {
-        !name.contains("nodes_introduced") && !name.contains("function_nodes_")
-    });
+    run.metrics
+        .retain(|name, _| !name.contains("nodes_introduced") && !name.contains("function_nodes_"));
     run
 }
 
@@ -431,7 +487,12 @@ fn without_planner_metrics(run: &Run) -> Run {
 fn go_range_vector_splitting_plans_decode_and_print_like_go() {
     let fixture = fixture();
     for query in fixture.queries.iter().chain([&fixture.range_query]) {
-        assert_eq!(query.description, decode_plan(&query.plan_hex).to_string(), "{}", query.expr);
+        assert_eq!(
+            query.description,
+            decode_plan(&query.plan_hex).to_string(),
+            "{}",
+            query.expr
+        );
     }
 }
 
@@ -449,7 +510,12 @@ fn rust_writes_the_intermediate_cache_entries_go_writes() {
         );
         let first = run(&engines, &storage, &query.expr, instant(&fixture));
         assert_eq!(query.entries, written(&cache), "{}", query.expr);
-        assert_eq!(without_planner_metrics(&query.first), without_planner_metrics(&first), "{}", query.expr);
+        assert_eq!(
+            without_planner_metrics(&query.first),
+            without_planner_metrics(&first),
+            "{}",
+            query.expr
+        );
     }
 }
 
@@ -532,7 +598,12 @@ fn rust_planner_splits_and_encodes_like_go() {
                 &[],
             )
             .unwrap();
-        assert_eq!(query.plan_hex, encode_hex(&encoded.encode_to_vec()), "{}", query.expr);
+        assert_eq!(
+            query.plan_hex,
+            encode_hex(&encoded.encode_to_vec()),
+            "{}",
+            query.expr
+        );
 
         let cache = Arc::new(TestCache::default());
         let engines = engines(&fixture, true, None, Arc::clone(&cache));

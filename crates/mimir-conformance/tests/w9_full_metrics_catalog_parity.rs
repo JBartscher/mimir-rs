@@ -30,7 +30,9 @@ use mimir_conformance::twin::{grpc_health, http_get, start_mimir, wait_ready, Fa
 use mimir_proto::ingesterpb;
 use mimir_proto::ingesterpb::ingester_client::IngesterClient;
 use mimir_proto::prost;
-use mimir_proto::prost::encoding::{decode_key, decode_varint, skip_field, DecodeContext, WireType};
+use mimir_proto::prost::encoding::{
+    decode_key, decode_varint, skip_field, DecodeContext, WireType,
+};
 use tokio_stream::StreamExt;
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
@@ -239,7 +241,9 @@ fn parse_text_exposition(text: &str) -> BTreeMap<String, FamilyInfo> {
                 raw_name
             };
             if let Some(entry) = out.get_mut(fam_name) {
-                entry.label_sets.insert(parse_label_names_from_sample(series));
+                entry
+                    .label_sets
+                    .insert(parse_label_names_from_sample(series));
             }
         }
     }
@@ -387,15 +391,30 @@ fn full_helm_ingester_metrics_catalog_parity() {
                             timeseries: vec![
                                 TimeSeriesJson {
                                     labels: vec![
-                                        LabelJson { name: "__name__".into(), value: "http_reqs".into() },
-                                        LabelJson { name: "job".into(), value: "api".into() },
+                                        LabelJson {
+                                            name: "__name__".into(),
+                                            value: "http_reqs".into(),
+                                        },
+                                        LabelJson {
+                                            name: "job".into(),
+                                            value: "api".into(),
+                                        },
                                     ],
                                     samples: vec![
-                                        SampleJson { timestamp_ms: now, value: 42.0 },
-                                        SampleJson { timestamp_ms: now - 60_000, value: 41.0 },
+                                        SampleJson {
+                                            timestamp_ms: now,
+                                            value: 42.0,
+                                        },
+                                        SampleJson {
+                                            timestamp_ms: now - 60_000,
+                                            value: 41.0,
+                                        },
                                     ],
                                     exemplars: vec![ExemplarJson {
-                                        labels: vec![LabelJson { name: "trace_id".into(), value: "abc".into() }],
+                                        labels: vec![LabelJson {
+                                            name: "trace_id".into(),
+                                            value: "abc".into(),
+                                        }],
                                         value: 1.5,
                                         timestamp_ms: now,
                                     }],
@@ -403,8 +422,14 @@ fn full_helm_ingester_metrics_catalog_parity() {
                                 },
                                 TimeSeriesJson {
                                     labels: vec![
-                                        LabelJson { name: "__name__".into(), value: "http_dur".into() },
-                                        LabelJson { name: "job".into(), value: "api".into() },
+                                        LabelJson {
+                                            name: "__name__".into(),
+                                            value: "http_dur".into(),
+                                        },
+                                        LabelJson {
+                                            name: "job".into(),
+                                            value: "api".into(),
+                                        },
                                     ],
                                     histograms: vec![HistogramJson {
                                         timestamp_ms: now,
@@ -413,7 +438,10 @@ fn full_helm_ingester_metrics_catalog_parity() {
                                         zero_count: 1,
                                         count: 3,
                                         sum: 2.5,
-                                        positive_spans: vec![SpanJson { offset: 0, length: 2 }],
+                                        positive_spans: vec![SpanJson {
+                                            offset: 0,
+                                            length: 2,
+                                        }],
                                         positive_deltas: vec![1, 0],
                                         ..Default::default()
                                     }],
@@ -440,10 +468,19 @@ fn full_helm_ingester_metrics_catalog_parity() {
                             skip_label_count_validation: false,
                             timeseries: vec![TimeSeriesJson {
                                 labels: vec![
-                                    LabelJson { name: "__name__".into(), value: "worker_jobs".into() },
-                                    LabelJson { name: "job".into(), value: "worker".into() },
+                                    LabelJson {
+                                        name: "__name__".into(),
+                                        value: "worker_jobs".into(),
+                                    },
+                                    LabelJson {
+                                        name: "job".into(),
+                                        value: "worker".into(),
+                                    },
                                 ],
-                                samples: vec![SampleJson { timestamp_ms: now, value: 7.0 }],
+                                samples: vec![SampleJson {
+                                    timestamp_ms: now,
+                                    value: 7.0,
+                                }],
                                 ..Default::default()
                             }],
                             metadata: Vec::new(),
@@ -594,7 +631,11 @@ limits:
                         start_timestamp_ms: 0,
                         end_timestamp_ms: now + 60_000,
                         matchers: vec![ingesterpb::LabelMatchers {
-                            matchers: vec![matcher(ingesterpb::MatchType::RegexMatch, "__name__", ".+")],
+                            matchers: vec![matcher(
+                                ingesterpb::MatchType::RegexMatch,
+                                "__name__",
+                                ".+",
+                            )],
                         }],
                     },
                 ))
@@ -639,7 +680,10 @@ limits:
                 .await
                 .unwrap();
             let _ = client
-                .metrics_metadata(with_org("t-a", ingesterpb::MetricsMetadataRequest::default()))
+                .metrics_metadata(with_org(
+                    "t-a",
+                    ingesterpb::MetricsMetadataRequest::default(),
+                ))
                 .await
                 .unwrap();
             let _ = client
@@ -698,10 +742,7 @@ limits:
                 .into_inner();
             while slv.next().await.is_some() {}
             let mut acs = client
-                .active_series(with_org(
-                    "t-a",
-                    ingesterpb::ActiveSeriesRequest::default(),
-                ))
+                .active_series(with_org("t-a", ingesterpb::ActiveSeriesRequest::default()))
                 .await
                 .unwrap()
                 .into_inner();
@@ -712,7 +753,9 @@ limits:
 
             // Trigger flush + S3 block upload, then re-query Head + block.
             let flush_resp = http
-                .post(format!("http://127.0.0.1:{hp}/ingester/flush?tenant=t-a&wait=true"))
+                .post(format!(
+                    "http://127.0.0.1:{hp}/ingester/flush?tenant=t-a&wait=true"
+                ))
                 .send()
                 .await
                 .unwrap();
@@ -755,7 +798,10 @@ limits:
                 .into_inner();
             while lnv2.next().await.is_some() {}
 
-            merge_catalogs(&mut text_union, parse_text_exposition(&scrape_text(&http, hp).await));
+            merge_catalogs(
+                &mut text_union,
+                parse_text_exposition(&scrape_text(&http, hp).await),
+            );
             merge_catalogs(&mut proto_union, scrape_proto(&http, hp).await);
 
             text_catalogs.push(text_union);

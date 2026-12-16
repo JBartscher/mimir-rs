@@ -26,6 +26,7 @@ use super::querysharding::{new_query_sharding_middleware, QuerySharder, QuerySha
 use super::request_blocker::{
     is_blocked as request_is_blocked, BlockedRequest, HttpRequest as BlockedHttpRequest,
 };
+use super::request_metrics::QueryMiddlewareMetrics;
 use super::request_validation::{
     CardinalityQueryRequestValidationRoundTripper, LabelsQueryRequestValidationRoundTripper,
 };
@@ -46,7 +47,6 @@ use super::split_and_cache::{
     split_query_by_interval, SplitAndCacheMiddleware, DEFAULT_MIN_CACHE_EXTENT_MS,
 };
 use super::stats::{query_stats_middleware, QueryStatsCounters};
-use super::request_metrics::QueryMiddlewareMetrics;
 use super::step_align::step_align_middleware;
 
 pub type Tripperware = Arc<dyn Fn(Arc<dyn RoundTripper>) -> Arc<dyn RoundTripper> + Send + Sync>;
@@ -252,10 +252,12 @@ impl TripperwareBuilder {
             blocked_requests: Arc::new(|_| Vec::new()),
             limited_queries: Arc::new(|_| Vec::new()),
             query_stats: Arc::new(parking_lot::Mutex::new(QueryStatsCounters::default())),
-            sharding_counters: Arc::new(parking_lot::Mutex::new(
-                QueryShardingCounters::default(),
-            )),
-            instrument_metrics: Arc::new(super::instrumentation::InstrumentMiddlewareMetrics::registered(request_metrics.middleware_duration.clone())),
+            sharding_counters: Arc::new(parking_lot::Mutex::new(QueryShardingCounters::default())),
+            instrument_metrics: Arc::new(
+                super::instrumentation::InstrumentMiddlewareMetrics::registered(
+                    request_metrics.middleware_duration.clone(),
+                ),
+            ),
             request_metrics,
             capture_query_stats: false,
             query_sharding_metrics: None,
@@ -270,10 +272,13 @@ impl TripperwareBuilder {
         registry: &prometheus::Registry,
     ) -> Result<Self, prometheus::Error> {
         if !self.config.use_mqe_for_splitting_and_caching_results {
-            self.spin_off_metrics = Some(super::subqueryspinoff::metrics::Metrics::new(Some(registry)));
+            self.spin_off_metrics = Some(super::subqueryspinoff::metrics::Metrics::new(Some(
+                registry,
+            )));
         }
         if self.config.sharded_queries && !self.config.use_mqe_for_sharding {
-            self.query_sharding_metrics = Some(super::querysharding::QueryShardingMetrics::new(registry)?);
+            self.query_sharding_metrics =
+                Some(super::querysharding::QueryShardingMetrics::new(registry)?);
         }
         Ok(self)
     }
@@ -318,7 +323,10 @@ impl TripperwareBuilder {
         self
     }
 
-    pub fn with_cache_metrics_registry(mut self, registry: &prometheus::Registry) -> Result<Self, String> {
+    pub fn with_cache_metrics_registry(
+        mut self,
+        registry: &prometheus::Registry,
+    ) -> Result<Self, String> {
         if self.config.cache_results {
             self.metadata_metrics = Some((
                 ResultsCacheMetrics::new("label_names_and_values", Some(registry))?,
@@ -333,23 +341,39 @@ impl TripperwareBuilder {
         self
     }
 
-    pub fn with_rejection_metrics(mut self, registry: &prometheus::Registry) -> Result<Self, prometheus::Error> {
+    pub fn with_rejection_metrics(
+        mut self,
+        registry: &prometheus::Registry,
+    ) -> Result<Self, prometheus::Error> {
         self.rejected_requests = Some(prometheus::register_int_counter_vec_with_registry!(
             "cortex_query_frontend_rejected_requests_total",
             "Number of HTTP requests that were rejected by the cluster administrator.",
-            &["user"], registry
+            &["user"],
+            registry
         )?);
         self.rejected_queries = Some(prometheus::register_int_counter_vec_with_registry!(
             "cortex_query_frontend_rejected_queries_total",
             "Number of queries that were rejected by the cluster administrator.",
-            &["user", "reason"], registry
+            &["user", "reason"],
+            registry
         )?);
         Ok(self)
     }
 
-    pub fn with_read_consistency_offsets_reader(mut self, reader: Arc<dyn super::read_consistency::ReadConsistencyOffsetsReader>, registry: Option<&prometheus::Registry>) -> Self {
-        let metrics = super::read_consistency::new_read_consistency_metrics(registry, reader.as_ref());
-        self.read_fence = Some(Arc::new(super::read_consistency::ReadConsistencyFence::new(reader, self.limits.clone(), metrics)));
+    pub fn with_read_consistency_offsets_reader(
+        mut self,
+        reader: Arc<dyn super::read_consistency::ReadConsistencyOffsetsReader>,
+        registry: Option<&prometheus::Registry>,
+    ) -> Self {
+        let metrics =
+            super::read_consistency::new_read_consistency_metrics(registry, reader.as_ref());
+        self.read_fence = Some(Arc::new(
+            super::read_consistency::ReadConsistencyFence::new(
+                reader,
+                self.limits.clone(),
+                metrics,
+            ),
+        ));
         self
     }
 
@@ -375,7 +399,11 @@ impl TripperwareBuilder {
     }
 
     pub fn with_request_metrics(mut self, metrics: Arc<QueryMiddlewareMetrics>) -> Self {
-        self.instrument_metrics = Arc::new(super::instrumentation::InstrumentMiddlewareMetrics::registered(metrics.middleware_duration.clone()));
+        self.instrument_metrics = Arc::new(
+            super::instrumentation::InstrumentMiddlewareMetrics::registered(
+                metrics.middleware_duration.clone(),
+            ),
+        );
         self.request_metrics = metrics;
         self
     }
@@ -393,17 +421,30 @@ impl TripperwareBuilder {
             let mut builder = self.clone_for_wrap();
             let version = super::results_cache::RESULTS_CACHE_VERSION as u64;
             builder.cache = builder.cache.take().map(|c| {
-                Arc::new(mimir_cache::Versioned::new(c, version, builder.logger.clone())) as Arc<dyn Cache>
+                Arc::new(mimir_cache::Versioned::new(
+                    c,
+                    version,
+                    builder.logger.clone(),
+                )) as Arc<dyn Cache>
             });
             builder.cardinality_cache = builder.cardinality_cache.take().map(|c| {
-                Arc::new(mimir_cache::Versioned::new(c, version, builder.logger.clone())) as Arc<dyn Cache>
+                Arc::new(mimir_cache::Versioned::new(
+                    c,
+                    version,
+                    builder.logger.clone(),
+                )) as Arc<dyn Cache>
             });
             let metrics = builder.instrument_metrics.clone();
             let codec = builder.codec.clone();
             let limits = builder.limits.clone();
             let cache = builder.cache.clone();
             let keys = builder.cache_key_generator.clone();
-            let query_stats = query_stats_middleware(builder.capture_query_stats.then(|| builder.query_stats.clone()), Some(builder.request_metrics.clone()));
+            let query_stats = query_stats_middleware(
+                builder
+                    .capture_query_stats
+                    .then(|| builder.query_stats.clone()),
+                Some(builder.request_metrics.clone()),
+            );
             let blocked_queries = builder.blocked_queries.clone();
             let blocked_requests = builder.blocked_requests.clone();
             let rejected_requests = builder.rejected_requests.clone();
@@ -413,7 +454,10 @@ impl TripperwareBuilder {
             let mut range_middleware = Vec::new();
             range_middleware.push(query_stats.clone());
             range_middleware.push(new_limits_middleware(limits.clone()));
-            range_middleware.push(new_query_blocker(blocked_queries.clone(), builder.rejected_queries.clone()));
+            range_middleware.push(new_query_blocker(
+                blocked_queries.clone(),
+                builder.rejected_queries.clone(),
+            ));
             if let Some(cache) = &cache {
                 range_middleware.push(new_query_limiter_middleware(
                     Arc::new(CacheLimiter {
@@ -440,12 +484,22 @@ impl TripperwareBuilder {
                 "step_align",
                 metrics.clone(),
             ));
-            range_middleware.push(step_align_middleware(limits.clone(), Some(builder.request_metrics.clone())));
+            range_middleware.push(step_align_middleware(
+                limits.clone(),
+                Some(builder.request_metrics.clone()),
+            ));
 
-            let error_cache = cache.as_ref().filter(|_| config.cache_results && config.cache_errors)
-                .map(|cache| super::error_caching::middleware(cache.clone(), keys.clone(), limits.clone()));
+            let error_cache = cache
+                .as_ref()
+                .filter(|_| config.cache_results && config.cache_errors)
+                .map(|cache| {
+                    super::error_caching::middleware(cache.clone(), keys.clone(), limits.clone())
+                });
             if let Some(error_cache) = &error_cache {
-                range_middleware.push(super::instrumentation::new_instrument_middleware("error_caching", metrics.clone()));
+                range_middleware.push(super::instrumentation::new_instrument_middleware(
+                    "error_caching",
+                    metrics.clone(),
+                ));
                 range_middleware.push(error_cache.clone());
             }
 
@@ -470,17 +524,33 @@ impl TripperwareBuilder {
                 None
             };
 
-            range_middleware.push(super::instrumentation::new_instrument_middleware("experimental_functions", metrics.clone()));
+            range_middleware.push(super::instrumentation::new_instrument_middleware(
+                "experimental_functions",
+                metrics.clone(),
+            ));
             range_middleware.push(new_experimental_features_middleware(limits.clone()));
-            let estimation = builder.cardinality_cache.as_ref().or(cache.as_ref())
-                .filter(|_| config.sharded_queries && config.target_series_per_shard > 0 && !config.use_mqe_for_splitting_and_caching_results)
+            let estimation = builder
+                .cardinality_cache
+                .as_ref()
+                .or(cache.as_ref())
+                .filter(|_| {
+                    config.sharded_queries
+                        && config.target_series_per_shard > 0
+                        && !config.use_mqe_for_splitting_and_caching_results
+                })
                 .map(|cache| super::cardinality::middleware(cache.clone()));
             if let Some(estimation) = &estimation {
-                range_middleware.push(super::instrumentation::new_instrument_middleware("cardinality_estimation", metrics.clone()));
+                range_middleware.push(super::instrumentation::new_instrument_middleware(
+                    "cardinality_estimation",
+                    metrics.clone(),
+                ));
                 range_middleware.push(estimation.clone());
             }
             if config.sharded_queries && !config.use_mqe_for_sharding {
-                range_middleware.push(super::instrumentation::new_instrument_middleware("querysharding", metrics.clone()));
+                range_middleware.push(super::instrumentation::new_instrument_middleware(
+                    "querysharding",
+                    metrics.clone(),
+                ));
                 range_middleware.push(new_query_sharding_middleware(Arc::new(
                     QuerySharder::new(
                         Arc::new(ShardingLimitsAdapter(limits.clone())),
@@ -491,7 +561,10 @@ impl TripperwareBuilder {
                 )));
             }
             if config.max_retries > 0 {
-                range_middleware.push(super::instrumentation::new_instrument_middleware("retry", metrics.clone()));
+                range_middleware.push(super::instrumentation::new_instrument_middleware(
+                    "retry",
+                    metrics.clone(),
+                ));
                 range_middleware.push(new_retry_middleware(
                     config.max_retries,
                     builder.request_metrics.retry_observer(),
@@ -501,7 +574,10 @@ impl TripperwareBuilder {
             let mut instant_middleware = Vec::new();
             instant_middleware.push(query_stats.clone());
             instant_middleware.push(new_limits_middleware(limits.clone()));
-            instant_middleware.push(new_query_blocker(blocked_queries.clone(), builder.rejected_queries.clone()));
+            instant_middleware.push(new_query_blocker(
+                blocked_queries.clone(),
+                builder.rejected_queries.clone(),
+            ));
             if let Some(cache) = &cache {
                 instant_middleware.push(new_query_limiter_middleware(
                     Arc::new(CacheLimiter {
@@ -522,10 +598,16 @@ impl TripperwareBuilder {
             instant_middleware.push(super::durations::new_durations_middleware());
             instant_middleware.push(new_prom2_range_compat_middleware(limits.clone()));
             if let Some(error_cache) = error_cache {
-                instant_middleware.push(super::instrumentation::new_instrument_middleware("error_caching", metrics.clone()));
+                instant_middleware.push(super::instrumentation::new_instrument_middleware(
+                    "error_caching",
+                    metrics.clone(),
+                ));
                 instant_middleware.push(error_cache);
             }
-            instant_middleware.push(super::instrumentation::new_instrument_middleware("experimental_functions", metrics.clone()));
+            instant_middleware.push(super::instrumentation::new_instrument_middleware(
+                "experimental_functions",
+                metrics.clone(),
+            ));
             instant_middleware.push(new_experimental_features_middleware(limits.clone()));
             if !config.use_mqe_for_splitting_and_caching_results {
                 instant_middleware.push(super::instrumentation::new_instrument_middleware(
@@ -537,7 +619,8 @@ impl TripperwareBuilder {
                     split_and_cache,
                     super::subqueryspinoff::Options {
                         spin_off_simple_subqueries: config.subquery_spin_off_simple_subqueries,
-                        spin_off_with_excess_downstream_queries: config.subquery_spin_off_with_excess_downstream_queries,
+                        spin_off_with_excess_downstream_queries: config
+                            .subquery_spin_off_with_excess_downstream_queries,
                     },
                     builder
                         .spin_off_metrics
@@ -546,11 +629,17 @@ impl TripperwareBuilder {
                 ));
             }
             if let Some(estimation) = estimation {
-                instant_middleware.push(super::instrumentation::new_instrument_middleware("cardinality_estimation", metrics.clone()));
+                instant_middleware.push(super::instrumentation::new_instrument_middleware(
+                    "cardinality_estimation",
+                    metrics.clone(),
+                ));
                 instant_middleware.push(estimation);
             }
             if config.sharded_queries && !config.use_mqe_for_sharding {
-                instant_middleware.push(super::instrumentation::new_instrument_middleware("querysharding", metrics.clone()));
+                instant_middleware.push(super::instrumentation::new_instrument_middleware(
+                    "querysharding",
+                    metrics.clone(),
+                ));
                 instant_middleware.push(new_query_sharding_middleware(Arc::new(
                     QuerySharder::new(
                         Arc::new(ShardingLimitsAdapter(limits.clone())),
@@ -561,19 +650,28 @@ impl TripperwareBuilder {
                 )));
             }
             if config.max_retries > 0 {
-                instant_middleware.push(super::instrumentation::new_instrument_middleware("retry", metrics.clone()));
+                instant_middleware.push(super::instrumentation::new_instrument_middleware(
+                    "retry",
+                    metrics.clone(),
+                ));
                 instant_middleware.push(new_retry_middleware(
                     config.max_retries,
                     builder.request_metrics.retry_observer(),
                 ));
             }
 
-            let remote_execution_enabled = config.enable_remote_execution && builder.engine_handler.is_some();
-            let terminal = builder.engine_handler.clone().filter(|_| config.enable_remote_execution)
-                .unwrap_or_else(|| Arc::new(HttpMetricsHandler {
-                    codec: codec.clone(),
-                    downstream: next.clone(),
-                }));
+            let remote_execution_enabled =
+                config.enable_remote_execution && builder.engine_handler.is_some();
+            let terminal = builder
+                .engine_handler
+                .clone()
+                .filter(|_| config.enable_remote_execution)
+                .unwrap_or_else(|| {
+                    Arc::new(HttpMetricsHandler {
+                        codec: codec.clone(),
+                        downstream: next.clone(),
+                    })
+                });
             let read_fence = builder.read_fence.clone();
             let encode_timer = builder.encode_timer.clone();
             let range = MetricsHttpRoundTripper {
@@ -644,12 +742,10 @@ impl TripperwareBuilder {
                         if let Some(counter) = &rejected_requests {
                             counter.with_label_values(&[&tenant]).inc();
                         }
-                        return Err(MiddlewareError::from_api(
-                            super::roundtrip::APIError::new(
-                                super::roundtrip::APIErrorType::BadData,
-                                err.message,
-                            ),
-                        ));
+                        return Err(MiddlewareError::from_api(super::roundtrip::APIError::new(
+                            super::roundtrip::APIErrorType::BadData,
+                            err.message,
+                        )));
                     }
                 }
 
@@ -667,19 +763,24 @@ impl TripperwareBuilder {
                     let fenced = fenced_request(read_fence.as_deref(), request)?;
                     let request = fenced.as_ref();
                     if is_active_series_query(path) {
-                    active_series_round_tripper(request, http_retry_next.clone(), limits.clone(), &config)
-                } else if is_active_native_histogram_metrics_query(path) {
-                    active_native_histogram_round_tripper(
-                        request,
-                        next.clone(),
-                        limits.clone(),
-                        &config,
-                    )
-                } else if is_remote_read_query(path) {
-                    remote_read.round_trip(request)
-                } else {
-                    next.round_trip(request)
-                }
+                        active_series_round_tripper(
+                            request,
+                            http_retry_next.clone(),
+                            limits.clone(),
+                            &config,
+                        )
+                    } else if is_active_native_histogram_metrics_query(path) {
+                        active_native_histogram_round_tripper(
+                            request,
+                            next.clone(),
+                            limits.clone(),
+                            &config,
+                        )
+                    } else if is_remote_read_query(path) {
+                        remote_read.round_trip(request)
+                    } else {
+                        next.round_trip(request)
+                    }
                 }
             })
         })
@@ -738,17 +839,24 @@ fn tenant_ids_or_empty(request: &http::Request<Vec<u8>>) -> Vec<String> {
             return tenants.clone();
         }
     }
-    mimir_common::tenant::extract_tenant_ids_from_http_headers(request.headers()).unwrap_or_default()
+    mimir_common::tenant::extract_tenant_ids_from_http_headers(request.headers())
+        .unwrap_or_default()
 }
 
 pub fn context_from_request(request: &http::Request<Vec<u8>>) -> Context {
     let mut ctx = Context::background().with_tenants(tenant_ids_or_empty(request));
-    ctx.cancellation = request.extensions().get::<super::roundtrip::Cancellation>().cloned();
+    ctx.cancellation = request
+        .extensions()
+        .get::<super::roundtrip::Cancellation>()
+        .cloned();
     let query_details = Arc::new(parking_lot::Mutex::new(
         super::roundtrip::QueryDetails::default(),
     ));
     ctx = ctx.with_query_details(query_details);
-    if let Some(stats) = request.extensions().get::<mimir_proto::statspb::SafeStats>() {
+    if let Some(stats) = request
+        .extensions()
+        .get::<mimir_proto::statspb::SafeStats>()
+    {
         ctx = ctx.with_value(crate::v2::frontend::stats_key(), stats.clone());
     }
     if let Some(root) = request.extensions().get::<crate::transport::RootQueryId>() {
@@ -793,7 +901,10 @@ pub fn context_from_request(request: &http::Request<Vec<u8>>) -> Context {
         .and_then(|value| std::str::from_utf8(value.as_bytes()).ok())
         .and_then(super::errors::parse_positive_go_duration);
     if let Some(hash) = request.extensions().get::<String>() {
-        ctx = ctx.with_value(crate::labelaccess::LABEL_POLICY_HASH_CONTEXT_KEY, hash.clone());
+        ctx = ctx.with_value(
+            crate::labelaccess::LABEL_POLICY_HASH_CONTEXT_KEY,
+            hash.clone(),
+        );
     }
     if let Some(policies) = request
         .extensions()
@@ -813,12 +924,20 @@ pub fn context_from_request(request: &http::Request<Vec<u8>>) -> Context {
     ctx
 }
 
-fn fenced_request<'a>(fence: Option<&super::read_consistency::ReadConsistencyFence>, request: &'a http::Request<Vec<u8>>) -> Result<std::borrow::Cow<'a, http::Request<Vec<u8>>>, MiddlewareError> {
+fn fenced_request<'a>(
+    fence: Option<&super::read_consistency::ReadConsistencyFence>,
+    request: &'a http::Request<Vec<u8>>,
+) -> Result<std::borrow::Cow<'a, http::Request<Vec<u8>>>, MiddlewareError> {
     if let Some(fence) = fence {
-        let level = request.headers().get(super::codec::READ_CONSISTENCY_HEADER).and_then(|v| v.to_str().ok());
+        let level = request
+            .headers()
+            .get(super::codec::READ_CONSISTENCY_HEADER)
+            .and_then(|v| v.to_str().ok());
         if let Some(offsets) = fence.offsets(&tenant_ids_or_empty(request), level)? {
             let mut fenced = request.clone();
-            fenced.headers_mut().append(super::codec::READ_CONSISTENCY_OFFSETS_HEADER, offsets);
+            fenced
+                .headers_mut()
+                .append(super::codec::READ_CONSISTENCY_OFFSETS_HEADER, offsets);
             return Ok(std::borrow::Cow::Owned(fenced));
         }
     }
@@ -843,13 +962,26 @@ impl RoundTripper for MetricsHttpRoundTripper {
         let ctx = context_from_request(request);
         let mut decoded = self.codec.decode_metrics_query_request(request)?;
         if let Some(fence) = &self.read_fence {
-            if let Some(offsets) = fence.offsets(&ctx.tenant_ids, ctx.read_consistency.as_deref())? {
+            if let Some(offsets) =
+                fence.offsets(&ctx.tenant_ids, ctx.read_consistency.as_deref())?
+            {
                 let options = match &mut decoded {
                     MetricsQueryRequest::Range(r) => &mut r.options,
                     MetricsQueryRequest::Instant(r) => &mut r.options,
-                    MetricsQueryRequest::RemoteRead(_) => return Err(MiddlewareError::internal("unexpected remote read")),
+                    MetricsQueryRequest::RemoteRead(_) => {
+                        return Err(MiddlewareError::internal("unexpected remote read"))
+                    }
                 };
-                options.propagated_headers.entry(super::codec::READ_CONSISTENCY_OFFSETS_HEADER.into()).or_default().push(offsets.to_str().map_err(|err| MiddlewareError::internal(err.to_string()))?.to_owned());
+                options
+                    .propagated_headers
+                    .entry(super::codec::READ_CONSISTENCY_OFFSETS_HEADER.into())
+                    .or_default()
+                    .push(
+                        offsets
+                            .to_str()
+                            .map_err(|err| MiddlewareError::internal(err.to_string()))?
+                            .to_owned(),
+                    );
             }
         }
         let accept = request
@@ -858,7 +990,11 @@ impl RoundTripper for MetricsHttpRoundTripper {
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default();
         if !decoded.get_explain().is_empty()
-            && !(self.remote_execution_enabled && matches!(super::codec::negotiate_content_type(accept), Ok((_, super::codec::FORMAT_JSON))))
+            && !(self.remote_execution_enabled
+                && matches!(
+                    super::codec::negotiate_content_type(accept),
+                    Ok((_, super::codec::FORMAT_JSON))
+                ))
         {
             return Err(MiddlewareError::bad_data("query cost information is only supported for JSON responses when MQE remote execution is enabled"));
         }
@@ -885,7 +1021,9 @@ impl RoundTripper for MetricsHttpRoundTripper {
             {
                 Some(max_parallelism) => super::querysharding::context_with_shard_fanout_limiter(
                     &ctx,
-                    Arc::new(super::querysharding::ShardFanoutLimiter::new(max_parallelism)),
+                    Arc::new(super::querysharding::ShardFanoutLimiter::new(
+                        max_parallelism,
+                    )),
                 ),
                 None => ctx,
             }
@@ -943,16 +1081,22 @@ impl MetricsQueryHandler for HttpMetricsHandler {
         if let Some(cancellation) = &ctx.cancellation {
             request.extensions_mut().insert(cancellation.clone());
         }
-        if let Some(stats) = ctx.value::<mimir_proto::statspb::SafeStats>(crate::v2::frontend::stats_key()) {
+        if let Some(stats) =
+            ctx.value::<mimir_proto::statspb::SafeStats>(crate::v2::frontend::stats_key())
+        {
             request.extensions_mut().insert((*stats).clone());
         }
         if let Some(trace) = ctx.value::<mimir_common::tracing::TraceContext>(TRACE_CONTEXT_KEY) {
             request.extensions_mut().insert((*trace).clone());
         }
-        if let Some(props) = ctx.value::<mimir_common::tracing::PropagatorSet>(PROPAGATORS_CONTEXT_KEY) {
+        if let Some(props) =
+            ctx.value::<mimir_common::tracing::PropagatorSet>(PROPAGATORS_CONTEXT_KEY)
+        {
             request.extensions_mut().insert((*props).clone());
         }
-        if let Some(policies) = ctx.value::<crate::labelaccess::LabelPolicySet>(crate::labelaccess::LABEL_POLICY_CONTEXT_KEY) {
+        if let Some(policies) = ctx.value::<crate::labelaccess::LabelPolicySet>(
+            crate::labelaccess::LABEL_POLICY_CONTEXT_KEY,
+        ) {
             if !policies.is_empty() {
                 crate::labelaccess::inject_label_matchers_http(request.headers_mut(), &policies)
                     .map_err(MiddlewareError::internal)?;
@@ -967,7 +1111,10 @@ impl MetricsQueryHandler for HttpMetricsHandler {
     }
 }
 
-fn new_query_blocker(blocked: BlockedQueriesFn, counter: Option<prometheus::IntCounterVec>) -> Arc<dyn MetricsQueryMiddleware> {
+fn new_query_blocker(
+    blocked: BlockedQueriesFn,
+    counter: Option<prometheus::IntCounterVec>,
+) -> Arc<dyn MetricsQueryMiddleware> {
     Arc::new(MetricsQueryMiddlewareFunc(Arc::new(move |next| {
         Arc::new(QueryBlockerMiddleware {
             blocked: blocked.clone(),
@@ -1002,14 +1149,14 @@ impl MetricsQueryHandler for QueryBlockerMiddleware {
             let result = is_blocked(&blocked, &kind);
             if result.blocked {
                 if let Some(counter) = &self.counter {
-                    counter.with_label_values(&[tenant.as_str(), "blocked"]).inc();
+                    counter
+                        .with_label_values(&[tenant.as_str(), "blocked"])
+                        .inc();
                 }
-                return Err(MiddlewareError::from_api(
-                    super::roundtrip::APIError::new(
-                        super::roundtrip::APIErrorType::BadData,
-                        super::query_blocker::new_query_blocked_error(&result.reason).message,
-                    ),
-                ));
+                return Err(MiddlewareError::from_api(super::roundtrip::APIError::new(
+                    super::roundtrip::APIErrorType::BadData,
+                    super::query_blocker::new_query_blocked_error(&result.reason).message,
+                )));
             }
         }
         self.next.do_req(ctx, req)
@@ -1023,9 +1170,7 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn new_block_internal_functions_middleware(
-    names: Vec<String>,
-) -> Arc<dyn MetricsQueryMiddleware> {
+fn new_block_internal_functions_middleware(names: Vec<String>) -> Arc<dyn MetricsQueryMiddleware> {
     let mut set = super::block_internal_functions::FunctionNamesSet::default();
     for name in names {
         set.add(name);
@@ -1058,14 +1203,10 @@ impl MetricsQueryHandler for BlockInternalMiddleware {
             false
         });
         if let Some(name) = forbidden {
-            return Err(MiddlewareError::from_api(
-                super::roundtrip::APIError::new(
-                    super::roundtrip::APIErrorType::BadData,
-                    format!(
-                        "expression contains internal function '{name}' not permitted in queries"
-                    ),
-                ),
-            ));
+            return Err(MiddlewareError::from_api(super::roundtrip::APIError::new(
+                super::roundtrip::APIErrorType::BadData,
+                format!("expression contains internal function '{name}' not permitted in queries"),
+            )));
         }
         self.next.do_req(ctx, req)
     }
@@ -1165,12 +1306,10 @@ impl MetricsQueryHandler for ExperimentalFeaturesMiddleware {
                     .iter()
                     .map(|tenant| self.limits.enabled_promql_experimental_functions(tenant))
                     .collect::<Vec<_>>(),
-                super::experimental_features::ExperimentalFeatureType::BinopFillModifier => {
-                    tenants
-                        .iter()
-                        .map(|tenant| self.limits.enabled_promql_binop_fill_modifiers(tenant))
-                        .collect::<Vec<_>>()
-                }
+                super::experimental_features::ExperimentalFeatureType::BinopFillModifier => tenants
+                    .iter()
+                    .map(|tenant| self.limits.enabled_promql_binop_fill_modifiers(tenant))
+                    .collect::<Vec<_>>(),
             };
             for enabled in enabled {
                 if enabled.first().map(String::as_str)
@@ -1183,12 +1322,10 @@ impl MetricsQueryHandler for ExperimentalFeaturesMiddleware {
                         feature_type,
                         &feature,
                     );
-                    return Err(MiddlewareError::from_api(
-                        super::roundtrip::APIError::new(
-                            super::roundtrip::APIErrorType::BadData,
-                            err.message,
-                        ),
-                    ));
+                    return Err(MiddlewareError::from_api(super::roundtrip::APIError::new(
+                        super::roundtrip::APIErrorType::BadData,
+                        err.message,
+                    )));
                 }
             }
         }
@@ -1239,13 +1376,19 @@ struct SplitState {
 impl MetricsQueryHandler for SplitAndCacheRoundTripper {
     fn do_req(&self, ctx: &Context, req: &MetricsQueryRequest) -> HandlerResult {
         let tenants = tenant_ids(ctx)?;
-        let mut memory = SplitMemory::new(&self.memory_factory, self.limits.as_ref(), &tenants, req.get_query());
+        let mut memory = SplitMemory::new(
+            &self.memory_factory,
+            self.limits.as_ref(),
+            &tenants,
+            req.get_query(),
+        );
         let now_ms = now_ms();
         let max_cache_freshness = max_cache_freshness(self.limits.as_ref(), &tenants);
         let max_cache_time = now_ms - max_cache_freshness.as_millis() as i64;
-        let cache_unaligned = tenants
-            .iter()
-            .all(|tenant| self.limits.results_cache_for_unaligned_query_enabled(tenant));
+        let cache_unaligned = tenants.iter().all(|tenant| {
+            self.limits
+                .results_cache_for_unaligned_query_enabled(tenant)
+        });
         let ttl = smallest_positive_duration(
             &tenants
                 .iter()
@@ -1255,12 +1398,17 @@ impl MetricsQueryHandler for SplitAndCacheRoundTripper {
         let ttl_ooo = smallest_positive_duration(
             &tenants
                 .iter()
-                .map(|tenant| self.limits.results_cache_ttl_for_out_of_order_time_window(tenant))
+                .map(|tenant| {
+                    self.limits
+                        .results_cache_ttl_for_out_of_order_time_window(tenant)
+                })
                 .collect::<Vec<_>>(),
         );
-        let ooo_window = tenants.iter()
+        let ooo_window = tenants
+            .iter()
             .map(|tenant| self.limits.out_of_order_time_window(tenant))
-            .max().unwrap_or_default();
+            .max()
+            .unwrap_or_default();
         let cache_enabled = self.config.cache_results && !req.get_options().cache_disabled;
 
         let mut split_reqs = if self.config.split_queries_by_interval > Duration::ZERO {
@@ -1271,11 +1419,8 @@ impl MetricsQueryHandler for SplitAndCacheRoundTripper {
         let mut states = Vec::with_capacity(split_reqs.len());
         let mut keys = Vec::new();
         for split in split_reqs.drain(..) {
-            let (cacheable, _) = results_cache::is_request_cachable(
-                &split,
-                max_cache_time,
-                cache_unaligned,
-            );
+            let (cacheable, _) =
+                results_cache::is_request_cachable(&split, max_cache_time, cache_unaligned);
             let cache_key = if cache_enabled && cacheable {
                 let key = self.keys.query_request(ctx, &tenants.join("|"), &split);
                 keys.push(key.clone());
@@ -1311,12 +1456,7 @@ impl MetricsQueryHandler for SplitAndCacheRoundTripper {
                     min_cache_extent_ms: DEFAULT_MIN_CACHE_EXTENT_MS,
                 };
                 block_on(helper.fetch_cache_extents_with_usage(
-                    &tenants,
-                    &keys,
-                    now_ms,
-                    ttl,
-                    ttl_ooo,
-                    ooo_window,
+                    &tenants, &keys, now_ms, ttl, ttl_ooo, ooo_window,
                 ))
             })
             .map(|fetched| {
@@ -1371,10 +1511,8 @@ impl MetricsQueryHandler for SplitAndCacheRoundTripper {
                 *request = request.with_total_queries_hint(total as i32)?;
                 next_id += 1;
             }
-            state.downstream_responses = vec![
-                Response::Prometheus(Default::default());
-                state.downstream_requests.len()
-            ];
+            state.downstream_responses =
+                vec![Response::Prometheus(Default::default()); state.downstream_requests.len()];
         }
         if let Some(query_stats) =
             ctx.value::<mimir_proto::statspb::SafeStats>(crate::v2::frontend::stats_key())
@@ -1382,7 +1520,8 @@ impl MetricsQueryHandler for SplitAndCacheRoundTripper {
             query_stats.add_split_queries(total as u32);
         }
 
-        let parallelism = tenants.iter()
+        let parallelism = tenants
+            .iter()
             .map(|tenant| self.limits.max_query_parallelism(tenant))
             .filter(|limit| *limit > 0)
             .min()
@@ -1431,7 +1570,9 @@ impl MetricsQueryHandler for SplitAndCacheRoundTripper {
                         continue;
                     };
                     let no_store = response.headers.iter().any(|header| {
-                        header.name.eq_ignore_ascii_case(results_cache::CACHE_CONTROL_HEADER)
+                        header
+                            .name
+                            .eq_ignore_ascii_case(results_cache::CACHE_CONTROL_HEADER)
                             && header
                                 .values
                                 .iter()
@@ -1470,7 +1611,12 @@ impl MetricsQueryHandler for SplitAndCacheRoundTripper {
 
         let mut responses = Vec::new();
         for state in states {
-            responses.extend(state.cached_responses.into_iter().filter_map(cache_to_roundtrip));
+            responses.extend(
+                state
+                    .cached_responses
+                    .into_iter()
+                    .filter_map(cache_to_roundtrip),
+            );
             responses.extend(state.downstream_responses);
         }
         super::codec::merge_responses_owned(responses)
@@ -1523,7 +1669,10 @@ struct CacheLimiter {
 
 impl QueryLimiterCache for CacheLimiter {
     fn add(&self, key: &str, ttl: Duration) -> Result<(), mimir_cache::CacheError> {
-        block_on(self.cache.add(&CacheContext::background(), key, Vec::new(), ttl))
+        block_on(
+            self.cache
+                .add(&CacheContext::background(), key, Vec::new(), ttl),
+        )
     }
 }
 
@@ -1555,7 +1704,9 @@ fn build_labels_round_tripper(
                 None,
             );
             if let Ok(generic) = generic {
-                let generic = Arc::new(generic.with_metrics(builder.metadata_metrics.as_ref().map(|m| m.0.clone())));
+                let generic = Arc::new(
+                    generic.with_metrics(builder.metadata_metrics.as_ref().map(|m| m.0.clone())),
+                );
                 next = Arc::new(GenericCacheRoundTripper { cache: generic });
             }
         }
@@ -1597,9 +1748,9 @@ fn build_cardinality_round_tripper(
                 move |tenant: &str| limits.results_cache_ttl_for_cardinality_query(tenant)
             },
             move |request| {
-                let response = next_for_cache
-                    .round_trip(request)
-                    .map_err(|err| super::results_cache::ApiError::new("internal", err.to_string()))?;
+                let response = next_for_cache.round_trip(request).map_err(|err| {
+                    super::results_cache::ApiError::new("internal", err.to_string())
+                })?;
                 Ok(generic_http_response(response))
             },
             "cardinality",
@@ -1741,8 +1892,6 @@ fn request_params(request: &http::Request<Vec<u8>>) -> BTreeMap<String, Vec<Stri
     }
     values
 }
-
-
 
 fn generic_http_response(
     response: http::Response<Vec<u8>>,
@@ -1905,10 +2054,8 @@ mod prom2_compat_tests {
                 .header(super::super::codec::READ_CONSISTENCY_HEADER, "eventual")
                 .body(Vec::new())
                 .unwrap();
-            req.headers_mut().insert(
-                hdr_name,
-                http::HeaderValue::from_bytes(raw_bytes).unwrap(),
-            );
+            req.headers_mut()
+                .insert(hdr_name, http::HeaderValue::from_bytes(raw_bytes).unwrap());
             let ctx = context_from_request(&req);
             let decoded = codec.decode_metrics_query_request(&req).unwrap();
             handler.do_req(&ctx, &decoded).unwrap();
@@ -1947,9 +2094,8 @@ mod prom2_compat_tests {
             (b"invalid".as_slice(), None),
         ] {
             let captured = Arc::new(CaptureRt(Mutex::new(Vec::new())));
-            let metrics = Arc::new(
-                super::super::labels_query_optimizer::LabelsOptimizerMetrics::default(),
-            );
+            let metrics =
+                Arc::new(super::super::labels_query_optimizer::LabelsOptimizerMetrics::default());
             let optimizer = super::super::labels_query_optimizer::new_labels_query_optimizer(
                 Arc::new(OptEnabledLimits),
                 captured.clone(),
@@ -1963,10 +2109,8 @@ mod prom2_compat_tests {
                 .header(super::super::codec::READ_CONSISTENCY_HEADER, "eventual")
                 .body(Vec::new())
                 .unwrap();
-            req.headers_mut().insert(
-                hdr_name,
-                http::HeaderValue::from_bytes(raw_bytes).unwrap(),
-            );
+            req.headers_mut()
+                .insert(hdr_name, http::HeaderValue::from_bytes(raw_bytes).unwrap());
             let _ = optimizer.round_trip(&req).unwrap();
             assert_eq!(
                 metrics.rewritten.load(std::sync::atomic::Ordering::Relaxed),
@@ -2012,8 +2156,10 @@ mod prom2_compat_tests {
                 _request: mimir_proto::querierpb::EvaluateQueryRequest,
                 _min_t: std::time::SystemTime,
                 _max_t: std::time::SystemTime,
-            ) -> Result<Arc<dyn crate::v2::remoteexec::ResponseStream>, crate::v2::frontend::FrontendError>
-            {
+            ) -> Result<
+                Arc<dyn crate::v2::remoteexec::ResponseStream>,
+                crate::v2::frontend::FrontendError,
+            > {
                 let headers = ctx.headers_to_propagate();
                 let level = headers
                     .get(super::super::codec::READ_CONSISTENCY_HEADER)
@@ -2076,10 +2222,8 @@ mod prom2_compat_tests {
                 .header(super::super::codec::READ_CONSISTENCY_HEADER, "eventual")
                 .body(Vec::new())
                 .unwrap();
-            req.headers_mut().insert(
-                hdr_name,
-                http::HeaderValue::from_bytes(raw_bytes).unwrap(),
-            );
+            req.headers_mut()
+                .insert(hdr_name, http::HeaderValue::from_bytes(raw_bytes).unwrap());
             let ctx = context_from_request(&req);
             let decoded = codec.decode_metrics_query_request(&req).unwrap();
             let _ = mqe_handler.do_req(&ctx, &decoded);

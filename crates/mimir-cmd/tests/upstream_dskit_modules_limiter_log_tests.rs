@@ -20,9 +20,8 @@ use mimir_cmd::modules::{
 };
 use mimir_common::limiter::{RateLimiter, RateLimiterStrategy, RATE_INF};
 use mimir_common::logging::{
-    encode_json_record, format_json_line, format_logfmt_line,
-    LevelFilterLogger, LogLevel as CommonLogLevel, LogValue, Logger,
-    TokenBucketRateLimitedLogger,
+    encode_json_record, format_json_line, format_logfmt_line, LevelFilterLogger,
+    LogLevel as CommonLogLevel, LogValue, Logger, TokenBucketRateLimitedLogger,
 };
 use mimir_common::services::{
     basic_service, idle_service, start_manager_and_await_healthy, stop_and_await_terminated,
@@ -178,7 +177,10 @@ fn test_dependencies() {
 
     // Unknown module
     let err = mm.init_module_services(&["service_unknown"]).err().unwrap();
-    assert!(err.contains("unrecognised module name: service_unknown"), "{err}");
+    assert!(
+        err.contains("unrecognised module name: service_unknown"),
+        "{err}"
+    );
 
     // Init failure
     assert!(mm.init_module_services(&["serviceD"]).is_err());
@@ -186,7 +188,10 @@ fn test_dependencies() {
     // Loading several modules
     let res = mm.init_module_services(&["serviceA", "serviceB"]).unwrap();
     assert_eq!(res.services.len(), 2);
-    assert_eq!(res.stop_dependencies_for_module("serviceA"), vec!["serviceB"]);
+    assert_eq!(
+        res.stop_dependencies_for_module("serviceA"),
+        vec!["serviceB"]
+    );
     assert!(res.stop_dependencies_for_module("serviceB").is_empty());
 
     let res = mm.init_module_services(&["serviceC"]).unwrap();
@@ -195,13 +200,19 @@ fn test_dependencies() {
         res.stop_dependencies_for_module("serviceA"),
         vec!["serviceB", "serviceC"]
     );
-    assert_eq!(res.stop_dependencies_for_module("serviceB"), vec!["serviceC"]);
+    assert_eq!(
+        res.stop_dependencies_for_module("serviceB"),
+        vec!["serviceC"]
+    );
     assert!(res.stop_dependencies_for_module("serviceC").is_empty());
 
     // Second init creates distinct service instances
     let res2 = mm.init_module_services(&["serviceC"]).unwrap();
     assert_eq!(res2.services.len(), 3);
-    assert!(!Arc::ptr_eq(&res.services["serviceA"], &res2.services["serviceA"]));
+    assert!(!Arc::ptr_eq(
+        &res.services["serviceA"],
+        &res2.services["serviceA"]
+    ));
 }
 
 // Upstream: github.com/grafana/dskit/modules/modules_test.go::TestManaged_AddDependency_ShouldErrorOnCircularDependencies
@@ -230,11 +241,13 @@ fn test_managed_add_dependency_should_error_if_module_does_not_exist() {
     mm.add_dependency("serviceA", &["serviceB"]).unwrap();
 
     assert_eq!(
-        mm.add_dependency("serviceUnknown", &["serviceA"]).unwrap_err(),
+        mm.add_dependency("serviceUnknown", &["serviceA"])
+            .unwrap_err(),
         "no such module: serviceUnknown"
     );
     assert_eq!(
-        mm.add_dependency("serviceA", &["serviceUnknown"]).unwrap_err(),
+        mm.add_dependency("serviceA", &["serviceUnknown"])
+            .unwrap_err(),
         "no such module: serviceUnknown"
     );
 }
@@ -259,7 +272,11 @@ fn test_functional_opt_at_the_end_wins() {
     sut.register_module(
         "mod1",
         Some(mock_init_ok()),
-        &[user_invisible_module, user_visible_mod, user_invisible_module],
+        &[
+            user_invisible_module,
+            user_visible_mod,
+            user_invisible_module,
+        ],
     );
     let m = sut.get_module("mod1").unwrap();
     assert!(m.init_fn.is_some());
@@ -932,10 +949,16 @@ fn test_lazy_sprintf() {
 
         let output = inner.output();
         if should_log {
-            assert!(output.contains(&format!("debug {id} has been logged")), "{output}");
+            assert!(
+                output.contains(&format!("debug {id} has been logged")),
+                "{output}"
+            );
             assert_eq!(calls.load(Ordering::SeqCst), 1);
         } else {
-            assert!(!output.contains(&format!("info {id} has been logged")), "{output}");
+            assert!(
+                !output.contains(&format!("info {id} has been logged")),
+                "{output}"
+            );
             assert_eq!(calls.load(Ordering::SeqCst), 0);
         }
     }
@@ -1027,19 +1050,35 @@ fn test_rate_limited_logger_limits() {
     let r = TokenBucketRateLimitedLogger::new(c.clone(), 2.0, 2, Some(&reg));
 
     let t0 = Instant::now();
-    r.log_at(t0, CommonLogLevel::Error, &[("msg", "error 1 will be logged")]);
+    r.log_at(
+        t0,
+        CommonLogLevel::Error,
+        &[("msg", "error 1 will be logged")],
+    );
     assert_eq!(c.count(), 1);
     assert!(c.output().contains("error 1 will be logged"));
 
-    r.log_at(t0, CommonLogLevel::Info, &[("msg", "info 1 will be logged")]);
+    r.log_at(
+        t0,
+        CommonLogLevel::Info,
+        &[("msg", "info 1 will be logged")],
+    );
     assert_eq!(c.count(), 2);
     assert!(c.output().contains("info 1 will be logged"));
 
-    r.log_at(t0, CommonLogLevel::Debug, &[("msg", "debug 1 will be discarded")]);
+    r.log_at(
+        t0,
+        CommonLogLevel::Debug,
+        &[("msg", "debug 1 will be discarded")],
+    );
     assert_eq!(c.count(), 2);
     assert!(!c.output().contains("debug 1 will be discarded"));
 
-    r.log_at(t0, CommonLogLevel::Warn, &[("msg", "warning 1 will be discarded")]);
+    r.log_at(
+        t0,
+        CommonLogLevel::Warn,
+        &[("msg", "warning 1 will be discarded")],
+    );
     assert_eq!(c.count(), 2);
     assert!(!c.output().contains("warning 1 will be discarded"));
 
@@ -1050,7 +1089,11 @@ fn test_rate_limited_logger_limits() {
             .unwrap()
             .get_metric()
             .iter()
-            .find(|m| m.get_label().iter().any(|l| l.get_name() == "level" && l.get_value() == lvl))
+            .find(|m| {
+                m.get_label()
+                    .iter()
+                    .any(|l| l.get_name() == "level" && l.get_value() == lvl)
+            })
             .unwrap()
             .get_counter()
             .get_value()
@@ -1061,19 +1104,35 @@ fn test_rate_limited_logger_limits() {
     assert_eq!(discarded("error"), 0.0);
 
     let t1 = t0 + Duration::from_secs(1);
-    r.log_at(t1, CommonLogLevel::Debug, &[("msg", "debug 2 will be logged")]);
+    r.log_at(
+        t1,
+        CommonLogLevel::Debug,
+        &[("msg", "debug 2 will be logged")],
+    );
     assert_eq!(c.count(), 3);
     assert!(c.output().contains("debug 2 will be logged"));
 
-    r.log_at(t1, CommonLogLevel::Info, &[("msg", "info 2 will be logged")]);
+    r.log_at(
+        t1,
+        CommonLogLevel::Info,
+        &[("msg", "info 2 will be logged")],
+    );
     assert_eq!(c.count(), 4);
     assert!(c.output().contains("info 2 will be logged"));
 
-    r.log_at(t1, CommonLogLevel::Error, &[("msg", "error 2 will be discarded")]);
+    r.log_at(
+        t1,
+        CommonLogLevel::Error,
+        &[("msg", "error 2 will be discarded")],
+    );
     assert_eq!(c.count(), 4);
     assert!(!c.output().contains("error 2 will be discarded"));
 
-    r.log_at(t1, CommonLogLevel::Warn, &[("msg", "warning 2 will be discarded")]);
+    r.log_at(
+        t1,
+        CommonLogLevel::Warn,
+        &[("msg", "warning 2 will be discarded")],
+    );
     assert_eq!(c.count(), 4);
     assert!(!c.output().contains("warning 2 will be discarded"));
 
@@ -1110,10 +1169,16 @@ fn test_rate_limited_logger_with_fields() {
     rl.log(CommonLogLevel::Info, &[("msg", "info will not be logged")]);
     assert!(!c.output().contains("info will not be logged"));
 
-    with_fields.log(CommonLogLevel::Debug, &[("msg", "debug will not be logged")]);
+    with_fields.log(
+        CommonLogLevel::Debug,
+        &[("msg", "debug will not be logged")],
+    );
     assert!(!c.output().contains("debug will not be logged"));
 
-    with_fields.log(CommonLogLevel::Warn, &[("msg", "warning will not be logged")]);
+    with_fields.log(
+        CommonLogLevel::Warn,
+        &[("msg", "warning will not be logged")],
+    );
     assert!(!c.output().contains("warning will not be logged"));
     assert_eq!(c.count(), 1);
 
@@ -1124,7 +1189,11 @@ fn test_rate_limited_logger_with_fields() {
             .unwrap()
             .get_metric()
             .iter()
-            .find(|m| m.get_label().iter().any(|l| l.get_name() == "level" && l.get_value() == lvl))
+            .find(|m| {
+                m.get_label()
+                    .iter()
+                    .any(|l| l.get_name() == "level" && l.get_value() == lvl)
+            })
             .unwrap()
             .get_counter()
             .get_value()
@@ -1217,12 +1286,7 @@ fn test_drop_vs_escape_unsafe_chars() {
             "Mozilla/5.0 (café)",
             "Mozilla/5.0 (café)",
         ),
-        (
-            "int 42",
-            UnsafeInput::Owned(42.to_string()),
-            "42",
-            "42",
-        ),
+        ("int 42", UnsafeInput::Owned(42.to_string()), "42", "42"),
         ("null", UnsafeInput::Null, "null", "null"),
     ];
 
@@ -1307,18 +1371,35 @@ fn test_end_to_end_logfmt() {
             "user_agent=\"path=/fooFAKE\"\n",
             "user_agent=\"path=/foo\\\\x0aFAKE\"\n",
         ),
-        ("null", UnsafeInput::Null, "user_agent=null\n", "user_agent=null\n"),
+        (
+            "null",
+            UnsafeInput::Null,
+            "user_agent=null\n",
+            "user_agent=null\n",
+        ),
     ];
 
     for (name, input, want_drop, want_escape) in cases {
         let (d_out, e_out) = match input {
             UnsafeInput::Str(s) => (
-                format_logfmt_sanitized("user_agent", &drop_unsafe_chars_wrapper(UnsafeInput::Str(s))),
-                format_logfmt_sanitized_escaped("user_agent", &escape_unsafe_chars_wrapper(UnsafeInput::Str(s))),
+                format_logfmt_sanitized(
+                    "user_agent",
+                    &drop_unsafe_chars_wrapper(UnsafeInput::Str(s)),
+                ),
+                format_logfmt_sanitized_escaped(
+                    "user_agent",
+                    &escape_unsafe_chars_wrapper(UnsafeInput::Str(s)),
+                ),
             ),
             UnsafeInput::Null => (
-                format_logfmt_sanitized("user_agent", &drop_unsafe_chars_wrapper(UnsafeInput::Null)),
-                format_logfmt_sanitized_escaped("user_agent", &escape_unsafe_chars_wrapper(UnsafeInput::Null)),
+                format_logfmt_sanitized(
+                    "user_agent",
+                    &drop_unsafe_chars_wrapper(UnsafeInput::Null),
+                ),
+                format_logfmt_sanitized_escaped(
+                    "user_agent",
+                    &escape_unsafe_chars_wrapper(UnsafeInput::Null),
+                ),
             ),
             _ => unreachable!(),
         };

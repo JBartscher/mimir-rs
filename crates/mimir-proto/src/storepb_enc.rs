@@ -45,8 +45,16 @@ const fn len_delimited_len(payload: usize) -> usize {
 
 #[inline(always)]
 const fn label_payload_len(name_len: usize, value_len: usize) -> usize {
-    let n = if name_len == 0 { 0 } else { len_delimited_len(name_len) };
-    let v = if value_len == 0 { 0 } else { len_delimited_len(value_len) };
+    let n = if name_len == 0 {
+        0
+    } else {
+        len_delimited_len(name_len)
+    };
+    let v = if value_len == 0 {
+        0
+    } else {
+        len_delimited_len(value_len)
+    };
     n + v
 }
 
@@ -246,7 +254,11 @@ mod tests {
             vec![vec![("__name__", "up")]],
             vec![vec![("", "")], vec![("a", ""), ("", "b")]],
             vec![
-                vec![("__name__", "métric_ünï"), ("job", "日本語"), ("emoji", "🦀")],
+                vec![
+                    ("__name__", "métric_ünï"),
+                    ("job", "日本語"),
+                    ("emoji", "🦀"),
+                ],
                 vec![("long", long), ("k", "v")],
             ],
             vec![(0..64).map(|_| ("name", long)).collect()],
@@ -302,9 +314,22 @@ mod tests {
             (0, vec![]),
             (0, vec![AggrChunk::default()]),
             (1, vec![chunk(0, 0, 0, &[])]),
-            (2, vec![chunk(1, 2, 0, b"xor"), chunk(3, 4, 1, b"hist"), chunk(5, 6, 2, b"fhist")]),
-            (127, vec![chunk(-1, i64::MIN, 3, b"x"), chunk(i64::MAX, 0, 5, &big)]),
-            (u64::MAX, vec![chunk(1_700_000_000_000, 1_700_000_120_000, 4, &[0u8; 200])]),
+            (
+                2,
+                vec![
+                    chunk(1, 2, 0, b"xor"),
+                    chunk(3, 4, 1, b"hist"),
+                    chunk(5, 6, 2, b"fhist"),
+                ],
+            ),
+            (
+                127,
+                vec![chunk(-1, i64::MIN, 3, b"x"), chunk(i64::MAX, 0, 5, &big)],
+            ),
+            (
+                u64::MAX,
+                vec![chunk(1_700_000_000_000, 1_700_000_120_000, 4, &[0u8; 200])],
+            ),
             (128, vec![chunk(0, 5, -1, b"neg-type")]),
         ];
         for upto in 0..=entries.len() {
@@ -335,7 +360,15 @@ mod tests {
         let mut frames = Vec::new();
         for i in 0..50u64 {
             enc.begin_chunks_batch();
-            enc.push_chunks(i, &[chunk(i as i64, i as i64 + 1, 0, &vec![i as u8; (i as usize) * 37])]);
+            enc.push_chunks(
+                i,
+                &[chunk(
+                    i as i64,
+                    i as i64 + 1,
+                    0,
+                    &vec![i as u8; (i as usize) * 37],
+                )],
+            );
             frames.push((i, enc.finish_chunks_batch()));
             enc.begin_series_batch();
             enc.push_series([("i", "v"), ("n", "x")].into_iter());

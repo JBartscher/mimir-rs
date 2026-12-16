@@ -4,6 +4,8 @@
 //! entry points over identical inputs, checking labels, fingerprints, metrics,
 //! memory accounting, and collision handling.
 
+use std::sync::Arc;
+
 use mimir_proto::client::streaming::{
     LimitError, MemoryConsumptionTracker, SeriesDeduplicatorMetrics, SeriesLabelsDeduplicator,
 };
@@ -434,4 +436,126 @@ fn batch_output_is_appended_in_input_order_and_deterministic() {
     }
     assert!(SharedPromLabels::ptr_eq(&out[1].0, &out[3].0));
     assert_eq!(out[1].1, out[3].1);
+}
+
+struct ReentrantLimitError {
+    message: String,
+    series_count: usize,
+}
+
+thread_local! {
+    static REENTRANT_HASH_DEDUP: std::cell::RefCell<Option<Arc<SeriesLabelsDeduplicator>>> =
+        const { std::cell::RefCell::new(None) };
+    static REENTRANT_ERROR_DEDUP: std::cell::RefCell<Option<Arc<SeriesLabelsDeduplicator>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+impl From<LimitError> for ReentrantLimitError {
+    fn from(err: LimitError) -> Self {
+        let series_count = REENTRANT_ERROR_DEDUP.with(|dedup| {
+            dedup
+                .borrow()
+                .as_ref()
+                .expect("re-entrant error conversion deduplicator")
+                .series_count()
+        });
+        Self {
+            message: err.0,
+            series_count,
+        }
+    }
+}
+
+fn run_with_deadlock_timeout(name: &str, f: impl FnOnce() + Send + 'static) {
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        f();
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap_or_else(|_| panic!("{name} deadlocked"));
+}
+
+#[test]
+fn callbacks_and_custom_hashers_may_reenter_series_count_without_deadlock() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    run_with_deadlock_timeout("custom hasher", || {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_in_hash = Arc::clone(&calls);
+        let dedup = Arc::new(SeriesLabelsDeduplicator::with_hash_func(
+            SeriesDeduplicatorMetrics::new(None),
+            Box::new(move |_| {
+                REENTRANT_HASH_DEDUP.with(|slot| {
+                    assert_eq!(
+                        slot.borrow()
+                            .as_ref()
+                            .expect("re-entrant hash deduplicator")
+                            .series_count(),
+                        0
+                    );
+                });
+                calls_in_hash.fetch_add(1, Ordering::SeqCst);
+                42
+            }),
+        ));
+        REENTRANT_HASH_DEDUP.with(|slot| {
+            *slot.borrow_mut() = Some(Arc::clone(&dedup));
+        });
+
+        let mut out = Vec::new();
+        dedup
+            .deduplicate_str_pairs_batch(
+                &[&[("__name__", "one"), ("job", "api")]],
+                &MemoryConsumptionTracker::unlimited(),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    });
+
+    run_with_deadlock_timeout("custom error conversion", || {
+        let dedup = Arc::new(SeriesLabelsDeduplicator::new(
+            SeriesDeduplicatorMetrics::new(None),
+        ));
+        REENTRANT_ERROR_DEDUP.with(|slot| {
+            *slot.borrow_mut() = Some(Arc::clone(&dedup));
+        });
+        let pairs: Vec<(&str, &str)> = vec![("__name__", "first")];
+        let limit = pair_size(&pairs) - 1;
+        let tracker = MemoryConsumptionTracker::new(limit, None);
+        let batches: Vec<&[(&str, &str)]> = vec![&pairs];
+        let mut out = Vec::new();
+        let err: ReentrantLimitError = dedup
+            .deduplicate_str_pairs_batch_with(&batches, &tracker, &mut out, |_, _| {
+                Ok::<(), ReentrantLimitError>(())
+            })
+            .unwrap_err();
+        assert_eq!(err.series_count, 0);
+        assert!(err.message.contains("memory"));
+    });
+
+    run_with_deadlock_timeout("after_each", || {
+        let dedup = Arc::new(SeriesLabelsDeduplicator::new(
+            SeriesDeduplicatorMetrics::new(None),
+        ));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_in_callback = Arc::clone(&calls);
+        let dedup_in_callback = Arc::clone(&dedup);
+        let mut out = Vec::new();
+        dedup
+            .deduplicate_str_pairs_batch_with(
+                &[&[("__name__", "one"), ("job", "api")]],
+                &MemoryConsumptionTracker::unlimited(),
+                &mut out,
+                move |_, _| {
+                    assert_eq!(dedup_in_callback.series_count(), 1);
+                    calls_in_callback.fetch_add(1, Ordering::SeqCst);
+                    Ok::<(), LimitError>(())
+                },
+            )
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    });
 }

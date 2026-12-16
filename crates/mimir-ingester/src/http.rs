@@ -43,10 +43,10 @@ use mimir_common::tenant::{
 };
 use mimir_config::{parse_model_duration, GoDuration};
 use mimir_proto::ringpb::PartitionState;
-use mimir_ring::partition_ring::http::{partition_ring_router, partition_ring_router_at};
-use mimir_ring::partition_ring::{PartitionRingEditor, PartitionRingError, PartitionRingReader};
 use mimir_ring::kv::memberlist::gofmt::{format_go_time_string, GoJson};
 use mimir_ring::kv::memberlist::http_status::html_escape;
+use mimir_ring::partition_ring::http::{partition_ring_router, partition_ring_router_at};
+use mimir_ring::partition_ring::{PartitionRingEditor, PartitionRingError, PartitionRingReader};
 use mimir_ring::ring::http::{go_http_error, go_parse_query, parse_go_form, ring_router};
 use mimir_ring::ring::to_status_page_config;
 use serde::{Deserialize, Serialize};
@@ -54,8 +54,7 @@ use tokio::sync::oneshot;
 
 use crate::ingester::{Ingester, TriggerRequest};
 use crate::label_churn::{
-    compute_label_churn, LabelChurnError, DEFAULT_LABEL_CHURN_LIMIT,
-    DEFAULT_LABEL_CHURN_LOOKBACK,
+    compute_label_churn, LabelChurnError, DEFAULT_LABEL_CHURN_LIMIT, DEFAULT_LABEL_CHURN_LOOKBACK,
 };
 
 /// Raw `X-Scope-OrgID` header bytes preserved when `http::HeaderValue` rejects
@@ -85,7 +84,10 @@ pub fn ingester_router(ingester: Arc<Ingester>) -> Router {
     };
 
     let mut router = Router::new()
-        .route("/ingester/flush", get_only(flush_handler).post(flush_handler))
+        .route(
+            "/ingester/flush",
+            get_only(flush_handler).post(flush_handler),
+        )
         .route(
             "/ingester/prepare-shutdown",
             get_only(prepare_shutdown_handler)
@@ -114,7 +116,10 @@ pub fn ingester_router(ingester: Arc<Ingester>) -> Router {
         .route("/ingester/tsdb_metrics", get_only(user_registry_handler))
         .route("/ingester/tenants", get_only(tenants_handler))
         .route("/ingester/tsdb/:tenant", get_only(tenant_tsdb_handler))
-        .route("/ingester/label_churn/:tenant", get_only(label_churn_handler))
+        .route(
+            "/ingester/label_churn/:tenant",
+            get_only(label_churn_handler),
+        )
         .with_state(state);
 
     if let Some(ref ring) = ingester.instance_ring {
@@ -141,12 +146,7 @@ pub fn ingester_router(ingester: Arc<Ingester>) -> Router {
             "/ingester/partition-ring",
             get_only(move || {
                 let body = index.clone();
-                async move {
-                    (
-                        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                        body,
-                    )
-                }
+                async move { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body) }
             }),
         );
         for (compartment_id, watcher) in watchers.all().iter().enumerate() {
@@ -169,7 +169,8 @@ pub fn ingester_router(ingester: Arc<Ingester>) -> Router {
             watcher.key(),
             Arc::clone(watcher.kv_client()),
         ));
-        let reader: Arc<dyn PartitionRingReader> = Arc::clone(watcher) as Arc<dyn PartitionRingReader>;
+        let reader: Arc<dyn PartitionRingReader> =
+            Arc::clone(watcher) as Arc<dyn PartitionRingReader>;
         router = router.merge(partition_ring_router(reader, editor));
     }
 
@@ -256,7 +257,10 @@ async fn flush_handler(AxumState(st): AxumState<HttpState>, req: Request) -> Res
         .get("tenant")
         .filter(|t| !t.is_empty())
         .map(|t| t.iter().cloned().collect());
-    let wait = form.get("wait").and_then(|w| w.first()).is_some_and(|w| w == "true");
+    let wait = form
+        .get("wait")
+        .and_then(|w| w.first())
+        .is_some_and(|w| w == "true");
     let ing = Arc::clone(&st.ingester);
 
     let run = async move {
@@ -358,10 +362,7 @@ async fn flush_handler(AxumState(st): AxumState<HttpState>, req: Request) -> Res
     StatusCode::NO_CONTENT.into_response()
 }
 
-async fn prepare_shutdown_handler(
-    AxumState(st): AxumState<HttpState>,
-    method: Method,
-) -> Response {
+async fn prepare_shutdown_handler(AxumState(st): AxumState<HttpState>, method: Method) -> Response {
     let trace_id = mimir_common::tracing::current_trace_id().unwrap_or_default();
     let _act = st.ingester.insert_activity(|| {
         crate::activity::request_activity(
@@ -377,8 +378,18 @@ async fn prepare_shutdown_handler(
     let marker_path = shutdownmarker::get_path(&st.ingester.blocks_cfg.tsdb.dir);
     match method {
         Method::GET => match shutdownmarker::exists(&marker_path) {
-            Ok(true) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain")], "set\n").into_response(),
-            Ok(false) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/plain")], "unset\n").into_response(),
+            Ok(true) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "text/plain")],
+                "set\n",
+            )
+                .into_response(),
+            Ok(false) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "text/plain")],
+                "unset\n",
+            )
+                .into_response(),
             Err(err) => {
                 tracing::error!(
                     path = %marker_path.display(),
@@ -595,10 +606,7 @@ async fn prepare_partition_downscale_handler(
 
     match plc.get_partition_state().await {
         Ok((PartitionState::PartitionInactive, ts)) => {
-            let unix = ts
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs() as i64;
+            let unix = ts.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
             Json(TimestampBody { timestamp: unix }).into_response()
         }
         Ok(_) => Json(TimestampBody { timestamp: 0 }).into_response(),
@@ -980,10 +988,7 @@ fn html_url_attr(s: &str) -> String {
 }
 
 /// Go `Ingester.TenantsHandler`.
-async fn tenants_handler(
-    AxumState(st): AxumState<HttpState>,
-    headers: HeaderMap,
-) -> Response {
+async fn tenants_handler(AxumState(st): AxumState<HttpState>, headers: HeaderMap) -> Response {
     let trace_id = mimir_common::tracing::current_trace_id().unwrap_or_default();
     tokio::task::spawn_blocking(move || {
         let _act = st.ingester.insert_activity(|| {
@@ -1021,7 +1026,8 @@ async fn tenants_handler(
                     GoDuration(delta.wrapping_mul(1_000_000))
                 ));
             }
-            if past_grace > 0 && now_ms.wrapping_sub(min_millis) > past_grace_period_ns / 1_000_000 {
+            if past_grace > 0 && now_ms.wrapping_sub(min_millis) > past_grace_period_ns / 1_000_000
+            {
                 warnings.push("TSDB Head min timestamp too far in the past".to_string());
             }
 
@@ -1036,7 +1042,11 @@ async fn tenants_handler(
                 tenant: t,
             });
         }
-        tss.sort_by(|a, b| b.series.cmp(&a.series).then_with(|| a.tenant.cmp(&b.tenant)));
+        tss.sort_by(|a, b| {
+            b.series
+                .cmp(&a.series)
+                .then_with(|| a.tenant.cmp(&b.tenant))
+        });
 
         let now = local_now();
         if accepts_json(&headers) {
@@ -1052,8 +1062,14 @@ async fn tenants_handler(
                                 ("Blocks".into(), GoJson::int(s.blocks as u64)),
                                 ("MinTime".into(), GoJson::str(s.min_time.as_str())),
                                 ("MaxTime".into(), GoJson::str(s.max_time.as_str())),
-                                ("PastGracePeriod".into(), GoJson::int(s.past_grace_period_ns)),
-                                ("FutureGracePeriod".into(), GoJson::int(s.future_grace_period_ns)),
+                                (
+                                    "PastGracePeriod".into(),
+                                    GoJson::int(s.past_grace_period_ns),
+                                ),
+                                (
+                                    "FutureGracePeriod".into(),
+                                    GoJson::int(s.future_grace_period_ns),
+                                ),
                                 ("Warning".into(), GoJson::str(s.warning.as_str())),
                             ])
                         })
@@ -1121,7 +1137,12 @@ impl TenantTsdbBlock {
         if !c.sources.is_empty() {
             compaction.push((
                 "sources".into(),
-                GoJson::Array(c.sources.iter().map(|u| GoJson::str(u.to_string())).collect()),
+                GoJson::Array(
+                    c.sources
+                        .iter()
+                        .map(|u| GoJson::str(u.to_string()))
+                        .collect(),
+                ),
             ));
         }
         if c.deletable {
@@ -1385,14 +1406,14 @@ impl serde_json::ser::Formatter for GoJsonFormatter {
 
 fn marshal_go_json(value: &impl Serialize) -> serde_json::Result<Vec<u8>> {
     let mut body = Vec::new();
-    value.serialize(&mut serde_json::Serializer::with_formatter(&mut body, GoJsonFormatter))?;
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut body,
+        GoJsonFormatter,
+    ))?;
     Ok(body)
 }
 
-async fn label_churn_handler(
-    AxumState(st): AxumState<HttpState>,
-    uri: Uri,
-) -> Response {
+async fn label_churn_handler(AxumState(st): AxumState<HttpState>, uri: Uri) -> Response {
     let trace_id = mimir_common::tracing::current_trace_id().unwrap_or_default();
     let _act = st.ingester.insert_activity(|| {
         crate::activity::request_activity(
@@ -1510,7 +1531,8 @@ mod tests {
         cfg.ring.instance_id = "test-0".to_string();
         let mut blocks_cfg = mimir_config::BlocksStorageConfig::default();
         blocks_cfg.tsdb.dir = tmp.path().to_string_lossy().into_owned();
-        blocks_cfg.bucket.backend_cfg.filesystem.dir = tmp.path().join("bucket").to_string_lossy().into_owned();
+        blocks_cfg.bucket.backend_cfg.filesystem.dir =
+            tmp.path().join("bucket").to_string_lossy().into_owned();
         Ingester::new(
             cfg,
             blocks_cfg,
@@ -1554,23 +1576,40 @@ mod tests {
         let app = ingester_router(Arc::clone(&ing));
 
         let (code, h, body) = get(&app, "/ingester/tsdb_metrics", &[]).await;
-        assert_eq!((code, body.as_str()), (StatusCode::UNAUTHORIZED, "no org id\n"));
+        assert_eq!(
+            (code, body.as_str()),
+            (StatusCode::UNAUTHORIZED, "no org id\n")
+        );
         assert_eq!(h.get("content-type").unwrap(), "text/plain; charset=utf-8");
 
-        let (code, _, body) = get(&app, "/ingester/tsdb_metrics", &[("X-Scope-OrgID", "a|b")]).await;
+        let (code, _, body) =
+            get(&app, "/ingester/tsdb_metrics", &[("X-Scope-OrgID", "a|b")]).await;
         assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(body, "too many tenant IDs present in the request. max: 1 actual: 2\n");
+        assert_eq!(
+            body,
+            "too many tenant IDs present in the request. max: 1 actual: 2\n"
+        );
 
-        let (code, _, body) = get(&app, "/ingester/tsdb_metrics", &[("X-Scope-OrgID", "a/b")]).await;
+        let (code, _, body) =
+            get(&app, "/ingester/tsdb_metrics", &[("X-Scope-OrgID", "a/b")]).await;
         assert_eq!(code, StatusCode::UNAUTHORIZED);
         assert_eq!(body, "tenant ID 'a/b' contains unsupported character '/'\n");
 
         // Normalized duplicates and metadata are a single tenant.
-        let (code, _, _) = get(&app, "/ingester/tsdb_metrics", &[("X-Scope-OrgID", "a|a:k=v")]).await;
+        let (code, _, _) = get(
+            &app,
+            "/ingester/tsdb_metrics",
+            &[("X-Scope-OrgID", "a|a:k=v")],
+        )
+        .await;
         assert_eq!(code, StatusCode::OK);
 
-        let (code, _, body) = get(&app, "/ingester/tsdb_metrics", &[("X-Scope-OrgID", "zzz")]).await;
-        assert_eq!((code, body.as_str()), (StatusCode::NOT_FOUND, "user registry not found\n"));
+        let (code, _, body) =
+            get(&app, "/ingester/tsdb_metrics", &[("X-Scope-OrgID", "zzz")]).await;
+        assert_eq!(
+            (code, body.as_str()),
+            (StatusCode::NOT_FOUND, "user registry not found\n")
+        );
 
         // Without multi-tenancy the header is ignored and the no-auth tenant is used.
         ing.set_multitenancy(false, "a".to_string());
@@ -1584,7 +1623,8 @@ mod tests {
         let ing = test_ingester(&tmp);
         let app = ingester_router(Arc::clone(&ing));
 
-        let (code, h, body) = get(&app, "/ingester/tenants", &[("Accept", "application/json")]).await;
+        let (code, h, body) =
+            get(&app, "/ingester/tenants", &[("Accept", "application/json")]).await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(h.get("content-type").unwrap(), "application/json");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -1613,11 +1653,19 @@ mod tests {
         assert!(body.find("\"Now\"").unwrap() < body.find("\"Tenants\"").unwrap());
 
         let (_, _, html) = get(&app, "/ingester/tenants", &[]).await;
-        assert!(html.contains("<td><a href=\"tsdb/t%281%29\">t(1)</a></td>"), "{html}");
+        assert!(
+            html.contains("<td><a href=\"tsdb/t%281%29\">t(1)</a></td>"),
+            "{html}"
+        );
         assert!(html.contains("<td>(-0s, +10m0s)</td>"));
         assert!(html.ends_with("</html>"));
 
-        let (code, _, body) = get(&app, "/ingester/tsdb/t(1)", &[("Accept", "application/json")]).await;
+        let (code, _, body) = get(
+            &app,
+            "/ingester/tsdb/t(1)",
+            &[("Accept", "application/json")],
+        )
+        .await;
         assert_eq!(code, StatusCode::OK);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["Tenant"], "t(1)");
@@ -1648,7 +1696,10 @@ mod tests {
             "2026-11-17T03:01:14Z (1794884474707)"
         );
         assert_eq!(format_millis_time(-1), "1969-12-31T23:59:59Z (-1)");
-        assert_eq!(html_url_normalize("a!*'()-_.~%41%zz b"), "a!*%27%28%29-_.~%41%25zz%20b");
+        assert_eq!(
+            html_url_normalize("a!*'()-_.~%41%zz b"),
+            "a!*%27%28%29-_.~%41%25zz%20b"
+        );
     }
 
     #[tokio::test]
@@ -1692,7 +1743,8 @@ mod tests {
         cfg.label_churn_enabled = true;
         let mut blocks_cfg = mimir_config::BlocksStorageConfig::default();
         blocks_cfg.tsdb.dir = tmp.path().to_string_lossy().into_owned();
-        blocks_cfg.bucket.backend_cfg.filesystem.dir = tmp.path().join("bucket").to_string_lossy().into_owned();
+        blocks_cfg.bucket.backend_cfg.filesystem.dir =
+            tmp.path().join("bucket").to_string_lossy().into_owned();
         Ingester::new(
             cfg,
             blocks_cfg,
@@ -1715,20 +1767,36 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ing = label_churn_test_ingester(&tmp);
         ing.set_state_for_test(State::Running);
-        ing.push_to_storage("t1", &WriteRequest {
-            timeseries: vec![TimeSeries {
-                labels: vec![LabelPair::from_strs("__name__", "<&>\u{2028}\u{2029}é\\u003c")],
-                samples: vec![Sample { value: 1.0, timestamp_ms: 1000 }],
+        ing.push_to_storage(
+            "t1",
+            &WriteRequest {
+                timeseries: vec![TimeSeries {
+                    labels: vec![LabelPair::from_strs(
+                        "__name__",
+                        "<&>\u{2028}\u{2029}é\\u003c",
+                    )],
+                    samples: vec![Sample {
+                        value: 1.0,
+                        timestamp_ms: 1000,
+                    }],
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
-            ..Default::default()
-        }).unwrap();
-        ing.get_tsdb("t1").unwrap().series_ref_history.record(1000, 0);
+            },
+        )
+        .unwrap();
+        ing.get_tsdb("t1")
+            .unwrap()
+            .series_ref_history
+            .record(1000, 0);
         let app = ingester_router(ing);
         let (code, headers, body) = get(&app, "/ingester/label_churn/t1?lookback=100y", &[]).await;
         assert_eq!(code, StatusCode::OK);
         assert_eq!(headers["content-type"], "application/json");
-        assert_eq!(body, r#"{"since":"1970-01-01T00:00:01Z","scores":[{"label_name":"__name__","score":1,"metric_names":[{"metric_name":"\u003c\u0026\u003e\u2028\u2029é\\u003c","sampled_series":5}]}]}"#);
+        assert_eq!(
+            body,
+            r#"{"since":"1970-01-01T00:00:01Z","scores":[{"label_name":"__name__","score":1,"metric_names":[{"metric_name":"\u003c\u0026\u003e\u2028\u2029é\\u003c","sampled_series":5}]}]}"#
+        );
     }
 
     #[tokio::test]
@@ -1760,10 +1828,22 @@ mod tests {
 
     #[test]
     fn decode_prepare_unregister_body_is_case_insensitive() {
-        assert_eq!(decode_prepare_unregister_body(br#"{"unregister":true}"#), Some(true));
-        assert_eq!(decode_prepare_unregister_body(br#"{"Unregister":true}"#), Some(true));
-        assert_eq!(decode_prepare_unregister_body(br#"{"UNREGISTER":false}"#), Some(false));
-        assert_eq!(decode_prepare_unregister_body(br#"{"unregister":null}"#), None);
+        assert_eq!(
+            decode_prepare_unregister_body(br#"{"unregister":true}"#),
+            Some(true)
+        );
+        assert_eq!(
+            decode_prepare_unregister_body(br#"{"Unregister":true}"#),
+            Some(true)
+        );
+        assert_eq!(
+            decode_prepare_unregister_body(br#"{"UNREGISTER":false}"#),
+            Some(false)
+        );
+        assert_eq!(
+            decode_prepare_unregister_body(br#"{"unregister":null}"#),
+            None
+        );
         assert_eq!(decode_prepare_unregister_body(br#"{}"#), None);
     }
 
@@ -1857,7 +1937,11 @@ mod tests {
         ing.stop().await.unwrap();
     }
 
-    fn stall_write_req(prefix: &str, count: usize, ts_ms: i64) -> mimir_proto::cortexpb::WriteRequest {
+    fn stall_write_req(
+        prefix: &str,
+        count: usize,
+        ts_ms: i64,
+    ) -> mimir_proto::cortexpb::WriteRequest {
         use mimir_proto::cortexpb;
         cortexpb::WriteRequest {
             timeseries: (0..count)
@@ -1952,7 +2036,10 @@ mod tests {
         let md = tonic::metadata::MetadataMap::new();
         let dctx = RpcDeadlineContext::new(Some(Instant::now() + Duration::from_millis(150)));
         let _stalled = RPC_DEADLINE_CONTEXT
-            .scope(dctx, ing.handle_query_stream_bimodal(&md, "t-stall", stall_query_req()))
+            .scope(
+                dctx,
+                ing.handle_query_stream_bimodal(&md, "t-stall", stall_query_req()),
+            )
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2003,7 +2090,10 @@ mod tests {
         let (tx, mut stream) = ing.cancellable_channel::<u32>(2);
         let producer = tokio::spawn(fill_then_block_sends(tx));
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!producer.is_finished(), "third send must block on the full channel");
+        assert!(
+            !producer.is_finished(),
+            "third send must block on the full channel"
+        );
         ing.read_cancel_context().cancel();
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(5), producer)

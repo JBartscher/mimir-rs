@@ -12,8 +12,8 @@ use common::*;
 use mimir_proto::storepb::SeriesRequest;
 use mimir_storage::shipper::{BlockMeta as ShipperBlockMeta, SourceType};
 use mimir_storage::tsdb_blocks::indexcache::{
-    BytesResult, InMemoryIndexCache, InMemoryIndexCacheConfig, IndexCache, Label,
-    LabelMatchersKey, SeriesRef, ShardSelector,
+    BytesResult, InMemoryIndexCache, InMemoryIndexCacheConfig, IndexCache, Label, LabelMatchersKey,
+    SeriesRef, ShardSelector,
 };
 use mimir_storegateway::bucket::{BucketBlock, BucketReader, BucketStore, ObjectBucketReader};
 use mimir_storegateway::bucket_index_reader::IndexBytesHeaderReader;
@@ -26,7 +26,8 @@ use ulid::Ulid;
 #[test]
 fn hashcache_four_generation_gc_eviction_and_bounds() {
     let per_generation = 10u64;
-    let cache = SeriesHashCache::new(APPROX_BYTES_PER_ENTRY * NUM_GENERATIONS as u64 * per_generation);
+    let cache =
+        SeriesHashCache::new(APPROX_BYTES_PER_ENTRY * NUM_GENERATIONS as u64 * per_generation);
     assert_eq!(per_generation, cache.max_entries_per_generation());
     assert_eq!(1, SeriesHashCache::new(1).max_entries_per_generation());
 
@@ -46,18 +47,31 @@ fn hashcache_four_generation_gc_eviction_and_bounds() {
         }
     }
     let current = cache.get_block_cache(TENANT, "a");
-    assert_eq!(None, current.fetch(3), "the oldest generation must be evicted");
+    assert_eq!(
+        None,
+        current.fetch(3),
+        "the oldest generation must be evicted"
+    );
     assert_eq!(Some(101), current.fetch(100));
     assert_eq!(Some(301), current.fetch(300));
-    assert_eq!(Some(21), first.fetch(3), "an already handed out reference keeps its generations");
+    assert_eq!(
+        Some(21),
+        first.fetch(3),
+        "an already handed out reference keeps its generations"
+    );
 
-    let dup = SeriesHashCache::new(APPROX_BYTES_PER_ENTRY * NUM_GENERATIONS as u64 * per_generation);
+    let dup =
+        SeriesHashCache::new(APPROX_BYTES_PER_ENTRY * NUM_GENERATIONS as u64 * per_generation);
     let block = dup.get_block_cache(TENANT, "dup");
     for _ in 0..100 {
         block.store(5, 55);
     }
     for _ in 0..(NUM_GENERATIONS * 2) {
-        assert_eq!(Some(55), dup.get_block_cache(TENANT, "dup").fetch(5), "duplicate stores must not rotate generations");
+        assert_eq!(
+            Some(55),
+            dup.get_block_cache(TENANT, "dup").fetch(5),
+            "duplicate stores must not rotate generations"
+        );
     }
 
     let isolated = SeriesHashCache::new(1024 * 1024);
@@ -79,7 +93,10 @@ fn hashcache_four_generation_gc_eviction_and_bounds() {
     }
     let latest = bounded.get_block_cache(TENANT, "b");
     let live = (0..total).filter(|id| latest.fetch(*id).is_some()).count();
-    assert!(live <= NUM_GENERATIONS * 100, "{live} entries exceed the configured bound");
+    assert!(
+        live <= NUM_GENERATIONS * 100,
+        "{live} entries exceed the configured bound"
+    );
     assert!(live >= 100);
     assert!(latest.fetch(total - 1).is_some());
     assert!(latest.fetch(0).is_none());
@@ -127,7 +144,8 @@ fn hashcache_zero_budget_disables_caching() {
 #[test]
 fn hashcache_held_handle_respects_the_admission_cap() {
     let per_generation = 10u64;
-    let cache = SeriesHashCache::new(APPROX_BYTES_PER_ENTRY * NUM_GENERATIONS as u64 * per_generation);
+    let cache =
+        SeriesHashCache::new(APPROX_BYTES_PER_ENTRY * NUM_GENERATIONS as u64 * per_generation);
     let held = cache.get_block_cache(TENANT, "held");
     for id in 0..1_000u64 {
         held.store(id, id + 1);
@@ -135,13 +153,18 @@ fn hashcache_held_handle_respects_the_admission_cap() {
     let retained = (0..1_000u64).filter(|id| held.fetch(*id).is_some()).count();
     assert_eq!(per_generation as usize, retained);
     held.store(0, 99);
-    assert_eq!(Some(99), held.fetch(0), "an admitted key can still be updated when the generation is full");
+    assert_eq!(
+        Some(99),
+        held.fetch(0),
+        "an admitted key can still be updated when the generation is full"
+    );
 }
 
 #[test]
 fn hashcache_held_handle_does_not_write_to_an_evicted_generation() {
     let per_generation = 4u64;
-    let cache = SeriesHashCache::new(APPROX_BYTES_PER_ENTRY * NUM_GENERATIONS as u64 * per_generation);
+    let cache =
+        SeriesHashCache::new(APPROX_BYTES_PER_ENTRY * NUM_GENERATIONS as u64 * per_generation);
     let held = cache.get_block_cache(TENANT, "held");
     held.store(1, 10);
     let filler = cache.get_block_cache(TENANT, "filler");
@@ -159,7 +182,11 @@ fn hashcache_held_handle_does_not_write_to_an_evicted_generation() {
 
     held.store(1, 99);
     held.store(2, 20);
-    assert_eq!(Some(10), held.fetch(1), "an evicted generation must not be written through a held handle");
+    assert_eq!(
+        Some(10),
+        held.fetch(1),
+        "an evicted generation must not be written through a held handle"
+    );
     assert_eq!(None, held.fetch(2));
     assert_eq!(None, cache.get_block_cache(TENANT, "held").fetch(1));
 }
@@ -184,15 +211,22 @@ fn hashcache_keys_entries_by_tenant_and_block() {
     let b = cache.get_block_cache("tenant-b", "block");
     assert_eq!(None, b.fetch(7));
     b.store(7, 222);
-    assert_eq!(Some(111), cache.get_block_cache("tenant-a", "block").fetch(7));
-    assert_eq!(Some(222), cache.get_block_cache("tenant-b", "block").fetch(7));
+    assert_eq!(
+        Some(111),
+        cache.get_block_cache("tenant-a", "block").fetch(7)
+    );
+    assert_eq!(
+        Some(222),
+        cache.get_block_cache("tenant-b", "block").fetch(7)
+    );
 }
 
 #[test]
 fn hashcache_synchronized_contenders_rotate_a_full_generation_once() {
     const WORKERS: u64 = 8;
     let per_generation = 64u64;
-    let cache = SeriesHashCache::new(APPROX_BYTES_PER_ENTRY * NUM_GENERATIONS as u64 * per_generation);
+    let cache =
+        SeriesHashCache::new(APPROX_BYTES_PER_ENTRY * NUM_GENERATIONS as u64 * per_generation);
     let marker = 7u64;
     let mut filler = 1_000u64;
 
@@ -215,9 +249,17 @@ fn hashcache_synchronized_contenders_rotate_a_full_generation_once() {
                     let block = cache.get_block_cache(TENANT, "race");
                     let own = 1_000_000 + round * 100 + worker;
                     block.store(own, own ^ 0xabcd);
-                    assert_eq!(Some(own ^ 0xabcd), block.fetch(own), "worker {worker} lost its own admitted key in round {round}");
+                    assert_eq!(
+                        Some(own ^ 0xabcd),
+                        block.fetch(own),
+                        "worker {worker} lost its own admitted key in round {round}"
+                    );
                     if round + 1 < NUM_GENERATIONS as u64 {
-                        assert_eq!(Some(4_242), block.fetch(marker), "round {round} rotated more than once");
+                        assert_eq!(
+                            Some(4_242),
+                            block.fetch(marker),
+                            "round {round} rotated more than once"
+                        );
                     }
                 });
             }
@@ -225,7 +267,11 @@ fn hashcache_synchronized_contenders_rotate_a_full_generation_once() {
 
         let fresh = cache.get_block_cache(TENANT, "race");
         let expected = (round + 1 < NUM_GENERATIONS as u64).then_some(4_242);
-        assert_eq!(expected, fresh.fetch(marker), "marker age is wrong after round {round}");
+        assert_eq!(
+            expected,
+            fresh.fetch(marker),
+            "marker age is wrong after round {round}"
+        );
     }
 }
 
@@ -236,8 +282,16 @@ struct CountingCache {
 
 #[allow(non_snake_case)]
 impl IndexCache for CountingCache {
-    fn StorePostings(&self, user_id: &str, block_id: Ulid, label: Label, value: Vec<u8>, ttl: Duration) {
-        self.inner.StorePostings(user_id, block_id, label, value, ttl)
+    fn StorePostings(
+        &self,
+        user_id: &str,
+        block_id: Ulid,
+        label: Label,
+        value: Vec<u8>,
+        ttl: Duration,
+    ) {
+        self.inner
+            .StorePostings(user_id, block_id, label, value, ttl)
     }
 
     fn FetchMultiPostings(
@@ -250,8 +304,16 @@ impl IndexCache for CountingCache {
         self.inner.FetchMultiPostings(ctx, user_id, block_id, keys)
     }
 
-    fn StoreSeriesForRef(&self, user_id: &str, block_id: Ulid, id: SeriesRef, value: Vec<u8>, ttl: Duration) {
-        self.inner.StoreSeriesForRef(user_id, block_id, id, value, ttl)
+    fn StoreSeriesForRef(
+        &self,
+        user_id: &str,
+        block_id: Ulid,
+        id: SeriesRef,
+        value: Vec<u8>,
+        ttl: Duration,
+    ) {
+        self.inner
+            .StoreSeriesForRef(user_id, block_id, id, value, ttl)
     }
 
     fn FetchMultiSeriesForRefs(
@@ -261,8 +323,10 @@ impl IndexCache for CountingCache {
         block_id: Ulid,
         ids: &[SeriesRef],
     ) -> (HashMap<SeriesRef, Vec<u8>>, Vec<SeriesRef>) {
-        self.series_ids_requested.fetch_add(ids.len(), Ordering::SeqCst);
-        self.inner.FetchMultiSeriesForRefs(ctx, user_id, block_id, ids)
+        self.series_ids_requested
+            .fetch_add(ids.len(), Ordering::SeqCst);
+        self.inner
+            .FetchMultiSeriesForRefs(ctx, user_id, block_id, ids)
     }
 
     fn StoreExpandedPostings(
@@ -273,7 +337,8 @@ impl IndexCache for CountingCache {
         strategy: String,
         value: Vec<u8>,
     ) {
-        self.inner.StoreExpandedPostings(user_id, block_id, key, strategy, value)
+        self.inner
+            .StoreExpandedPostings(user_id, block_id, key, strategy, value)
     }
 
     fn FetchExpandedPostings(
@@ -284,7 +349,8 @@ impl IndexCache for CountingCache {
         key: LabelMatchersKey,
         strategy: String,
     ) -> (Option<Vec<u8>>, bool) {
-        self.inner.FetchExpandedPostings(ctx, user_id, block_id, key, strategy)
+        self.inner
+            .FetchExpandedPostings(ctx, user_id, block_id, key, strategy)
     }
 
     fn StoreSeriesForPostings(
@@ -295,7 +361,8 @@ impl IndexCache for CountingCache {
         postings_key: String,
         value: Vec<u8>,
     ) {
-        self.inner.StoreSeriesForPostings(user_id, block_id, shard, postings_key, value)
+        self.inner
+            .StoreSeriesForPostings(user_id, block_id, shard, postings_key, value)
     }
 
     fn FetchSeriesForPostings(
@@ -306,11 +373,19 @@ impl IndexCache for CountingCache {
         shard: Option<ShardSelector>,
         postings_key: String,
     ) -> (Option<Vec<u8>>, bool) {
-        self.inner.FetchSeriesForPostings(ctx, user_id, block_id, shard, postings_key)
+        self.inner
+            .FetchSeriesForPostings(ctx, user_id, block_id, shard, postings_key)
     }
 
-    fn StoreLabelNames(&self, user_id: &str, block_id: Ulid, matchers_key: LabelMatchersKey, value: Vec<u8>) {
-        self.inner.StoreLabelNames(user_id, block_id, matchers_key, value)
+    fn StoreLabelNames(
+        &self,
+        user_id: &str,
+        block_id: Ulid,
+        matchers_key: LabelMatchersKey,
+        value: Vec<u8>,
+    ) {
+        self.inner
+            .StoreLabelNames(user_id, block_id, matchers_key, value)
     }
 
     fn FetchLabelNames(
@@ -320,7 +395,8 @@ impl IndexCache for CountingCache {
         block_id: Ulid,
         matchers_key: LabelMatchersKey,
     ) -> (Option<Vec<u8>>, bool) {
-        self.inner.FetchLabelNames(ctx, user_id, block_id, matchers_key)
+        self.inner
+            .FetchLabelNames(ctx, user_id, block_id, matchers_key)
     }
 
     fn StoreLabelValues(
@@ -331,7 +407,8 @@ impl IndexCache for CountingCache {
         matchers_key: LabelMatchersKey,
         value: Vec<u8>,
     ) {
-        self.inner.StoreLabelValues(user_id, block_id, label_name, matchers_key, value)
+        self.inner
+            .StoreLabelValues(user_id, block_id, label_name, matchers_key, value)
     }
 
     fn FetchLabelValues(
@@ -342,7 +419,8 @@ impl IndexCache for CountingCache {
         label_name: String,
         matchers_key: LabelMatchersKey,
     ) -> (Option<Vec<u8>>, bool) {
-        self.inner.FetchLabelValues(ctx, user_id, block_id, label_name, matchers_key)
+        self.inner
+            .FetchLabelValues(ctx, user_id, block_id, label_name, matchers_key)
     }
 }
 
@@ -371,7 +449,10 @@ fn stage_objects(block: &StagedBlock) -> (ShipperBlockMeta, Vec<u8>, HashMap<Str
     for entry in std::fs::read_dir(block.dir.join("chunks")).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name().to_string_lossy().into_owned();
-        objects.insert(format!("{}/chunks/{name}", block.id), std::fs::read(entry.path()).unwrap());
+        objects.insert(
+            format!("{}/chunks/{name}", block.id),
+            std::fs::read(entry.path()).unwrap(),
+        );
         segments.push(name);
     }
     segments.sort();
@@ -406,7 +487,12 @@ fn new_tenant_block(
         "unused".to_string(),
         cache,
         Arc::new(IndexBytesHeaderReader::new(index).unwrap()),
-        mimir_storegateway::partitioner::new_gap_based_partitioners(512 * 1024, 512 * 1024, 512 * 1024, None),
+        mimir_storegateway::partitioner::new_gap_based_partitioners(
+            512 * 1024,
+            512 * 1024,
+            512 * 1024,
+            None,
+        ),
     ))
 }
 
@@ -458,11 +544,22 @@ fn sharded_series_16_shards_hits_hash_cache_and_drops_before_fetch_multi() {
 
     let registry = prometheus::Registry::new();
     let metrics = Arc::new(BucketStoreMetrics::new(Some(&registry)));
-    let store = BucketStore::new(TENANT, bucket.clone(), "unused", metrics, Default::default());
-    store.block_set.add(new_block(meta, index, bucket, cache)).unwrap();
+    let store = BucketStore::new(
+        TENANT,
+        bucket.clone(),
+        "unused",
+        metrics,
+        Default::default(),
+    );
+    store
+        .block_set
+        .add(new_block(meta, index, bucket, cache))
+        .unwrap();
 
     let unsharded = series_keys(decode_series(
-        &store.series(&series_request("metric", 0, 400, false, 0)).unwrap(),
+        &store
+            .series(&series_request("metric", 0, 400, false, 0))
+            .unwrap(),
     ));
     assert_eq!(SERIES, unsharded.len());
 
@@ -477,7 +574,10 @@ fn sharded_series_16_shards_hits_hash_cache_and_drops_before_fetch_multi() {
             pass_union.extend(series_keys(decode_series(&responses)));
         }
         pass_union.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(unsharded, pass_union, "the 16 shards must reproduce the unsharded result exactly");
+        assert_eq!(
+            unsharded, pass_union,
+            "the 16 shards must reproduce the unsharded result exactly"
+        );
         requested_per_pass.push(per_shard);
     }
 
@@ -496,10 +596,19 @@ fn sharded_series_16_shards_hits_hash_cache_and_drops_before_fetch_multi() {
         requested_per_pass[1]
     );
 
-    let requests = counter_total(&registry, "cortex_bucket_store_series_hash_cache_requests_total");
-    let hits = counter_total(&registry, "cortex_bucket_store_series_hash_cache_hits_total");
+    let requests = counter_total(
+        &registry,
+        "cortex_bucket_store_series_hash_cache_requests_total",
+    );
+    let hits = counter_total(
+        &registry,
+        "cortex_bucket_store_series_hash_cache_hits_total",
+    );
     assert!(requests > 0.0);
-    assert!(hits / requests > 0.90, "hash cache hit ratio {hits}/{requests}");
+    assert!(
+        hits / requests > 0.90,
+        "hash cache hit ratio {hits}/{requests}"
+    );
 }
 
 struct ConcurrencyReader {
@@ -546,7 +655,11 @@ impl BucketReader for ConcurrencyReader {
         let result = self.inner.read_range(name, offset, length);
         {
             let mut active = self.active.lock().unwrap();
-            let map = if is_chunk { &mut active.1 } else { &mut active.0 };
+            let map = if is_chunk {
+                &mut active.1
+            } else {
+                &mut active.0
+            };
             if let Some(count) = map.get_mut(&block) {
                 *count -= 1;
                 if *count == 0 {
@@ -566,7 +679,14 @@ const BLOCKS: usize = 8;
 const BLOCK_SPAN: i64 = 400;
 const SERIES_PER_BLOCK: usize = 40;
 
-fn multiblock_store(delay: Duration) -> (tempfile::TempDir, BucketStore, Arc<ConcurrencyReader>, Vec<Arc<BucketBlock>>) {
+fn multiblock_store(
+    delay: Duration,
+) -> (
+    tempfile::TempDir,
+    BucketStore,
+    Arc<ConcurrencyReader>,
+    Vec<Arc<BucketBlock>>,
+) {
     let dir = tempfile::tempdir().unwrap();
     let mut objects = HashMap::new();
     let mut staged = Vec::new();
@@ -577,7 +697,14 @@ fn multiblock_store(delay: Duration) -> (tempfile::TempDir, BucketStore, Arc<Con
                 samples: float_samples(b * BLOCK_SPAN..(b + 1) * BLOCK_SPAN, 10, i as f64),
             })
             .collect();
-        let block = stage_block(dir.path(), b * BLOCK_SPAN, (b + 1) * BLOCK_SPAN, specs, 20, 0);
+        let block = stage_block(
+            dir.path(),
+            b * BLOCK_SPAN,
+            (b + 1) * BLOCK_SPAN,
+            specs,
+            20,
+            0,
+        );
         let (meta, index, objs) = stage_objects(&block);
         objects.extend(objs);
         staged.push((meta, index));
@@ -654,7 +781,10 @@ fn parallel_multiblock_cancellation_aborts_promptly_without_pin_leaks() {
     });
     let elapsed = started.elapsed();
     let err = result.expect_err("a canceled query must fail");
-    assert!(err.contains(ERR_CONTEXT_CANCELED), "unexpected error: {err}");
+    assert!(
+        err.contains(ERR_CONTEXT_CANCELED),
+        "unexpected error: {err}"
+    );
     assert!(
         elapsed < Duration::from_secs(2),
         "cancellation took {elapsed:?}"
@@ -665,7 +795,11 @@ fn parallel_multiblock_cancellation_aborts_promptly_without_pin_leaks() {
         reader.reads.load(Ordering::SeqCst)
     );
     for block in blocks.iter().chain(blocks_slow.iter()) {
-        assert_eq!(0, block.pending_readers.load(Ordering::SeqCst), "canceled query leaked a block pin");
+        assert_eq!(
+            0,
+            block.pending_readers.load(Ordering::SeqCst),
+            "canceled query leaked a block pin"
+        );
     }
     for block in &blocks_slow {
         block.close_and_wait().unwrap();
@@ -673,7 +807,10 @@ fn parallel_multiblock_cancellation_aborts_promptly_without_pin_leaks() {
 }
 
 fn tenant_labels(prefix: &str, i: usize) -> Labels {
-    Labels::from_pairs([("__name__", "metric"), ("i", format!("{prefix}{i:02}").as_str())])
+    Labels::from_pairs([
+        ("__name__", "metric"),
+        ("i", format!("{prefix}{i:02}").as_str()),
+    ])
 }
 
 #[test]
@@ -738,7 +875,9 @@ fn sharded_series_never_reuse_another_tenants_hashes_for_the_same_block_ulid() {
     };
     let unsharded = |store: &BucketStore| {
         series_keys(decode_series(
-            &store.series(&series_request("metric", 0, 400, false, 0)).unwrap(),
+            &store
+                .series(&series_request("metric", 0, 400, false, 0))
+                .unwrap(),
         ))
     };
 
@@ -755,7 +894,8 @@ fn sharded_series_never_reuse_another_tenants_hashes_for_the_same_block_ulid() {
             let responses = store.series(&sharded_request(shard, SHARDS)).unwrap();
             let returned = series_keys(decode_series(&responses));
             for series in &returned {
-                let labels = Labels::from_pairs(series.0.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+                let labels =
+                    Labels::from_pairs(series.0.iter().map(|(n, v)| (n.as_str(), v.as_str())));
                 assert_eq!(
                     shard as u64,
                     labels.stable_hash() % SHARDS as u64,
@@ -766,23 +906,44 @@ fn sharded_series_never_reuse_another_tenants_hashes_for_the_same_block_ulid() {
             let owned: Vec<&SeriesKey> = expected
                 .iter()
                 .filter(|series| {
-                    let labels = Labels::from_pairs(series.0.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+                    let labels =
+                        Labels::from_pairs(series.0.iter().map(|(n, v)| (n.as_str(), v.as_str())));
                     labels.stable_hash() % SHARDS as u64 == shard as u64
                 })
                 .collect();
-            assert_eq!(owned.len(), returned.len(), "{tenant} shard {shard} returned the wrong number of series");
+            assert_eq!(
+                owned.len(),
+                returned.len(),
+                "{tenant} shard {shard} returned the wrong number of series"
+            );
             for series in owned {
-                assert!(returned.contains(series), "{tenant} shard {shard} is missing {:?}", series.0);
+                assert!(
+                    returned.contains(series),
+                    "{tenant} shard {shard} is missing {:?}",
+                    series.0
+                );
             }
             seen.extend(returned);
         }
         seen.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(expected, seen.as_slice(), "{tenant} lost or duplicated series across shards");
+        assert_eq!(
+            expected,
+            seen.as_slice(),
+            "{tenant} lost or duplicated series across shards"
+        );
     };
 
     for _ in 0..2 {
-        assert_eq!(expected_a, sharded_union(&tenant_a), "tenant-a lost or mis-sharded series");
-        assert_eq!(expected_b, sharded_union(&tenant_b), "tenant-b lost or mis-sharded series");
+        assert_eq!(
+            expected_a,
+            sharded_union(&tenant_a),
+            "tenant-a lost or mis-sharded series"
+        );
+        assert_eq!(
+            expected_b,
+            sharded_union(&tenant_b),
+            "tenant-b lost or mis-sharded series"
+        );
         assert_per_shard(&tenant_a, &expected_a, "tenant-a");
         assert_per_shard(&tenant_b, &expected_b, "tenant-b");
     }

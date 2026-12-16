@@ -62,8 +62,10 @@ fn lp(name: &str, value: &str) -> cortexpb::LabelPair {
 
 fn with_org<T>(org: &str, msg: T) -> tonic::Request<T> {
     let mut req = tonic::Request::new(msg);
-    req.metadata_mut()
-        .insert("x-scope-orgid", MetadataValue::try_from(org).expect("ascii org"));
+    req.metadata_mut().insert(
+        "x-scope-orgid",
+        MetadataValue::try_from(org).expect("ascii org"),
+    );
     req
 }
 
@@ -87,7 +89,14 @@ fn span(offset: i32, length: u32) -> cortexpb::BucketSpan {
     cortexpb::BucketSpan { offset, length }
 }
 
-fn make_int_h(ts: i64, reset_hint: i32, schema: i32, d0: i64, d1: i64, sum: f64) -> cortexpb::Histogram {
+fn make_int_h(
+    ts: i64,
+    reset_hint: i32,
+    schema: i32,
+    d0: i64,
+    d1: i64,
+    sum: f64,
+) -> cortexpb::Histogram {
     let b0 = d0;
     let b1 = d0 + d1;
     let cnt = (1 + b0 + b1) as u64;
@@ -186,7 +195,11 @@ async fn query_stream_detailed(
     while let Some(msg) = stream.next().await {
         let msg = msg.expect("QueryStream frame");
         for s in msg.streaming_series {
-            series_desc.push(format!("{}(cc={})", format_labels(&s.labels), s.chunk_count));
+            series_desc.push(format!(
+                "{}(cc={})",
+                format_labels(&s.labels),
+                s.chunk_count
+            ));
         }
         for sc in msg.streaming_series_chunks {
             chunks_by_idx
@@ -212,7 +225,9 @@ async fn query_stream_detailed(
             let sample_strs: Vec<String> = samples
                 .into_iter()
                 .map(|s| match s.value {
-                    SampleValue::Float(v) => format!("F(st={},t={},v={:016x})", s.st, s.t, v.to_bits()),
+                    SampleValue::Float(v) => {
+                        format!("F(st={},t={},v={:016x})", s.st, s.t, v.to_bits())
+                    }
                     SampleValue::Histogram(h) => format!(
                         "IH(st={},t={},rst={:?},sch={},cnt={},sum={:016x},pb={:?})",
                         s.st,
@@ -390,12 +405,26 @@ fn w4_02_04_07_ooo_overlap_histogram_rollover_and_runtime_float_encoding_parity(
                             timeseries: vec![
                                 cortexpb::TimeSeries {
                                     labels: vec![lp("__name__", "w4_rollover_ih_noreset")],
-                                    histograms: vec![make_int_h(ts, 0, 2, 5 + k, 2, (10 + k) as f64)],
+                                    histograms: vec![make_int_h(
+                                        ts,
+                                        0,
+                                        2,
+                                        5 + k,
+                                        2,
+                                        (10 + k) as f64,
+                                    )],
                                     ..Default::default()
                                 },
                                 cortexpb::TimeSeries {
                                     labels: vec![lp("__name__", "w4_rollover_ih_reset")],
-                                    histograms: vec![make_int_h(ts, 0, 2, 10 + k, 2, (20 + k) as f64)],
+                                    histograms: vec![make_int_h(
+                                        ts,
+                                        0,
+                                        2,
+                                        10 + k,
+                                        2,
+                                        (20 + k) as f64,
+                                    )],
                                     ..Default::default()
                                 },
                                 cortexpb::TimeSeries {
@@ -495,8 +524,14 @@ fn w4_02_04_07_ooo_overlap_histogram_rollover_and_runtime_float_encoding_parity(
                 vec![re("__name__", "w4_rollover_.*")],
             )
             .await;
-            assert_eq!(g, r, "W4-04 rollover CounterResetHeader mismatch for {tenant}");
-            assert!(g.contains("crh=40"), "expected NotCounterReset crh=40 in {g}");
+            assert_eq!(
+                g, r,
+                "W4-04 rollover CounterResetHeader mismatch for {tenant}"
+            );
+            assert!(
+                g.contains("crh=40"),
+                "expected NotCounterReset crh=40 in {g}"
+            );
             assert!(g.contains("crh=80"), "expected CounterReset crh=80 in {g}");
         }
 
@@ -608,7 +643,10 @@ fn w4_02_04_07_ooo_overlap_histogram_rollover_and_runtime_float_encoding_parity(
                 vec![eq("__name__", "w4_ooo_gap")],
             )
             .await;
-            assert_eq!(g_part, r_part, "W4-02 partial overlap mismatch for {tenant}");
+            assert_eq!(
+                g_part, r_part,
+                "W4-02 partial overlap mismatch for {tenant}"
+            );
         }
 
         // =========================================================================
@@ -733,10 +771,26 @@ fn w4_01_partial_tombstones_ulid_block_and_head_wal_parity() {
 
         let chks_xor = encode_samples_into_chunks_with_encodings(
             &[
-                DecodedSample { st: 0, t: t_blk + 1_000, value: SampleValue::Float(10.0) },
-                DecodedSample { st: 0, t: t_blk + 2_000, value: SampleValue::Float(20.0) },
-                DecodedSample { st: 0, t: t_blk + 3_000, value: SampleValue::Float(30.0) },
-                DecodedSample { st: 0, t: t_blk + 4_000, value: SampleValue::Float(40.0) },
+                DecodedSample {
+                    st: 0,
+                    t: t_blk + 1_000,
+                    value: SampleValue::Float(10.0),
+                },
+                DecodedSample {
+                    st: 0,
+                    t: t_blk + 2_000,
+                    value: SampleValue::Float(20.0),
+                },
+                DecodedSample {
+                    st: 0,
+                    t: t_blk + 3_000,
+                    value: SampleValue::Float(30.0),
+                },
+                DecodedSample {
+                    st: 0,
+                    t: t_blk + 4_000,
+                    value: SampleValue::Float(40.0),
+                },
             ],
             120,
             Encoding::Xor,
@@ -747,9 +801,21 @@ fn w4_01_partial_tombstones_ulid_block_and_head_wal_parity() {
 
         let chks_xor2 = encode_samples_into_chunks_with_encodings(
             &[
-                DecodedSample { st: 0, t: t_blk + 1_000, value: SampleValue::Float(11.0) },
-                DecodedSample { st: 0, t: t_blk + 2_000, value: SampleValue::Float(22.0) },
-                DecodedSample { st: 0, t: t_blk + 4_000, value: SampleValue::Float(44.0) },
+                DecodedSample {
+                    st: 0,
+                    t: t_blk + 1_000,
+                    value: SampleValue::Float(11.0),
+                },
+                DecodedSample {
+                    st: 0,
+                    t: t_blk + 2_000,
+                    value: SampleValue::Float(22.0),
+                },
+                DecodedSample {
+                    st: 0,
+                    t: t_blk + 4_000,
+                    value: SampleValue::Float(44.0),
+                },
             ],
             120,
             Encoding::Xor2,
@@ -788,8 +854,16 @@ fn w4_01_partial_tombstones_ulid_block_and_head_wal_parity() {
 
         let chks_gone = encode_samples_into_chunks_with_encodings(
             &[
-                DecodedSample { st: 0, t: t_blk + 1_000, value: SampleValue::Float(1.0) },
-                DecodedSample { st: 0, t: t_blk + 4_000, value: SampleValue::Float(4.0) },
+                DecodedSample {
+                    st: 0,
+                    t: t_blk + 1_000,
+                    value: SampleValue::Float(1.0),
+                },
+                DecodedSample {
+                    st: 0,
+                    t: t_blk + 4_000,
+                    value: SampleValue::Float(4.0),
+                },
             ],
             120,
             Encoding::Xor,
@@ -881,8 +955,13 @@ fn w4_01_partial_tombstones_ulid_block_and_head_wal_parity() {
                 let mut r = None;
                 for off in [1_000i64, 2_000, 3_000, 4_000] {
                     r = Some(
-                        app.append_float(r, &[("__name__", "s_head_partial")], t_hd + off, off as f64)
-                            .unwrap(),
+                        app.append_float(
+                            r,
+                            &[("__name__", "s_head_partial")],
+                            t_hd + off,
+                            off as f64,
+                        )
+                        .unwrap(),
                     );
                 }
                 app.commit().unwrap();
@@ -914,7 +993,9 @@ fn w4_01_partial_tombstones_ulid_block_and_head_wal_parity() {
         for &which in &IMPLS {
             let d = tmp.path().join(which.name());
             copy_dir_recursive(&seed_tenant, &d.join("tsdb").join("t-tomb"));
-            pair.push(boot_wave4_ingester(which, "w4-tomb", &d, "overrides: {}\n", &http_client).await);
+            pair.push(
+                boot_wave4_ingester(which, "w4-tomb", &d, "overrides: {}\n", &http_client).await,
+            );
         }
         let [mut go, mut rust]: [RunningIngester; 2] = pair.try_into().ok().unwrap();
 
@@ -936,7 +1017,10 @@ fn w4_01_partial_tombstones_ulid_block_and_head_wal_parity() {
                 vec![eq("__name__", metric)],
             )
             .await;
-            assert_eq!(g, r, "W4-01 ULID block partial tombstone mismatch for {metric}");
+            assert_eq!(
+                g, r,
+                "W4-01 ULID block partial tombstone mismatch for {metric}"
+            );
         }
 
         // Query narrow window [t_hd+3.8s, t_hd+4.2s] on replayed Head WAL!

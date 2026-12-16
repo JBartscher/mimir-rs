@@ -390,9 +390,9 @@ impl TransportTls {
         match parse_server_name(host) {
             Ok(name) => Ok(name),
             // Go accepts any name when verification is disabled; an IP name sends no SNI.
-            Err(_) if self.insecure_skip_verify => {
-                Ok(ServerName::IpAddress(IpAddr::V4(Ipv4Addr::UNSPECIFIED).into()))
-            }
+            Err(_) if self.insecure_skip_verify => Ok(ServerName::IpAddress(
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED).into(),
+            )),
             Err(_) if host.is_empty() => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "tls: either ServerName or InsecureSkipVerify must be specified in the tls.Config",
@@ -460,7 +460,11 @@ fn bind_listen_socket(addr: SocketAddr, v6_only: bool) -> io::Result<std::net::T
 
 fn bind_listen_socket_once(addr: SocketAddr, v6_only: bool) -> io::Result<std::net::TcpListener> {
     use socket2::{Domain, Protocol, SockAddr, Socket, Type};
-    let domain = if addr.is_ipv6() { Domain::IPV6 } else { Domain::IPV4 };
+    let domain = if addr.is_ipv6() {
+        Domain::IPV6
+    } else {
+        Domain::IPV4
+    };
     let socket = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
     if addr.is_ipv6() {
         socket.set_only_v6(v6_only)?;
@@ -603,7 +607,10 @@ impl TcpTransport {
             stream_timeout: cfg.stream_timeout.as_std().unwrap_or(Duration::ZERO),
             packet_dial_timeout: cfg.packet_dial_timeout.as_std().unwrap_or(Duration::ZERO),
             packet_write_timeout: cfg.packet_write_timeout.as_std().unwrap_or(Duration::ZERO),
-            acquire_writer_timeout: cfg.acquire_writer_timeout.as_std().unwrap_or(Duration::ZERO),
+            acquire_writer_timeout: cfg
+                .acquire_writer_timeout
+                .as_std()
+                .unwrap_or(Duration::ZERO),
             max_concurrent_writes: concurrent_writes,
             write_sem: Arc::new(Semaphore::new(concurrent_writes as usize)),
             conn_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_INCOMING_CONNS)),
@@ -785,15 +792,16 @@ impl TcpTransport {
                             "no private IP address found, and explicit IP not provided".to_string(),
                         ));
                     }
-                    ip.parse::<IpAddr>().map_err(|_| {
-                        other(format!("failed to parse advertise address {ip:?}"))
-                    })?
+                    ip.parse::<IpAddr>()
+                        .map_err(|_| other(format!("failed to parse advertise address {ip:?}")))?
                 }
                 COLON_COLON => {
                     let inet6_ip = mimir_common::netutil::get_first_address_of(&[], true)
                         .map_err(|e| other(format!("failed to get private inet6 address: {e}")))?;
                     inet6_ip.parse::<IpAddr>().map_err(|_| {
-                        other(format!("failed to parse inet6 advertise address {configured_addr:?}"))
+                        other(format!(
+                            "failed to parse inet6 advertise address {configured_addr:?}"
+                        ))
                     })?
                 }
                 // Use the IP that we're bound to, based on the first TCP listener.
@@ -1007,12 +1015,14 @@ impl TcpTransport {
         addr: &str,
         deadline: Option<Instant>,
     ) -> io::Result<MemberlistConn> {
-
         let connect = TcpStream::connect(addr);
         let tcp = match deadline {
             None => connect.await,
             Some(d) => tokio::time::timeout_at(d, connect).await.map_err(|_| {
-                io::Error::new(io::ErrorKind::TimedOut, format!("dial tcp {addr}: i/o timeout"))
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("dial tcp {addr}: i/o timeout"),
+                )
             })?,
         }
         .map_err(|e| dial_error(addr, e))?;
@@ -1135,7 +1145,9 @@ impl TcpTransport {
         } else {
             tokio::time::timeout(self.packet_write_timeout, write_fut)
                 .await
-                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "sending data: i/o timeout"))??;
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::TimedOut, "sending data: i/o timeout")
+                })??;
         }
 
         if self.debug_enabled() {
@@ -1216,7 +1228,11 @@ impl TcpTransport {
 
     pub async fn shutdown_and_wait(&self) {
         self.shutdown();
-        if let Ok(all) = self.write_sem.acquire_many(self.max_concurrent_writes).await {
+        if let Ok(all) = self
+            .write_sem
+            .acquire_many(self.max_concurrent_writes)
+            .await
+        {
             drop(all);
         }
         let tasks = std::mem::take(&mut *self.listener_tasks.lock());
@@ -1234,7 +1250,6 @@ fn hex_lower(b: &[u8]) -> String {
     }
     s
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1266,7 +1281,11 @@ mod tests {
         for bind in [&[][..], &["0.0.0.0"][..], &["::"][..]] {
             let tr = transport(bind).await;
             let port = tr.auto_bind_port();
-            assert!(tr.local_addrs[0].is_ipv6(), "{bind:?}: {}", tr.local_addrs[0]);
+            assert!(
+                tr.local_addrs[0].is_ipv6(),
+                "{bind:?}: {}",
+                tr.local_addrs[0]
+            );
             TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             TcpStream::connect(("::1", port)).await.unwrap();
             tr.shutdown_and_wait().await;
@@ -1331,7 +1350,8 @@ mod tests {
             bind_port: 0,
             ..Default::default()
         };
-        let (tr, mut packet_rx, _streams) = TcpTransport::new(&cfg, "test", Some(&reg)).await.unwrap();
+        let (tr, mut packet_rx, _streams) =
+            TcpTransport::new(&cfg, "test", Some(&reg)).await.unwrap();
         let port = tr.auto_bind_port();
 
         let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();

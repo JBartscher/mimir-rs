@@ -689,7 +689,10 @@ impl PartitionHandler {
         let Some(parent) = &self.registry else {
             return;
         };
-        if self.store_collector_registered.swap(false, Ordering::AcqRel) {
+        if self
+            .store_collector_registered
+            .swap(false, Ordering::AcqRel)
+        {
             let _ = parent.unregister(self.store_collector());
         }
         if let Some(handle) = self.partition_collector.lock().take() {
@@ -974,7 +977,10 @@ impl PartitionHandler {
                 if let Err(err) = self.snapshots_tx.try_send((record.offset, ev)) {
                     let (_, ev) = err.into_inner();
                     self.failed_snapshot_events.lock().insert(record.offset, ev);
-                    debug!(offset = record.offset, "shard snapshot event queue is full, retrying it later");
+                    debug!(
+                        offset = record.offset,
+                        "shard snapshot event queue is full, retrying it later"
+                    );
                 }
                 Ok(())
             }
@@ -1233,9 +1239,7 @@ impl PartitionHandler {
                 millis(SystemTime::now() - self.cfg.idle_timeout),
             )
             .await
-            .map_err(|e| {
-                format!("failed to find first snapshot offset after idle timeout: {e}")
-            })?;
+            .map_err(|e| format!("failed to find first snapshot offset after idle timeout: {e}"))?;
         let after_idle = if after_idle < 0 { end } else { after_idle };
         if after_idle >= end {
             return Ok(0);
@@ -1417,9 +1421,8 @@ impl PartitionMetrics {
     /// is exported, like Go's `WrapCollectorWith(partitionLabels, reg)`.
     fn new(reg: &Registry) -> Self {
         let counter = |name: &str, help: &str| {
-            let c = Counter::new(name, help).unwrap_or_else(|_| {
-                Counter::new("invalid_c", "invalid").expect("fallback")
-            });
+            let c = Counter::new(name, help)
+                .unwrap_or_else(|_| Counter::new("invalid_c", "invalid").expect("fallback"));
             let _ = reg.register(Box::new(c.clone()));
             c
         };

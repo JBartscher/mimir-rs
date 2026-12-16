@@ -135,8 +135,16 @@ fn p0_1_go_written_constant_prefix_xor_chunk_cross_engine_reopen() {
             series: vec![TsdbSeriesFixtureJson {
                 labels: lbls(&[("__name__", "const_prefix"), ("job", "p0_1")]),
                 samples: vec![
-                    ChunkSampleJson { st: 0, t: 1_000_000, v: 42.0 },
-                    ChunkSampleJson { st: 0, t: 1_015_000, v: 42.0 },
+                    ChunkSampleJson {
+                        st: 0,
+                        t: 1_000_000,
+                        v: 42.0,
+                    },
+                    ChunkSampleJson {
+                        st: 0,
+                        t: 1_015_000,
+                        v: 42.0,
+                    },
                 ],
                 ..Default::default()
             }],
@@ -155,8 +163,16 @@ fn p0_1_go_written_constant_prefix_xor_chunk_cross_engine_reopen() {
             series: vec![TsdbSeriesFixtureJson {
                 labels: lbls(&[("__name__", "const_prefix"), ("job", "p0_1")]),
                 samples: vec![
-                    ChunkSampleJson { st: 0, t: 1_030_000, v: 99.375 },
-                    ChunkSampleJson { st: 0, t: 1_045_000, v: -12.5 },
+                    ChunkSampleJson {
+                        st: 0,
+                        t: 1_030_000,
+                        v: 99.375,
+                    },
+                    ChunkSampleJson {
+                        st: 0,
+                        t: 1_045_000,
+                        v: -12.5,
+                    },
                 ],
                 ..Default::default()
             }],
@@ -236,8 +252,16 @@ fn p0_2_go_meta_json_with_null_maps_and_slices_loads_cleanly() {
             series: vec![TsdbSeriesFixtureJson {
                 labels: lbls(&[("__name__", "shipped_metric"), ("job", "p0_2")]),
                 samples: vec![
-                    ChunkSampleJson { st: 0, t: 1_000_000, v: 1.0 },
-                    ChunkSampleJson { st: 0, t: 1_015_000, v: 2.0 },
+                    ChunkSampleJson {
+                        st: 0,
+                        t: 1_000_000,
+                        v: 1.0,
+                    },
+                    ChunkSampleJson {
+                        st: 0,
+                        t: 1_015_000,
+                        v: 2.0,
+                    },
                 ],
                 ..Default::default()
             }],
@@ -346,13 +370,8 @@ fn p0_3_compact_blocks_preserves_stale_and_selected_hints_and_wal_cutoff() {
         {
             let db = Tsdb::open(dir.path(), TsdbOptions::default()).unwrap();
             let mut app = db.appender();
-            app.append_float(
-                None,
-                &[("__name__", "owned_wal_series")],
-                1_500_000,
-                777.0,
-            )
-            .unwrap();
+            app.append_float(None, &[("__name__", "owned_wal_series")], 1_500_000, 777.0)
+                .unwrap();
             app.commit().unwrap();
             db.close().unwrap();
         }
@@ -425,12 +444,18 @@ fn p0_4_fingerprint_check_prevents_concurrent_append_eviction() {
 
     let db2 = Tsdb::open(dir.path(), opts).unwrap();
     let m_same = LabelMatcher::new(MatchType::Equal, "__name__", "s_same").unwrap();
-    let res_same = db2.querier(i64::MIN, i64::MAX).select(true, &[m_same]).unwrap();
+    let res_same = db2
+        .querier(i64::MIN, i64::MAX)
+        .select(true, &[m_same])
+        .unwrap();
     assert_eq!(res_same[0].samples.len(), 2);
     assert_eq!(res_same[0].samples[1].t, 20_000);
 
     let m_new = LabelMatcher::new(MatchType::Equal, "__name__", "s_new").unwrap();
-    let res_new = db2.querier(i64::MIN, i64::MAX).select(true, &[m_new]).unwrap();
+    let res_new = db2
+        .querier(i64::MIN, i64::MAX)
+        .select(true, &[m_new])
+        .unwrap();
     assert_eq!(res_new[0].samples.len(), 4);
     assert_eq!(res_new[0].samples[3].t, 20_000);
     db2.close().unwrap();
@@ -455,7 +480,10 @@ fn p0_5_concurrent_truncate_wal_and_memory_serialized() {
             let r = app
                 .append_float(
                     None,
-                    &[("__name__", name.as_str()), ("pad", "value_padding_0123456789abcdef")],
+                    &[
+                        ("__name__", name.as_str()),
+                        ("pad", "value_padding_0123456789abcdef"),
+                    ],
                     1000 + seg_batch * 1000,
                     s as f64,
                 )
@@ -527,8 +555,14 @@ fn p0_6_reserved_schema_histogram_reduce_resolution_parity_and_validation() {
         zero_count: 5,
         count: 100,
         sum: 42.5,
-        positive_spans: vec![HistogramSpan { offset: -1, length: 4 }],
-        negative_spans: vec![HistogramSpan { offset: -1, length: 4 }],
+        positive_spans: vec![HistogramSpan {
+            offset: -1,
+            length: 4,
+        }],
+        negative_spans: vec![HistogramSpan {
+            offset: -1,
+            length: 4,
+        }],
         positive_buckets: vec![10, 10, 10, 10],
         negative_buckets: vec![2, 3, 5, 10],
         custom_values: Vec::new(),
@@ -540,8 +574,14 @@ fn p0_6_reserved_schema_histogram_reduce_resolution_parity_and_validation() {
         zero_count: 5.0,
         count: 100.0,
         sum: 42.5,
-        positive_spans: vec![HistogramSpan { offset: -1, length: 4 }],
-        negative_spans: vec![HistogramSpan { offset: -1, length: 4 }],
+        positive_spans: vec![HistogramSpan {
+            offset: -1,
+            length: 4,
+        }],
+        negative_spans: vec![HistogramSpan {
+            offset: -1,
+            length: 4,
+        }],
         positive_buckets: vec![10.0, 20.0, 30.0, 40.0],
         negative_buckets: vec![2.0, 5.0, 10.0, 20.0],
         custom_values: Vec::new(),
@@ -602,13 +642,25 @@ fn p0_6_reserved_schema_histogram_reduce_resolution_parity_and_validation() {
     }
     let got_h = got_h.expect("reduced int histogram");
     assert_eq!(got_h.schema, 8);
-    assert_eq!(got_h.positive_spans, vec![HistogramSpan { offset: 0, length: 2 }]);
+    assert_eq!(
+        got_h.positive_spans,
+        vec![HistogramSpan {
+            offset: 0,
+            length: 2
+        }]
+    );
     assert_eq!(got_h.positive_buckets, vec![30, 40]);
     assert_eq!(got_h.negative_buckets, vec![7, 23]);
 
     let got_fh = got_fh.expect("reduced float histogram");
     assert_eq!(got_fh.schema, 8);
-    assert_eq!(got_fh.positive_spans, vec![HistogramSpan { offset: 0, length: 2 }]);
+    assert_eq!(
+        got_fh.positive_spans,
+        vec![HistogramSpan {
+            offset: 0,
+            length: 2
+        }]
+    );
     assert_eq!(got_fh.positive_buckets, vec![30.0, 70.0]);
     assert_eq!(got_fh.negative_buckets, vec![7.0, 30.0]);
 
@@ -643,33 +695,58 @@ fn p0_6_reserved_schema_histogram_reduce_resolution_parity_and_validation() {
     )
     .expect("go decode schema-9 float histogram");
     let (_, rust_fh) = fhc.iter().next_float_histogram().unwrap().unwrap();
-    assert_eq!(rust_fh.positive_buckets, go_fh.histograms[0].positive_counts);
-    assert_eq!(rust_fh.negative_buckets, go_fh.histograms[0].negative_counts);
+    assert_eq!(
+        rust_fh.positive_buckets,
+        go_fh.histograms[0].positive_counts
+    );
+    assert_eq!(
+        rust_fh.negative_buckets,
+        go_fh.histograms[0].negative_counts
+    );
 
     // Invalid negative offset on span index > 0 and span/bucket mismatch must error.
     let bad_h = Histogram {
         schema: 9,
         positive_spans: vec![
-            HistogramSpan { offset: 0, length: 1 },
-            HistogramSpan { offset: -1, length: 1 },
+            HistogramSpan {
+                offset: 0,
+                length: 1,
+            },
+            HistogramSpan {
+                offset: -1,
+                length: 1,
+            },
         ],
         positive_buckets: vec![1, 1],
         ..Default::default()
     };
     let (bad_rec, _) = enc.histogram_samples(
-        &[RefHistogramSample { ref_id: 1, st: 0, t: 1000, h: bad_h }],
+        &[RefHistogramSample {
+            ref_id: 1,
+            st: 0,
+            t: 1000,
+            h: bad_h,
+        }],
         Vec::new(),
     );
     assert!(dec.histogram_samples(&bad_rec).is_err());
 
     let mismatch_fh = FloatHistogram {
         schema: 9,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         positive_buckets: vec![1.0],
         ..Default::default()
     };
     let (bad_frec, _) = enc.float_histogram_samples(
-        &[RefFloatHistogramSample { ref_id: 1, st: 0, t: 1000, fh: mismatch_fh }],
+        &[RefFloatHistogramSample {
+            ref_id: 1,
+            st: 0,
+            t: 1000,
+            fh: mismatch_fh,
+        }],
         Vec::new(),
     );
     assert!(dec.float_histogram_samples(&bad_frec).is_err());
@@ -679,10 +756,26 @@ fn p0_6_reserved_schema_histogram_reduce_resolution_parity_and_validation() {
 #[test]
 fn p1_1_live_appender_state_bit_for_bit_parity_with_go() {
     let samples = vec![
-        DecodedSample { st: 0, t: 1_000, value: SampleValue::Float(42.0) },
-        DecodedSample { st: 0, t: 2_000, value: SampleValue::Float(42.0) },
-        DecodedSample { st: 0, t: 3_000, value: SampleValue::Float(42.5) },
-        DecodedSample { st: 0, t: 4_000, value: SampleValue::Float(43.25) },
+        DecodedSample {
+            st: 0,
+            t: 1_000,
+            value: SampleValue::Float(42.0),
+        },
+        DecodedSample {
+            st: 0,
+            t: 2_000,
+            value: SampleValue::Float(42.0),
+        },
+        DecodedSample {
+            st: 0,
+            t: 3_000,
+            value: SampleValue::Float(42.5),
+        },
+        DecodedSample {
+            st: 0,
+            t: 4_000,
+            value: SampleValue::Float(43.25),
+        },
     ];
     let go_xor: ChunkResponse = invoke_oracle(
         "encode-chunk",
@@ -691,7 +784,11 @@ fn p1_1_live_appender_state_bit_for_bit_parity_with_go() {
             samples: samples
                 .iter()
                 .map(|s| match s.value {
-                    SampleValue::Float(v) => ChunkSampleJson { st: s.st, t: s.t, v },
+                    SampleValue::Float(v) => ChunkSampleJson {
+                        st: s.st,
+                        t: s.t,
+                        v,
+                    },
                     _ => unreachable!(),
                 })
                 .collect(),
@@ -709,10 +806,16 @@ fn p1_1_live_appender_state_bit_for_bit_parity_with_go() {
         Encoding::FloatHistogram,
     )
     .unwrap();
-    assert_eq!(c1[0].chunk.as_ref().unwrap().as_bytes(), go_bytes.as_slice());
+    assert_eq!(
+        c1[0].chunk.as_ref().unwrap().as_bytes(),
+        go_bytes.as_slice()
+    );
 
     let c2 = encode_iterable_chunks(&samples).unwrap();
-    assert_eq!(c2[0].chunk.as_ref().unwrap().as_bytes(), go_bytes.as_slice());
+    assert_eq!(
+        c2[0].chunk.as_ref().unwrap().as_bytes(),
+        go_bytes.as_slice()
+    );
 
     let mut ooo = OooChunk::new();
     for s in &samples {
@@ -720,7 +823,9 @@ fn p1_1_live_appender_state_bit_for_bit_parity_with_go() {
             ooo.insert_float(s.st, s.t, v);
         }
     }
-    let c3 = ooo.to_encoded_chunks(i64::MIN, i64::MAX, false, false).unwrap();
+    let c3 = ooo
+        .to_encoded_chunks(i64::MIN, i64::MAX, false, false)
+        .unwrap();
     assert_eq!(c3[0].chunk.as_bytes(), go_bytes.as_slice());
 
     let fh1 = make_float_hist(0, 10.0, 20.0, &[(0, 2, &[4.0, 6.0])]);
@@ -728,10 +833,26 @@ fn p1_1_live_appender_state_bit_for_bit_parity_with_go() {
     let fh3 = make_float_hist(0, 11.0, 20.5, &[(0, 2, &[4.0, 7.0])]);
     let fh4 = make_float_hist(0, 12.0, 21.5, &[(0, 2, &[4.0, 8.0])]);
     let fh_samples = vec![
-        DecodedSample { st: 0, t: 1_000, value: SampleValue::FloatHistogram(Box::new(fh1.clone())) },
-        DecodedSample { st: 0, t: 2_000, value: SampleValue::FloatHistogram(Box::new(fh2.clone())) },
-        DecodedSample { st: 0, t: 3_000, value: SampleValue::FloatHistogram(Box::new(fh3.clone())) },
-        DecodedSample { st: 0, t: 4_000, value: SampleValue::FloatHistogram(Box::new(fh4.clone())) },
+        DecodedSample {
+            st: 0,
+            t: 1_000,
+            value: SampleValue::FloatHistogram(Box::new(fh1.clone())),
+        },
+        DecodedSample {
+            st: 0,
+            t: 2_000,
+            value: SampleValue::FloatHistogram(Box::new(fh2.clone())),
+        },
+        DecodedSample {
+            st: 0,
+            t: 3_000,
+            value: SampleValue::FloatHistogram(Box::new(fh3.clone())),
+        },
+        DecodedSample {
+            st: 0,
+            t: 4_000,
+            value: SampleValue::FloatHistogram(Box::new(fh4.clone())),
+        },
     ];
     let go_fh: ChunkResponse = invoke_oracle(
         "encode-chunk",
@@ -757,10 +878,16 @@ fn p1_1_live_appender_state_bit_for_bit_parity_with_go() {
         Encoding::FloatHistogram,
     )
     .unwrap();
-    assert_eq!(cfh1[0].chunk.as_ref().unwrap().as_bytes(), go_fh_bytes.as_slice());
+    assert_eq!(
+        cfh1[0].chunk.as_ref().unwrap().as_bytes(),
+        go_fh_bytes.as_slice()
+    );
 
     let cfh2 = encode_iterable_chunks(&fh_samples).unwrap();
-    assert_eq!(cfh2[0].chunk.as_ref().unwrap().as_bytes(), go_fh_bytes.as_slice());
+    assert_eq!(
+        cfh2[0].chunk.as_ref().unwrap().as_bytes(),
+        go_fh_bytes.as_slice()
+    );
 
     let mut ooo_fh = OooChunk::new();
     for s in &fh_samples {
@@ -793,9 +920,15 @@ fn p1_1_live_appender_state_bit_for_bit_parity_with_go() {
         }
     }
     app.commit().unwrap();
-    let (_, chks, _) = head.series_chunks(sref, i64::MIN, i64::MAX).unwrap().unwrap();
+    let (_, chks, _) = head
+        .series_chunks(sref, i64::MIN, i64::MAX)
+        .unwrap()
+        .unwrap();
     assert_eq!(chks.len(), 2);
-    assert_eq!(chks[1].chunk.as_ref().unwrap().as_bytes(), go_fh_bytes.as_slice());
+    assert_eq!(
+        chks[1].chunk.as_ref().unwrap().as_bytes(),
+        go_fh_bytes.as_slice()
+    );
     head.close().unwrap();
 }
 
@@ -822,8 +955,18 @@ fn p1_2_p1_4_p2_3_p2_4_index_and_block_chunks_validation() {
             0,
             &la,
             &[
-                ChunkMeta { ref_id: 1, min_time: 100, max_time: 200, chunk: None },
-                ChunkMeta { ref_id: 2, min_time: 200, max_time: 300, chunk: None },
+                ChunkMeta {
+                    ref_id: 1,
+                    min_time: 100,
+                    max_time: 200,
+                    chunk: None
+                },
+                ChunkMeta {
+                    ref_id: 2,
+                    min_time: 200,
+                    max_time: 300,
+                    chunk: None
+                },
             ]
         ),
         Err(IndexError::InvalidChunkOrder(_))
@@ -831,14 +974,24 @@ fn p1_2_p1_4_p2_3_p2_4_index_and_block_chunks_validation() {
     w.add_series(
         10,
         &la,
-        &[ChunkMeta { ref_id: 1, min_time: 100, max_time: 200, chunk: None }],
+        &[ChunkMeta {
+            ref_id: 1,
+            min_time: 100,
+            max_time: 200,
+            chunk: None,
+        }],
     )
     .unwrap();
     assert!(matches!(
         w.add_series(
             5,
             &lb,
-            &[ChunkMeta { ref_id: 2, min_time: 100, max_time: 200, chunk: None }]
+            &[ChunkMeta {
+                ref_id: 2,
+                min_time: 100,
+                max_time: 200,
+                chunk: None
+            }]
         ),
         Err(IndexError::InvalidChunkOrder(_))
     ));
@@ -920,7 +1073,11 @@ fn p1_3_ooo_and_selected_series_meta_parity_with_go() {
         assert!(ooo_meta.compaction.from_out_of_order());
         assert_eq!(
             ooo_meta.compaction.parents,
-            vec![BlockDesc { ulid: Ulid::nil(), min_time: 0, max_time: 0 }]
+            vec![BlockDesc {
+                ulid: Ulid::nil(),
+                min_time: 0,
+                max_time: 0
+            }]
         );
 
         let sel_ulids = db.compact_selected_series(&[r_sel]).unwrap();
@@ -930,7 +1087,11 @@ fn p1_3_ooo_and_selected_series_meta_parity_with_go() {
         assert!(sel_meta.compaction.from_selected_series());
         assert_eq!(
             sel_meta.compaction.parents,
-            vec![BlockDesc { ulid: Ulid::nil(), min_time: 0, max_time: 0 }]
+            vec![BlockDesc {
+                ulid: Ulid::nil(),
+                min_time: 0,
+                max_time: 0
+            }]
         );
     }
     db.close().unwrap();
@@ -979,7 +1140,12 @@ fn p1_5_record_decoder_canonicalizes_non_canonical_wal_labels() {
     assert_eq!(exs.len(), 1);
     let ex_got: Vec<(&str, &str)> = exs[0].labels.iter().collect();
     assert_eq!(ex_got, vec![("app", "api"), ("trace_id", "t1")]);
-    let _ = RefExemplar { ref_id: 0, t: 0, v: 0.0, labels: Labels::empty() };
+    let _ = RefExemplar {
+        ref_id: 0,
+        t: 0,
+        v: 0.0,
+        labels: Labels::empty(),
+    };
 }
 
 /// [P1-6] `DB::compact()` runs multi-range block compaction and tombstone cleanup.
@@ -1011,7 +1177,11 @@ fn p1_6_db_compact_runs_multi_range_block_and_tombstone_compaction() {
     let created = db.compact().unwrap();
     assert!(created.len() >= 5, "created={created:?}");
     let blocks = db.blocks();
-    assert_eq!(blocks.len(), 3, "expected 4h merged block + 2h + newest 2h block");
+    assert_eq!(
+        blocks.len(),
+        3,
+        "expected 4h merged block + 2h + newest 2h block"
+    );
     assert_eq!(blocks[0].min_time(), 1_000);
     assert_eq!(blocks[0].max_time(), range_4h);
     assert_eq!(blocks[0].meta().compaction.level, 2);
@@ -1039,7 +1209,11 @@ fn p1_6_db_compact_runs_multi_range_block_and_tombstone_compaction() {
         vec![CompactionSeries {
             labels: Labels::from_pairs([("__name__", "to_delete")]),
             chunks: encode_samples_into_chunks_with_encodings(
-                &[DecodedSample { st: 0, t: 1_000, value: SampleValue::Float(1.0) }],
+                &[DecodedSample {
+                    st: 0,
+                    t: 1_000,
+                    value: SampleValue::Float(1.0),
+                }],
                 120,
                 Encoding::Xor,
                 Encoding::Histogram,
@@ -1063,7 +1237,11 @@ fn p1_6_db_compact_runs_multi_range_block_and_tombstone_compaction() {
         vec![CompactionSeries {
             labels: Labels::from_pairs([("__name__", "keep_me")]),
             chunks: encode_samples_into_chunks_with_encodings(
-                &[DecodedSample { st: 0, t: range_2h + 1_000, value: SampleValue::Float(2.0) }],
+                &[DecodedSample {
+                    st: 0,
+                    t: range_2h + 1_000,
+                    value: SampleValue::Float(2.0),
+                }],
                 120,
                 Encoding::Xor,
                 Encoding::Histogram,
@@ -1084,7 +1262,10 @@ fn p1_6_db_compact_runs_multi_range_block_and_tombstone_compaction() {
     let sid = b_open.index().postings("", &[""]).unwrap()[0];
     drop(b_open);
     let tombs = mimir_tsdb::tombstones::MemTombstones::new();
-    tombs.add_interval(sid, mimir_tsdb::tombstones::Interval::new(i64::MIN, i64::MAX));
+    tombs.add_interval(
+        sid,
+        mimir_tsdb::tombstones::Interval::new(i64::MIN, i64::MAX),
+    );
     mimir_tsdb::tombstones::write_tombstones_file(&bdir, &tombs).unwrap();
     let mut meta = read_meta_file(&bdir).unwrap();
     meta.stats.num_tombstones = 1;
@@ -1114,14 +1295,25 @@ fn p2_1_p2_2_p2_5_edge_cases() {
         &EncodeChunkRequest {
             encoding: Encoding::Xor2.as_u8(),
             samples: vec![
-                ChunkSampleJson { st: s0.0, t: s0.1, v: s0.2 },
-                ChunkSampleJson { st: s1.0, t: s1.1, v: s1.2 },
+                ChunkSampleJson {
+                    st: s0.0,
+                    t: s0.1,
+                    v: s0.2,
+                },
+                ChunkSampleJson {
+                    st: s1.0,
+                    t: s1.1,
+                    v: s1.2,
+                },
             ],
             histograms: Vec::new(),
         },
     )
     .unwrap();
-    assert_eq!(xc2.as_bytes(), B64.decode(&go_x2.bytes_b64).unwrap().as_slice());
+    assert_eq!(
+        xc2.as_bytes(),
+        B64.decode(&go_x2.bytes_b64).unwrap().as_slice()
+    );
 
     let dir_cp = tempfile::tempdir().unwrap();
     fs::write(dir_cp.path().join("checkpoint.stray"), b"not a dir").unwrap();

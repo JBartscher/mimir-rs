@@ -14,14 +14,13 @@ use mimir_ingester::activity::{
 };
 use mimir_ingester::http::ingester_router;
 use mimir_ingester::mirror_querier::{
-    ChunkBlockMeta, ChunkQuerier, ChunkSeries, ChunkSeriesSet, MirroredChunkQuerier,
-    QuerierError, RetainingChunkSeriesSet,
+    ChunkBlockMeta, ChunkQuerier, ChunkSeries, ChunkSeriesSet, MirroredChunkQuerier, QuerierError,
+    RetainingChunkSeriesSet,
 };
 use mimir_ingester::query::{
-    compute_label_values_series_count, count_label_value_series,
-    label_names_and_values_with_index, ComputeWorkerPool, LabelIndexReader,
-    LabelNamesAndValuesError, ListPostings, PostingsCursor, PostingsForMatchersFn, Series,
-    SeriesIndexReader, LABEL_VALUES_CARDINALITY_TARGET_SIZE_BYTES,
+    compute_label_values_series_count, count_label_value_series, label_names_and_values_with_index,
+    ComputeWorkerPool, LabelIndexReader, LabelNamesAndValuesError, ListPostings, PostingsCursor,
+    PostingsForMatchersFn, Series, SeriesIndexReader, LABEL_VALUES_CARDINALITY_TARGET_SIZE_BYTES,
 };
 use mimir_proto::ingesterpb;
 use mimir_ring::kv::inmemory::InMemoryKv;
@@ -301,14 +300,9 @@ fn test_label_names_and_values_filtered_values() {
         existing,
         op_delay: Duration::ZERO,
     };
-    let batches = label_names_and_values_with_index(
-        &idx,
-        &[],
-        32,
-        || false,
-        |_, val| Ok(val.contains('0')),
-    )
-    .unwrap();
+    let batches =
+        label_names_and_values_with_index(&idx, &[], 32, || false, |_, val| Ok(val.contains('0')))
+            .unwrap();
     assert_eq!(batches.len(), 2);
     assert_eq!(
         batches[0].items,
@@ -389,10 +383,16 @@ async fn test_ingester_label_values_cardinality_sent_in_batches() {
 
     assert_eq!(resp.len(), 3);
     assert_eq!(resp[0].items.len(), 1);
-    assert_eq!(resp[0].items[0].label_value_series.len(), max_batch_label_values);
+    assert_eq!(
+        resp[0].items[0].label_value_series.len(),
+        max_batch_label_values
+    );
     assert_eq!(resp[1].items.len(), 2);
     assert_eq!(resp[1].items[0].label_value_series.len(), 1);
-    assert_eq!(resp[1].items[1].label_value_series.len(), max_batch_label_values - 1);
+    assert_eq!(
+        resp[1].items[1].label_value_series.len(),
+        max_batch_label_values - 1
+    );
     assert_eq!(resp[2].items.len(), 1);
     assert_eq!(resp[2].items[0].label_value_series.len(), 1);
 
@@ -453,8 +453,14 @@ async fn test_ingester_label_values_cardinality_all_values_to_be_returned_in_sin
         let mut limits = default_limits_test_config();
         limits.max_global_series_per_user = 0;
         limits.max_global_series_per_metric = 0;
-        let (ing, _, _) =
-            prepare_ingester_with_blocks_storage(dir.path(), cfg, blocks_cfg, ingest_cfg, limits, None);
+        let (ing, _, _) = prepare_ingester_with_blocks_storage(
+            dir.path(),
+            cfg,
+            blocks_cfg,
+            ingest_cfg,
+            limits,
+            None,
+        );
         start_and_wait_healthy(&ing).await;
 
         for (lbl_name, vals) in existing {
@@ -493,10 +499,7 @@ async fn test_ingester_label_values_cardinality_all_values_to_be_returned_in_sin
                 .into_iter()
                 .map(|(ln, kvs)| ingesterpb::LabelValueSeriesCount {
                     label_name: ln.to_string(),
-                    label_value_series: kvs
-                        .into_iter()
-                        .map(|(k, v)| (k.to_string(), v))
-                        .collect(),
+                    label_value_series: kvs.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
                 })
                 .collect();
             assert_eq!(resp[0].items, exp_items, "{name}");
@@ -909,7 +912,13 @@ fn test_retaining_chunk_series_set() {
     });
 
     let cases = [
-        ("two series", vec![Arc::clone(&s1), Arc::clone(&s2)], None, vec![s1.labels(), s2.labels()], false),
+        (
+            "two series",
+            vec![Arc::clone(&s1), Arc::clone(&s2)],
+            None,
+            vec![s1.labels(), s2.labels()],
+            false,
+        ),
         ("empty", vec![], None, vec![], false),
         (
             "error propagation",
@@ -918,7 +927,13 @@ fn test_retaining_chunk_series_set() {
             vec![],
             true,
         ),
-        ("single series", vec![Arc::clone(&s1)], None, vec![s1.labels()], false),
+        (
+            "single series",
+            vec![Arc::clone(&s1)],
+            None,
+            vec![s1.labels()],
+            false,
+        ),
     ];
 
     for (name, series, err, exp_labels, exp_err) in cases {
@@ -1294,7 +1309,8 @@ async fn test_ingester_prepare_instance_ring_downscale_handler() {
             )
             .await
             .unwrap();
-        ing.num_compactions_in_progress.fetch_add(1, Ordering::AcqRel);
+        ing.num_compactions_in_progress
+            .fetch_add(1, Ordering::AcqRel);
         let res_conflict = app
             .clone()
             .oneshot(
@@ -1308,7 +1324,8 @@ async fn test_ingester_prepare_instance_ring_downscale_handler() {
             .unwrap();
         assert_eq!(res_conflict.status(), StatusCode::CONFLICT);
         assert!(ing.lifecycler.as_ref().unwrap().get_read_only_state().0);
-        ing.num_compactions_in_progress.fetch_sub(1, Ordering::AcqRel);
+        ing.num_compactions_in_progress
+            .fetch_sub(1, Ordering::AcqRel);
 
         // OK when NOT read-only and compaction in progress
         let _ = app
@@ -1322,7 +1339,8 @@ async fn test_ingester_prepare_instance_ring_downscale_handler() {
             )
             .await
             .unwrap();
-        ing.num_compactions_in_progress.fetch_add(1, Ordering::AcqRel);
+        ing.num_compactions_in_progress
+            .fetch_add(1, Ordering::AcqRel);
         let res_ok = app
             .oneshot(
                 Request::builder()
@@ -1334,7 +1352,8 @@ async fn test_ingester_prepare_instance_ring_downscale_handler() {
             .await
             .unwrap();
         assert_eq!(res_ok.status(), StatusCode::OK);
-        ing.num_compactions_in_progress.fetch_sub(1, Ordering::AcqRel);
+        ing.num_compactions_in_progress
+            .fetch_sub(1, Ordering::AcqRel);
 
         let _ = ing.stop().await;
     }
@@ -1406,9 +1425,7 @@ async fn num_tokens_in_kv(kv: &Arc<dyn KvClient>, id: &str, ring_key: &str) -> u
     let Some(desc) = val.downcast_ref::<mimir_proto::ringpb::Desc>() else {
         return 0;
     };
-    desc.ingesters
-        .get(id)
-        .map_or(0, |inst| inst.tokens.len())
+    desc.ingesters.get(id).map_or(0, |inst| inst.tokens.len())
 }
 
 // Upstream: pkg/ingester/lifecycle_test.go::TestIngesterRestart
@@ -1432,7 +1449,10 @@ async fn test_ingester_restart() {
         start_and_wait_healthy(&ing).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         ing.stop().await.unwrap();
-        assert_eq!(num_tokens_in_kv(&kv, "localhost", "collectors/ring").await, 1);
+        assert_eq!(
+            num_tokens_in_kv(&kv, "localhost", "collectors/ring").await,
+            1
+        );
     }
 }
 
@@ -1467,7 +1487,10 @@ async fn test_ingester_shutdown_handler() {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::NO_CONTENT);
-        assert_eq!(num_tokens_in_kv(&kv, "localhost", "collectors/ring").await, 0);
+        assert_eq!(
+            num_tokens_in_kv(&kv, "localhost", "collectors/ring").await,
+            0
+        );
     }
 }
 
@@ -1534,7 +1557,9 @@ async fn test_ingester_tenants_handlers() {
                 .to_vec(),
         )
         .unwrap();
-        assert!(body.contains(&format!("<a href=\"tsdb/{TEST_USER_ID}\">{TEST_USER_ID}</a>")));
+        assert!(body.contains(&format!(
+            "<a href=\"tsdb/{TEST_USER_ID}\">{TEST_USER_ID}</a>"
+        )));
         assert!(body.contains("<td>(-0s, +10m0s)</td>"));
         let pos_more = body.find(&format!("href=\"tsdb/{tenant_more}\"")).unwrap();
         let pos_one = body.find(&format!("href=\"tsdb/{TEST_USER_ID}\"")).unwrap();
@@ -1562,7 +1587,9 @@ async fn test_ingester_tenants_handlers() {
         )
         .unwrap();
         assert!(body.contains("<li>Number of series: 1</li>"));
-        assert!(body.contains(&format!("<a href=\"../label_churn/{TEST_USER_ID}\">Label churn</a>")));
+        assert!(body.contains(&format!(
+            "<a href=\"../label_churn/{TEST_USER_ID}\">Label churn</a>"
+        )));
     }
 
     // 3) tenant TSDB for unknown tenant

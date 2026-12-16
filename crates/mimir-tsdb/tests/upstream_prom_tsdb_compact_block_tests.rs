@@ -21,12 +21,14 @@ use mimir_tsdb::block::{
 use mimir_tsdb::chunkenc::{
     CounterResetHint, EncodedChunk, FloatHistogram, Histogram, HistogramSpan, XorChunk,
 };
-use mimir_tsdb::chunks_block::{BlockChunksWriter, ChunkMeta, CHUNKS_FORMAT_VERSION_SIZE, MAGIC_CHUNKS_SIZE};
+use mimir_tsdb::chunks_block::{
+    BlockChunksWriter, ChunkMeta, CHUNKS_FORMAT_VERSION_SIZE, MAGIC_CHUNKS_SIZE,
+};
 use mimir_tsdb::compact::{
-    compact_block_metas, compact_blocks, compact_blocks_cancellable,
-    compact_blocks_with_splitting, open_blocks_for_compaction,
-    plan_block_compactions_with_filter, plan_dir_metas, split_by_range, write_block_from_series,
-    AsyncBlockWriter, BlockWriter, CompactError, CompactionSeries, DirMeta, SampleValue,
+    compact_block_metas, compact_blocks, compact_blocks_cancellable, compact_blocks_with_splitting,
+    open_blocks_for_compaction, plan_block_compactions_with_filter, plan_dir_metas, split_by_range,
+    write_block_from_series, AsyncBlockWriter, BlockWriter, CompactError, CompactionSeries,
+    DirMeta, SampleValue,
 };
 use mimir_tsdb::db::{Tsdb, TsdbOptions};
 use mimir_tsdb::head::{Head, HeadOptions};
@@ -65,7 +67,12 @@ fn counter_val(reg: &prometheus::Registry, name: &str) -> f64 {
     reg.gather()
         .into_iter()
         .find(|mf| mf.get_name() == name)
-        .map(|mf| mf.get_metric().iter().map(|m| m.get_counter().get_value()).sum())
+        .map(|mf| {
+            mf.get_metric()
+                .iter()
+                .map(|m| m.get_counter().get_value())
+                .sum()
+        })
         .unwrap_or(0.0)
 }
 
@@ -95,7 +102,12 @@ fn create_block_series(dir: &Path, mint: i64, maxt: i64, series: Vec<CompactionS
     dir.join(meta.ulid.to_string())
 }
 
-fn gen_series(num_series: usize, num_samples: usize, mint: i64, maxt: i64) -> (i64, i64, Vec<CompactionSeries>) {
+fn gen_series(
+    num_series: usize,
+    num_samples: usize,
+    mint: i64,
+    maxt: i64,
+) -> (i64, i64, Vec<CompactionSeries>) {
     let mut out = Vec::with_capacity(num_series);
     let step = if num_samples > 1 && maxt > mint + 1 {
         ((maxt - 1 - mint) / (num_samples as i64 - 1)).max(1)
@@ -113,7 +125,10 @@ fn gen_series(num_series: usize, num_samples: usize, mint: i64, maxt: i64) -> (i
         }
         let c = xor_chunk(&samples);
         out.push(CompactionSeries {
-            labels: Labels::from_pairs([("__name__", format!("m_{i}").as_str()), ("idx", format!("{i}").as_str())]),
+            labels: Labels::from_pairs([
+                ("__name__", format!("m_{i}").as_str()),
+                ("idx", format!("{i}").as_str()),
+            ]),
             chunks: vec![ChunkMeta {
                 ref_id: 0,
                 min_time: samples[0].0,
@@ -126,7 +141,13 @@ fn gen_series(num_series: usize, num_samples: usize, mint: i64, maxt: i64) -> (i
     (mint, maxt, out)
 }
 
-fn create_gen_block(dir: &Path, num_series: usize, num_samples: usize, mint: i64, maxt: i64) -> PathBuf {
+fn create_gen_block(
+    dir: &Path,
+    num_series: usize,
+    num_samples: usize,
+    mint: i64,
+    maxt: i64,
+) -> PathBuf {
     let (mn, mx, s) = gen_series(num_series, num_samples, mint, maxt);
     create_block_series(dir, mn, mx, s)
 }
@@ -197,7 +218,13 @@ fn test_repair_bad_index_version() {
     let r = IndexReader::open(bdir.join(INDEX_FILENAME)).unwrap();
     let ids = r.postings("b", &["1"]).unwrap();
     let got: Vec<Labels> = ids.into_iter().map(|id| r.series(id).unwrap().0).collect();
-    assert_eq!(got, vec![Labels::from_pairs([("a", "1"), ("b", "1")]), Labels::from_pairs([("a", "2"), ("b", "1")])]);
+    assert_eq!(
+        got,
+        vec![
+            Labels::from_pairs([("a", "1"), ("b", "1")]),
+            Labels::from_pairs([("a", "2"), ("b", "1")])
+        ]
+    );
     let meta = read_meta_file(&bdir).unwrap();
     assert_eq!(meta.version, META_VERSION_1);
 }
@@ -277,16 +304,86 @@ fn test_create_block() {
 fn test_corrupted_chunk() {
     type CorruptCase = (&'static str, fn(&Path), bool, &'static str);
     let cases: [CorruptCase; 6] = [
-        ("invalid header size", |p| { fs::OpenOptions::new().write(true).open(p).unwrap().set_len(1).unwrap(); }, true, "header"),
-        ("invalid magic", |p| { let mut f = OpenOptions::new().write(true).open(p).unwrap(); f.seek(SeekFrom::Start(0)).unwrap(); f.write_all(&[0; MAGIC_CHUNKS_SIZE]).unwrap(); }, true, "magic"),
-        ("invalid version", |p| { let mut f = OpenOptions::new().write(true).open(p).unwrap(); f.seek(SeekFrom::Start(MAGIC_CHUNKS_SIZE as u64)).unwrap(); f.write_all(&[0; CHUNKS_FORMAT_VERSION_SIZE]).unwrap(); }, true, "version"),
-        ("truncated length", |p| { OpenOptions::new().write(true).open(p).unwrap().set_len(9).unwrap(); }, false, ""),
-        ("truncated data", |p| { let sz = fs::metadata(p).unwrap().len(); OpenOptions::new().write(true).open(p).unwrap().set_len(sz - 1).unwrap(); }, false, ""),
-        ("checksum mismatch", |p| { let sz = fs::metadata(p).unwrap().len(); let mut f = OpenOptions::new().write(true).open(p).unwrap(); f.seek(SeekFrom::Start(sz - 5)).unwrap(); f.write_all(b"x").unwrap(); }, false, "checksum"),
+        (
+            "invalid header size",
+            |p| {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(p)
+                    .unwrap()
+                    .set_len(1)
+                    .unwrap();
+            },
+            true,
+            "header",
+        ),
+        (
+            "invalid magic",
+            |p| {
+                let mut f = OpenOptions::new().write(true).open(p).unwrap();
+                f.seek(SeekFrom::Start(0)).unwrap();
+                f.write_all(&[0; MAGIC_CHUNKS_SIZE]).unwrap();
+            },
+            true,
+            "magic",
+        ),
+        (
+            "invalid version",
+            |p| {
+                let mut f = OpenOptions::new().write(true).open(p).unwrap();
+                f.seek(SeekFrom::Start(MAGIC_CHUNKS_SIZE as u64)).unwrap();
+                f.write_all(&[0; CHUNKS_FORMAT_VERSION_SIZE]).unwrap();
+            },
+            true,
+            "version",
+        ),
+        (
+            "truncated length",
+            |p| {
+                OpenOptions::new()
+                    .write(true)
+                    .open(p)
+                    .unwrap()
+                    .set_len(9)
+                    .unwrap();
+            },
+            false,
+            "",
+        ),
+        (
+            "truncated data",
+            |p| {
+                let sz = fs::metadata(p).unwrap().len();
+                OpenOptions::new()
+                    .write(true)
+                    .open(p)
+                    .unwrap()
+                    .set_len(sz - 1)
+                    .unwrap();
+            },
+            false,
+            "",
+        ),
+        (
+            "checksum mismatch",
+            |p| {
+                let sz = fs::metadata(p).unwrap().len();
+                let mut f = OpenOptions::new().write(true).open(p).unwrap();
+                f.seek(SeekFrom::Start(sz - 5)).unwrap();
+                f.write_all(b"x").unwrap();
+            },
+            false,
+            "checksum",
+        ),
     ];
     for (name, corr, exp_open_err, needle) in cases {
         let dir = tempfile::tempdir().unwrap();
-        let bdir = create_block_series(dir.path(), 0, 2, vec![simple_series(&[("a", "b")], &[(1, 1.0)])]);
+        let bdir = create_block_series(
+            dir.path(),
+            0,
+            2,
+            vec![simple_series(&[("a", "b")], &[(1, 1.0)])],
+        );
         let seg = bdir.join("chunks").join("000001");
         corr(&seg);
         let open_res = Block::open(&bdir);
@@ -313,21 +410,58 @@ fn test_label_values_with_matchers() {
     for i in 0..100usize {
         let t = format!("value{}", i / 10);
         let u = format!("value{i}");
-        series.push(simple_series(&[("tens", &t), ("unique", &u)], &[(100, 0.0)]));
+        series.push(simple_series(
+            &[("tens", &t), ("unique", &u)],
+            &[(100, 0.0)],
+        ));
     }
     series.push(simple_series(&[("unique", "value99")], &[(100, 0.0)]));
     let bdir = create_block_series(dir.path(), 0, 200, series);
     let b = Arc::new(Block::open(&bdir).unwrap());
     let q = TsdbQuerier::new(None, vec![b], 0, 200);
-    let mut without30: Vec<String> = (0..100).filter(|i| i / 10 != 3).map(|i| format!("value{i}")).collect();
+    let mut without30: Vec<String> = (0..100)
+        .filter(|i| i / 10 != 3)
+        .map(|i| format!("value{i}"))
+        .collect();
     without30.sort();
     let cases = [
-        ("tens", vec![LabelMatcher::new(MatchType::Equal, "unique", "value35").unwrap()], vec!["value3".to_string()]),
-        ("unique", vec![LabelMatcher::new(MatchType::Equal, "tens", "value1").unwrap()], (10..20).map(|i| format!("value{i}")).collect()),
-        ("tens", vec![LabelMatcher::new(MatchType::RegexMatch, "unique", "value[5-7]5").unwrap()], vec!["value5".to_string(), "value6".to_string(), "value7".to_string()]),
-        ("tens", vec![LabelMatcher::new(MatchType::NotEqual, "unique", "").unwrap()], (0..10).map(|i| format!("value{i}")).collect()),
-        ("unique", vec![LabelMatcher::new(MatchType::NotEqual, "tens", "value3").unwrap(), LabelMatcher::new(MatchType::NotEqual, "tens", "").unwrap()], without30),
-        ("unique", vec![LabelMatcher::new(MatchType::Equal, "tens", "").unwrap()], vec!["value99".to_string()]),
+        (
+            "tens",
+            vec![LabelMatcher::new(MatchType::Equal, "unique", "value35").unwrap()],
+            vec!["value3".to_string()],
+        ),
+        (
+            "unique",
+            vec![LabelMatcher::new(MatchType::Equal, "tens", "value1").unwrap()],
+            (10..20).map(|i| format!("value{i}")).collect(),
+        ),
+        (
+            "tens",
+            vec![LabelMatcher::new(MatchType::RegexMatch, "unique", "value[5-7]5").unwrap()],
+            vec![
+                "value5".to_string(),
+                "value6".to_string(),
+                "value7".to_string(),
+            ],
+        ),
+        (
+            "tens",
+            vec![LabelMatcher::new(MatchType::NotEqual, "unique", "").unwrap()],
+            (0..10).map(|i| format!("value{i}")).collect(),
+        ),
+        (
+            "unique",
+            vec![
+                LabelMatcher::new(MatchType::NotEqual, "tens", "value3").unwrap(),
+                LabelMatcher::new(MatchType::NotEqual, "tens", "").unwrap(),
+            ],
+            without30,
+        ),
+        (
+            "unique",
+            vec![LabelMatcher::new(MatchType::Equal, "tens", "").unwrap()],
+            vec!["value99".to_string()],
+        ),
     ];
     for (lbl, matchers, exp) in cases {
         assert_eq!(q.label_values(lbl, None, &matchers).unwrap(), exp);
@@ -338,7 +472,10 @@ fn test_label_values_with_matchers() {
 #[test]
 fn test_block_querier_returns_sorted_label_values() {
     let dir = tempfile::tempdir().unwrap();
-    let series: Vec<_> = (1..=100).rev().map(|i| simple_series(&[("__name__", &format!("value{i}"))], &[(100, 0.0)])).collect();
+    let series: Vec<_> = (1..=100)
+        .rev()
+        .map(|i| simple_series(&[("__name__", &format!("value{i}"))], &[(100, 0.0)]))
+        .collect();
     let bdir = create_block_series(dir.path(), 0, 200, series);
     let b = Arc::new(Block::open(&bdir).unwrap());
     let q = TsdbQuerier::new(None, vec![b], 0, 100);
@@ -390,13 +527,26 @@ fn test_read_index_format_v1() {
     let b = Arc::new(Block::open(&bdir).unwrap());
     let q = TsdbQuerier::new(None, vec![b], 0, 1000);
 
-    let s1 = q.select(true, &[LabelMatcher::new(MatchType::Equal, "foo", "bar").unwrap()]).unwrap();
+    let s1 = q
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::Equal, "foo", "bar").unwrap()],
+        )
+        .unwrap();
     assert_eq!(s1.len(), 1);
     assert_eq!(s1[0].labels.get("foo"), "bar");
     assert_eq!(s1[0].samples.len(), 1);
-    assert_eq!((s1[0].samples[0].t, s1[0].samples[0].value.clone()), (1, SampleValue::Float(2.0)));
+    assert_eq!(
+        (s1[0].samples[0].t, s1[0].samples[0].value.clone()),
+        (1, SampleValue::Float(2.0))
+    );
 
-    let s2 = q.select(true, &[LabelMatcher::new(MatchType::RegexNotMatch, "foo", "^.?$").unwrap()]).unwrap();
+    let s2 = q
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::RegexNotMatch, "foo", "^.?$").unwrap()],
+        )
+        .unwrap();
     assert_eq!(s2.len(), 2);
     assert_eq!(s2[0].labels.get("foo"), "bar");
     assert_eq!(s2[1].labels.get("foo"), "baz");
@@ -413,12 +563,23 @@ fn test_search_label_values_index_format_v1() {
     let want_smallest = vec!["0", "1", "10", "11", "12"];
     let all = b.index().label_values("bar").unwrap();
     assert_eq!(all.len(), 100);
-    let smallest = b.index().label_values_with_hints("bar", Some(5), true).unwrap();
+    let smallest = b
+        .index()
+        .label_values_with_hints("bar", Some(5), true)
+        .unwrap();
     assert_eq!(smallest, want_smallest);
 
     let q = TsdbQuerier::new(None, vec![b], 0, 1000);
-    let hints = SearchHints { limit: 5, ..SearchHints::default() };
-    let got: Vec<String> = q.search_label_values("bar", &hints, &[]).unwrap().into_iter().map(|r| r.value).collect();
+    let hints = SearchHints {
+        limit: 5,
+        ..SearchHints::default()
+    };
+    let got: Vec<String> = q
+        .search_label_values("bar", &hints, &[])
+        .unwrap()
+        .into_iter()
+        .map(|r| r.value)
+        .collect();
     assert_eq!(got, want_smallest);
 }
 
@@ -432,21 +593,43 @@ fn test_label_names_with_matchers() {
         series.push(simple_series(&[("unique", &u)], &[(100, 0.0)]));
         if i % 10 == 0 {
             let t = format!("value{}", i / 10);
-            series.push(simple_series(&[("tens", &t), ("unique", &u)], &[(100, 0.0)]));
+            series.push(simple_series(
+                &[("tens", &t), ("unique", &u)],
+                &[(100, 0.0)],
+            ));
         }
         if i % 20 == 0 {
             let t = format!("value{}", i / 10);
             let tw = format!("value{}", i / 20);
-            series.push(simple_series(&[("tens", &t), ("twenties", &tw), ("unique", &u)], &[(100, 0.0)]));
+            series.push(simple_series(
+                &[("tens", &t), ("twenties", &tw), ("unique", &u)],
+                &[(100, 0.0)],
+            ));
         }
     }
     let bdir = create_block_series(dir.path(), 0, 200, series);
     let b = Arc::new(Block::open(&bdir).unwrap());
     let q = TsdbQuerier::new(None, vec![b], 0, 200);
-    assert_eq!(q.label_names(&[LabelMatcher::new(MatchType::NotEqual, "unique", "").unwrap()]).unwrap(), vec!["tens", "twenties", "unique"]);
-    assert_eq!(q.label_names(&[LabelMatcher::new(MatchType::RegexMatch, "unique", "value.*1").unwrap()]).unwrap(), vec!["unique"]);
-    assert_eq!(q.label_names(&[LabelMatcher::new(MatchType::Equal, "unique", "value20").unwrap()]).unwrap(), vec!["tens", "twenties", "unique"]);
-    assert_eq!(q.label_names(&[LabelMatcher::new(MatchType::Equal, "tens", "value1").unwrap()]).unwrap(), vec!["tens", "unique"]);
+    assert_eq!(
+        q.label_names(&[LabelMatcher::new(MatchType::NotEqual, "unique", "").unwrap()])
+            .unwrap(),
+        vec!["tens", "twenties", "unique"]
+    );
+    assert_eq!(
+        q.label_names(&[LabelMatcher::new(MatchType::RegexMatch, "unique", "value.*1").unwrap()])
+            .unwrap(),
+        vec!["unique"]
+    );
+    assert_eq!(
+        q.label_names(&[LabelMatcher::new(MatchType::Equal, "unique", "value20").unwrap()])
+            .unwrap(),
+        vec!["tens", "twenties", "unique"]
+    );
+    assert_eq!(
+        q.label_names(&[LabelMatcher::new(MatchType::Equal, "tens", "value1").unwrap()])
+            .unwrap(),
+        vec!["tens", "unique"]
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/block_test.go::TestBlockIndexReader_PostingsForLabelMatching
@@ -463,12 +646,18 @@ fn test_block_index_reader_postings_for_label_matching() {
     let bdir = create_block_series(dir.path(), 0, 200, series);
     let b = Block::open(&bdir).unwrap();
     let idx = b.index();
-    let all_n1 = idx.postings_for_label_matching("n", &mut |v| v == "1").unwrap();
+    let all_n1 = idx
+        .postings_for_label_matching("n", &mut |v| v == "1")
+        .unwrap();
     assert_eq!(all_n1.len(), 3);
-    let all_n2 = idx.postings_for_label_matching("n", &mut |v| v == "2").unwrap();
+    let all_n2 = idx
+        .postings_for_label_matching("n", &mut |v| v == "2")
+        .unwrap();
     assert_eq!(all_n2.len(), 1);
     assert_ne!(all_n1[2], all_n2[0]);
-    let missing = idx.postings_for_label_matching("missing", &mut |_| true).unwrap();
+    let missing = idx
+        .postings_for_label_matching("missing", &mut |_| true)
+        .unwrap();
     assert!(missing.is_empty());
 }
 
@@ -509,19 +698,42 @@ fn test_split_by_range() {
     let cases: &[SplitCase] = &[
         (60, &[(0, 10)], &[&[(0, 10)]]),
         (60, &[(0, 60)], &[&[(0, 60)]]),
-        (60, &[(0, 10), (9, 15), (30, 60)], &[&[(0, 10), (9, 15), (30, 60)]]),
-        (60, &[(70, 90), (125, 130), (130, 180), (1000, 1001)], &[&[(70, 90)], &[(125, 130), (130, 180)], &[(1000, 1001)]]),
+        (
+            60,
+            &[(0, 10), (9, 15), (30, 60)],
+            &[&[(0, 10), (9, 15), (30, 60)]],
+        ),
+        (
+            60,
+            &[(70, 90), (125, 130), (130, 180), (1000, 1001)],
+            &[&[(70, 90)], &[(125, 130), (130, 180)], &[(1000, 1001)]],
+        ),
         (60, &[(50, 70), (70, 80)], &[&[(70, 80)]]),
-        (72, &[(0, 144), (144, 216), (216, 288)], &[&[(144, 216)], &[(216, 288)]]),
+        (
+            72,
+            &[(0, 144), (144, 216), (216, 288)],
+            &[&[(144, 216)], &[(216, 288)]],
+        ),
         (60, &[(-10, -5)], &[&[(-10, -5)]]),
         (60, &[(-60, -50), (-10, -5)], &[&[(-60, -50), (-10, -5)]]),
-        (60, &[(-60, -50), (-10, -5), (0, 15)], &[&[(-60, -50), (-10, -5)], &[(0, 15)]]),
+        (
+            60,
+            &[(-60, -50), (-10, -5), (0, 15)],
+            &[&[(-60, -50), (-10, -5)], &[(0, 15)]],
+        ),
     ];
     for &(tr, ranges, exp) in cases {
-        let blocks: Vec<DirMeta> = ranges.iter().map(|&(a, b)| meta_range("", a, b, None)).collect();
+        let blocks: Vec<DirMeta> = ranges
+            .iter()
+            .map(|&(a, b)| meta_range("", a, b, None))
+            .collect();
         let got: Vec<Vec<(i64, i64)>> = split_by_range(&blocks, tr)
             .into_iter()
-            .map(|g| g.into_iter().map(|d| (d.meta.min_time, d.meta.max_time)).collect())
+            .map(|g| {
+                g.into_iter()
+                    .map(|d| (d.meta.min_time, d.meta.max_time))
+                    .collect()
+            })
             .collect();
         let exp_v: Vec<Vec<(i64, i64)>> = exp.iter().map(|g| g.to_vec()).collect();
         assert_eq!(got, exp_v);
@@ -531,7 +743,10 @@ fn test_split_by_range() {
 // Upstream: github.com/prometheus/prometheus/tsdb/compact_test.go::TestNoPanicFor0Tombstones
 #[test]
 fn test_no_panic_for_0_tombstones() {
-    let metas = vec![meta_range("1", 0, 100, None), meta_range("2", 101, 200, None)];
+    let metas = vec![
+        meta_range("1", 0, 100, None),
+        meta_range("2", 101, 200, None),
+    ];
     let _ = plan_names(metas, &[50], true);
 }
 
@@ -540,21 +755,38 @@ fn test_no_panic_for_0_tombstones() {
 fn test_plan_does_not_merge_stale_and_non_stale_blocks() {
     let ranges = [20, 60, 180];
     let r1 = plan_names(
-        vec![meta_range("1", 0, 20, None), stale_meta_range("stale", 0, 20), meta_range("2", 20, 40, None), meta_range("3", 40, 60, None), meta_range("fresh", 60, 80, None)],
+        vec![
+            meta_range("1", 0, 20, None),
+            stale_meta_range("stale", 0, 20),
+            meta_range("2", 20, 40, None),
+            meta_range("3", 40, 60, None),
+            meta_range("fresh", 60, 80, None),
+        ],
         &ranges,
         true,
     );
     assert_eq!(r1, Some(vec!["1".into(), "2".into(), "3".into()]));
 
     let r2 = plan_names(
-        vec![stale_meta_range("s1", 0, 20), stale_meta_range("s2", 20, 40), stale_meta_range("s3", 40, 60), stale_meta_range("s4", 60, 80)],
+        vec![
+            stale_meta_range("s1", 0, 20),
+            stale_meta_range("s2", 20, 40),
+            stale_meta_range("s3", 40, 60),
+            stale_meta_range("s4", 60, 80),
+        ],
         &ranges,
         true,
     );
     assert_eq!(r2, Some(vec!["s1".into(), "s2".into(), "s3".into()]));
 
     let r3 = plan_names(
-        vec![meta_range("1", 0, 20, None), stale_meta_range("s1", 0, 20), stale_meta_range("s2", 20, 40), stale_meta_range("s3", 40, 60), stale_meta_range("s4", 60, 80)],
+        vec![
+            meta_range("1", 0, 20, None),
+            stale_meta_range("s1", 0, 20),
+            stale_meta_range("s2", 20, 40),
+            stale_meta_range("s3", 40, 60),
+            stale_meta_range("s4", 60, 80),
+        ],
         &ranges,
         true,
     );
@@ -563,27 +795,165 @@ fn test_plan_does_not_merge_stale_and_non_stale_blocks() {
 
 fn plan_cases(enable_overlapping: bool) {
     let ranges = [20, 60, 180, 540, 1620];
-    let tomb_stats = Some(BlockStats { num_series: 10, num_tombstones: 3, ..BlockStats::default() });
+    let tomb_stats = Some(BlockStats {
+        num_series: 10,
+        num_tombstones: 3,
+        ..BlockStats::default()
+    });
     let zero_stats = Some(BlockStats::default());
     let cases: Vec<(Vec<DirMeta>, Option<Vec<&str>>)> = vec![
         (vec![meta_range("1", 0, 20, None)], None),
-        (vec![meta_range("1", 0, 20, None), meta_range("2", 20, 40, None)], None),
-        (vec![meta_range("1", 0, 20, None), meta_range("2", 20, 40, None), meta_range("3", 40, 60, None)], None),
-        (vec![meta_range("1", 0, 20, None), meta_range("2", 20, 40, None), meta_range("3", 40, 60, None), meta_range("4", 60, 80, None)], Some(vec!["1", "2", "3"])),
-        (vec![meta_range("1", 0, 20, None), meta_range("2", 20, 40, None), meta_range("3", 60, 80, None)], None),
-        (vec![meta_range("1", 0, 20, None), meta_range("2", 20, 40, None), meta_range("3", 60, 80, None), meta_range("4", 80, 100, None)], Some(vec!["1", "2"])),
-        (vec![meta_range("1", 0, 20, None), meta_range("2", 20, 40, None), meta_range("3", 40, 60, None), meta_range("4", 60, 120, None), meta_range("5", 120, 180, None)], Some(vec!["1", "2", "3"])),
-        (vec![meta_range("2", 20, 40, None), meta_range("4", 60, 120, None), meta_range("5", 960, 980, None), meta_range("6", 120, 180, None), meta_range("7", 720, 960, None)], Some(vec!["2", "4", "6"])),
+        (
+            vec![meta_range("1", 0, 20, None), meta_range("2", 20, 40, None)],
+            None,
+        ),
+        (
+            vec![
+                meta_range("1", 0, 20, None),
+                meta_range("2", 20, 40, None),
+                meta_range("3", 40, 60, None),
+            ],
+            None,
+        ),
+        (
+            vec![
+                meta_range("1", 0, 20, None),
+                meta_range("2", 20, 40, None),
+                meta_range("3", 40, 60, None),
+                meta_range("4", 60, 80, None),
+            ],
+            Some(vec!["1", "2", "3"]),
+        ),
+        (
+            vec![
+                meta_range("1", 0, 20, None),
+                meta_range("2", 20, 40, None),
+                meta_range("3", 60, 80, None),
+            ],
+            None,
+        ),
+        (
+            vec![
+                meta_range("1", 0, 20, None),
+                meta_range("2", 20, 40, None),
+                meta_range("3", 60, 80, None),
+                meta_range("4", 80, 100, None),
+            ],
+            Some(vec!["1", "2"]),
+        ),
+        (
+            vec![
+                meta_range("1", 0, 20, None),
+                meta_range("2", 20, 40, None),
+                meta_range("3", 40, 60, None),
+                meta_range("4", 60, 120, None),
+                meta_range("5", 120, 180, None),
+            ],
+            Some(vec!["1", "2", "3"]),
+        ),
+        (
+            vec![
+                meta_range("2", 20, 40, None),
+                meta_range("4", 60, 120, None),
+                meta_range("5", 960, 980, None),
+                meta_range("6", 120, 180, None),
+                meta_range("7", 720, 960, None),
+            ],
+            Some(vec!["2", "4", "6"]),
+        ),
         (vec![meta_range("1", 0, 540, tomb_stats.clone())], None),
-        (vec![meta_range("1", 0, 540, tomb_stats.clone()), meta_range("2", 540, 560, None)], Some(vec!["1"])),
-        (vec![meta_range("1", 0, 60, tomb_stats), meta_range("2", 60, 80, None)], None),
-        (vec![meta_range("1", 0, 540, zero_stats), meta_range("2", 540, 560, None)], None),
-        (vec![meta_range("5", 0, 360, None), meta_range("6", 540, 560, None), meta_range("7", 360, 420, None), meta_range("8", 420, 540, None)], Some(vec!["7", "8"])),
-        (vec![meta_range("1", 0, 20, None), meta_range("2", 19, 40, None), meta_range("3", 40, 60, None)], if enable_overlapping { Some(vec!["1", "2"]) } else { None }),
-        (vec![meta_range("1", 0, 20, None), meta_range("2", 20, 40, None), meta_range("3", 30, 50, None)], if enable_overlapping { Some(vec!["2", "3"]) } else { None }),
-        (vec![meta_range("1", 0, 20, None), meta_range("2", 10, 40, None), meta_range("3", 30, 50, None)], if enable_overlapping { Some(vec!["1", "2", "3"]) } else { None }),
-        (vec![meta_range("5", 0, 360, None), meta_range("6", 340, 560, None), meta_range("7", 360, 420, None), meta_range("8", 420, 540, None)], if enable_overlapping { Some(vec!["5", "6", "7", "8"]) } else { None }),
-        (vec![meta_range("1", 0, 10, None), meta_range("2", 9, 20, None), meta_range("3", 30, 40, None), meta_range("4", 39, 50, None)], if enable_overlapping { Some(vec!["1", "2"]) } else { None }),
+        (
+            vec![
+                meta_range("1", 0, 540, tomb_stats.clone()),
+                meta_range("2", 540, 560, None),
+            ],
+            Some(vec!["1"]),
+        ),
+        (
+            vec![
+                meta_range("1", 0, 60, tomb_stats),
+                meta_range("2", 60, 80, None),
+            ],
+            None,
+        ),
+        (
+            vec![
+                meta_range("1", 0, 540, zero_stats),
+                meta_range("2", 540, 560, None),
+            ],
+            None,
+        ),
+        (
+            vec![
+                meta_range("5", 0, 360, None),
+                meta_range("6", 540, 560, None),
+                meta_range("7", 360, 420, None),
+                meta_range("8", 420, 540, None),
+            ],
+            Some(vec!["7", "8"]),
+        ),
+        (
+            vec![
+                meta_range("1", 0, 20, None),
+                meta_range("2", 19, 40, None),
+                meta_range("3", 40, 60, None),
+            ],
+            if enable_overlapping {
+                Some(vec!["1", "2"])
+            } else {
+                None
+            },
+        ),
+        (
+            vec![
+                meta_range("1", 0, 20, None),
+                meta_range("2", 20, 40, None),
+                meta_range("3", 30, 50, None),
+            ],
+            if enable_overlapping {
+                Some(vec!["2", "3"])
+            } else {
+                None
+            },
+        ),
+        (
+            vec![
+                meta_range("1", 0, 20, None),
+                meta_range("2", 10, 40, None),
+                meta_range("3", 30, 50, None),
+            ],
+            if enable_overlapping {
+                Some(vec!["1", "2", "3"])
+            } else {
+                None
+            },
+        ),
+        (
+            vec![
+                meta_range("5", 0, 360, None),
+                meta_range("6", 340, 560, None),
+                meta_range("7", 360, 420, None),
+                meta_range("8", 420, 540, None),
+            ],
+            if enable_overlapping {
+                Some(vec!["5", "6", "7", "8"])
+            } else {
+                None
+            },
+        ),
+        (
+            vec![
+                meta_range("1", 0, 10, None),
+                meta_range("2", 9, 20, None),
+                meta_range("3", 30, 40, None),
+                meta_range("4", 39, 50, None),
+            ],
+            if enable_overlapping {
+                Some(vec!["1", "2"])
+            } else {
+                None
+            },
+        ),
     ];
     for (i, (metas, exp)) in cases.into_iter().enumerate() {
         let got = plan_names(metas, &ranges, enable_overlapping);
@@ -609,7 +979,10 @@ fn test_leveled_compactor() {
             min_time: (i as i64) * 10,
             max_time: (i as i64 + 1) * 10,
             stats: BlockStats::default(),
-            compaction: BlockMetaCompaction { level: 1, ..BlockMetaCompaction::default() },
+            compaction: BlockMetaCompaction {
+                level: 1,
+                ..BlockMetaCompaction::default()
+            },
             version: META_VERSION_1,
             out_of_order: false,
             thanos: None,
@@ -633,9 +1006,26 @@ fn test_leveled_compactor() {
 fn test_range_with_failed_compaction_wont_get_selected() {
     let ranges = [20, 60, 240, 720, 2160];
     let inputs = [
-        vec![meta_range("1", 0, 20, None), meta_range("2", 20, 40, None), meta_range("3", 40, 60, None), meta_range("4", 60, 80, None)],
-        vec![meta_range("1", 0, 20, None), meta_range("2", 20, 40, None), meta_range("3", 60, 80, None), meta_range("4", 80, 100, None)],
-        vec![meta_range("1", 0, 20, None), meta_range("2", 20, 40, None), meta_range("3", 40, 60, None), meta_range("4", 60, 120, None), meta_range("5", 120, 180, None), meta_range("6", 180, 200, None)],
+        vec![
+            meta_range("1", 0, 20, None),
+            meta_range("2", 20, 40, None),
+            meta_range("3", 40, 60, None),
+            meta_range("4", 60, 80, None),
+        ],
+        vec![
+            meta_range("1", 0, 20, None),
+            meta_range("2", 20, 40, None),
+            meta_range("3", 60, 80, None),
+            meta_range("4", 80, 100, None),
+        ],
+        vec![
+            meta_range("1", 0, 20, None),
+            meta_range("2", 20, 40, None),
+            meta_range("3", 40, 60, None),
+            meta_range("4", 60, 120, None),
+            meta_range("5", 120, 180, None),
+            meta_range("6", 180, 200, None),
+        ],
     ];
     for mut metas in inputs {
         metas[1].meta.compaction.failed = true;
@@ -722,7 +1112,11 @@ fn test_compaction_compact_empty_blocks() {
             min_time: a,
             max_time: b,
             stats: BlockStats::default(),
-            compaction: BlockMetaCompaction { level: 1, sources: vec![uid], ..BlockMetaCompaction::default() },
+            compaction: BlockMetaCompaction {
+                level: 1,
+                sources: vec![uid],
+                ..BlockMetaCompaction::default()
+            },
             version: META_VERSION_1,
             out_of_order: false,
             thanos: None,
@@ -753,22 +1147,45 @@ fn test_compaction_populate_block() {
 
     // Two blocks with overlapping and non-overlapping series, negative timestamps, and tombstones.
     let dir = tempfile::tempdir().unwrap();
-    let b1_dir = create_block_series(dir.path(), -20, 25, vec![
-        simple_series(&[("a", "b")], &[(0, 1.0), (10, 2.0), (11, 3.0), (20, 4.0)]),
-        simple_series(&[("a", "c")], &[(-11, 5.0), (-9, 6.0), (10, 7.0), (19, 8.0)]),
-    ]);
-    let b2_dir = create_block_series(dir.path(), 20, 50, vec![
-        simple_series(&[("a", "b")], &[(21, 9.0), (30, 10.0)]),
-        simple_series(&[("a", "c")], &[(40, 11.0), (45, 12.0)]),
-    ]);
+    let b1_dir = create_block_series(
+        dir.path(),
+        -20,
+        25,
+        vec![
+            simple_series(&[("a", "b")], &[(0, 1.0), (10, 2.0), (11, 3.0), (20, 4.0)]),
+            simple_series(
+                &[("a", "c")],
+                &[(-11, 5.0), (-9, 6.0), (10, 7.0), (19, 8.0)],
+            ),
+        ],
+    );
+    let b2_dir = create_block_series(
+        dir.path(),
+        20,
+        50,
+        vec![
+            simple_series(&[("a", "b")], &[(21, 9.0), (30, 10.0)]),
+            simple_series(&[("a", "c")], &[(40, 11.0), (45, 12.0)]),
+        ],
+    );
     let b1 = Block::open(&b1_dir).unwrap();
     let b2 = Block::open(&b2_dir).unwrap();
     // Delete [10, 15] in b1 only; b2 samples remain intact.
-    b1.delete(10, 15, &[LabelMatcher::new(MatchType::Equal, "a", "b").unwrap()]).unwrap();
+    b1.delete(
+        10,
+        15,
+        &[LabelMatcher::new(MatchType::Equal, "a", "b").unwrap()],
+    )
+    .unwrap();
     let out_meta = compact_blocks(dir.path(), &[&b1, &b2]).unwrap().unwrap();
     let out_b = Arc::new(Block::open(dir.path().join(out_meta.ulid.to_string())).unwrap());
     let q = TsdbQuerier::new(None, vec![out_b], i64::MIN, i64::MAX);
-    let got = q.select(true, &[LabelMatcher::new(MatchType::RegexMatch, "a", ".*").unwrap()]).unwrap();
+    let got = q
+        .select(
+            true,
+            &[LabelMatcher::new(MatchType::RegexMatch, "a", ".*").unwrap()],
+        )
+        .unwrap();
     assert_eq!(got.len(), 2);
     let ts_b: Vec<i64> = got[0].samples.iter().map(|s| s.t).collect();
     let ts_c: Vec<i64> = got[1].samples.iter().map(|s| s.t).collect();
@@ -780,13 +1197,17 @@ fn test_compaction_populate_block() {
 #[test]
 fn test_compaction_from_head() {
     let dir = tempfile::tempdir().unwrap();
-    let opts = HeadOptions { chunk_range_ms: 100, ..HeadOptions::default() };
+    let opts = HeadOptions {
+        chunk_range_ms: 100,
+        ..HeadOptions::default()
+    };
     let head = Head::open(dir.path(), opts, i64::MIN).unwrap();
     let mut exp = Vec::new();
     {
         let mut app = head.appender();
         for i in (0..1000i64).step_by(5) {
-            app.append_float(None, &[("__name__", "test")], i, i as f64).unwrap();
+            app.append_float(None, &[("__name__", "test")], i, i as f64)
+                .unwrap();
             exp.push((i, i as f64));
         }
         app.commit().unwrap();
@@ -808,12 +1229,26 @@ fn test_compaction_from_head() {
             head.load_series_in_order_chunks_into(ref_id, mint, maxt_incl, chks, tombs)
                 .map_err(|e| CompactError::Io(std::io::Error::other(e.to_string())))
         },
-    ).unwrap().unwrap();
+    )
+    .unwrap()
+    .unwrap();
     let b = Arc::new(Block::open(bdir_root.path().join(meta.ulid.to_string())).unwrap());
     let q = TsdbQuerier::new(None, vec![b], i64::MIN, i64::MAX);
-    let got = q.select(false, &[LabelMatcher::new(MatchType::Equal, "__name__", "test").unwrap()]).unwrap();
+    let got = q
+        .select(
+            false,
+            &[LabelMatcher::new(MatchType::Equal, "__name__", "test").unwrap()],
+        )
+        .unwrap();
     assert_eq!(got.len(), 1);
-    let got_s: Vec<(i64, f64)> = got[0].samples.iter().map(|s| match s.value { SampleValue::Float(v) => (s.t, v), _ => panic!() }).collect();
+    let got_s: Vec<(i64, f64)> = got[0]
+        .samples
+        .iter()
+        .map(|s| match s.value {
+            SampleValue::Float(v) => (s.t, v),
+            _ => panic!(),
+        })
+        .collect();
     assert_eq!(got_s, exp);
     head.close().unwrap();
 }
@@ -824,7 +1259,11 @@ fn test_disable_auto_compactions() {
     let dir = tempfile::tempdir().unwrap();
     let reg = Arc::new(prometheus::Registry::new());
     let opts = TsdbOptions {
-        head: HeadOptions { registry: Some(Arc::clone(&reg)), chunk_range_ms: 1000, ..HeadOptions::default() },
+        head: HeadOptions {
+            registry: Some(Arc::clone(&reg)),
+            chunk_range_ms: 1000,
+            ..HeadOptions::default()
+        },
         ..TsdbOptions::default()
     };
     let db = Tsdb::open_with_reload_interval(dir.path(), opts, Duration::from_millis(20)).unwrap();
@@ -832,8 +1271,10 @@ fn test_disable_auto_compactions() {
     {
         let mut app = db.appender();
         for i in 0..3i64 {
-            app.append_float(None, &[("foo", "bar")], i * 1000, 1.0).unwrap();
-            app.append_float(None, &[("foo", "bar")], i * 1000 + 500, 2.0).unwrap();
+            app.append_float(None, &[("foo", "bar")], i * 1000, 1.0)
+                .unwrap();
+            app.append_float(None, &[("foo", "bar")], i * 1000 + 500, 2.0)
+                .unwrap();
         }
         app.commit().unwrap();
     }
@@ -853,7 +1294,11 @@ fn test_cancel_compactions() {
     let dir = tempfile::tempdir().unwrap();
     let reg = Arc::new(prometheus::Registry::new());
     let opts = TsdbOptions {
-        head: HeadOptions { registry: Some(Arc::clone(&reg)), chunk_range_ms: 1000, ..HeadOptions::default() },
+        head: HeadOptions {
+            registry: Some(Arc::clone(&reg)),
+            chunk_range_ms: 1000,
+            ..HeadOptions::default()
+        },
         ..TsdbOptions::default()
     };
     let db = Tsdb::open_with_reload_interval(dir.path(), opts, Duration::ZERO).unwrap();
@@ -865,7 +1310,10 @@ fn test_cancel_compactions() {
     let res = compact_blocks_cancellable(dir.path(), &[&b1, &b2], Some(&cancel));
     assert!(matches!(res, Err(CompactError::Cancelled)));
     db.close().unwrap();
-    assert_eq!(counter_val(&reg, "prometheus_tsdb_compactions_failed_total"), 0.0);
+    assert_eq!(
+        counter_val(&reg, "prometheus_tsdb_compactions_failed_total"),
+        0.0
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/compact_test.go::TestCanceledCompactionDoesNotMarkBlocksFailed
@@ -893,7 +1341,11 @@ fn test_delete_compaction_block_after_failed_reload() {
         let dir = tempfile::tempdir().unwrap();
         let reg = Arc::new(prometheus::Registry::new());
         let opts = TsdbOptions {
-            head: HeadOptions { registry: Some(Arc::clone(&reg)), chunk_range_ms: 100, ..HeadOptions::default() },
+            head: HeadOptions {
+                registry: Some(Arc::clone(&reg)),
+                chunk_range_ms: 100,
+                ..HeadOptions::default()
+            },
             ..TsdbOptions::default()
         };
         let db = Tsdb::open_with_reload_interval(dir.path(), opts, Duration::ZERO).unwrap();
@@ -908,8 +1360,14 @@ fn test_delete_compaction_block_after_failed_reload() {
         let corrupt = create_gen_block(dir.path(), 1, 1, 200, 300);
         fs::remove_file(corrupt.join(INDEX_FILENAME)).unwrap();
         assert!(db.compact().is_err());
-        assert_eq!(counter_val(&reg, "prometheus_tsdb_reloads_failures_total"), 1.0);
-        assert_eq!(counter_val(&reg, "prometheus_tsdb_compactions_failed_total"), 1.0);
+        assert_eq!(
+            counter_val(&reg, "prometheus_tsdb_reloads_failures_total"),
+            1.0
+        );
+        assert_eq!(
+            counter_val(&reg, "prometheus_tsdb_compactions_failed_total"),
+            1.0
+        );
         let dirs = list_block_dirs(dir.path()).unwrap();
         assert_eq!(dirs.len(), 1); // only the corrupt block remains
         db.close().unwrap();
@@ -919,7 +1377,11 @@ fn test_delete_compaction_block_after_failed_reload() {
         let dir = tempfile::tempdir().unwrap();
         let reg = Arc::new(prometheus::Registry::new());
         let opts = TsdbOptions {
-            head: HeadOptions { registry: Some(Arc::clone(&reg)), chunk_range_ms: 1, ..HeadOptions::default() },
+            head: HeadOptions {
+                registry: Some(Arc::clone(&reg)),
+                chunk_range_ms: 1,
+                ..HeadOptions::default()
+            },
             ..TsdbOptions::default()
         };
         for (a, b) in [(0, 100), (100, 150), (150, 200)] {
@@ -931,8 +1393,14 @@ fn test_delete_compaction_block_after_failed_reload() {
         let corrupt = create_gen_block(dir.path(), 1, 1, 200, 300);
         fs::remove_file(corrupt.join(INDEX_FILENAME)).unwrap();
         assert!(db.compact().is_err());
-        assert_eq!(counter_val(&reg, "prometheus_tsdb_reloads_failures_total"), 1.0);
-        assert_eq!(counter_val(&reg, "prometheus_tsdb_compactions_failed_total"), 1.0);
+        assert_eq!(
+            counter_val(&reg, "prometheus_tsdb_reloads_failures_total"),
+            1.0
+        );
+        assert_eq!(
+            counter_val(&reg, "prometheus_tsdb_compactions_failed_total"),
+            1.0
+        );
         let dirs = list_block_dirs(dir.path()).unwrap();
         assert_eq!(dirs.len(), 4); // 3 original + 1 corrupt
         db.close().unwrap();
@@ -943,7 +1411,9 @@ fn test_delete_compaction_block_after_failed_reload() {
 #[test]
 fn test_open_blocks_for_compaction() {
     let dir = tempfile::tempdir().unwrap();
-    let dirs: Vec<_> = (0..5).map(|_| create_gen_block(dir.path(), 100, 10, 0, 5000)).collect();
+    let dirs: Vec<_> = (0..5)
+        .map(|_| create_gen_block(dir.path(), 100, 10, 0, 5000))
+        .collect();
     let (opened, to_close, res) = open_blocks_for_compaction(&dirs[..2], &[], 10);
     res.unwrap();
     assert_eq!(opened.len(), 2);
@@ -1003,8 +1473,26 @@ fn test_head_compaction_with_histograms() {
             zero_count: 4,
             count: 15,
             sum: 35.5,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 2 }, HistogramSpan { offset: 2, length: 2 }],
-            negative_spans: vec![HistogramSpan { offset: 0, length: 1 }, HistogramSpan { offset: 1, length: 2 }],
+            positive_spans: vec![
+                HistogramSpan {
+                    offset: 0,
+                    length: 2,
+                },
+                HistogramSpan {
+                    offset: 2,
+                    length: 2,
+                },
+            ],
+            negative_spans: vec![
+                HistogramSpan {
+                    offset: 0,
+                    length: 1,
+                },
+                HistogramSpan {
+                    offset: 1,
+                    length: 2,
+                },
+            ],
             positive_buckets: vec![1, 1, -1, 0],
             negative_buckets: vec![1, 2, -1],
             custom_values: vec![],
@@ -1027,9 +1515,11 @@ fn test_head_compaction_with_histograms() {
             let mut app = head.appender();
             for m in from..=to {
                 if float_test {
-                    app.append_float_histogram(None, &[("foo", name)], 0, min_ms(m), fh.clone()).unwrap();
+                    app.append_float_histogram(None, &[("foo", name)], 0, min_ms(m), fh.clone())
+                        .unwrap();
                 } else {
-                    app.append_histogram(None, &[("foo", name)], 0, min_ms(m), h.clone()).unwrap();
+                    app.append_histogram(None, &[("foo", name)], 0, min_ms(m), h.clone())
+                        .unwrap();
                 }
             }
             app.commit().unwrap();
@@ -1037,13 +1527,20 @@ fn test_head_compaction_with_histograms() {
         let append_f = |name: &str, from: i64, to: i64| {
             let mut app = head.appender();
             for m in from..=to {
-                app.append_float(None, &[("foo", name)], min_ms(m), m as f64).unwrap();
+                app.append_float(None, &[("foo", name)], min_ms(m), m as f64)
+                    .unwrap();
             }
             app.commit().unwrap();
         };
         append_h("bar1", 100, 105);
-        append_f("bar2", 100, 102); append_h("bar2", 103, 105); append_f("bar2", 106, 107); append_h("bar2", 108, 109);
-        append_h("bar3", 101, 103); append_f("bar3", 104, 106); append_h("bar3", 107, 108); append_f("bar3", 109, 110);
+        append_f("bar2", 100, 102);
+        append_h("bar2", 103, 105);
+        append_f("bar2", 106, 107);
+        append_h("bar2", 108, 109);
+        append_h("bar3", 101, 103);
+        append_f("bar3", 104, 106);
+        append_h("bar3", 107, 108);
+        append_f("bar3", 109, 110);
         append_f("bar4", 100, 102);
 
         let bdir_root = tempfile::tempdir().unwrap();
@@ -1051,12 +1548,28 @@ fn test_head_compaction_with_histograms() {
         let maxt_incl = head.max_time();
         let candidates = head.collect_compaction_candidates(mint, maxt_incl).unwrap();
         let meta = mimir_tsdb::compact::write_head_block_streaming(
-            bdir_root.path(), mint, maxt_incl + 1, candidates, BlockMetaCompaction::default(), false, 0,
-            |ref_id, chks, tombs| head.load_series_in_order_chunks_into(ref_id, mint, maxt_incl, chks, tombs).map_err(|e| CompactError::Io(std::io::Error::other(e.to_string()))),
-        ).unwrap().unwrap();
+            bdir_root.path(),
+            mint,
+            maxt_incl + 1,
+            candidates,
+            BlockMetaCompaction::default(),
+            false,
+            0,
+            |ref_id, chks, tombs| {
+                head.load_series_in_order_chunks_into(ref_id, mint, maxt_incl, chks, tombs)
+                    .map_err(|e| CompactError::Io(std::io::Error::other(e.to_string())))
+            },
+        )
+        .unwrap()
+        .unwrap();
         let b = Arc::new(Block::open(bdir_root.path().join(meta.ulid.to_string())).unwrap());
         let q = TsdbQuerier::new(None, vec![b], i64::MIN, i64::MAX);
-        let got = q.select(true, &[LabelMatcher::new(MatchType::RegexMatch, "foo", "bar.*").unwrap()]).unwrap();
+        let got = q
+            .select(
+                true,
+                &[LabelMatcher::new(MatchType::RegexMatch, "foo", "bar.*").unwrap()],
+            )
+            .unwrap();
         assert_eq!(got.len(), 4);
         assert_eq!(got[0].samples.len(), 6);
         assert_eq!(got[1].samples.len(), 10);
@@ -1080,7 +1593,10 @@ fn test_sparse_histogram_space_savings() {
         zero_count: 1,
         count: 121,
         sum: 42.0,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 15 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 15,
+        }],
         negative_spans: vec![],
         positive_buckets: vec![1; 15],
         negative_buckets: vec![],
@@ -1093,10 +1609,17 @@ fn test_sparse_histogram_space_savings() {
             let mut h_t = h.clone();
             h_t.count += t as u64;
             h_t.zero_count += t as u64;
-            sapp.append_histogram(None, &[("__name__", "rpc_hist")], 0, t * 15_000, h_t).unwrap();
+            sapp.append_histogram(None, &[("__name__", "rpc_hist")], 0, t * 15_000, h_t)
+                .unwrap();
             for b in 0..15 {
                 let le = format!("{b}");
-                fapp.append_float(None, &[("__name__", "rpc_hist_bucket"), ("le", &le)], t * 15_000, (t + 1) as f64).unwrap();
+                fapp.append_float(
+                    None,
+                    &[("__name__", "rpc_hist_bucket"), ("le", &le)],
+                    t * 15_000,
+                    (t + 1) as f64,
+                )
+                .unwrap();
             }
         }
         sapp.commit().unwrap();
@@ -1106,7 +1629,12 @@ fn test_sparse_histogram_space_savings() {
     let fuid = flat_db.compact_head_all().unwrap().unwrap();
     let sb = Block::open(sparse_dir.path().join(suid.to_string())).unwrap();
     let fb = Block::open(flat_dir.path().join(fuid.to_string())).unwrap();
-    assert!(sb.size() < fb.size(), "native histogram {} should be smaller than expanded float series {}", sb.size(), fb.size());
+    assert!(
+        sb.size() < fb.size(),
+        "native histogram {} should be smaller than expanded float series {}",
+        sb.size(),
+        fb.size()
+    );
     sparse_db.close().unwrap();
     flat_db.close().unwrap();
 }
@@ -1122,22 +1650,91 @@ fn test_compact_block_metas() {
     let s5 = Ulid::from_parts(5, 0);
     let s6 = Ulid::from_parts(6, 0);
     let s10 = Ulid::from_parts(10, 0);
-    let m1 = BlockMeta { ulid: p1, min_time: 1000, max_time: 2000, stats: BlockStats::default(), compaction: BlockMetaCompaction { level: 2, sources: vec![s1, s10], ..BlockMetaCompaction::default() }, version: META_VERSION_1, out_of_order: false, thanos: None };
-    let m2 = BlockMeta { ulid: p2, min_time: 200, max_time: 500, stats: BlockStats::default(), compaction: BlockMetaCompaction { level: 1, ..BlockMetaCompaction::default() }, version: META_VERSION_1, out_of_order: false, thanos: None };
-    let m3 = BlockMeta { ulid: p3, min_time: 500, max_time: 2500, stats: BlockStats::default(), compaction: BlockMetaCompaction { level: 3, sources: vec![s5, s6], ..BlockMetaCompaction::default() }, version: META_VERSION_1, out_of_order: false, thanos: None };
-    let m4 = BlockMeta { ulid: p4, min_time: 100, max_time: 900, stats: BlockStats::default(), compaction: BlockMetaCompaction { level: 1, ..BlockMetaCompaction::default() }, version: META_VERSION_1, out_of_order: false, thanos: None };
+    let m1 = BlockMeta {
+        ulid: p1,
+        min_time: 1000,
+        max_time: 2000,
+        stats: BlockStats::default(),
+        compaction: BlockMetaCompaction {
+            level: 2,
+            sources: vec![s1, s10],
+            ..BlockMetaCompaction::default()
+        },
+        version: META_VERSION_1,
+        out_of_order: false,
+        thanos: None,
+    };
+    let m2 = BlockMeta {
+        ulid: p2,
+        min_time: 200,
+        max_time: 500,
+        stats: BlockStats::default(),
+        compaction: BlockMetaCompaction {
+            level: 1,
+            ..BlockMetaCompaction::default()
+        },
+        version: META_VERSION_1,
+        out_of_order: false,
+        thanos: None,
+    };
+    let m3 = BlockMeta {
+        ulid: p3,
+        min_time: 500,
+        max_time: 2500,
+        stats: BlockStats::default(),
+        compaction: BlockMetaCompaction {
+            level: 3,
+            sources: vec![s5, s6],
+            ..BlockMetaCompaction::default()
+        },
+        version: META_VERSION_1,
+        out_of_order: false,
+        thanos: None,
+    };
+    let m4 = BlockMeta {
+        ulid: p4,
+        min_time: 100,
+        max_time: 900,
+        stats: BlockStats::default(),
+        compaction: BlockMetaCompaction {
+            level: 1,
+            ..BlockMetaCompaction::default()
+        },
+        version: META_VERSION_1,
+        out_of_order: false,
+        thanos: None,
+    };
     let out_uid = Ulid::from_parts(1000, 0);
     let got = compact_block_metas(out_uid, &[&m1, &m2, &m3, &m4]);
     assert_eq!(got.ulid, out_uid);
     assert_eq!((got.min_time, got.max_time), (100, 2500));
     assert_eq!(got.compaction.level, 4);
     assert_eq!(got.compaction.sources, vec![s1, s5, s6, s10]);
-    assert_eq!(got.compaction.parents, vec![
-        BlockDesc { ulid: p1, min_time: 1000, max_time: 2000 },
-        BlockDesc { ulid: p2, min_time: 200, max_time: 500 },
-        BlockDesc { ulid: p3, min_time: 500, max_time: 2500 },
-        BlockDesc { ulid: p4, min_time: 100, max_time: 900 },
-    ]);
+    assert_eq!(
+        got.compaction.parents,
+        vec![
+            BlockDesc {
+                ulid: p1,
+                min_time: 1000,
+                max_time: 2000
+            },
+            BlockDesc {
+                ulid: p2,
+                min_time: 200,
+                max_time: 500
+            },
+            BlockDesc {
+                ulid: p3,
+                min_time: 500,
+                max_time: 2500
+            },
+            BlockDesc {
+                ulid: p4,
+                min_time: 100,
+                max_time: 900
+            },
+        ]
+    );
 }
 
 // Upstream: github.com/prometheus/prometheus/tsdb/compact_test.go::TestCompactBlockMetasHints
@@ -1147,10 +1744,26 @@ fn test_compact_block_metas_hints() {
     let p2 = Ulid::from_parts(200, 0);
     let out_uid = Ulid::from_parts(1000, 0);
     let mk = |u, stale, ooo| {
-        let mut c = BlockMetaCompaction { level: 1, ..BlockMetaCompaction::default() };
-        if stale { c.set_stale_series(); }
-        if ooo { c.set_out_of_order(); }
-        BlockMeta { ulid: u, min_time: 0, max_time: 1000, stats: BlockStats::default(), compaction: c, version: META_VERSION_1, out_of_order: false, thanos: None }
+        let mut c = BlockMetaCompaction {
+            level: 1,
+            ..BlockMetaCompaction::default()
+        };
+        if stale {
+            c.set_stale_series();
+        }
+        if ooo {
+            c.set_out_of_order();
+        }
+        BlockMeta {
+            ulid: u,
+            min_time: 0,
+            max_time: 1000,
+            stats: BlockStats::default(),
+            compaction: c,
+            version: META_VERSION_1,
+            out_of_order: false,
+            thanos: None,
+        }
     };
     let stale_ooo = mk(p1, true, true);
     let stale = mk(p1, true, false);
@@ -1199,8 +1812,14 @@ fn test_async_block_writer_success() {
     for s in &names {
         abw.add_series(
             Labels::from_pairs([("__name__", s.as_str())]),
-            vec![ChunkMeta { ref_id: 0, min_time: 0, max_time: i64::MAX, chunk: Some(xor_chunk(&[(1, 1.0)])) }],
-        ).unwrap();
+            vec![ChunkMeta {
+                ref_id: 0,
+                min_time: 0,
+                max_time: i64::MAX,
+                chunk: Some(xor_chunk(&[(1, 1.0)])),
+            }],
+        )
+        .unwrap();
     }
     abw.close_async();
     abw.close_async();
@@ -1224,8 +1843,14 @@ fn test_async_block_writer_failure() {
     let abw = AsyncBlockWriter::new(cw, iw);
     abw.add_series(
         Labels::from_pairs([("__name__", "test")]),
-        vec![ChunkMeta { ref_id: 0, min_time: 0, max_time: i64::MAX, chunk: Some(xor_chunk(&[(1, 1.0)])) }],
-    ).unwrap();
+        vec![ChunkMeta {
+            ref_id: 0,
+            min_time: 0,
+            max_time: i64::MAX,
+            chunk: Some(xor_chunk(&[(1, 1.0)])),
+        }],
+    )
+    .unwrap();
     abw.close_async();
     abw.close_async();
     let err = abw.wait_finished().unwrap_err().to_string();
@@ -1243,12 +1868,22 @@ fn test_compact_empty_result_block_with_tombstone() {
     let dir = tempfile::tempdir().unwrap();
     let bdir = create_gen_block(dir.path(), 1, 1, 0, 10);
     let b = Block::open(&bdir).unwrap();
-    b.delete(0, 10, &[LabelMatcher::new(MatchType::Equal, "m_0", "m_0").unwrap()]).unwrap();
+    b.delete(
+        0,
+        10,
+        &[LabelMatcher::new(MatchType::Equal, "m_0", "m_0").unwrap()],
+    )
+    .unwrap();
     let m = compact_blocks(dir.path(), &[&b]).unwrap();
     // Check with empty matcher covering all series.
     let _ = m;
     let b2 = Block::open(&bdir).unwrap();
-    b2.delete(0, 10, &[LabelMatcher::new(MatchType::Equal, "__name__", "m_0").unwrap()]).unwrap();
+    b2.delete(
+        0,
+        10,
+        &[LabelMatcher::new(MatchType::Equal, "__name__", "m_0").unwrap()],
+    )
+    .unwrap();
     assert!(compact_blocks(dir.path(), &[&b2]).unwrap().is_none());
 }
 
@@ -1260,7 +1895,13 @@ fn test_delayed_compaction() {
     // Delay not enabled.
     {
         let dir = tempfile::tempdir().unwrap();
-        let opts = TsdbOptions { head: HeadOptions { chunk_range_ms: 10, ..HeadOptions::default() }, ..TsdbOptions::default() };
+        let opts = TsdbOptions {
+            head: HeadOptions {
+                chunk_range_ms: 10,
+                ..HeadOptions::default()
+            },
+            ..TsdbOptions::default()
+        };
         let db = Tsdb::open_with_reload_interval(dir.path(), opts, Duration::ZERO).unwrap();
         db.set_block_ranges(vec![10]);
         let mut app = db.appender();
@@ -1279,7 +1920,11 @@ fn test_delayed_compaction() {
         let dir = tempfile::tempdir().unwrap();
         let reg = Arc::new(prometheus::Registry::new());
         let opts = TsdbOptions {
-            head: HeadOptions { registry: Some(Arc::clone(&reg)), chunk_range_ms: 10, ..HeadOptions::default() },
+            head: HeadOptions {
+                registry: Some(Arc::clone(&reg)),
+                chunk_range_ms: 10,
+                ..HeadOptions::default()
+            },
             compaction_delay: delay,
             ..TsdbOptions::default()
         };
@@ -1326,7 +1971,10 @@ fn test_delayed_compaction_does_not_block_unrelated_ops() {
             create_gen_block(dir.path(), 1, 1, a, b);
         }
         let opts = TsdbOptions {
-            head: HeadOptions { chunk_range_ms: 10, ..HeadOptions::default() },
+            head: HeadOptions {
+                chunk_range_ms: 10,
+                ..HeadOptions::default()
+            },
             compaction_delay: Duration::from_secs(3600),
             ..TsdbOptions::default()
         };
@@ -1346,4 +1994,3 @@ fn test_delayed_compaction_does_not_block_unrelated_ops() {
         db.close().unwrap();
     }
 }
-

@@ -130,7 +130,8 @@ async fn test_ingester_flush_handler_while_starting() {
     .await;
     h.ingester
         .set_head_compaction_interval_while_starting(Duration::from_millis(100));
-    h.ingester.set_head_compaction_interval_jitter_enabled(false);
+    h.ingester
+        .set_head_compaction_interval_jitter_enabled(false);
 
     let fetch_count = Arc::new(AtomicI64::new(0));
     let fc_c = Arc::clone(&fetch_count);
@@ -255,8 +256,11 @@ async fn test_ingester_compartments_registers_partition_in_read_compartment_ring
         let kv = Arc::clone(&h.partition_kv);
         async move {
             let val = kv.get(&key).await.unwrap();
-            val.and_then(|a| a.downcast_ref::<PartitionRingDesc>().map(|d| d.partitions.len()))
-                .unwrap_or(0)
+            val.and_then(|a| {
+                a.downcast_ref::<PartitionRingDesc>()
+                    .map(|d| d.partitions.len())
+            })
+            .unwrap_or(0)
         }
     };
 
@@ -265,7 +269,10 @@ async fn test_ingester_compartments_registers_partition_in_read_compartment_ring
         async move { count_partitions(k).await == 1 }
     })
     .await;
-    assert!(registered, "partition should register under compartment key");
+    assert!(
+        registered,
+        "partition should register under compartment key"
+    );
     assert_eq!(count_partitions(PARTITION_RING_KEY.to_string()).await, 0);
 
     h.cleanup().await;
@@ -282,7 +289,9 @@ async fn test_ingester_compartments_should_consume_read_compartment_topic_at_sta
     let mut cfg = default_ingester_test_config(tmp.path());
     cfg.ingester.track_ingester_owned_series = true;
     cfg.ingester.owned_series_update_interval = GoDuration::from_millis(100);
-    cfg.ingester.active_series.active_series_metrics_update_period = GoDuration::from_millis(100);
+    cfg.ingester
+        .active_series
+        .active_series_metrics_update_period = GoDuration::from_millis(100);
     cfg.ingester.read_compartment_id = READ_COMPARTMENT_ID;
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_mins(1);
 
@@ -305,7 +314,8 @@ async fn test_ingester_compartments_should_consume_read_compartment_topic_at_sta
     .await;
     h.ingester
         .set_head_compaction_interval_while_starting(Duration::from_millis(100));
-    h.ingester.set_head_compaction_interval_jitter_enabled(false);
+    h.ingester
+        .set_head_compaction_interval_jitter_enabled(false);
     h.ingester.set_min_compaction_loop_delay(Duration::ZERO);
     h.ingester
         .set_limit_metrics_update_period(Duration::from_millis(100));
@@ -419,7 +429,12 @@ async fn test_ingester_compartments_should_consume_read_compartment_topic_at_sta
                     .cloned()
                     .unwrap_or_default();
                 desc.add_partition(pid, PartitionState::PartitionActive, SystemTime::now());
-                desc.add_or_update_owner(&ing_id2, OwnerState::OwnerDeleted, pid, SystemTime::now());
+                desc.add_or_update_owner(
+                    &ing_id2,
+                    OwnerState::OwnerDeleted,
+                    pid,
+                    SystemTime::now(),
+                );
                 Ok(CasOutcome::Update(Box::new(desc)))
             }),
         )
@@ -448,12 +463,22 @@ async fn test_ingester_compartments_should_consume_read_compartment_topic_at_sta
         counter_value(&reg, "cortex_ingester_tsdb_compactions_triggered_total") > 0.0
     })
     .await;
-    assert!(comp_triggered, "expected compactions triggered during startup");
+    assert!(
+        comp_triggered,
+        "expected compactions triggered during startup"
+    );
 
     let metrics_ok = poll_until(Duration::from_secs(2), || async {
-        gauge_value(&reg, "cortex_ingester_active_series", Some(("user", USER_ID))) == Some(1.0)
-            && gauge_value(&reg, "cortex_ingester_owned_series", Some(("user", USER_ID)))
-                == Some(1.0)
+        gauge_value(
+            &reg,
+            "cortex_ingester_active_series",
+            Some(("user", USER_ID)),
+        ) == Some(1.0)
+            && gauge_value(
+                &reg,
+                "cortex_ingester_owned_series",
+                Some(("user", USER_ID)),
+            ) == Some(1.0)
     })
     .await;
     assert!(metrics_ok, "expected active and owned series metrics == 1");
@@ -581,7 +606,11 @@ async fn test_ingester_compartments_query_stream_read_consistency() {
         h.ingester.start().await.unwrap();
         assert!(
             poll_until(Duration::from_secs(2), || async {
-                h.ring.get_all_healthy(WRITE).map(|rs| rs.instances.len()).unwrap_or(0) == 1
+                h.ring
+                    .get_all_healthy(WRITE)
+                    .map(|rs| rs.instances.len())
+                    .unwrap_or(0)
+                    == 1
             })
             .await
         );
@@ -652,7 +681,8 @@ async fn test_ingester_startup_partition_ring_active_blocks_on_instance_ring_act
     cfg1.ingester.ring.instance_id = "ingester-zone-a-1".to_string();
     cfg1.ring_kv = Arc::clone(&cfg0.ring_kv);
 
-    let (ring, ring_svc) = create_test_ring(&cfg1.ingester.ring, Arc::clone(&cfg1.ring_kv), None).await;
+    let (ring, ring_svc) =
+        create_test_ring(&cfg1.ingester.ring, Arc::clone(&cfg1.ring_kv), None).await;
 
     // Register i0 in PENDING with empty tokens so i1 blocks in auto_join.
     let i0_id = cfg0.ingester.ring.instance_id.clone();
@@ -717,7 +747,10 @@ async fn test_ingester_startup_partition_ring_active_blocks_on_instance_ring_act
         .unwrap()
         .get_partition_state()
         .await;
-    assert!(matches!(pstate, Err(PartitionRingError::PartitionDoesNotExist)));
+    assert!(matches!(
+        pstate,
+        Err(PartitionRingError::PartitionDoesNotExist)
+    ));
 
     let stop_err = h1.ingester.stop().await.unwrap_err();
     assert!(
@@ -745,7 +778,9 @@ async fn test_ingester_should_replay_partition_at_startup_and_then_join_the_ring
     let mut cfg = default_ingester_test_config(tmp.path());
     cfg.ingester.track_ingester_owned_series = true;
     cfg.ingester.owned_series_update_interval = GoDuration::from_millis(100);
-    cfg.ingester.active_series.active_series_metrics_update_period = GoDuration::from_millis(100);
+    cfg.ingester
+        .active_series
+        .active_series_metrics_update_period = GoDuration::from_millis(100);
     cfg.blocks.tsdb.head_compaction_interval = GoDuration::from_mins(1);
 
     let reg = Registry::new();
@@ -760,7 +795,8 @@ async fn test_ingester_should_replay_partition_at_startup_and_then_join_the_ring
     .await;
     h.ingester
         .set_head_compaction_interval_while_starting(Duration::from_millis(100));
-    h.ingester.set_head_compaction_interval_jitter_enabled(false);
+    h.ingester
+        .set_head_compaction_interval_jitter_enabled(false);
     h.ingester.set_min_compaction_loop_delay(Duration::ZERO);
     h.ingester
         .set_limit_metrics_update_period(Duration::from_millis(100));
@@ -853,7 +889,12 @@ async fn test_ingester_should_replay_partition_at_startup_and_then_join_the_ring
                     .cloned()
                     .unwrap_or_default();
                 desc.add_partition(pid, PartitionState::PartitionActive, SystemTime::now());
-                desc.add_or_update_owner(&ing_id2, OwnerState::OwnerDeleted, pid, SystemTime::now());
+                desc.add_or_update_owner(
+                    &ing_id2,
+                    OwnerState::OwnerDeleted,
+                    pid,
+                    SystemTime::now(),
+                );
                 Ok(CasOutcome::Update(Box::new(desc)))
             }),
         )
@@ -888,9 +929,16 @@ async fn test_ingester_should_replay_partition_at_startup_and_then_join_the_ring
 
     assert!(
         poll_until(Duration::from_secs(2), || async {
-            gauge_value(&reg, "cortex_ingester_active_series", Some(("user", USER_ID))) == Some(1.0)
-                && gauge_value(&reg, "cortex_ingester_owned_series", Some(("user", USER_ID)))
-                    == Some(1.0)
+            gauge_value(
+                &reg,
+                "cortex_ingester_active_series",
+                Some(("user", USER_ID)),
+            ) == Some(1.0)
+                && gauge_value(
+                    &reg,
+                    "cortex_ingester_owned_series",
+                    Some(("user", USER_ID)),
+                ) == Some(1.0)
         })
         .await
     );
@@ -1005,7 +1053,11 @@ async fn test_ingester_query_stream_ingest_storage_read_consistency() {
         h.ingester.start().await.unwrap();
         assert!(
             poll_until(Duration::from_secs(2), || async {
-                h.ring.get_all_healthy(WRITE).map(|rs| rs.instances.len()).unwrap_or(0) == 1
+                h.ring
+                    .get_all_healthy(WRITE)
+                    .map(|rs| rs.instances.len())
+                    .unwrap_or(0)
+                    == 1
             })
             .await
         );
@@ -1075,7 +1127,11 @@ async fn test_ingester_prepare_shutdown_handler_ingest_storage_support() {
 
         assert!(
             poll_until(Duration::from_secs(2), || async {
-                h.ring.get_all_healthy(WRITE).map(|rs| rs.instances.len()).unwrap_or(0) == 1
+                h.ring
+                    .get_all_healthy(WRITE)
+                    .map(|rs| rs.instances.len())
+                    .unwrap_or(0)
+                    == 1
             })
             .await
         );
@@ -1155,22 +1211,17 @@ async fn test_ingester_prepare_shutdown_handler_ingest_storage_support() {
 
         assert!(
             poll_until(Duration::from_secs(2), || async {
-                h.watcher
-                    .partition_ring()
-                    .partition_owner_ids(0)
-                    .is_empty()
+                h.watcher.partition_ring().partition_owner_ids(0).is_empty()
             })
             .await
         );
-        assert!(
-            get_instance_state_in_ring(
-                h.ring.kv_client().unwrap().as_ref(),
-                INGEST_RING_KEY,
-                &h.ingester.cfg.ring.instance_id
-            )
-            .await
-            .is_none()
-        );
+        assert!(get_instance_state_in_ring(
+            h.ring.kv_client().unwrap().as_ref(),
+            INGEST_RING_KEY,
+            &h.ingester.cfg.ring.instance_id
+        )
+        .await
+        .is_none());
 
         h.watcher_svc.stop_async();
         let _ = h.watcher_svc.await_terminated().await;
@@ -1205,7 +1256,11 @@ async fn test_ingester_prepare_partition_downscale_handler() {
             h.ingester.start().await.unwrap();
             assert!(
                 poll_until(Duration::from_secs(5), || async {
-                    h.ring.get_all_healthy(WRITE).map(|rs| rs.instances.len()).unwrap_or(0) == 1
+                    h.ring
+                        .get_all_healthy(WRITE)
+                        .map(|rs| rs.instances.len())
+                        .unwrap_or(0)
+                        == 1
                 })
                 .await
             );
@@ -1494,10 +1549,10 @@ async fn test_ingester_compaction_service_interval() {
             None,
         )
         .await;
-        h.ingester.set_head_compaction_interval_jitter_enabled(false);
+        h.ingester
+            .set_head_compaction_interval_jitter_enabled(false);
         std::fs::create_dir_all(&h.ingester.blocks_cfg.tsdb.dir).unwrap();
-        shutdownmarker::create(shutdownmarker::get_path(&h.ingester.blocks_cfg.tsdb.dir))
-            .unwrap();
+        shutdownmarker::create(shutdownmarker::get_path(&h.ingester.blocks_cfg.tsdb.dir)).unwrap();
 
         h.ingester.start_async().await.unwrap();
 
@@ -1523,8 +1578,7 @@ async fn test_ingester_compaction_service_interval() {
         .await;
         h.ingester.set_head_compaction_interval_jitter_enabled(true);
         std::fs::create_dir_all(&h.ingester.blocks_cfg.tsdb.dir).unwrap();
-        shutdownmarker::create(shutdownmarker::get_path(&h.ingester.blocks_cfg.tsdb.dir))
-            .unwrap();
+        shutdownmarker::create(shutdownmarker::get_path(&h.ingester.blocks_cfg.tsdb.dir)).unwrap();
         h.ingester.start_async().await.unwrap();
 
         let (first, standard) = h.ingester.compaction_service_interval(fake_now, &[]);
@@ -1614,7 +1668,13 @@ async fn test_ingester_time_to_next_zone_aware_compaction() {
             vec!["zone-a", "zone-b"],
             default_interval,
         ),
-        ("single zone", true, "zone-a", vec!["zone-a"], default_interval),
+        (
+            "single zone",
+            true,
+            "zone-a",
+            vec!["zone-a"],
+            default_interval,
+        ),
         ("empty zones list", true, "zone-a", vec![], default_interval),
         (
             "current zone not found in zones list",
@@ -1684,7 +1744,9 @@ async fn test_ingester_time_to_next_zone_aware_compaction() {
         )
         .await;
         let z_strs: Vec<String> = zones.into_iter().map(ToString::to_string).collect();
-        let actual = h.ingester.time_to_next_zone_aware_compaction(fake_now, &z_strs);
+        let actual = h
+            .ingester
+            .time_to_next_zone_aware_compaction(fake_now, &z_strs);
         assert_eq!(actual, expected, "case {name}");
         h.cleanup().await;
     }

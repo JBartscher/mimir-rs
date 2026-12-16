@@ -36,8 +36,11 @@ pub const MINT_MAXT_SIZE: usize = 8;
 pub const CHUNK_ENCODING_SIZE: usize = 1;
 pub const MAX_CHUNK_LENGTH_FIELD_SIZE: usize = 5;
 pub const CRC_SIZE: usize = 4;
-pub const MAX_HEAD_CHUNK_META_SIZE: usize =
-    SERIES_REF_SIZE + 2 * MINT_MAXT_SIZE + CHUNK_ENCODING_SIZE + MAX_CHUNK_LENGTH_FIELD_SIZE + CRC_SIZE;
+pub const MAX_HEAD_CHUNK_META_SIZE: usize = SERIES_REF_SIZE
+    + 2 * MINT_MAXT_SIZE
+    + CHUNK_ENCODING_SIZE
+    + MAX_CHUNK_LENGTH_FIELD_SIZE
+    + CRC_SIZE;
 
 pub const OUT_OF_ORDER_MASK: u8 = 0b1000_0000;
 pub const DEFAULT_WRITE_BUFFER_SIZE: usize = 4 * 1024 * 1024;
@@ -132,7 +135,11 @@ pub const fn ooo_head_chunk_id(first_ooo_chunk_id: u32, pos: usize) -> u32 {
 /// Resolves a raw OOO `HeadChunkID` (with `OOO_CHUNK_ID_MASK` stripped) back into an index
 /// into `ooo_mmapped_chunks` of length `len`, handling modular wraparound (Go `memSeries.oooChunk`).
 #[inline]
-pub const fn resolve_ooo_chunk_pos(first_ooo_chunk_id: u32, raw_chunk_id: u32, len: usize) -> Option<usize> {
+pub const fn resolve_ooo_chunk_pos(
+    first_ooo_chunk_id: u32,
+    raw_chunk_id: u32,
+    len: usize,
+) -> Option<usize> {
     let mask = OOO_CHUNK_ID_MASK as usize;
     let pos = ((raw_chunk_id as usize) + mask - ((first_ooo_chunk_id as usize) % mask)) % mask;
     if pos < len {
@@ -310,7 +317,11 @@ impl FlushedRefWatermark {
     }
 
     #[inline]
-    pub(crate) fn is_discarded(&self, ref_id: ChunkDiskMapperRef, write_epoch: Option<u64>) -> bool {
+    pub(crate) fn is_discarded(
+        &self,
+        ref_id: ChunkDiskMapperRef,
+        write_epoch: Option<u64>,
+    ) -> bool {
         if ref_id.as_u64() == 0 {
             return true;
         }
@@ -460,7 +471,10 @@ impl HeadChunksWriter {
             {
                 if let Err(e) = self.reopen_truncated(&snap, prealloc_len) {
                     tracing::error!(err = %e, seq = snap.seq, "failed to truncate head chunk file on rollback");
-                    self.pending_rollback = Some(PendingRollback { snap, resume: false });
+                    self.pending_rollback = Some(PendingRollback {
+                        snap,
+                        resume: false,
+                    });
                 }
             }
             self.seq = snap.seq;
@@ -589,8 +603,7 @@ impl HeadChunksWriter {
             Ok(f) => {
                 if p.resume {
                     let path = head_chunk_file_path(&self.dir, p.snap.seq);
-                    self.cur_coord =
-                        register_active_segment_coord(&f, &path, p.snap.offset as u64);
+                    self.cur_coord = register_active_segment_coord(&f, &path, p.snap.offset as u64);
                     self.cur_file = Some(f);
                 }
             }
@@ -718,7 +731,10 @@ impl HeadChunksWriter {
 
         let prealloc_len = self.prealloc_len_u64();
         if prealloc_len > 0 {
-            if let Err(e) = f.set_len(prealloc_len).and_then(|()| f.seek(SeekFrom::Start(0))) {
+            if let Err(e) = f
+                .set_len(prealloc_len)
+                .and_then(|()| f.seek(SeekFrom::Start(0)))
+            {
                 drop(f);
                 let _ = fs::remove_file(&tmp_path);
                 return Err(HeadChunksError::Io(e));
@@ -1010,7 +1026,9 @@ fn active_file_key(file: &File, path: &Path) -> io::Result<ActiveFileKey> {
     #[cfg(not(unix))]
     {
         let _ = file;
-        Ok(ActiveFileKey(fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())))
+        Ok(ActiveFileKey(
+            fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        ))
     }
 }
 
@@ -1055,7 +1073,9 @@ fn register_active_segment_coord(
     let key = active_file_key(file, path).ok()?;
     let mut map = active_segment_coords().lock();
     if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
-        existing.flushed_watermark.store(initial_watermark, Ordering::Release);
+        existing
+            .flushed_watermark
+            .store(initial_watermark, Ordering::Release);
         existing.rollback_gen.fetch_add(1, Ordering::AcqRel);
         return Some(existing);
     }
@@ -1077,7 +1097,9 @@ fn lookup_active_segment_coord(file: &File, path: &Path) -> Option<Arc<ActiveSeg
 
 fn notify_segment_truncated(file: &File, path: &Path, new_watermark: u64) {
     if let Some(coord) = lookup_active_segment_coord(file, path) {
-        coord.flushed_watermark.store(new_watermark, Ordering::Release);
+        coord
+            .flushed_watermark
+            .store(new_watermark, Ordering::Release);
         coord.rollback_gen.fetch_add(1, Ordering::AcqRel);
     }
 }
@@ -1120,7 +1142,8 @@ impl ActivePageShard {
 
     fn install(&mut self, page_idx: usize, gen: u64, data: Vec<u8>) {
         if self.slots.is_empty() {
-            self.slots.resize_with(ACTIVE_CACHE_SLOTS_PER_SHARD, ActivePageSlot::empty);
+            self.slots
+                .resize_with(ACTIVE_CACHE_SLOTS_PER_SHARD, ActivePageSlot::empty);
         }
         let slot_idx = (page_idx >> 4) & (ACTIVE_CACHE_SLOTS_PER_SHARD - 1);
         let slot = &mut self.slots[slot_idx];
@@ -1289,7 +1312,9 @@ impl ActiveReadFile {
             self.shard_for(page_idx).write().invalidate_page(page_idx);
             return Ok(false);
         }
-        self.shard_for(page_idx).write().install(page_idx, gen_before, buf);
+        self.shard_for(page_idx)
+            .write()
+            .install(page_idx, gen_before, buf);
         let mut cur = self.max_cached_page.load(Ordering::Relaxed);
         while cur == usize::MAX || page_idx > cur {
             match self.max_cached_page.compare_exchange_weak(
@@ -1506,7 +1531,10 @@ impl HeadChunksReader {
     fn map_and_validate_file(path: &Path) -> Result<Mmap, HeadChunksError> {
         #[cfg(test)]
         MMAP_CALLS_LEFT_FOR_TEST.with(|left| match left.get() {
-            Some(0) => Err(io::Error::new(io::ErrorKind::OutOfMemory, "injected mmap failure")),
+            Some(0) => Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "injected mmap failure",
+            )),
             Some(n) => {
                 left.set(Some(n - 1));
                 Ok(())
@@ -1566,7 +1594,11 @@ impl HeadChunksReader {
         // once every segment opened and validated, so a refresh failing on EMFILE, ENOMEM or
         // `vm.max_map_count` leaves the existing handles serving every published ref.
         self.files.retain(|seq, _| paths.contains_key(seq));
-        if self.active_file.as_ref().is_some_and(|(s, _)| !paths.contains_key(s)) {
+        if self
+            .active_file
+            .as_ref()
+            .is_some_and(|(s, _)| !paths.contains_key(s))
+        {
             self.active_file = None;
         }
 
@@ -1589,7 +1621,9 @@ impl HeadChunksReader {
             }
 
             if let Some(existing) = self.files.get(&seq) {
-                if prev_tail_seq != Some(seq) || fs::metadata(path)?.len() as usize == existing.len() {
+                if prev_tail_seq != Some(seq)
+                    || fs::metadata(path)?.len() as usize == existing.len()
+                {
                     continue;
                 }
             }
@@ -1658,7 +1692,8 @@ impl HeadChunksReader {
     /// positioned-read slot. A later successful refresh maps `seq` and releases it.
     pub(crate) fn keep_segment_readable(&mut self, seq: usize, pin: Option<PinnedSegment>) {
         if let Some(mmap) = self.files.get(&seq) {
-            let disk_len = fs::metadata(head_chunk_file_path(&self.dir, seq)).map(|m| m.len() as usize);
+            let disk_len =
+                fs::metadata(head_chunk_file_path(&self.dir, seq)).map(|m| m.len() as usize);
             if matches!(disk_len, Ok(len) if len >= mmap.len()) {
                 return;
             }
@@ -1692,8 +1727,7 @@ impl HeadChunksReader {
 
     #[inline]
     pub fn has_file(&self, seq: usize) -> bool {
-        self.files.contains_key(&seq)
-            || self.active_file.as_ref().is_some_and(|(s, _)| *s == seq)
+        self.files.contains_key(&seq) || self.active_file.as_ref().is_some_and(|(s, _)| *s == seq)
     }
 
     pub fn max_seq(&self) -> usize {
@@ -1806,14 +1840,13 @@ impl HeadChunksReader {
             let stripped_enc = raw_enc_byte & !OUT_OF_ORDER_MASK;
             let encoding = Encoding::from_u8(stripped_enc).unwrap_or(Encoding::None);
 
-            let (data_len, ulen) = decode_uvarint(
-                &bytes[idx..(idx + MAX_CHUNK_LENGTH_FIELD_SIZE).min(file_end)],
-            )
-            .ok_or_else(|| HeadChunksError::Corruption {
-                dir: dir.to_path_buf(),
-                file_index: seq as i64,
-                message: "invalid chunk length uvarint".to_string(),
-            })?;
+            let (data_len, ulen) =
+                decode_uvarint(&bytes[idx..(idx + MAX_CHUNK_LENGTH_FIELD_SIZE).min(file_end)])
+                    .ok_or_else(|| HeadChunksError::Corruption {
+                        dir: dir.to_path_buf(),
+                        file_index: seq as i64,
+                        message: "invalid chunk length uvarint".to_string(),
+                    })?;
             idx += ulen;
 
             let data_len = usize::try_from(data_len).map_err(|_| HeadChunksError::Corruption {
@@ -1844,12 +1877,8 @@ impl HeadChunksReader {
             };
             idx += data_len;
 
-            let expected_crc = u32::from_be_bytes([
-                bytes[idx],
-                bytes[idx + 1],
-                bytes[idx + 2],
-                bytes[idx + 3],
-            ]);
+            let expected_crc =
+                u32::from_be_bytes([bytes[idx], bytes[idx + 1], bytes[idx + 2], bytes[idx + 3]]);
             let actual_crc = crc32c::crc32c(&bytes[start_idx..idx]);
             if actual_crc != expected_crc {
                 return Err(HeadChunksError::Corruption {
@@ -2294,7 +2323,15 @@ impl WriteJobQueue {
 }
 
 pub type WriteChunkFn = Arc<
-    dyn Fn(u64, i64, i64, Option<ChunkPayload>, ChunkDiskMapperRef, bool, bool) -> Result<(), HeadChunksError>
+    dyn Fn(
+            u64,
+            i64,
+            i64,
+            Option<ChunkPayload>,
+            ChunkDiskMapperRef,
+            bool,
+            bool,
+        ) -> Result<(), HeadChunksError>
         + Send
         + Sync,
 >;
@@ -2505,11 +2542,12 @@ impl EvtlPos {
         }
         let chk_offset = self.offset;
         self.offset += bytes_to_write;
-        (ChunkDiskMapperRef::new(self.seq as u32, chk_offset as u32), cut_file)
+        (
+            ChunkDiskMapperRef::new(self.seq as u32, chk_offset as u32),
+            cut_file,
+        )
     }
 }
-
-
 
 struct MapperReadState {
     /// Sealed, immutable head chunk files mapped read-only.
@@ -2570,10 +2608,7 @@ impl ChunkDiskMapper {
         for (seq, path) in &files {
             if let Some(prev) = prev_seq {
                 if *seq != prev + 1 {
-                    return Err(HeadChunksError::NonSequentialFiles {
-                        prev,
-                        next: *seq,
-                    });
+                    return Err(HeadChunksError::NonSequentialFiles { prev, next: *seq });
                 }
             }
             prev_seq = Some(*seq);
@@ -2611,14 +2646,22 @@ impl ChunkDiskMapper {
 
         if write_queue_size > 0 {
             let weak = Arc::downgrade(&cdm);
-            let write_fn: WriteChunkFn = Arc::new(move |series_ref, mint, maxt, chk, ref_id, is_ooo, cut_file| {
-                let Some(cdm) = weak.upgrade() else {
-                    return Err(HeadChunksError::Closed);
-                };
-                let payload = chk.expect("chunk payload must be present");
-                cdm.write_chunk_internal(series_ref, mint, maxt, &payload, ref_id, is_ooo, cut_file)
-            });
-            let queue = Arc::new(ChunkWriteQueue::new(queue_metrics, write_queue_size, write_fn));
+            let write_fn: WriteChunkFn = Arc::new(
+                move |series_ref, mint, maxt, chk, ref_id, is_ooo, cut_file| {
+                    let Some(cdm) = weak.upgrade() else {
+                        return Err(HeadChunksError::Closed);
+                    };
+                    let payload = chk.expect("chunk payload must be present");
+                    cdm.write_chunk_internal(
+                        series_ref, mint, maxt, &payload, ref_id, is_ooo, cut_file,
+                    )
+                },
+            );
+            let queue = Arc::new(ChunkWriteQueue::new(
+                queue_metrics,
+                write_queue_size,
+                write_fn,
+            ));
             let _ = cdm.write_queue.set(queue);
         }
         Ok(cdm)
@@ -2729,7 +2772,11 @@ impl ChunkDiskMapper {
         Ok(())
     }
 
-    fn cut_seq_locked(&self, st: &mut MapperWriteState, file_seq: usize) -> Result<(), HeadChunksError> {
+    fn cut_seq_locked(
+        &self,
+        st: &mut MapperWriteState,
+        file_seq: usize,
+    ) -> Result<(), HeadChunksError> {
         self.finalize_cur_file_locked(st, true)?;
         let path = head_chunk_file_path(&self.dir, file_seq);
         let tmp_path = self.dir.join(format!(".{file_seq:06}.tmp"));
@@ -2742,7 +2789,10 @@ impl ChunkDiskMapper {
         #[cfg(unix)]
         {
             let prealloc_len = HEAD_CHUNK_FILE_PREALLOCATION_SIZE as u64;
-            if let Err(e) = f.set_len(prealloc_len).and_then(|()| f.seek(SeekFrom::Start(0))) {
+            if let Err(e) = f
+                .set_len(prealloc_len)
+                .and_then(|()| f.seek(SeekFrom::Start(0)))
+            {
                 drop(f);
                 let _ = fs::remove_file(&tmp_path);
                 return Err(HeadChunksError::Io(e));
@@ -2788,7 +2838,14 @@ impl ChunkDiskMapper {
     where
         F: FnOnce(Result<(), HeadChunksError>) + Send + 'static,
     {
-        self.write_payload(series_ref, mint, maxt, ChunkPayload::Encoded(chunk), is_ooo, callback)
+        self.write_payload(
+            series_ref,
+            mint,
+            maxt,
+            ChunkPayload::Encoded(chunk),
+            is_ooo,
+            callback,
+        )
     }
 
     pub fn write_payload<F>(
@@ -2825,7 +2882,8 @@ impl ChunkDiskMapper {
             }
             return ref_id;
         }
-        let res = self.write_chunk_internal(series_ref, mint, maxt, &payload, ref_id, is_ooo, cut_file);
+        let res =
+            self.write_chunk_internal(series_ref, mint, maxt, &payload, ref_id, is_ooo, cut_file);
         drop(pos);
         callback(res);
         ref_id
@@ -2963,20 +3021,22 @@ impl ChunkDiskMapper {
             });
         }
         let data_start = len_start + ulen;
-        let data_end = data_start
-            .checked_add(data_len)
-            .ok_or_else(|| HeadChunksError::Corruption {
-                dir: dir.to_path_buf(),
-                file_index: seq as i64,
-                message: "chunk data length overflow".to_string(),
-            })?;
-        let chk_end = data_end
-            .checked_add(CRC_SIZE)
-            .ok_or_else(|| HeadChunksError::Corruption {
-                dir: dir.to_path_buf(),
-                file_index: seq as i64,
-                message: "chunk data length overflow".to_string(),
-            })?;
+        let data_end =
+            data_start
+                .checked_add(data_len)
+                .ok_or_else(|| HeadChunksError::Corruption {
+                    dir: dir.to_path_buf(),
+                    file_index: seq as i64,
+                    message: "chunk data length overflow".to_string(),
+                })?;
+        let chk_end =
+            data_end
+                .checked_add(CRC_SIZE)
+                .ok_or_else(|| HeadChunksError::Corruption {
+                    dir: dir.to_path_buf(),
+                    file_index: seq as i64,
+                    message: "chunk data length overflow".to_string(),
+                })?;
         if chk_end > bytes.len() {
             return Err(HeadChunksError::Corruption {
                 dir: dir.to_path_buf(),
@@ -3061,8 +3121,9 @@ impl ChunkDiskMapper {
         if actual_crc != expected_crc {
             return None;
         }
-        let chunk = EncodedChunk::from_bytes(encoding, bytes[rel_data_start..rel_data_end].to_vec())
-            .ok()?;
+        let chunk =
+            EncodedChunk::from_bytes(encoding, bytes[rel_data_start..rel_data_end].to_vec())
+                .ok()?;
         Some(Ok(chunk))
     }
 
@@ -3126,8 +3187,8 @@ impl ChunkDiskMapper {
                 let step = (rel_chk_end - cur_len).min(ACTIVE_PAGE_SIZE);
                 let start = cur_len;
                 heap_buf.resize(start + step, 0);
-                let got =
-                    active_file.read_cached_into(off + start, &mut heap_buf[start..start + step])?;
+                let got = active_file
+                    .read_cached_into(off + start, &mut heap_buf[start..start + step])?;
                 if got < step {
                     return Ok(None);
                 }
@@ -3301,20 +3362,22 @@ impl ChunkDiskMapper {
             });
         }
         let rel_data_start = rel_len + ulen;
-        let rel_data_end = rel_data_start
-            .checked_add(data_len)
-            .ok_or_else(|| HeadChunksError::Corruption {
-                dir: dir.to_path_buf(),
-                file_index: seq as i64,
-                message: "chunk data length overflow".to_string(),
-            })?;
-        let rel_chk_end = rel_data_end
-            .checked_add(CRC_SIZE)
-            .ok_or_else(|| HeadChunksError::Corruption {
-                dir: dir.to_path_buf(),
-                file_index: seq as i64,
-                message: "chunk data length overflow".to_string(),
-            })?;
+        let rel_data_end =
+            rel_data_start
+                .checked_add(data_len)
+                .ok_or_else(|| HeadChunksError::Corruption {
+                    dir: dir.to_path_buf(),
+                    file_index: seq as i64,
+                    message: "chunk data length overflow".to_string(),
+                })?;
+        let rel_chk_end =
+            rel_data_end
+                .checked_add(CRC_SIZE)
+                .ok_or_else(|| HeadChunksError::Corruption {
+                    dir: dir.to_path_buf(),
+                    file_index: seq as i64,
+                    message: "chunk data length overflow".to_string(),
+                })?;
 
         let mut heap_buf;
         let full: &[u8] = if rel_chk_end <= hdr_read {
@@ -3451,9 +3514,9 @@ impl ChunkDiskMapper {
             let is_ooo = (raw_enc_byte & OUT_OF_ORDER_MASK) != 0;
             let stripped_enc = raw_enc_byte & !OUT_OF_ORDER_MASK;
             let encoding = Encoding::from_u8(stripped_enc).unwrap_or(Encoding::None);
-            let Some((data_len, ulen)) = decode_uvarint(
-                &bytes[idx..(idx + MAX_CHUNK_LENGTH_FIELD_SIZE).min(file_end)],
-            ) else {
+            let Some((data_len, ulen)) =
+                decode_uvarint(&bytes[idx..(idx + MAX_CHUNK_LENGTH_FIELD_SIZE).min(file_end)])
+            else {
                 return Err(HeadChunksError::Corruption {
                     dir: dir.to_path_buf(),
                     file_index: seq as i64,
@@ -3466,16 +3529,21 @@ impl ChunkDiskMapper {
                 file_index: seq as i64,
                 message: "chunk data length overflow".to_string(),
             })?;
-            let data_end = idx.checked_add(data_len).ok_or_else(|| HeadChunksError::Corruption {
-                dir: dir.to_path_buf(),
-                file_index: seq as i64,
-                message: "chunk data length overflow".to_string(),
-            })?;
-            let chk_end = data_end.checked_add(CRC_SIZE).ok_or_else(|| HeadChunksError::Corruption {
-                dir: dir.to_path_buf(),
-                file_index: seq as i64,
-                message: "chunk data length overflow".to_string(),
-            })?;
+            let data_end =
+                idx.checked_add(data_len)
+                    .ok_or_else(|| HeadChunksError::Corruption {
+                        dir: dir.to_path_buf(),
+                        file_index: seq as i64,
+                        message: "chunk data length overflow".to_string(),
+                    })?;
+            let chk_end =
+                data_end
+                    .checked_add(CRC_SIZE)
+                    .ok_or_else(|| HeadChunksError::Corruption {
+                        dir: dir.to_path_buf(),
+                        file_index: seq as i64,
+                        message: "chunk data length overflow".to_string(),
+                    })?;
             if data_len < 2 || chk_end > file_end {
                 return Err(HeadChunksError::Corruption {
                     dir: dir.to_path_buf(),
@@ -3527,8 +3595,10 @@ impl ChunkDiskMapper {
     where
         F: FnMut(HeadChunkRecord, u8) -> Result<(), HeadChunksError>,
     {
-        const HDR_PREFIX_LEN: usize =
-            SERIES_REF_SIZE + 2 * MINT_MAXT_SIZE + CHUNK_ENCODING_SIZE + MAX_CHUNK_LENGTH_FIELD_SIZE;
+        const HDR_PREFIX_LEN: usize = SERIES_REF_SIZE
+            + 2 * MINT_MAXT_SIZE
+            + CHUNK_ENCODING_SIZE
+            + MAX_CHUNK_LENGTH_FIELD_SIZE;
         let mut idx = HEAD_CHUNK_FILE_HEADER_SIZE;
         let mut rec_buf = Vec::new();
         while idx < file_end {
@@ -3587,21 +3657,26 @@ impl ChunkDiskMapper {
                 message: "chunk data length overflow".to_string(),
             })?;
             let rel_data_start = 25 + ulen;
-            let rel_data_end = rel_data_start
-                .checked_add(data_len)
-                .ok_or_else(|| HeadChunksError::Corruption {
+            let rel_data_end = rel_data_start.checked_add(data_len).ok_or_else(|| {
+                HeadChunksError::Corruption {
                     dir: dir.to_path_buf(),
                     file_index: seq as i64,
                     message: "chunk data length overflow".to_string(),
-                })?;
-            let rel_chk_end = rel_data_end
-                .checked_add(CRC_SIZE)
-                .ok_or_else(|| HeadChunksError::Corruption {
-                    dir: dir.to_path_buf(),
-                    file_index: seq as i64,
-                    message: "chunk data length overflow".to_string(),
-                })?;
-            if data_len < 2 || start_idx.checked_add(rel_chk_end).is_none_or(|e| e > file_end) {
+                }
+            })?;
+            let rel_chk_end =
+                rel_data_end
+                    .checked_add(CRC_SIZE)
+                    .ok_or_else(|| HeadChunksError::Corruption {
+                        dir: dir.to_path_buf(),
+                        file_index: seq as i64,
+                        message: "chunk data length overflow".to_string(),
+                    })?;
+            if data_len < 2
+                || start_idx
+                    .checked_add(rel_chk_end)
+                    .is_none_or(|e| e > file_end)
+            {
                 return Err(HeadChunksError::Corruption {
                     dir: dir.to_path_buf(),
                     file_index: seq as i64,
@@ -3669,8 +3744,11 @@ impl ChunkDiskMapper {
         let cur_file_offset = st.cur_file_offset;
         let (mmaps_snapshot, active_snapshot) = {
             let r = self.read_path_mtx.read();
-            let mmaps: Vec<(usize, Arc<Mmap>)> =
-                r.mmaps.iter().map(|(&seq, m)| (seq, Arc::clone(m))).collect();
+            let mmaps: Vec<(usize, Arc<Mmap>)> = r
+                .mmaps
+                .iter()
+                .map(|(&seq, m)| (seq, Arc::clone(m)))
+                .collect();
             let active = r
                 .active_file
                 .as_ref()
@@ -3716,7 +3794,8 @@ impl ChunkDiskMapper {
         };
         let cur_has_chunks = {
             let st = self.write_path_mtx.lock();
-            st.cur_file.is_some() && (st.cur_file_offset + st.write_buf.len()) > HEAD_CHUNK_FILE_HEADER_SIZE
+            st.cur_file.is_some()
+                && (st.cur_file_offset + st.write_buf.len()) > HEAD_CHUNK_FILE_HEADER_SIZE
         };
         if cur_has_chunks {
             self.cut_new_file();
@@ -3821,7 +3900,9 @@ mod tests {
         let mut reader = HeadChunksReader::open(dir.path()).unwrap();
         assert_eq!(reader.file_count(), 4);
 
-        reader.truncate_in_place_except(usize::MAX, Some(3)).unwrap();
+        reader
+            .truncate_in_place_except(usize::MAX, Some(3))
+            .unwrap();
         assert!(!reader.has_file(1));
         assert!(!reader.has_file(2));
         assert!(reader.has_file(3));
@@ -3851,7 +3932,10 @@ mod tests {
 
         let reader = HeadChunksReader::open_no_repair(dir.path()).unwrap();
         let err = reader.collect_all_chunks().unwrap_err();
-        assert!(matches!(err, HeadChunksError::Corruption { .. }), "got {err:?}");
+        assert!(
+            matches!(err, HeadChunksError::Corruption { .. }),
+            "got {err:?}"
+        );
     }
 
     #[test]
@@ -3887,7 +3971,9 @@ mod tests {
         #[cfg(not(unix))]
         let expected_cut_len = HEAD_CHUNK_FILE_HEADER_SIZE as u64;
         assert_eq!(
-            fs::metadata(head_chunk_file_path(dir.path(), 2)).unwrap().len(),
+            fs::metadata(head_chunk_file_path(dir.path(), 2))
+                .unwrap()
+                .len(),
             expected_cut_len
         );
         assert!(reader.collect_all_chunks().unwrap().is_empty());
@@ -4066,7 +4152,10 @@ mod tests {
     /// Segment 1 holds a flushed record at mint 1000. A batch writes mint 2000, then cuts for mint
     /// 3000: the cut flushes 2000 into segment 1 and the segment 2 header fails. The rollback
     /// cannot reopen segment 1, so truncating 2000 out of it stays pending with no active file.
-    fn writer_with_pending_rollback(dir: &Path, encoded: &EncodedChunk) -> (HeadChunksWriter, HeadChunksSnapshot) {
+    fn writer_with_pending_rollback(
+        dir: &Path,
+        encoded: &EncodedChunk,
+    ) -> (HeadChunksWriter, HeadChunksSnapshot) {
         let mut w = HeadChunksWriter::with_options(dir, MAX_HEAD_CHUNK_FILE_SIZE, 4096).unwrap();
         w.write_chunk(10, 1000, 1000, encoded, false).unwrap();
         w.flush().unwrap();
@@ -4098,7 +4187,10 @@ mod tests {
         let encoded = one_sample_chunk();
         let (mut w, first) = writer_with_pending_rollback(dir.path(), &encoded);
 
-        assert!(w.take_snapshot().is_err(), "no snapshot may be taken over a pending rollback");
+        assert!(
+            w.take_snapshot().is_err(),
+            "no snapshot may be taken over a pending rollback"
+        );
         assert!(w.pending_rollback.is_some());
         DENY_WRITABLE_REOPEN_FOR_TEST.with(|c| c.set(false));
 
@@ -4148,10 +4240,18 @@ mod tests {
         assert_eq!(keys, [(10, 1000, 1000), (10, 2000, 2000), (11, 4000, 4000)]);
 
         assert!(matches!(w.take_snapshot(), Err(HeadChunksError::Closed)));
-        assert_eq!(fs::read(&seg1).unwrap(), seg1_bytes, "take_snapshot after failed close must not touch segment 1");
+        assert_eq!(
+            fs::read(&seg1).unwrap(),
+            seg1_bytes,
+            "take_snapshot after failed close must not touch segment 1"
+        );
 
         drop(w);
-        assert_eq!(fs::read(&seg1).unwrap(), seg1_bytes, "dropping the old writer must not touch segment 1");
+        assert_eq!(
+            fs::read(&seg1).unwrap(),
+            seg1_bytes,
+            "dropping the old writer must not touch segment 1"
+        );
         let got: Vec<_> = reader
             .collect_all_chunks()
             .unwrap()
@@ -4236,7 +4336,10 @@ mod tests {
         let _ = cdm.write_chunk(1, 1000, 1000, encoded, false, move |res| {
             *cb_res2.lock() = Some(res);
         });
-        let got = cb_res.lock().take().expect("callback must be invoked on closed queue");
+        let got = cb_res
+            .lock()
+            .take()
+            .expect("callback must be invoked on closed queue");
         assert!(matches!(got, Err(HeadChunksError::Closed)));
     }
 
@@ -4253,13 +4356,23 @@ mod tests {
             {
                 let mut app = xc.appender().unwrap();
                 for s in 0..40i64 {
-                    app.append(0, (i as i64) * 1000 + s * 10, (i as f64) + (s as f64) * 0.25)
-                        .unwrap();
+                    app.append(
+                        0,
+                        (i as i64) * 1000 + s * 10,
+                        (i as f64) + (s as f64) * 0.25,
+                    )
+                    .unwrap();
                 }
             }
             let enc = EncodedChunk::Xor(xc);
             let r = w
-                .write_chunk(i + 1, (i as i64) * 1000, (i as i64) * 1000 + 390, &enc, false)
+                .write_chunk(
+                    i + 1,
+                    (i as i64) * 1000,
+                    (i as i64) * 1000 + 390,
+                    &enc,
+                    false,
+                )
                 .unwrap();
             refs_and_chunks.push((r, enc));
             i += 1;
@@ -4289,7 +4402,8 @@ mod tests {
             })
             .expect("must have a chunk straddling the page 0 -> page 1 boundary");
 
-        let mut reader = HeadChunksReader::open_no_repair_with_active(dir.path(), active_seq).unwrap();
+        let mut reader =
+            HeadChunksReader::open_no_repair_with_active(dir.path(), active_seq).unwrap();
         let active_reads = |r: &HeadChunksReader| r.active_file.as_ref().unwrap().1.disk_reads();
 
         // Cold pass populates full pages 0 and 1.
@@ -4301,8 +4415,14 @@ mod tests {
         // Warm pass (F9): both the interior record and the cross-page record spanning two resident
         // full pages must perform ZERO additional disk preads.
         let reads_before_warm = active_reads(&reader);
-        assert_eq!(reader.chunk(refs_and_chunks[interior_idx].0).unwrap(), refs_and_chunks[interior_idx].1);
-        assert_eq!(reader.chunk(refs_and_chunks[straddle_idx].0).unwrap(), refs_and_chunks[straddle_idx].1);
+        assert_eq!(
+            reader.chunk(refs_and_chunks[interior_idx].0).unwrap(),
+            refs_and_chunks[interior_idx].1
+        );
+        assert_eq!(
+            reader.chunk(refs_and_chunks[straddle_idx].0).unwrap(),
+            refs_and_chunks[straddle_idx].1
+        );
         for (r, exp) in &refs_and_chunks {
             let off = r.unpack().1 as usize;
             if off + 512 <= 2 * ACTIVE_PAGE_SIZE {
@@ -4340,12 +4460,15 @@ mod tests {
         // invalidation BEFORE refresh AND replacement payload at the same offset.
         let snap = w.take_snapshot().unwrap();
         let tail_chunk_a = one_sample_chunk();
-        let tail_ref1 = w.write_chunk(9991, 10_000, 10_000, &tail_chunk_a, false).unwrap();
+        let tail_ref1 = w
+            .write_chunk(9991, 10_000, 10_000, &tail_chunk_a, false)
+            .unwrap();
         let tail_page = (tail_ref1.unpack().1 as usize) >> ACTIVE_PAGE_SHIFT;
         let fill_target = (tail_page + 1) * ACTIVE_PAGE_SIZE + 1024;
         let mut seq_i = 10_000u64;
         while w.offset < fill_target {
-            w.write_chunk(seq_i, 10_000, 10_000, &tail_chunk_a, false).unwrap();
+            w.write_chunk(seq_i, 10_000, 10_000, &tail_chunk_a, false)
+                .unwrap();
             seq_i += 1;
         }
         w.flush().unwrap();
@@ -4394,11 +4517,17 @@ mod tests {
             "writer rollback_gen bump must immediately invalidate independent active reader cache"
         );
         assert!(
-            matches!(reader.chunk(tail_ref1), Err(HeadChunksError::Corruption { .. })),
+            matches!(
+                reader.chunk(tail_ref1),
+                Err(HeadChunksError::Corruption { .. })
+            ),
             "rolled-back active chunk must not be served from cache before refresh (reader)"
         );
         assert!(
-            matches!(reader2.chunk(tail_ref1), Err(HeadChunksError::Corruption { .. })),
+            matches!(
+                reader2.chunk(tail_ref1),
+                Err(HeadChunksError::Corruption { .. })
+            ),
             "rolled-back active chunk must not be served from cache before refresh (reader2)"
         );
 
@@ -4414,7 +4543,10 @@ mod tests {
         let reused_ref = w
             .write_chunk(9991, 77_000, 78_000, &replacement_chunk, false)
             .unwrap();
-        assert_eq!(reused_ref, tail_ref1, "writer must reuse exact rolled-back offset");
+        assert_eq!(
+            reused_ref, tail_ref1,
+            "writer must reuse exact rolled-back offset"
+        );
         w.flush().unwrap();
         assert_eq!(
             reader.chunk(reused_ref).unwrap(),
@@ -4427,10 +4559,15 @@ mod tests {
             "reused offset must return replacement payload even before refresh (reader2)"
         );
 
-        reader.refresh_in_place_with_active(w.active_file_seq()).unwrap();
+        reader
+            .refresh_in_place_with_active(w.active_file_seq())
+            .unwrap();
         assert_eq!(reader.chunk(reused_ref).unwrap(), replacement_chunk);
         // Earlier chunks before `snap` remain readable.
-        assert_eq!(reader.chunk(refs_and_chunks[0].0).unwrap(), refs_and_chunks[0].1);
+        assert_eq!(
+            reader.chunk(refs_and_chunks[0].0).unwrap(),
+            refs_and_chunks[0].1
+        );
         assert_eq!(
             reader.chunk(refs_and_chunks.last().unwrap().0).unwrap(),
             refs_and_chunks.last().unwrap().1
@@ -4591,7 +4728,8 @@ mod tests {
             let first_ref = w.write_chunk(1, 10_000, 20_000, &chunk_a, false).unwrap();
             let mut seq_i = 2u64;
             while w.offset < ACTIVE_PAGE_SIZE + 4096 {
-                w.write_chunk(seq_i, 10_000, 20_000, &chunk_a, false).unwrap();
+                w.write_chunk(seq_i, 10_000, 20_000, &chunk_a, false)
+                    .unwrap();
                 seq_i += 1;
             }
             w.flush().unwrap();
@@ -4602,7 +4740,10 @@ mod tests {
         // Open active reader with NO in-process writer coordinate (simulating a second process).
         let reader = HeadChunksReader::open_no_repair_with_active(dir.path(), Some(1)).unwrap();
         let af = &reader.active_file.as_ref().unwrap().1;
-        assert!(af.coord.is_none(), "reader must be uncoordinated after writer drop");
+        assert!(
+            af.coord.is_none(),
+            "reader must be uncoordinated after writer drop"
+        );
 
         assert_eq!(reader.chunk(target_ref).unwrap(), chunk_a);
         assert_eq!(
@@ -4626,7 +4767,8 @@ mod tests {
         {
             let seg_path = head_chunk_file_path(dir.path(), 1);
             let mut f = OpenOptions::new().write(true).open(&seg_path).unwrap();
-            f.seek(SeekFrom::Start(target_ref.unpack().1 as u64)).unwrap();
+            f.seek(SeekFrom::Start(target_ref.unpack().1 as u64))
+                .unwrap();
             f.write_all(&repl_bytes).unwrap();
             f.flush().unwrap();
         }

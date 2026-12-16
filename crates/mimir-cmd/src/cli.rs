@@ -4,7 +4,9 @@
 //! - github.com/grafana/mimir/cmd/mimir/main.go
 //! - github.com/grafana/mimir/pkg/util/yaml.go (`DiffConfig`)
 
-use mimir_config::schema::{FieldKind, SchemaBlock, SchemaField, EXTRA_TOP_BLOCKS, HIDDEN_TOP_BLOCKS};
+use mimir_config::schema::{
+    FieldKind, SchemaBlock, SchemaField, EXTRA_TOP_BLOCKS, HIDDEN_TOP_BLOCKS,
+};
 use mimir_config::{
     format_go_duration, format_modules, format_version, parse_cli_and_load_config,
     parse_cli_and_load_config_test_mode, CliAction, ConfigError, GoDuration, MimirConfig,
@@ -138,11 +140,18 @@ pub fn effective_config_yaml(cfg: &MimirConfig) -> Value {
     for block in EXTRA_TOP_BLOCKS.iter().chain(HIDDEN_TOP_BLOCKS.iter()) {
         let existing = cfg.extra_sections.get(block.name);
         let merged = build_block_yaml(block, existing, cfg);
-        root_map.insert(Value::String(block.name.to_string()), Value::Mapping(merged));
+        root_map.insert(
+            Value::String(block.name.to_string()),
+            Value::Mapping(merged),
+        );
     }
 
     for name in cfg.extra_sections.keys() {
-        if EXTRA_TOP_BLOCKS.iter().chain(HIDDEN_TOP_BLOCKS.iter()).any(|b| b.name == name) {
+        if EXTRA_TOP_BLOCKS
+            .iter()
+            .chain(HIDDEN_TOP_BLOCKS.iter())
+            .any(|b| b.name == name)
+        {
             continue;
         }
         if let Some(v) = root_map.get_mut(Value::String(name.clone())) {
@@ -169,11 +178,7 @@ pub fn dump_yaml(cfg: &MimirConfig) -> String {
     }
 }
 
-fn build_block_yaml(
-    block: &SchemaBlock,
-    yaml_val: Option<&Value>,
-    cfg: &MimirConfig,
-) -> Mapping {
+fn build_block_yaml(block: &SchemaBlock, yaml_val: Option<&Value>, cfg: &MimirConfig) -> Mapping {
     let mut out = Mapping::new();
     let yaml_map = yaml_val.and_then(Value::as_mapping);
 
@@ -201,9 +206,7 @@ fn build_block_yaml(
             if explicit.is_null() {
                 match field.kind {
                     FieldKind::StringList => Value::Sequence(Vec::new()),
-                    FieldKind::Other if field.default_str == "{}" => {
-                        Value::Mapping(Mapping::new())
-                    }
+                    FieldKind::Other if field.default_str == "{}" => Value::Mapping(Mapping::new()),
                     _ => field_default_yaml_value(field),
                 }
             } else {
@@ -317,7 +320,10 @@ fn default_yaml_value(kind: FieldKind, default_str: &str) -> Value {
                 Value::Sequence(Vec::new())
             } else {
                 Value::Sequence(
-                    default_str.split(',').map(|s| Value::String(s.to_string())).collect(),
+                    default_str
+                        .split(',')
+                        .map(|s| Value::String(s.to_string()))
+                        .collect(),
                 )
             }
         }
@@ -466,7 +472,12 @@ usage_tracker:
         // Empty secrets render as "" (flagext.Secret) / null (prometheus config.Secret).
         assert!(out.contains("sasl_msk_iam_secret_key: \"\""));
         // yaml.v3 layout: 4-space indentation.
-        assert!(out.contains("\ningest_storage:\n    enabled: false\n    kafka:\n        backend: kafka\n"), "{out}");
+        assert!(
+            out.contains(
+                "\ningest_storage:\n    enabled: false\n    kafka:\n        backend: kafka\n"
+            ),
+            "{out}"
+        );
         assert!(out.contains("key: null"));
         // `service_account_token` is `omitempty` in Go.
         assert!(!out.contains("service_account_token:"));

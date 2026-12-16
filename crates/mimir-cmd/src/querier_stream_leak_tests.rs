@@ -190,7 +190,9 @@ type BoxedStream<T> =
     Pin<Box<dyn tokio_stream::Stream<Item = Result<T, tonic::Status>> + Send + 'static>>;
 
 fn unimplemented<T>() -> Result<tonic::Response<T>, tonic::Status> {
-    Err(tonic::Status::unimplemented("not used by the stream lifecycle tests"))
+    Err(tonic::Status::unimplemented(
+        "not used by the stream lifecycle tests",
+    ))
 }
 
 #[tonic::async_trait]
@@ -231,7 +233,9 @@ impl Ingester for FakeIngester {
                 headers.push(QueryStreamSeries {
                     labels: series_labels(metric, i)
                         .into_iter()
-                        .map(|(name, value)| mimir_proto::cortexpb::LabelPair::from_strs(name, value))
+                        .map(|(name, value)| {
+                            mimir_proto::cortexpb::LabelPair::from_strs(name, value)
+                        })
                         .collect(),
                     chunk_count: 1,
                 });
@@ -445,7 +449,11 @@ impl StoreGateway for FakeStoreGateway {
             )
         }));
         let (min_t, max_t, data) = xor_samples(now_ms(), 10);
-        let reply = |result| Ok(SeriesResponse { result: Some(result) });
+        let reply = |result| {
+            Ok(SeriesResponse {
+                result: Some(result),
+            })
+        };
 
         let mut series = Vec::new();
         for metric in &metrics {
@@ -480,7 +488,9 @@ impl StoreGateway for FakeStoreGateway {
         ];
         for (index, labels) in series.iter().enumerate() {
             if labels[0].1 == FAILING_METRIC && index > 0 {
-                messages.push(Err(tonic::Status::internal("injected store-gateway failure")));
+                messages.push(Err(tonic::Status::internal(
+                    "injected store-gateway failure",
+                )));
                 break;
             }
             messages.push(reply(Reply::StreamingChunks(StreamingChunksBatch {
@@ -714,7 +724,11 @@ fn store_queryable(
         .unwrap();
     let compartment = BlocksStoreCompartment::from_arcs(
         Arc::new(FixedFinder(block)),
-        Arc::new(FixedStores { client, addr, block }),
+        Arc::new(FixedStores {
+            client,
+            addr,
+            block,
+        }),
     );
     let limits = Arc::new(StoreLimits {
         overrides: overrides.clone(),
@@ -724,7 +738,10 @@ fn store_queryable(
             vec![compartment],
             MimirConfig::default().compartments.clone(),
             Arc::new(NopDynamicReplication::new(1)),
-            Arc::new(BlocksConsistency::new(Duration::from_secs(3 * 60), Some(registry))),
+            Arc::new(BlocksConsistency::new(
+                Duration::from_secs(3 * 60),
+                Some(registry),
+            )),
             limits,
             Duration::ZERO,
             256,
@@ -843,7 +860,10 @@ async fn run_query(
         worker,
     )
     .await;
-    (response.code, String::from_utf8_lossy(&response.body).into_owned())
+    (
+        response.code,
+        String::from_utf8_lossy(&response.body).into_owned(),
+    )
 }
 
 /// Every server-side stream must be released shortly after the query is over.
@@ -888,7 +908,12 @@ const QUERY_SHAPES: [&str; 8] = [
 // Ingester
 // ---------------------------------------------------------------------------------------------
 
-fn ingester_fixture(engine: &str, probe: &IngesterProbe, addr: SocketAddr, limits: LimitsConfig) -> Fixture {
+fn ingester_fixture(
+    engine: &str,
+    probe: &IngesterProbe,
+    addr: SocketAddr,
+    limits: LimitsConfig,
+) -> Fixture {
     let _ = probe;
     let overrides = Overrides::new(limits.clone());
     fixture(
@@ -952,7 +977,11 @@ async fn ingester_streams_are_released_when_the_worker_cancels_mid_flight() {
     let addr = serve_ingester(FakeIngester(probe.clone())).await;
     for engine in ENGINES {
         let fixture = ingester_fixture(engine, &probe, addr, LimitsConfig::default());
-        for query in ["sum(soak_gauge)", "topk(1, soak_gauge)", "soak_gauge + on(i) soak_requests_total"] {
+        for query in [
+            "sum(soak_gauge)",
+            "topk(1, soak_gauge)",
+            "soak_gauge + on(i) soak_requests_total",
+        ] {
             probe.set(Behavior::slow());
             let before = probe.started.load(Ordering::SeqCst);
             let worker = WorkerContext::background();
@@ -970,7 +999,10 @@ async fn ingester_streams_are_released_when_the_worker_cancels_mid_flight() {
             };
             wait_started(&probe.started, before + 1).await;
             tokio::time::sleep(Duration::from_millis(150)).await;
-            assert!(probe.open.load(Ordering::SeqCst) > 0, "{engine} {query}: no open stream");
+            assert!(
+                probe.open.load(Ordering::SeqCst) > 0,
+                "{engine} {query}: no open stream"
+            );
             let cancelled_at = Instant::now();
             worker.cancel("context canceled");
             let response = tokio::time::timeout(Duration::from_secs(5), task)
@@ -995,10 +1027,16 @@ async fn ingester_streams_are_released_on_query_timeout() {
         let (code, body) = run_query(&fixture, "sum(soak_gauge)", "&timeout=300ms", None).await;
         if engine == "prometheus" {
             assert_eq!(code, 503, "{engine}: {body}");
-            assert!(body.contains("query timed out in query execution"), "{engine}: {body}");
+            assert!(
+                body.contains("query timed out in query execution"),
+                "{engine}: {body}"
+            );
         } else {
             assert_eq!(code, 500, "{engine}: {body}");
-            assert!(body.contains("context deadline exceeded"), "{engine}: {body}");
+            assert!(
+                body.contains("context deadline exceeded"),
+                "{engine}: {body}"
+            );
         }
         assert!(started.elapsed() < Duration::from_secs(2), "{engine}");
         assert_drained(&probe.open, engine).await;
@@ -1018,7 +1056,10 @@ async fn ingester_streams_are_released_when_the_http_request_is_dropped() {
             run_query(&fixture, "sum(soak_gauge)", "", None),
         )
         .await;
-        assert!(abandoned.is_err(), "{engine}: the slow query must still be running");
+        assert!(
+            abandoned.is_err(),
+            "{engine}: the slow query must still be running"
+        );
         assert!(probe.started.load(Ordering::SeqCst) > before, "{engine}");
         assert_drained(&probe.open, engine).await;
     }
@@ -1045,7 +1086,8 @@ fn client_request_count(registry: &Registry, status_code: &str) -> u64 {
                     .map(|l| l.get_value().to_string())
                     .unwrap_or_default()
             };
-            label("operation") == "/gatewaypb.StoreGateway/Series" && label("status_code") == status_code
+            label("operation") == "/gatewaypb.StoreGateway/Series"
+                && label("status_code") == status_code
         })
         .map(|metric| metric.get_histogram().get_sample_count())
         .sum()
@@ -1097,8 +1139,15 @@ async fn completed_store_gateway_streams_are_recorded_as_2xx() {
         let (code, body) = run_query(&fixture, "sum(soak_gauge)", "", None).await;
         assert_eq!(code, 200, "{engine}: {body}");
         assert_drained(&probe.open, engine).await;
-        assert!(client_request_count(&fixture.registry, "2xx") >= 1, "{engine}");
-        assert_eq!(client_request_count(&fixture.registry, "cancel"), 0, "{engine}");
+        assert!(
+            client_request_count(&fixture.registry, "2xx") >= 1,
+            "{engine}"
+        );
+        assert_eq!(
+            client_request_count(&fixture.registry, "cancel"),
+            0,
+            "{engine}"
+        );
     }
 }
 
@@ -1108,7 +1157,11 @@ async fn store_gateway_streams_are_released_and_recorded_as_cancel_when_the_work
     let addr = serve_store_gateway(FakeStoreGateway(probe.clone())).await;
     for engine in ENGINES {
         let fixture = store_fixture(engine, &probe, addr, LimitsConfig::default()).await;
-        for query in ["sum(soak_gauge)", "topk(1, soak_gauge)", "soak_gauge + on(i) soak_requests_total"] {
+        for query in [
+            "sum(soak_gauge)",
+            "topk(1, soak_gauge)",
+            "soak_gauge + on(i) soak_requests_total",
+        ] {
             probe.set(Behavior::slow());
             let before = probe.started.load(Ordering::SeqCst);
             let cancels_before = client_request_count(&fixture.registry, "cancel");
@@ -1127,7 +1180,10 @@ async fn store_gateway_streams_are_released_and_recorded_as_cancel_when_the_work
             };
             wait_started(&probe.started, before + 1).await;
             tokio::time::sleep(Duration::from_millis(150)).await;
-            assert!(probe.open.load(Ordering::SeqCst) > 0, "{engine} {query}: no open stream");
+            assert!(
+                probe.open.load(Ordering::SeqCst) > 0,
+                "{engine} {query}: no open stream"
+            );
             worker.cancel("context canceled");
             let response = tokio::time::timeout(Duration::from_secs(5), task)
                 .await
@@ -1163,9 +1219,15 @@ async fn store_gateway_streams_are_released_when_a_series_limit_aborts_the_query
         let started = Instant::now();
         let (code, body) = run_query(&fixture, "sum(soak_gauge)", "", None).await;
         assert_ne!(code, 200, "{engine}: {body}");
-        assert!(started.elapsed() < Duration::from_secs(1), "{engine}: {body}");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{engine}: {body}"
+        );
         assert_drained(&probe.open, engine).await;
-        assert!(client_request_count(&fixture.registry, "cancel") >= 1, "{engine}");
+        assert!(
+            client_request_count(&fixture.registry, "cancel") >= 1,
+            "{engine}"
+        );
     }
 }
 
@@ -1179,11 +1241,20 @@ async fn store_gateway_streams_are_released_on_query_timeout_and_dropped_request
         let (code, body) = run_query(&fixture, "sum(soak_gauge)", "&timeout=300ms", None).await;
         if engine == "prometheus" {
             assert_eq!(code, 503, "{engine}: {body}");
-            assert!(body.contains("query timed out in query execution"), "{engine}: {body}");
+            assert!(
+                body.contains("query timed out in query execution"),
+                "{engine}: {body}"
+            );
         } else {
             assert_eq!(code, 500, "{engine}: {body}");
-            assert!(body.contains("\"errorType\":\"internal\""), "{engine}: {body}");
-            assert!(body.contains("context deadline exceeded"), "{engine}: {body}");
+            assert!(
+                body.contains("\"errorType\":\"internal\""),
+                "{engine}: {body}"
+            );
+            assert!(
+                body.contains("context deadline exceeded"),
+                "{engine}: {body}"
+            );
         }
         assert_drained(&probe.open, &format!("{engine} timeout")).await;
 
@@ -1193,7 +1264,10 @@ async fn store_gateway_streams_are_released_on_query_timeout_and_dropped_request
             run_query(&fixture, "sum(soak_gauge)", "", None),
         )
         .await;
-        assert!(abandoned.is_err(), "{engine}: the slow query must still be running");
+        assert!(
+            abandoned.is_err(),
+            "{engine}: the slow query must still be running"
+        );
         assert!(probe.started.load(Ordering::SeqCst) > before, "{engine}");
         assert_drained(&probe.open, &format!("{engine} dropped request")).await;
     }
@@ -1237,7 +1311,8 @@ mod real_store {
 
     impl DelayStore {
         pub fn set_delay(&self, delay: Duration) {
-            self.delay_ms.store(delay.as_millis() as u64, Ordering::SeqCst);
+            self.delay_ms
+                .store(delay.as_millis() as u64, Ordering::SeqCst);
         }
     }
 
@@ -1277,13 +1352,20 @@ mod real_store {
         fn list(&self, p: Option<&ObjPath>) -> BoxStream<'_, object_store::Result<ObjectMeta>> {
             self.inner.list(p)
         }
-        async fn list_with_delimiter(&self, p: Option<&ObjPath>) -> object_store::Result<ListResult> {
+        async fn list_with_delimiter(
+            &self,
+            p: Option<&ObjPath>,
+        ) -> object_store::Result<ListResult> {
             self.inner.list_with_delimiter(p).await
         }
         async fn copy(&self, from: &ObjPath, to: &ObjPath) -> object_store::Result<()> {
             self.inner.copy(from, to).await
         }
-        async fn copy_if_not_exists(&self, from: &ObjPath, to: &ObjPath) -> object_store::Result<()> {
+        async fn copy_if_not_exists(
+            &self,
+            from: &ObjPath,
+            to: &ObjPath,
+        ) -> object_store::Result<()> {
             self.inner.copy_if_not_exists(from, to).await
         }
     }
@@ -1319,7 +1401,10 @@ mod real_store {
                     })
                     .collect();
                 series.push((
-                    TsdbLabels::from_pairs([("__name__", metric), ("i", format!("{i:03}").as_str())]),
+                    TsdbLabels::from_pairs([
+                        ("__name__", metric),
+                        ("i", format!("{i:03}").as_str()),
+                    ]),
                     samples,
                 ));
             }
@@ -1349,7 +1434,10 @@ mod real_store {
         .unwrap();
         let block_dir = stage.path().join(meta.ulid.to_string());
         let user_bucket = bucket.for_user(TENANT);
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async {
             let mut shipped = ShipperBlockMeta::read_from_dir(&block_dir).unwrap();
             shipped.compaction.sources = vec![meta.ulid];
@@ -1357,7 +1445,10 @@ mod real_store {
             mimir_storage::shipper::upload_block(&user_bucket, &block_dir, Some(shipped))
                 .await
                 .unwrap();
-            let (index, partials) = Updater::new(&user_bucket, "", 1, 1).update_index(None).await.unwrap();
+            let (index, partials) = Updater::new(&user_bucket, "", 1, 1)
+                .update_index(None)
+                .await
+                .unwrap();
             assert!(partials.is_empty());
             write_index(&user_bucket, "", &index).await.unwrap();
         });
@@ -1404,7 +1495,11 @@ mod real_store {
             .iter()
             .filter(|family| family.get_name() == "cortex_bucket_stores_gate_queries_in_flight")
             .flat_map(|family| family.get_metric().iter())
-            .filter(|m| m.get_label().iter().any(|l| l.get_name() == "gate" && l.get_value() == "query"))
+            .filter(|m| {
+                m.get_label()
+                    .iter()
+                    .any(|l| l.get_name() == "gate" && l.get_value() == "query")
+            })
             .map(|m| m.get_gauge().get_value())
             .sum()
     }
@@ -1417,7 +1512,10 @@ mod real_store {
     impl tokio_stream::Stream for CountedSeries {
         type Item = Result<mimir_proto::storepb::SeriesResponse, tonic::Status>;
 
-        fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        fn poll_next(
+            mut self: Pin<&mut Self>,
+            cx: &mut TaskContext<'_>,
+        ) -> Poll<Option<Self::Item>> {
             self.inner.as_mut().poll_next(cx)
         }
     }
@@ -1448,14 +1546,16 @@ mod real_store {
         async fn label_names(
             &self,
             _request: tonic::Request<mimir_proto::storepb::LabelNamesRequest>,
-        ) -> Result<tonic::Response<mimir_proto::storepb::LabelNamesResponse>, tonic::Status> {
+        ) -> Result<tonic::Response<mimir_proto::storepb::LabelNamesResponse>, tonic::Status>
+        {
             unimplemented()
         }
 
         async fn label_values(
             &self,
             _request: tonic::Request<mimir_proto::storepb::LabelValuesRequest>,
-        ) -> Result<tonic::Response<mimir_proto::storepb::LabelValuesResponse>, tonic::Status> {
+        ) -> Result<tonic::Response<mimir_proto::storepb::LabelValuesResponse>, tonic::Status>
+        {
             unimplemented()
         }
 
@@ -1477,7 +1577,6 @@ mod real_store {
             unimplemented()
         }
     }
-
 }
 
 async fn assert_gate_drained(registry: &Registry, context: &str) {
@@ -1494,7 +1593,9 @@ async fn assert_gate_drained(registry: &Registry, context: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_bucket_stores_release_the_query_gate_and_unload_blocks_after_abandoned_queries() {
-    let real = tokio::task::spawn_blocking(real_store::real_stores).await.unwrap();
+    let real = tokio::task::spawn_blocking(real_store::real_stores)
+        .await
+        .unwrap();
     let open = Arc::new(AtomicUsize::new(0));
     let started = Arc::new(AtomicUsize::new(0));
     let addr = serve_store_gateway(real_store::RealStoreGateway {
@@ -1510,7 +1611,12 @@ async fn real_bucket_stores_release_the_query_gate_and_unload_blocks_after_aband
         let store = store_queryable(addr, real.block, &overrides, &client_registry);
         let fixture = fixture(engine, None, store, true, LimitsConfig::default());
 
-        for query in ["sum(soak_gauge)", "count(soak_requests_total)", "topk(1, soak_gauge)", "absent(other_metric)"] {
+        for query in [
+            "sum(soak_gauge)",
+            "count(soak_requests_total)",
+            "topk(1, soak_gauge)",
+            "absent(other_metric)",
+        ] {
             let (code, body) = run_query(&fixture, query, "", None).await;
             assert_eq!(code, 200, "{engine} {query}: {body}");
             assert_drained(&open, &format!("{engine} {query}")).await;
@@ -1550,11 +1656,20 @@ async fn real_bucket_stores_release_the_query_gate_and_unload_blocks_after_aband
         let (code, body) = run_query(&fixture, "sum(soak_gauge)", "&timeout=100ms", None).await;
         if engine == "prometheus" {
             assert_eq!(code, 503, "{engine}: {body}");
-            assert!(body.contains("query timed out in query execution"), "{engine}: {body}");
+            assert!(
+                body.contains("query timed out in query execution"),
+                "{engine}: {body}"
+            );
         } else {
             assert_eq!(code, 500, "{engine}: {body}");
-            assert!(body.contains("\"errorType\":\"internal\""), "{engine}: {body}");
-            assert!(body.contains("context deadline exceeded"), "{engine}: {body}");
+            assert!(
+                body.contains("\"errorType\":\"internal\""),
+                "{engine}: {body}"
+            );
+            assert!(
+                body.contains("context deadline exceeded"),
+                "{engine}: {body}"
+            );
         }
         assert_drained(&open, &format!("{engine} timeout")).await;
         assert_gate_drained(&real.registry, &format!("{engine} timeout")).await;
@@ -1564,7 +1679,10 @@ async fn real_bucket_stores_release_the_query_gate_and_unload_blocks_after_aband
             run_query(&fixture, "sum(soak_gauge)", "", None),
         )
         .await;
-        assert!(abandoned.is_err(), "{engine}: the delayed query must still be running");
+        assert!(
+            abandoned.is_err(),
+            "{engine}: the delayed query must still be running"
+        );
         assert_drained(&open, &format!("{engine} dropped request")).await;
         assert_gate_drained(&real.registry, &format!("{engine} dropped request")).await;
         real.delay.set_delay(Duration::ZERO);
@@ -1668,7 +1786,8 @@ async fn real_ingester_flush_completes_after_mixed_query_shapes_and_cancellation
     let mut blocks_cfg = mimir_config::BlocksStorageConfig::default();
     blocks_cfg.tsdb.dir = tmp.path().join("tsdb").to_string_lossy().into_owned();
     blocks_cfg.bucket.backend_cfg.backend = "filesystem".to_string();
-    blocks_cfg.bucket.backend_cfg.filesystem.dir = tmp.path().join("bucket").to_string_lossy().into_owned();
+    blocks_cfg.bucket.backend_cfg.filesystem.dir =
+        tmp.path().join("bucket").to_string_lossy().into_owned();
     blocks_cfg.tsdb.head_compaction_interval_jitter_enabled = false;
     blocks_cfg.tsdb.ship_concurrency = 1;
     blocks_cfg.tsdb.ship_interval = mimir_config::GoDuration::from_mins(1);
@@ -1768,7 +1887,11 @@ async fn real_ingester_flush_completes_after_mixed_query_shapes_and_cancellation
                         1 => Some(Duration::from_millis(3 + n as u64)),
                         _ => None,
                     };
-                    let extra = if (round + n) % 5 == 0 { "&timeout=1ms" } else { "" };
+                    let extra = if (round + n) % 5 == 0 {
+                        "&timeout=1ms"
+                    } else {
+                        ""
+                    };
                     if let Some(after) = cancel_after {
                         let worker = worker.clone();
                         tokio::spawn(async move {

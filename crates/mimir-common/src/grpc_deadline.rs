@@ -32,7 +32,9 @@ pub fn decode_timeout(s: &str) -> Result<Duration, String> {
     let digits = &s[..size - 1];
     // strconv.ParseUint(digits, 10, 64): ASCII digits only, no sign.
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("strconv.ParseUint: parsing {digits:?}: invalid syntax"));
+        return Err(format!(
+            "strconv.ParseUint: parsing {digits:?}: invalid syntax"
+        ));
     }
     let n = u128::from(
         digits
@@ -60,7 +62,10 @@ mod tests {
         assert_eq!(decode_timeout("1S"), Ok(Duration::from_secs(1)));
         assert_eq!(decode_timeout("2M"), Ok(Duration::from_secs(120)));
         assert_eq!(decode_timeout("1H"), Ok(Duration::from_secs(3600)));
-        assert_eq!(decode_timeout("99999999H"), Ok(Duration::from_nanos(i64::MAX as u64)));
+        assert_eq!(
+            decode_timeout("99999999H"),
+            Ok(Duration::from_nanos(i64::MAX as u64))
+        );
         assert_eq!(
             decode_timeout("1000000000S"),
             Err("transport: timeout string is too long: \"1000000000S\"".to_string())

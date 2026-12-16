@@ -56,19 +56,35 @@ struct Twin {
 impl Twin {
     fn new(name: &str) -> Self {
         let go_src = repo_root().join(format!("target/go-{name}"));
-        assert!(go_src.exists(), "missing Go reference binary {}", go_src.display());
+        assert!(
+            go_src.exists(),
+            "missing Go reference binary {}",
+            go_src.display()
+        );
         let rust_src = rust_bin_path(name);
-        assert!(rust_src.exists(), "missing Rust binary {}", rust_src.display());
+        assert!(
+            rust_src.exists(),
+            "missing Rust binary {}",
+            rust_src.display()
+        );
         let dirs = tempfile::tempdir().expect("tempdir");
-        let (go_dir, rust_dir, work) =
-            (dirs.path().join("g"), dirs.path().join("r"), dirs.path().join("w"));
+        let (go_dir, rust_dir, work) = (
+            dirs.path().join("g"),
+            dirs.path().join("r"),
+            dirs.path().join("w"),
+        );
         for d in [&go_dir, &rust_dir, &work] {
             std::fs::create_dir_all(d).expect("mkdir");
         }
         let (go, rust) = (go_dir.join(name), rust_dir.join(name));
         std::os::unix::fs::symlink(&go_src, &go).expect("symlink go");
         std::os::unix::fs::symlink(&rust_src, &rust).expect("symlink rust");
-        Self { _dirs: dirs, go, rust, work }
+        Self {
+            _dirs: dirs,
+            go,
+            rust,
+            work,
+        }
     }
 
     fn file(&self, name: &str, content: &str) -> String {
@@ -88,8 +104,13 @@ impl Twin {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let out = cmd.output().unwrap_or_else(|e| panic!("run {}: {e}", bin.display()));
-        let dir = bin.parent().map(|p| p.display().to_string()).unwrap_or_default();
+        let out = cmd
+            .output()
+            .unwrap_or_else(|e| panic!("run {}: {e}", bin.display()));
+        let dir = bin
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         let norm = |b: &[u8]| normalize(&String::from_utf8_lossy(b).replace(&dir, "<bin>"));
         Outcome {
             code: out.status.code().unwrap_or(-1),
@@ -237,7 +258,10 @@ fn mimir_strict_yaml_rejects_unknown_fields_in_every_section() {
         "runtime_config",
         "usage_stats",
     ] {
-        let f = t.file(&format!("{section}.yaml"), &format!("{section}:\n  zzz_bogus: 1\n"));
+        let f = t.file(
+            &format!("{section}.yaml"),
+            &format!("{section}:\n  zzz_bogus: 1\n"),
+        );
         let cfg = format!("-config.file={f}");
         let out = t.assert_same(&["-print.config", &cfg], &[]);
         assert_ne!(out.code, 0, "unknown field in {section} must be rejected");
@@ -257,7 +281,10 @@ fn mimir_env_expansion_and_common_inheritance() {
     );
     let cfg = format!("-config.file={f}");
     t.assert_same(&["-print.config", &cfg, "-config.expand-env"], &[]);
-    t.assert_same(&["-print.config", &cfg, "-config.expand-env"], &[("KV", "consul"), ("RF", "5")]);
+    t.assert_same(
+        &["-print.config", &cfg, "-config.expand-env"],
+        &[("KV", "consul"), ("RF", "5")],
+    );
     t.assert_same(&["-print.config", &cfg], &[]);
 
     let common = t.file(
@@ -266,7 +293,11 @@ fn mimir_env_expansion_and_common_inheritance() {
     );
     t.assert_same(&["-print.config", &format!("-config.file={common}")], &[]);
     t.assert_same(
-        &["-print.config", "-common.storage.backend=gcs", "-common.storage.gcs.bucket-name=zz"],
+        &[
+            "-print.config",
+            "-common.storage.backend=gcs",
+            "-common.storage.gcs.bucket-name=zz",
+        ],
         &[],
     );
 }
@@ -283,10 +314,16 @@ fn mimir_flag_parsing_semantics() {
         &["-query-frontend.results-cache.memcached.addresses-lookup-pool-size=-1"],
         &["-distributor.reactive-limiter.min-limit=-1"],
         &["-querier.streaming-chunks-per-ingester-buffer-size=-1"],
-        &["-ruler.ring.instance-interface-names=a", "-ruler.ring.instance-interface-names=b,c"],
+        &[
+            "-ruler.ring.instance-interface-names=a",
+            "-ruler.ring.instance-interface-names=b,c",
+        ],
         &["-store-gateway.sharding-ring.instance-interface-names=x1"],
         &["-ruler.ring.etcd.endpoints="],
-        &["-distributor.ring.etcd.endpoints=a,b", "-distributor.ring.etcd.endpoints=c"],
+        &[
+            "-distributor.ring.etcd.endpoints=a,b",
+            "-distributor.ring.etcd.endpoints=c",
+        ],
         &["-compactor.block-ranges=1h,2h"],
         &["-compactor.block-ranges=1h,x"],
         &["-compactor.block-ranges="],
@@ -296,7 +333,10 @@ fn mimir_flag_parsing_semantics() {
         ],
         &["-alertmanager.tenants-exempt-from-config-validation-for-existing-config="],
         &["-vault.auth.token=abc", "-vault.auth.approle.role-id=r"],
-        &["-vault.auth.kubernetes.service-account-token=x1", "-vault.auth.kubernetes.role-name=r"],
+        &[
+            "-vault.auth.kubernetes.service-account-token=x1",
+            "-vault.auth.kubernetes.role-name=r",
+        ],
         &["-vault.auth.userpass.password=x1"],
         &["-ruler.max-rules-per-rule-group-by-namespace=x"],
         &["-ruler.max-rules-per-rule-group-by-namespace="],
@@ -455,7 +495,10 @@ fn query_tee_backend_config_file_errors() {
         assert_eq!(out.code, 1, "{f}: {out:?}");
     }
     t.assert_same(
-        &["-backend.endpoints=http://a:1", "-proxy.secondary-backends-request-proportion=0.5"],
+        &[
+            "-backend.endpoints=http://a:1",
+            "-proxy.secondary-backends-request-proportion=0.5",
+        ],
         &[],
     );
 }
@@ -507,7 +550,16 @@ fn mimirtool_matching_commands_and_env_vars() {
         vec!["acl", "bogus"],
         vec!["acl", "generate-header", "--rule=x"],
         vec!["acl", "generate-header", "--id=t", "--rule=bad{"],
-        vec!["acl", "generate-header", "--id", "t", "--rule", "x", "--rule", r#"y{a="b,c/d;e f!(*)"}"#],
+        vec![
+            "acl",
+            "generate-header",
+            "--id",
+            "t",
+            "--rule",
+            "x",
+            "--rule",
+            r#"y{a="b,c/d;e f!(*)"}"#,
+        ],
         vec!["acl", "generate-header", "--id=t", "--rule=x", "extra"],
         vec!["acl", "generate-header", "--id=t", "--rule=x", "--bogus"],
         vec!["acl", "generate-header", "--id=t", "--rule"],
@@ -515,7 +567,10 @@ fn mimirtool_matching_commands_and_env_vars() {
     for args in &cases {
         t.assert_same(args, &[]);
     }
-    t.assert_same(&["acl", "generate-header", "--rule=x"], &[("MIMIR_TENANT_ID", "env-tenant")]);
+    t.assert_same(
+        &["acl", "generate-header", "--rule=x"],
+        &[("MIMIR_TENANT_ID", "env-tenant")],
+    );
 }
 
 fn mimirtool_command_paths() -> Vec<Vec<String>> {
@@ -556,7 +611,13 @@ fn mimirtool_kingpin_help_tree() {
             t.assert_same(&args, &[]);
         }
     }
-    for args in [&[][..], &["--help-man"], &["help"], &["--help", "rules"], &["rules", "--help", "lint"]] {
+    for args in [
+        &[][..],
+        &["--help-man"],
+        &["help"],
+        &["--help", "rules"],
+        &["rules", "--help", "lint"],
+    ] {
         t.assert_same(args, &[]);
     }
 }
@@ -583,14 +644,32 @@ fn mimirtool_kingpin_parse_errors() {
         &["--log.level=bogus", "--bogus"],
         &["--log.level=debug", "promql", "format", "up"],
         &["remote-read", "export"],
-        &["remote-read", "export", "--address=x", "--read-timeout=1d2h", "--bogus"],
+        &[
+            "remote-read",
+            "export",
+            "--address=x",
+            "--read-timeout=1d2h",
+            "--bogus",
+        ],
         &["remote-read", "export", "--address=x", "--read-timeout=zz"],
         &["remote-read", "export", "--address=x", "--selector=bad{"],
         &["loadgen", "--active-series=1.5x"],
         &["loadgen", "--active-series=1.5", "--bogus"],
-        &["analyze", "ruler", "--address=x", "--output=1", "--output=2"],
+        &[
+            "analyze",
+            "ruler",
+            "--address=x",
+            "--output=1",
+            "--output=2",
+        ],
         &["rules", "list", "--address=x", "--id=y", "--format=bogus"],
-        &["rules", "list", "--address=x", "--id=y", "--extra-headers=bad"],
+        &[
+            "rules",
+            "list",
+            "--address=x",
+            "--id=y",
+            "--extra-headers=bad",
+        ],
         &["backfill", "/nonexistent"],
         &["backfill", "/etc/hostname"],
         &["validate", "alerts-file", "/nonexistent"],
@@ -615,10 +694,17 @@ fn mimirtool_kingpin_parse_errors() {
     );
     t.assert_same(
         &["rules", "list"],
-        &[("MIMIR_EXTRA_HEADERS", "bad"), ("MIMIR_ADDRESS", "http://x"), ("MIMIR_TENANT_ID", "t")],
+        &[
+            ("MIMIR_EXTRA_HEADERS", "bad"),
+            ("MIMIR_ADDRESS", "http://x"),
+            ("MIMIR_TENANT_ID", "t"),
+        ],
     );
     t.assert_same(
         &["alertmanager", "get", "--id=t"],
-        &[("MIMIR_TLS_INSECURE_SKIP_VERIFY", "maybe"), ("MIMIR_ADDRESS", "x")],
+        &[
+            ("MIMIR_TLS_INSECURE_SKIP_VERIFY", "maybe"),
+            ("MIMIR_ADDRESS", "x"),
+        ],
     );
 }

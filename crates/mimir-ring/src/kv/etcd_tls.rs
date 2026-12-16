@@ -49,8 +49,6 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-
-
 /// etcd `TLSInfo.ClientConfig` for the etcd KV `Config` (only called with `tls_enabled`).
 /// Errors are the Go texts, without the dskit wrapping.
 pub fn client_config(cfg: &EtcdConfig) -> Result<rustls::ClientConfig, String> {
@@ -143,8 +141,6 @@ pub fn default_client_config() -> Result<rustls::ClientConfig, String> {
     })
 }
 
-
-
 /// Server certificate verification with Go's `InsecureSkipVerify` and empty-pool semantics.
 #[derive(Debug)]
 struct EtcdVerifier {
@@ -163,7 +159,9 @@ impl ServerCertVerifier for EtcdVerifier {
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         if self.reject_all {
-            return Err(rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer));
+            return Err(rustls::Error::InvalidCertificate(
+                CertificateError::UnknownIssuer,
+            ));
         }
         match &self.inner {
             None => Ok(ServerCertVerified::assertion()),
@@ -226,18 +224,27 @@ mod tests {
             tls_cert_path: "/nonexistent/cert.pem".into(),
             ..cfg()
         };
-        assert_eq!(err(&c), "KeyFile and CertFile must both be present[key: , cert: /nonexistent/cert.pem]");
+        assert_eq!(
+            err(&c),
+            "KeyFile and CertFile must both be present[key: , cert: /nonexistent/cert.pem]"
+        );
         let c = EtcdConfig {
             tls_key_path: "/nonexistent/key.pem".into(),
             ..cfg()
         };
-        assert_eq!(err(&c), "KeyFile and CertFile must both be present[key: /nonexistent/key.pem, cert: ]");
+        assert_eq!(
+            err(&c),
+            "KeyFile and CertFile must both be present[key: /nonexistent/key.pem, cert: ]"
+        );
         let c = EtcdConfig {
             tls_cert_path: "/nonexistent/cert.pem".into(),
             tls_key_path: "/nonexistent/key.pem".into(),
             ..cfg()
         };
-        assert_eq!(err(&c), "open /nonexistent/cert.pem: no such file or directory");
+        assert_eq!(
+            err(&c),
+            "open /nonexistent/cert.pem: no such file or directory"
+        );
         let c = EtcdConfig {
             tls_cert_path: fixture("client.crt"),
             tls_key_path: fixture("ca.crt"),
@@ -251,7 +258,10 @@ mod tests {
             tls_ca_path: "/nonexistent/ca.pem".into(),
             ..cfg()
         };
-        assert_eq!(err(&c), "open /nonexistent/ca.pem: no such file or directory");
+        assert_eq!(
+            err(&c),
+            "open /nonexistent/ca.pem: no such file or directory"
+        );
     }
 
     #[test]
@@ -272,7 +282,10 @@ mod tests {
             tls_insecure_skip_verify: true,
             ..cfg()
         };
-        assert!(!client_config(&c).unwrap().client_auth_cert_resolver.has_certs());
+        assert!(!client_config(&c)
+            .unwrap()
+            .client_auth_cert_resolver
+            .has_certs());
         default_client_config().unwrap();
     }
 }

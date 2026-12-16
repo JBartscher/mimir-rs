@@ -6,9 +6,7 @@ use std::sync::Arc;
 use mimir_proto::cortexpb;
 use mimir_proto::prost::encoding::encode_varint;
 use mimir_proto::prost::Message;
-use mimir_proto::s2::{
-    self, S2Error, Writer, WriterOptions, MIN_BLOCK_SIZE,
-};
+use mimir_proto::s2::{self, S2Error, Writer, WriterOptions, MIN_BLOCK_SIZE};
 use mimir_proto::snappy::{
     compress_framed, decode_grpc_frame, decode_grpc_frame_bounded, encode_grpc_frame,
     DecompressLimitExceeded,
@@ -206,21 +204,23 @@ fn w34_rw2_shared_cumulative_budget_across_labels_lossy_and_exemplars() {
             |_| {},
         )
         .expect_err("cumulative budget across labels + exemplar + lossy metadata must reject");
-        assert_eq!(err_stream, DecodeError::LabelArenaLimitExceeded { limit: 48 * 1024 });
+        assert_eq!(
+            err_stream,
+            DecodeError::LabelArenaLimitExceeded { limit: 48 * 1024 }
+        );
         assert!(label_bytes.is_empty());
         assert!(samples.is_empty());
         assert!(meta_out.is_empty());
     }
 
-    let err_nonstream = decode_write_request_with_limit(
-        &wire,
-        DecodeOptions::rw2(),
-        &mut scratch,
-        48 * 1024,
-    )
-    .err()
-    .expect("non-streaming cumulative budget must reject");
-    assert_eq!(err_nonstream, DecodeError::LabelArenaLimitExceeded { limit: 48 * 1024 });
+    let err_nonstream =
+        decode_write_request_with_limit(&wire, DecodeOptions::rw2(), &mut scratch, 48 * 1024)
+            .err()
+            .expect("non-streaming cumulative budget must reject");
+    assert_eq!(
+        err_nonstream,
+        DecodeError::LabelArenaLimitExceeded { limit: 48 * 1024 }
+    );
 
     // Fits comfortably under 128 KiB limit in both decoders.
     let mut meta_out = Vec::new();
@@ -236,8 +236,9 @@ fn w34_rw2_shared_cumulative_budget_across_labels_lossy_and_exemplars() {
         |_| {},
     )
     .expect("128 KiB limit accommodates combined 60 KiB");
-    let ok_ns = decode_write_request_with_limit(&wire, DecodeOptions::rw2(), &mut scratch, 128 * 1024)
-        .expect("non-streaming 128 KiB limit accommodates combined 60 KiB");
+    let ok_ns =
+        decode_write_request_with_limit(&wire, DecodeOptions::rw2(), &mut scratch, 128 * 1024)
+            .expect("non-streaming 128 KiB limit accommodates combined 60 KiB");
     assert_eq!(ok_ns.timeseries_len(), 1);
     assert_eq!(ok_ns.metadata_len(), 1);
 }

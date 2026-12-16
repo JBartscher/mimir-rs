@@ -8,9 +8,7 @@ use std::sync::Arc;
 
 use mimir_proto::client::streaming::SeriesDeduplicatorMetrics;
 use mimir_proto::cortexpb::MetricMetadata;
-use mimir_querier::memory_tracking_queryable::{
-    InnerQuerier, MemoryTrackingQuerier, PlainQuerier,
-};
+use mimir_querier::memory_tracking_queryable::{InnerQuerier, MemoryTrackingQuerier, PlainQuerier};
 use mimir_storage::lazyquery::{
     new_search_result_set_from_slice, Annotations, Context, LabelHints, Querier, SearchHints,
     SearchParams, SearchQuerier, SearchResult, SearchResultSet, SelectHints,

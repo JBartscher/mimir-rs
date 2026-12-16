@@ -13,16 +13,15 @@ pub mod stream;
 
 pub use block::{
     concat_blocks, decode, decode_bounded, decode_into_slice, decoded_len, emit_copy,
-    emit_copy_no_repeat,
-    emit_literal, emit_repeat, encode, encode_best, encode_better, encode_block,
-    encode_block_best, encode_block_better, encode_block_better_snappy, encode_block_snappy,
-    encode_snappy, encode_snappy_best, encode_snappy_better, estimate_block_size, match_len,
-    max_encoded_len, s2_decode, s2_decode_dict,
+    emit_copy_no_repeat, emit_literal, emit_repeat, encode, encode_best, encode_better,
+    encode_block, encode_block_best, encode_block_better, encode_block_better_snappy,
+    encode_block_snappy, encode_snappy, encode_snappy_best, encode_snappy_better,
+    estimate_block_size, match_len, max_encoded_len, s2_decode, s2_decode_dict,
 };
 pub use dict::{Dict, MAX_DICT_SIZE, MIN_DICT_SIZE};
 pub use index::{
-    index_stream, remove_index_headers, restore_index_headers, Index, IndexEntry,
-    S2_INDEX_HEADER, S2_INDEX_TRAILER,
+    index_stream, remove_index_headers, restore_index_headers, Index, IndexEntry, S2_INDEX_HEADER,
+    S2_INDEX_TRAILER,
 };
 pub use lz4::{LZ4Converter, LZ4sConverter};
 pub use stream::{ReadSeeker, Reader, ReaderOptions, Writer, WriterLevel, WriterOptions};

@@ -5,9 +5,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use thiserror::Error;
 use tracing::{debug, error, info};
 
@@ -174,7 +174,11 @@ mod tests {
     #[test]
     fn test_offset_file_creates_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let file_path = dir.path().join("nested").join("path").join("partition-1.offset");
+        let file_path = dir
+            .path()
+            .join("nested")
+            .join("path")
+            .join("partition-1.offset");
         let f = OffsetFile::new(&file_path, TEST_PARTITION_ID);
 
         f.write(1).unwrap();

@@ -32,7 +32,11 @@ fn binop_and_math_drop_name_matches_prometheus() {
     let q = queryable(vec![
         metric_series("m", &[("job", "a"), ("inst", "i1")], &[(0, 5.0)]),
         metric_series("other", &[("job", "a"), ("inst", "i1")], &[(0, 7.0)]),
-        metric_series("infmetric", &[("job", "a"), ("inst", "i1")], &[(0, 1.0e308)]),
+        metric_series(
+            "infmetric",
+            &[("job", "a"), ("inst", "i1")],
+            &[(0, 1.0e308)],
+        ),
     ]);
     let engine = Engine::new(EngineOpts {
         enable_delayed_name_removal: true,
@@ -53,7 +57,10 @@ fn binop_and_math_drop_name_matches_prometheus() {
     assert!(vector[0].drop_name, "bool comparison sets DropName");
 
     let vector = as_vector(instant(&engine, q.clone(), "m == 5", 0));
-    assert!(!vector[0].drop_name, "filter comparison keeps DropName false");
+    assert!(
+        !vector[0].drop_name,
+        "filter comparison keeps DropName false"
+    );
     assert_eq!(vector[0].metric.get("__name__"), "m");
 
     let vector = as_vector(instant(&engine, q, "m + ignoring(inst) other", 0));
@@ -148,12 +155,7 @@ fn native_histogram_quantile_uses_go_math() {
         }],
     ))]);
     let engine = Engine::new(EngineOpts::default());
-    let vector = as_vector(instant(
-        &engine,
-        q,
-        "histogram_quantile(0.5, h)",
-        0,
-    ));
+    let vector = as_vector(instant(&engine, q, "histogram_quantile(0.5, h)", 0));
     assert_eq!(vector.len(), 1);
     assert_eq!(vector[0].f, 0.8408964152537146);
 }

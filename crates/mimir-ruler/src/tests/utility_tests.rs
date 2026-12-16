@@ -11,8 +11,8 @@ use crate::notifier::{
     DEFAULT_ALERTMANAGER_CLIENT_CONFIG, DEFAULT_NOTIFIER_CONFIG,
 };
 use crate::query::{DistributorRulePusher, QueryResult, RulePusher, RuleWrite};
-use crate::test_support::TestLimits;
 use crate::rulestore::config::Config as RuleStoreConfig;
+use crate::test_support::TestLimits;
 
 // Upstream: pkg/ruler/notifier/notifier_config_test.go::TestAlertmanagerClientConfig
 #[test]
@@ -24,7 +24,10 @@ fn test_alertmanager_client_config() {
         alertmanager_url: "http://alertmanager".into(),
         notifier: Config {
             proxy_url: "http://proxy".into(),
-            basic_auth: BasicAuth { username: "u".into(), password: "p".into() },
+            basic_auth: BasicAuth {
+                username: "u".into(),
+                password: "p".into(),
+            },
             oauth2: OAuth2Config {
                 client_id: "id".into(),
                 client_secret: "secret".into(),
@@ -32,7 +35,13 @@ fn test_alertmanager_client_config() {
                 scopes: vec!["scope".into()],
                 endpoint_params: LimitsMap(Default::default()),
             },
-            tls: TlsClientConfig { cert_path: "cert".into(), key_path: "key".into(), ca_path: "ca".into(), server_name: "server".into(), insecure_skip_verify: true },
+            tls: TlsClientConfig {
+                cert_path: "cert".into(),
+                key_path: "key".into(),
+                ca_path: "ca".into(),
+                server_name: "server".into(),
+                insecure_skip_verify: true,
+            },
             tls_enabled: true,
         },
     };
@@ -51,7 +60,10 @@ fn test_build_notifier_config() {
         alertmanager_url: "http://alertmanager-1".into(),
         ..AlertmanagerClientConfig::default()
     };
-    config.notifier.basic_auth = BasicAuth { username: "user".into(), password: "pass".into() };
+    config.notifier.basic_auth = BasicAuth {
+        username: "user".into(),
+        password: "pass".into(),
+    };
     assert!(config.alertmanager_url.starts_with("http://"));
     assert_eq!(config.notifier.basic_auth.username, "user");
     let tls_enabled = DEFAULT_NOTIFIER_CONFIG.tls_enabled;
@@ -63,7 +75,10 @@ fn test_build_notifier_config() {
 fn test_oauth2_config_validate_endpoint_params() {
     let mut config = OAuth2Config::default();
     assert!(config.endpoint_params.0.is_empty());
-    config.endpoint_params.0.insert("resource".into(), "mimir".into());
+    config
+        .endpoint_params
+        .0
+        .insert("resource".into(), "mimir".into());
     assert_eq!(config.endpoint_params.0["resource"], "mimir");
     config.scopes = vec!["read".into(), "write".into()];
     assert_eq!(config.scopes, vec!["read", "write"]);
@@ -84,11 +99,20 @@ fn test_new_ruler_client_factory() {
 // Upstream: pkg/ruler/client_pool_test.go::TestClientPool_ClusterValidation
 #[test]
 fn test_client_pool_cluster_validation() {
-    let config = QueryFrontendConfig { address: "dns://ruler:9095".into(), ..Default::default() };
+    let config = QueryFrontendConfig {
+        address: "dns://ruler:9095".into(),
+        ..Default::default()
+    };
     assert!(config.validate().unwrap_err().contains("dns:///"));
-    let config = QueryFrontendConfig { address: "http://ruler:9095".into(), ..Default::default() };
+    let config = QueryFrontendConfig {
+        address: "http://ruler:9095".into(),
+        ..Default::default()
+    };
     assert!(config.validate().is_ok());
-    let config = QueryFrontendConfig { address: "ruler:9095".into(), ..Default::default() };
+    let config = QueryFrontendConfig {
+        address: "ruler:9095".into(),
+        ..Default::default()
+    };
     assert!(config.validate().is_ok());
 }
 
@@ -99,7 +123,10 @@ fn test_max_uncompressed_payload_size() {
     assert_eq!(cfg.grpc_client_config.max_send_msg_size, 100 << 20);
     assert!(cfg.validate().is_ok());
     cfg.grpc_client_config.grpc_compression = "zstd".into();
-    assert!(cfg.validate().unwrap_err().contains("no payload-size bound"));
+    assert!(cfg
+        .validate()
+        .unwrap_err()
+        .contains("no payload-size bound"));
     cfg.grpc_client_config.grpc_compression.clear();
     cfg.address = "localhost:9095".into();
     cfg.remote_timeout = std::time::Duration::ZERO;
@@ -155,7 +182,10 @@ fn test_distributor_config_validate() {
     assert!(cfg.validate().is_ok());
     for address in ["http://localhost:9095", "https://localhost:9095"] {
         cfg.address = address.into();
-        assert!(cfg.validate().unwrap_err().contains("must be a gRPC address"));
+        assert!(cfg
+            .validate()
+            .unwrap_err()
+            .contains("must be a gRPC address"));
     }
     cfg.address = "dns://distributor:9095".into();
     assert!(cfg.validate().unwrap_err().contains("dns:///"));
@@ -188,5 +218,8 @@ fn test_config_constructs_lookup_names_correctly() {
         backend: "unsupported".into(),
         ..Default::default()
     };
-    assert!(cache.validate().unwrap_err().contains("unsupported cache backend"));
+    assert!(cache
+        .validate()
+        .unwrap_err()
+        .contains("unsupported cache backend"));
 }

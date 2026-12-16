@@ -159,7 +159,10 @@ async fn router_emits_rw2_written_headers_and_honors_skip_validation_policy() {
         .oneshot(push_request_with_headers(
             snappy(&invalid_label_name(true).encode_to_vec()),
             "application/x-protobuf",
-            &[(mimir_distributor::push::SKIP_LABEL_NAME_VALIDATION_HEADER, "true")],
+            &[(
+                mimir_distributor::push::SKIP_LABEL_NAME_VALIDATION_HEADER,
+                "true",
+            )],
         ))
         .await
         .expect("router response");
@@ -168,7 +171,10 @@ async fn router_emits_rw2_written_headers_and_honors_skip_validation_policy() {
     let mut handler = test_handler(&prepared[0]);
     handler.allow_skip_label_name_validation = true;
     let response = router(handler)
-        .oneshot(push_request(snappy(&invalid_label_name(true).encode_to_vec()), "application/x-protobuf"))
+        .oneshot(push_request(
+            snappy(&invalid_label_name(true).encode_to_vec()),
+            "application/x-protobuf",
+        ))
         .await
         .expect("router response");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -177,7 +183,10 @@ async fn router_emits_rw2_written_headers_and_honors_skip_validation_policy() {
         .oneshot(push_request_with_headers(
             snappy(&invalid_label_name(false).encode_to_vec()),
             "application/x-protobuf",
-            &[(mimir_distributor::push::SKIP_LABEL_NAME_VALIDATION_HEADER, "true")],
+            &[(
+                mimir_distributor::push::SKIP_LABEL_NAME_VALIDATION_HEADER,
+                "true",
+            )],
         ))
         .await
         .expect("router response");
@@ -189,7 +198,10 @@ async fn router_emits_rw2_written_headers_and_honors_skip_validation_policy() {
         .oneshot(push_request_with_headers(
             snappy(&invalid_label_name(true).encode_to_vec()),
             "application/x-protobuf",
-            &[(mimir_distributor::push::SKIP_LABEL_NAME_VALIDATION_HEADER, "true")],
+            &[(
+                mimir_distributor::push::SKIP_LABEL_NAME_VALIDATION_HEADER,
+                "true",
+            )],
         ))
         .await
         .expect("router response");
@@ -215,7 +227,10 @@ async fn router_emits_rw2_written_headers_and_honors_skip_validation_policy() {
         .oneshot(push_request_with_headers(
             snappy(&too_many_labels.encode_to_vec()),
             "application/x-protobuf",
-            &[(mimir_distributor::push::SKIP_LABEL_COUNT_VALIDATION_HEADER, "true")],
+            &[(
+                mimir_distributor::push::SKIP_LABEL_COUNT_VALIDATION_HEADER,
+                "true",
+            )],
         ))
         .await
         .expect("router response");
@@ -336,14 +351,20 @@ async fn router_accepts_valid_streaming_body_larger_than_2mib() {
         mimir_proto::cortexpb::LabelPair::from_strs("payload", &value),
     ];
     let wire = snappy(&req.encode_to_vec());
-    assert!(wire.len() > 2 * 1024 * 1024, "compressed body must exceed 2 MiB");
+    assert!(
+        wire.len() > 2 * 1024 * 1024,
+        "compressed body must exceed 2 MiB"
+    );
     let split = wire.len() / 2;
     let body = streaming_body(vec![wire[..split].to_vec(), wire[split..].to_vec()]);
     let mut request = push_request(Vec::new(), "application/x-protobuf");
     *request.body_mut() = body;
     let mut handler = test_handler(&prepared[0]);
     handler.max_request_size = 8 * 1024 * 1024;
-    let response = router(handler).oneshot(request).await.expect("router response");
+    let response = router(handler)
+        .oneshot(request)
+        .await
+        .expect("router response");
     assert_eq!(
         response.status(),
         StatusCode::OK,
@@ -362,9 +383,14 @@ async fn router_rejects_streaming_body_above_request_limit() {
     *request.body_mut() = body;
     let mut handler = test_handler(&prepared[0]);
     handler.max_request_size = 16;
-    let response = router(handler).oneshot(request).await.expect("router response");
+    let response = router(handler)
+        .oneshot(request)
+        .await
+        .expect("router response");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(response_body(response).await.contains("allowed limit of 16 bytes"));
+    assert!(response_body(response)
+        .await
+        .contains("allowed limit of 16 bytes"));
     assert_eq!(prepared[0].ingesters[0].count_calls("Push"), 0);
 }
 
@@ -424,13 +450,18 @@ async fn rw2_pre_admission_rejections_report_zero_written_counts() {
         .expect("router response");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_rw2_zero_written(&response, "oversized body");
-    assert!(response_body(response).await.contains("allowed limit of 16 bytes"));
+    assert!(response_body(response)
+        .await
+        .contains("allowed limit of 16 bytes"));
 
     let mut request = push_request(Vec::new(), RW2_CONTENT_TYPE);
     *request.body_mut() = streaming_body(vec![wire[..1].to_vec(), wire[1..].to_vec()]);
     let mut handler = test_handler(&prepared[0]);
     handler.max_request_size = 16;
-    let response = router(handler).oneshot(request).await.expect("router response");
+    let response = router(handler)
+        .oneshot(request)
+        .await
+        .expect("router response");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_rw2_zero_written(&response, "oversized streaming body");
 
@@ -447,7 +478,10 @@ async fn rw2_pre_admission_rejections_report_zero_written_counts() {
     assert_rw2_zero_written(&response, "decoded size above limit");
 
     let response = router(test_handler(&prepared[0]))
-        .oneshot(push_request(b"\xff\xff\xff\xff not snappy".to_vec(), RW2_CONTENT_TYPE))
+        .oneshot(push_request(
+            b"\xff\xff\xff\xff not snappy".to_vec(),
+            RW2_CONTENT_TYPE,
+        ))
         .await
         .expect("router response");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -462,12 +496,18 @@ async fn rw2_pre_admission_rejections_report_zero_written_counts() {
     assert_eq!(prepared[0].ingesters[0].count_calls("Push"), 0);
 
     let response = router(test_handler(&prepared[0]))
-        .oneshot(push_request(b"\xff not snappy".to_vec(), "application/x-protobuf"))
+        .oneshot(push_request(
+            b"\xff not snappy".to_vec(),
+            "application/x-protobuf",
+        ))
         .await
         .expect("router response");
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(
-        response.headers().get(RW20_WRITTEN_SAMPLES_HEADER).is_none(),
+        response
+            .headers()
+            .get(RW20_WRITTEN_SAMPLES_HEADER)
+            .is_none(),
         "RW1 must not carry RW2 written headers"
     );
 }

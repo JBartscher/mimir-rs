@@ -14,7 +14,6 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 use http::HeaderValue;
 use tonic::Status;
 
-
 fn s2_compress_framed_into(input: &[u8], out: &mut BytesMut) -> Result<(), std::io::Error> {
     let mut buf = Vec::with_capacity(input.len() / 2 + 32);
     mimir_proto::s2::compress_framed_into(input, &mut buf)?;
@@ -299,15 +298,18 @@ impl BoundedGrpcDecompressBody {
                         }
                         BoundedDecompressAlgo::Zstd => {
                             let window_log = zstd_window_log_max(self.max_recv);
-                            let mut dec = zstd::stream::read::Decoder::new(compressed).map_err(|e| {
-                                Status::internal(format!("zstd decompression failed: {e}"))
-                            })?;
+                            let mut dec =
+                                zstd::stream::read::Decoder::new(compressed).map_err(|e| {
+                                    Status::internal(format!("zstd decompression failed: {e}"))
+                                })?;
                             dec.window_log_max(window_log).map_err(|e| {
                                 Status::internal(format!("zstd decompression failed: {e}"))
                             })?;
-                            dec.take(limit).read_to_end(&mut decompressed).map_err(|e| {
-                                Status::internal(format!("zstd decompression failed: {e}"))
-                            })?;
+                            dec.take(limit)
+                                .read_to_end(&mut decompressed)
+                                .map_err(|e| {
+                                    Status::internal(format!("zstd decompression failed: {e}"))
+                                })?;
                         }
                         BoundedDecompressAlgo::Snappy => {
                             mimir_proto::snappy::decompress_framed_bounded_into(
@@ -418,9 +420,9 @@ impl hyper::body::Body for BoundedGrpcDecompressBody {
                                     && data.len() >= 5
                                     && data[0] == 0
                                 {
-                                    let msg_len = u32::from_be_bytes([
-                                        data[1], data[2], data[3], data[4],
-                                    ]) as usize;
+                                    let msg_len =
+                                        u32::from_be_bytes([data[1], data[2], data[3], data[4]])
+                                            as usize;
                                     if msg_len > self.max_recv {
                                         self.done = true;
                                         return Poll::Ready(Some(Err(Status::resource_exhausted(
@@ -551,7 +553,11 @@ pub struct CompressGrpcBody {
 }
 
 impl CompressGrpcBody {
-    pub fn new(inner: tonic::body::BoxBody, encoding: Option<&'static str>, max_send: usize) -> Self {
+    pub fn new(
+        inner: tonic::body::BoxBody,
+        encoding: Option<&'static str>,
+        max_send: usize,
+    ) -> Self {
         Self {
             inner,
             encoding,
@@ -644,12 +650,9 @@ impl CompressGrpcBody {
     fn drain_frames_from_slice(&mut self, data: &[u8]) -> Result<usize, Box<Status>> {
         let mut pos = 0usize;
         while data.len() - pos >= 5 {
-            let msg_len = u32::from_be_bytes([
-                data[pos + 1],
-                data[pos + 2],
-                data[pos + 3],
-                data[pos + 4],
-            ]) as usize;
+            let msg_len =
+                u32::from_be_bytes([data[pos + 1], data[pos + 2], data[pos + 3], data[pos + 4]])
+                    as usize;
             let Some(frame_end) = pos.checked_add(5).and_then(|v| v.checked_add(msg_len)) else {
                 break;
             };
@@ -741,9 +744,9 @@ impl hyper::body::Body for CompressGrpcBody {
                             // holds complete frame(s), pass through uncompressed frames verbatim
                             // or compress directly from `data` without copying into `self.buf`.
                             let drain_res = if self.buf.is_empty() && data.len() >= 5 {
-                                let msg_len = u32::from_be_bytes([
-                                    data[1], data[2], data[3], data[4],
-                                ]) as usize;
+                                let msg_len =
+                                    u32::from_be_bytes([data[1], data[2], data[3], data[4]])
+                                        as usize;
                                 if self.encoding.is_none()
                                     && 5usize.checked_add(msg_len) == Some(data.len())
                                 {
@@ -787,7 +790,9 @@ impl hyper::body::Body for CompressGrpcBody {
                                 if self.request {
                                     if let Some(chunk) = self.out_queue.pop_front() {
                                         self.pending_error = Some(*status);
-                                        return Poll::Ready(Some(Ok(hyper::body::Frame::data(chunk))));
+                                        return Poll::Ready(Some(Ok(hyper::body::Frame::data(
+                                            chunk,
+                                        ))));
                                     }
                                     self.done = true;
                                     return Poll::Ready(Some(Err(*status)));
@@ -1226,13 +1231,16 @@ where
         if let Some(resp) = unregistered_compressor_response(req.headers()) {
             return Box::pin(async move { Ok(resp) });
         }
-        let req_enc: Option<&'static str> =
-            match req.headers().get("grpc-encoding").map(HeaderValue::as_bytes) {
-                Some(b"gzip") => Some("gzip"),
-                Some(b"snappy") => Some("snappy"),
-                Some(b"s2") => Some("s2"),
-                _ => None,
-            };
+        let req_enc: Option<&'static str> = match req
+            .headers()
+            .get("grpc-encoding")
+            .map(HeaderValue::as_bytes)
+        {
+            Some(b"gzip") => Some("gzip"),
+            Some(b"snappy") => Some("snappy"),
+            Some(b"s2") => Some("s2"),
+            _ => None,
+        };
         // grpc-go server.go:1415-1427 unconditionally echoes incoming grpc-encoding when it
         // names a registered compressor (regardless of grpc-accept-encoding).
         let echo_enc = req_enc;
@@ -1258,42 +1266,26 @@ where
                 req.headers_mut().remove("grpc-encoding");
                 req.headers_mut().remove(http::header::CONTENT_LENGTH);
                 req = req.map(|b| {
-                    tonic::body::BoxBody::new(bounded(
-                        b,
-                        BoundedDecompressAlgo::Gzip,
-                        max_recv,
-                    ))
+                    tonic::body::BoxBody::new(bounded(b, BoundedDecompressAlgo::Gzip, max_recv))
                 });
             }
             Some("snappy") => {
                 req.headers_mut().remove("grpc-encoding");
                 req.headers_mut().remove(http::header::CONTENT_LENGTH);
                 req = req.map(|b| {
-                    tonic::body::BoxBody::new(bounded(
-                        b,
-                        BoundedDecompressAlgo::Snappy,
-                        max_recv,
-                    ))
+                    tonic::body::BoxBody::new(bounded(b, BoundedDecompressAlgo::Snappy, max_recv))
                 });
             }
             Some("s2") => {
                 req.headers_mut().remove("grpc-encoding");
                 req.headers_mut().remove(http::header::CONTENT_LENGTH);
                 req = req.map(|b| {
-                    tonic::body::BoxBody::new(bounded(
-                        b,
-                        BoundedDecompressAlgo::S2,
-                        max_recv,
-                    ))
+                    tonic::body::BoxBody::new(bounded(b, BoundedDecompressAlgo::S2, max_recv))
                 });
             }
             _ => {
                 req = req.map(|b| {
-                    tonic::body::BoxBody::new(bounded(
-                        b,
-                        BoundedDecompressAlgo::Identity,
-                        max_recv,
-                    ))
+                    tonic::body::BoxBody::new(bounded(b, BoundedDecompressAlgo::Identity, max_recv))
                 });
             }
         }
@@ -1370,13 +1362,11 @@ mod compress_grpc_body_tests {
         let mut body = CompressGrpcBody::new(inner, Some("snappy"), 4 * 1024 * 1024);
         let frame = body.frame().await.unwrap().unwrap();
         assert_eq!(
-            body.staged_bytes,
-            0,
+            body.staged_bytes, 0,
             "complete compressed frame must copy 0 bytes into staging buffer"
         );
         assert_eq!(
-            body.last_encoded_payload_ptr,
-            f1_payload_ptr,
+            body.last_encoded_payload_ptr, f1_payload_ptr,
             "complete compressed frame must compress directly from retained input payload"
         );
         assert_eq!(
@@ -1416,8 +1406,14 @@ mod compress_grpc_body_tests {
         let wire = wire_buf.freeze();
         let mut cursor = 0usize;
         for expected in [&p1[..], &p2[..], &p3[..]] {
-            assert!(cursor + 5 <= wire.len(), "truncated gRPC envelope at {cursor}");
-            assert_eq!(wire[cursor], 1, "expected compressed flag 1 at offset {cursor}");
+            assert!(
+                cursor + 5 <= wire.len(),
+                "truncated gRPC envelope at {cursor}"
+            );
+            assert_eq!(
+                wire[cursor], 1,
+                "expected compressed flag 1 at offset {cursor}"
+            );
             let flen = u32::from_be_bytes([
                 wire[cursor + 1],
                 wire[cursor + 2],
@@ -1425,7 +1421,11 @@ mod compress_grpc_body_tests {
                 wire[cursor + 4],
             ]) as usize;
             let end = cursor + 5 + flen;
-            assert!(end <= wire.len(), "frame exceeds wire length: {end} > {}", wire.len());
+            assert!(
+                end <= wire.len(),
+                "frame exceeds wire length: {end} > {}",
+                wire.len()
+            );
             let dec = mimir_proto::snappy::decode_grpc_frame(&wire[cursor..end]).unwrap();
             assert_eq!(&dec[..], expected);
             cursor = end;
@@ -1449,7 +1449,8 @@ mod compress_grpc_body_tests {
     }
 
     #[tokio::test]
-    async fn compress_grpc_body_snappy_uses_exact_whole_block_encoding_with_unequal_limits_and_truncates_on_error() {
+    async fn compress_grpc_body_snappy_uses_exact_whole_block_encoding_with_unequal_limits_and_truncates_on_error(
+    ) {
         let mut state: u64 = 0xfeed_face_cafe_beef;
         let mut next_rand = || {
             state ^= state << 13;
@@ -1479,21 +1480,25 @@ mod compress_grpc_body_tests {
         let receiver_limit = 128 * 1024;
         let inner = tonic::body::BoxBody::new(SliceBody(vec![frame.clone()].into()));
         let body = CompressGrpcBody::new_request(inner, Some("snappy"), sender_limit);
-        let wire = body.collect().await.expect("sender must succeed").to_bytes();
+        let wire = body
+            .collect()
+            .await
+            .expect("sender must succeed")
+            .to_bytes();
         assert_eq!(wire[0], 1);
         let comp_len = u32::from_be_bytes([wire[1], wire[2], wire[3], wire[4]]) as usize;
         assert_eq!(5 + comp_len, wire.len());
-        assert!(comp_len < 100 * 1024, "exact encoding must compress block 1, got {comp_len}");
+        assert!(
+            comp_len < 100 * 1024,
+            "exact encoding must compress block 1, got {comp_len}"
+        );
         let blk1_hdr_off = 5 + 10 + 8 + 65_536;
         assert_eq!(wire[5 + 10], 0x01, "block 0 must be uncompressed chunk");
         assert_eq!(wire[blk1_hdr_off], 0x00, "block 1 must be compressed chunk");
 
         let rx_inner = tonic::body::BoxBody::new(SliceBody(vec![wire.clone()].into()));
-        let rx_body = BoundedGrpcDecompressBody::new(
-            rx_inner,
-            BoundedDecompressAlgo::Snappy,
-            receiver_limit,
-        );
+        let rx_body =
+            BoundedGrpcDecompressBody::new(rx_inner, BoundedDecompressAlgo::Snappy, receiver_limit);
         let rx_uncomp = rx_body
             .collect()
             .await
@@ -1507,7 +1512,11 @@ mod compress_grpc_body_tests {
         let max_send = 100 * 1024;
         let inner = tonic::body::BoxBody::new(SliceBody(vec![frame].into()));
         let body = CompressGrpcBody::new_request(inner, Some("snappy"), max_send);
-        let wire_small = body.collect().await.expect("exact encode must fit 100 KiB").to_bytes();
+        let wire_small = body
+            .collect()
+            .await
+            .expect("exact encode must fit 100 KiB")
+            .to_bytes();
         assert_eq!(wire_small, wire);
 
         let mut incompressible = vec![0u8; 128 * 1024];
@@ -1531,12 +1540,20 @@ mod compress_grpc_body_tests {
         let mut body = CompressGrpcBody::new_request(inner, Some("snappy"), max_send);
         let first_wire = body.frame().await.unwrap().unwrap().into_data().unwrap();
         assert_eq!(first_wire[0], 1);
-        let first_len = u32::from_be_bytes([first_wire[1], first_wire[2], first_wire[3], first_wire[4]]) as usize;
-        assert_eq!(5 + first_len, first_wire.len(), "no trailing failed-frame bytes may be flushed");
-        assert_eq!(&mimir_proto::snappy::decode_grpc_frame(&first_wire).unwrap()[..], &ok_payload[..]);
+        let first_len =
+            u32::from_be_bytes([first_wire[1], first_wire[2], first_wire[3], first_wire[4]])
+                as usize;
+        assert_eq!(
+            5 + first_len,
+            first_wire.len(),
+            "no trailing failed-frame bytes may be flushed"
+        );
+        assert_eq!(
+            &mimir_proto::snappy::decode_grpc_frame(&first_wire).unwrap()[..],
+            &ok_payload[..]
+        );
         let second_err = body.frame().await.unwrap().unwrap_err();
         assert_eq!(second_err.code(), tonic::Code::ResourceExhausted);
         assert!(body.frame().await.is_none());
     }
 }
-

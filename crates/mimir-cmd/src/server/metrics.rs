@@ -74,7 +74,11 @@ impl ServerMetrics {
     ) -> prometheus::Result<Self> {
         let ns = "cortex";
         let tcp_connections = GaugeVec::new(
-            Opts::new("tcp_connections", "Current number of accepted TCP connections.").namespace(ns),
+            Opts::new(
+                "tcp_connections",
+                "Current number of accepted TCP connections.",
+            )
+            .namespace(ns),
             &["protocol"],
         )?;
         let tcp_connections_limit = GaugeVec::new(
@@ -99,7 +103,11 @@ impl ServerMetrics {
                 "Time (in seconds) spent serving HTTP requests.",
             )
             .buckets(INSTRUMENT_DEF_BUCKETS.to_vec())
-            .native(METRICS_NATIVE_HISTOGRAM_FACTOR, 100, Duration::from_secs(3600)),
+            .native(
+                METRICS_NATIVE_HISTOGRAM_FACTOR,
+                100,
+                Duration::from_secs(3600),
+            ),
             &["method", "route", "status_code", "ws"],
         )?;
         let per_tenant_request_duration = HistogramVec::new(
@@ -108,12 +116,19 @@ impl ServerMetrics {
                 "Time (in seconds) spent serving HTTP requests for a particular tenant.",
             )
             .buckets(INSTRUMENT_DEF_BUCKETS.to_vec())
-            .native(METRICS_NATIVE_HISTOGRAM_FACTOR, 100, Duration::from_secs(3600)),
+            .native(
+                METRICS_NATIVE_HISTOGRAM_FACTOR,
+                100,
+                Duration::from_secs(3600),
+            ),
             &["method", "route", "status_code", "ws", "tenant"],
         )?;
         let per_tenant_request_total = CounterVec::new(
-            Opts::new("per_tenant_request_total", "Total count of requests for a particular tenant.")
-                .namespace(ns),
+            Opts::new(
+                "per_tenant_request_total",
+                "Total count of requests for a particular tenant.",
+            )
+            .namespace(ns),
             &["method", "route", "status_code", "ws", "tenant"],
         )?;
         let body_buckets = exponential_buckets(4.0, 4.0, 15);
@@ -144,7 +159,11 @@ impl ServerMetrics {
             )
             .const_label("cutoff_ms", throughput_latency_cutoff_ms.to_string())
             .buckets(INSTRUMENT_DEF_BUCKETS.to_vec())
-            .native(METRICS_NATIVE_HISTOGRAM_FACTOR, 100, Duration::from_secs(3600)),
+            .native(
+                METRICS_NATIVE_HISTOGRAM_FACTOR,
+                100,
+                Duration::from_secs(3600),
+            ),
             &["method", "route"],
         )?;
         let invalid_cluster_requests = IntCounterVec::new(
@@ -153,7 +172,12 @@ impl ServerMetrics {
                 "Number of requests received by server with invalid cluster validation label.",
             )
             .namespace(ns),
-            &["protocol", "method", "cluster_validation_label", "request_cluster_validation_label"],
+            &[
+                "protocol",
+                "method",
+                "cluster_validation_label",
+                "request_cluster_validation_label",
+            ],
         )?;
 
         reg.register(Box::new(tcp_connections.clone()))?;
@@ -187,7 +211,9 @@ impl ServerMetrics {
             sent_message_size,
             inflight_requests,
             request_throughput,
-            throughput_latency_cutoff: Duration::from_millis(throughput_latency_cutoff_ms.max(0) as u64),
+            throughput_latency_cutoff: Duration::from_millis(
+                throughput_latency_cutoff_ms.max(0) as u64
+            ),
             throughput_unit: throughput_unit.to_string(),
             invalid_cluster_requests,
             stream_tracker,
@@ -195,7 +221,8 @@ impl ServerMetrics {
     }
 }
 
-static PROCESS_SERVER_METRICS: std::sync::Mutex<Option<ServerMetrics>> = std::sync::Mutex::new(None);
+static PROCESS_SERVER_METRICS: std::sync::Mutex<Option<ServerMetrics>> =
+    std::sync::Mutex::new(None);
 
 /// The metrics of this process's dskit server (Go `t.ServerMetrics`), for components that
 /// instrument requests themselves, like the querier dispatcher's EvaluateQueryRequests.
@@ -250,7 +277,10 @@ impl StreamTracker {
         };
         if c.fetch_sub(1, Ordering::Relaxed) == 1 {
             let mut conns = self.conns.write();
-            if conns.get(&conn_id).is_some_and(|c| c.load(Ordering::Relaxed) == 0) {
+            if conns
+                .get(&conn_id)
+                .is_some_and(|c| c.load(Ordering::Relaxed) == 0)
+            {
                 conns.remove(&conn_id);
             }
         }
@@ -582,9 +612,18 @@ mod tests {
     #[test]
     fn make_label_value_matches_dskit() {
         assert_eq!(make_label_value("/"), "root");
-        assert_eq!(make_label_value("/ingester/tsdb/{tenant}"), "ingester_tsdb_tenant");
-        assert_eq!(make_label_value("/api/v1/status/buildinfo"), "api_v1_status_buildinfo");
-        assert_eq!(make_label_value("/ingester/prepare-shutdown"), "ingester_prepare_shutdown");
+        assert_eq!(
+            make_label_value("/ingester/tsdb/{tenant}"),
+            "ingester_tsdb_tenant"
+        );
+        assert_eq!(
+            make_label_value("/api/v1/status/buildinfo"),
+            "api_v1_status_buildinfo"
+        );
+        assert_eq!(
+            make_label_value("/ingester/prepare-shutdown"),
+            "ingester_prepare_shutdown"
+        );
         assert_eq!(make_label_value("/Debug//pprof"), "debug_pprof");
     }
 

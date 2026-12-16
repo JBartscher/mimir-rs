@@ -31,8 +31,7 @@ use mimir_storage::ingest::{
     AdmClient, FetchedRecord, InMemoryPartitionKv, KafkaClient, KafkaClientExtendedMetrics,
     PartitionCommitter, PartitionOffsetClientMetrics, PartitionRingWatchers, PartitionTokenTable,
     PusherConsumerMetrics, ReaderError, ReaderMetrics, RecordBatchConsumer,
-    SingleClusterPartitionReader, WriterMetrics,
-    DEFAULT_MAX_INFLIGHT_PRODUCE_REQUESTS,
+    SingleClusterPartitionReader, WriterMetrics, DEFAULT_MAX_INFLIGHT_PRODUCE_REQUESTS,
 };
 use prometheus::{Encoder, Registry, TextEncoder};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -94,7 +93,10 @@ fn assert_native_histogram(
         .unwrap_or_else(|| panic!("{name}: missing zero_threshold (field 6)"));
     let zt = f64::from_bits(zt_bits);
     if let Some(want_zt) = expected_zero_threshold {
-        assert!((zt - want_zt).abs() < 1e-12, "{name}: zero_threshold {zt} != {want_zt}");
+        assert!(
+            (zt - want_zt).abs() < 1e-12,
+            "{name}: zero_threshold {zt} != {want_zt}"
+        );
     }
 
     let has_pos_span = uf.get(12).is_some_and(|v| !v.length_delimited.is_empty());
@@ -153,18 +155,57 @@ async fn m20_01_and_m20_02_storage_native_only_and_hybrid_histograms() {
     spm.time_series_per_flush.observe(1500.0);
     spm.shards_per_push.observe(4.0);
     spm.pushers_per_push.observe(2.0);
-    spm.processing_time.with_label_values(&["timeseries"]).observe(0.04);
+    spm.processing_time
+        .with_label_values(&["timeseries"])
+        .observe(0.04);
     pusher_consumer.processing_time_seconds.observe(0.12);
 
-    assert_native_histogram(&reg, "cortex_ingest_storage_reader_pusher_batch_age_seconds", &[], 3, Some(0), None);
-    assert_native_histogram(&reg, "cortex_ingest_storage_reader_pusher_timeseries_per_flush", &[], 3, Some(0), None);
-    assert_native_histogram(&reg, "cortex_ingest_storage_reader_shards_per_push", &[], 3, Some(0), None);
-    assert_native_histogram(&reg, "cortex_ingest_storage_reader_pushers_per_push", &[], 3, Some(0), None);
-    assert_native_histogram(&reg, "cortex_ingest_storage_reader_records_processing_time_seconds", &[], 3, Some(11), None);
+    assert_native_histogram(
+        &reg,
+        "cortex_ingest_storage_reader_pusher_batch_age_seconds",
+        &[],
+        3,
+        Some(0),
+        None,
+    );
+    assert_native_histogram(
+        &reg,
+        "cortex_ingest_storage_reader_pusher_timeseries_per_flush",
+        &[],
+        3,
+        Some(0),
+        None,
+    );
+    assert_native_histogram(
+        &reg,
+        "cortex_ingest_storage_reader_shards_per_push",
+        &[],
+        3,
+        Some(0),
+        None,
+    );
+    assert_native_histogram(
+        &reg,
+        "cortex_ingest_storage_reader_pushers_per_push",
+        &[],
+        3,
+        Some(0),
+        None,
+    );
+    assert_native_histogram(
+        &reg,
+        "cortex_ingest_storage_reader_records_processing_time_seconds",
+        &[],
+        3,
+        Some(11),
+        None,
+    );
 
     // Classic text exposition for native-only StoragePusherMetrics must emit ONLY le="+Inf" (no DefBuckets).
     let mut text_buf = Vec::new();
-    TextEncoder::new().encode(&reg.gather(), &mut text_buf).unwrap();
+    TextEncoder::new()
+        .encode(&reg.gather(), &mut text_buf)
+        .unwrap();
     let text = String::from_utf8(text_buf).unwrap();
     for name in [
         "cortex_ingest_storage_reader_pusher_batch_age_seconds",
@@ -178,7 +219,9 @@ async fn m20_01_and_m20_02_storage_native_only_and_hybrid_histograms() {
             "{name} must not emit bogus DefBuckets:\n{text}"
         );
         assert!(
-            !text.contains(&format!("{name}_bucket{{content=\"timeseries\",le=\"0.005\"")),
+            !text.contains(&format!(
+                "{name}_bucket{{content=\"timeseries\",le=\"0.005\""
+            )),
             "{name} must not emit bogus DefBuckets:\n{text}"
         );
     }
@@ -189,13 +232,47 @@ async fn m20_01_and_m20_02_storage_native_only_and_hybrid_histograms() {
     reader_m.estimated_bytes_per_record.observe(4096.0);
     reader_m.fetcher.fetch_max_bytes.observe(1_048_576.0);
     reader_m.fetcher.fetch_wait_duration.observe(0.02);
-    reader_m.receive_delay.with_label_values(&["running"]).observe(0.5);
-    reader_m.receive_and_consume_delay.with_label_values(&["running"]).observe(0.6);
+    reader_m
+        .receive_delay
+        .with_label_values(&["running"])
+        .observe(0.5);
+    reader_m
+        .receive_and_consume_delay
+        .with_label_values(&["running"])
+        .observe(0.6);
 
-    assert_native_histogram(&reg, "cortex_ingest_storage_reader_records_batch_process_duration_seconds", &[], 3, Some(0), None);
-    assert_native_histogram(&reg, "cortex_ingest_storage_reader_estimated_bytes_per_record", &[], 3, Some(0), None);
-    assert_native_histogram(&reg, "cortex_ingest_storage_reader_records_batch_fetch_max_bytes", &[], 3, Some(0), None);
-    assert_native_histogram(&reg, "cortex_ingest_storage_reader_records_batch_wait_duration_seconds", &[], 3, Some(0), None);
+    assert_native_histogram(
+        &reg,
+        "cortex_ingest_storage_reader_records_batch_process_duration_seconds",
+        &[],
+        3,
+        Some(0),
+        None,
+    );
+    assert_native_histogram(
+        &reg,
+        "cortex_ingest_storage_reader_estimated_bytes_per_record",
+        &[],
+        3,
+        Some(0),
+        None,
+    );
+    assert_native_histogram(
+        &reg,
+        "cortex_ingest_storage_reader_records_batch_fetch_max_bytes",
+        &[],
+        3,
+        Some(0),
+        None,
+    );
+    assert_native_histogram(
+        &reg,
+        "cortex_ingest_storage_reader_records_batch_wait_duration_seconds",
+        &[],
+        3,
+        Some(0),
+        None,
+    );
     assert_native_histogram(
         &reg,
         "cortex_ingest_storage_reader_receive_delay_seconds",
@@ -213,7 +290,11 @@ async fn m20_01_and_m20_02_storage_native_only_and_hybrid_histograms() {
         Some(2.0_f64.powi(-10)),
     );
 
-    reader_m.strong_consistency.latency.with_label_values(&["ingest-topic"]).observe(0.08);
+    reader_m
+        .strong_consistency
+        .latency
+        .with_label_values(&["ingest-topic"])
+        .observe(0.08);
     assert_native_histogram(
         &reg,
         "cortex_ingest_storage_strong_consistency_wait_duration_seconds",
@@ -244,8 +325,12 @@ async fn m20_01_and_m20_02_storage_native_only_and_hybrid_histograms() {
 
     // 3. PartitionOffsetClientMetrics
     let poc = PartitionOffsetClientMetrics::new(Some(&reg));
-    poc.last_produced_offset_latency.with_label_values(&["t1", "0"]).observe(0.02);
-    poc.partition_start_offset_latency.with_label_values(&["t1", "0"]).observe(0.03);
+    poc.last_produced_offset_latency
+        .with_label_values(&["t1", "0"])
+        .observe(0.02);
+    poc.partition_start_offset_latency
+        .with_label_values(&["t1", "0"])
+        .observe(0.03);
     assert_native_histogram(
         &reg,
         "cortex_ingest_storage_reader_last_produced_offset_request_duration_seconds",
@@ -275,7 +360,14 @@ async fn m20_01_and_m20_02_storage_native_only_and_hybrid_histograms() {
         Some(11),
         None,
     );
-    assert_native_histogram(&reg, "cortex_ingest_storage_writer_serialize_duration_seconds", &[], 3, Some(11), None);
+    assert_native_histogram(
+        &reg,
+        "cortex_ingest_storage_writer_serialize_duration_seconds",
+        &[],
+        3,
+        Some(11),
+        None,
+    );
 
     let kcfg = create_test_kafka_config(&cluster.addr, "t");
     let prod = KafkaProducer::from_config_with_prefix(
@@ -305,8 +397,22 @@ async fn m20_01_and_m20_02_storage_native_only_and_hybrid_histograms() {
         )
         .await;
     prod.close();
-    assert_native_histogram(&reg, "cortex_ingest_storage_writer_produce_records_enqueue_duration_seconds", &[], 3, Some(11), None);
-    assert_native_histogram(&reg, "cortex_ingest_storage_writer_produce_remaining_deadline_seconds", &[], 3, Some(11), None);
+    assert_native_histogram(
+        &reg,
+        "cortex_ingest_storage_writer_produce_records_enqueue_duration_seconds",
+        &[],
+        3,
+        Some(11),
+        None,
+    );
+    assert_native_histogram(
+        &reg,
+        "cortex_ingest_storage_writer_produce_remaining_deadline_seconds",
+        &[],
+        3,
+        Some(11),
+        None,
+    );
 
     // 5. BucketMetrics
     let dir = tempfile::tempdir().unwrap();
@@ -314,7 +420,9 @@ async fn m20_01_and_m20_02_storage_native_only_and_hybrid_histograms() {
     bcfg.backend_cfg.backend = "filesystem".to_string();
     bcfg.backend_cfg.filesystem.dir = dir.path().to_string_lossy().to_string();
     let bkt = BucketClient::new_client(&bcfg, "ingester", Some(&reg)).unwrap();
-    bkt.upload("foo/bar", Bytes::from_static(b"hello-world")).await.unwrap();
+    bkt.upload("foo/bar", Bytes::from_static(b"hello-world"))
+        .await
+        .unwrap();
     assert_native_histogram(
         &reg,
         "thanos_objstore_bucket_operation_transferred_bytes",
@@ -401,7 +509,14 @@ async fn m20_08_kafka_client_extended_metrics_real_timings_and_exact_go_help() {
             "{name}: sample_sum must be > 0.0 (got {})",
             h.get_sample_sum()
         );
-        assert_native_histogram(&reg, name, &[("component", "partition-reader")], 3, Some(11), None);
+        assert_native_histogram(
+            &reg,
+            name,
+            &[("component", "partition-reader")],
+            3,
+            Some(11),
+            None,
+        );
     }
 
     cluster.close();
@@ -426,15 +541,23 @@ async fn m20_10_storage_partition_ring_watcher_updates_all_three_gauges() {
 
     let f0 = reg.gather();
     assert_eq!(
-        find_metric(&f0, "partition_ring_max_partition_id", &[("name", "ingester-partitions")])
-            .get_gauge()
-            .get_value(),
+        find_metric(
+            &f0,
+            "partition_ring_max_partition_id",
+            &[("name", "ingester-partitions")]
+        )
+        .get_gauge()
+        .get_value(),
         -1.0
     );
     assert_eq!(
-        find_metric(&f0, "partition_ring_max_derived_partition_id", &[("name", "ingester-partitions")])
-            .get_gauge()
-            .get_value(),
+        find_metric(
+            &f0,
+            "partition_ring_max_derived_partition_id",
+            &[("name", "ingester-partitions")]
+        )
+        .get_gauge()
+        .get_value(),
         -1.0
     );
 
@@ -446,33 +569,53 @@ async fn m20_10_storage_partition_ring_watcher_updates_all_three_gauges() {
     watchers.start().await.unwrap();
     let f1 = reg.gather();
     assert_eq!(
-        find_metric(&f1, "partition_ring_max_partition_id", &[("name", "ingester-partitions")])
-            .get_gauge()
-            .get_value(),
+        find_metric(
+            &f1,
+            "partition_ring_max_partition_id",
+            &[("name", "ingester-partitions")]
+        )
+        .get_gauge()
+        .get_value(),
         5.0
     );
     assert_eq!(
-        find_metric(&f1, "partition_ring_max_derived_partition_id", &[("name", "ingester-partitions")])
-            .get_gauge()
-            .get_value(),
+        find_metric(
+            &f1,
+            "partition_ring_max_derived_partition_id",
+            &[("name", "ingester-partitions")]
+        )
+        .get_gauge()
+        .get_value(),
         5.0
     );
     assert_eq!(
-        find_metric(&f1, "partition_ring_partitions", &[("name", "ingester-partitions"), ("state", "Active")])
-            .get_gauge()
-            .get_value(),
+        find_metric(
+            &f1,
+            "partition_ring_partitions",
+            &[("name", "ingester-partitions"), ("state", "Active")]
+        )
+        .get_gauge()
+        .get_value(),
         1.0
     );
     assert_eq!(
-        find_metric(&f1, "partition_ring_partitions", &[("name", "ingester-partitions"), ("state", "Pending")])
-            .get_gauge()
-            .get_value(),
+        find_metric(
+            &f1,
+            "partition_ring_partitions",
+            &[("name", "ingester-partitions"), ("state", "Pending")]
+        )
+        .get_gauge()
+        .get_value(),
         1.0
     );
     assert_eq!(
-        find_metric(&f1, "partition_ring_partitions", &[("name", "ingester-partitions"), ("state", "Inactive")])
-            .get_gauge()
-            .get_value(),
+        find_metric(
+            &f1,
+            "partition_ring_partitions",
+            &[("name", "ingester-partitions"), ("state", "Inactive")]
+        )
+        .get_gauge()
+        .get_value(),
         0.0
     );
 
@@ -482,20 +625,32 @@ async fn m20_10_storage_partition_ring_watcher_updates_all_three_gauges() {
     let dl = Instant::now() + Duration::from_secs(3);
     loop {
         let f2 = reg.gather();
-        let max_id = find_metric(&f2, "partition_ring_max_partition_id", &[("name", "ingester-partitions")])
-            .get_gauge()
-            .get_value();
+        let max_id = find_metric(
+            &f2,
+            "partition_ring_max_partition_id",
+            &[("name", "ingester-partitions")],
+        )
+        .get_gauge()
+        .get_value();
         if max_id == 8.0 {
             assert_eq!(
-                find_metric(&f2, "partition_ring_max_derived_partition_id", &[("name", "ingester-partitions")])
-                    .get_gauge()
-                    .get_value(),
+                find_metric(
+                    &f2,
+                    "partition_ring_max_derived_partition_id",
+                    &[("name", "ingester-partitions")]
+                )
+                .get_gauge()
+                .get_value(),
                 5.0
             );
             assert_eq!(
-                find_metric(&f2, "partition_ring_partitions", &[("name", "ingester-partitions"), ("state", "Inactive")])
-                    .get_gauge()
-                    .get_value(),
+                find_metric(
+                    &f2,
+                    "partition_ring_partitions",
+                    &[("name", "ingester-partitions"), ("state", "Inactive")]
+                )
+                .get_gauge()
+                .get_value(),
                 1.0
             );
             break;
@@ -535,14 +690,31 @@ async fn w20_sdw_08_extreme_negative_and_epoch_timestamps_no_overflow_and_enforc
     reader.start().await.unwrap();
 
     let payload = Bytes::from(vec![0xabu8; 512 * 1024]);
-    cluster.produce_direct(TOPIC, PARTITION_ID, None, Some(payload.clone()), vec![], Some(i64::MIN));
+    cluster.produce_direct(
+        TOPIC,
+        PARTITION_ID,
+        None,
+        Some(payload.clone()),
+        vec![],
+        Some(i64::MIN),
+    );
     for _ in 0..6 {
-        cluster.produce_direct(TOPIC, PARTITION_ID, None, Some(payload.clone()), vec![], Some(0));
+        cluster.produce_direct(
+            TOPIC,
+            PARTITION_ID,
+            None,
+            Some(payload.clone()),
+            vec![],
+            Some(0),
+        );
     }
 
     let dl = Instant::now() + Duration::from_secs(5);
     while reader.highest_consumed_timestamp_before_partition_end_ms() == i64::MIN {
-        assert!(Instant::now() < dl, "reader never recorded consumed timestamp");
+        assert!(
+            Instant::now() < dl,
+            "reader never recorded consumed timestamp"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 

@@ -39,7 +39,9 @@ fn rand_bytes(n: usize) -> Vec<u8> {
     let mut state = (n as u64).wrapping_mul(6364136223846793005).wrapping_add(1);
     (0..n)
         .map(|_| {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (state >> 32) as u8
         })
         .collect()
@@ -89,7 +91,10 @@ fn test_memberlist_broadcast_invalidates() {
         msg: Vec::new(),
         notify: None,
     };
-    assert!(!m1.invalidates(&m2) && !m2.invalidates(&m1), "unexpected invalidation");
+    assert!(
+        !m1.invalidates(&m2) && !m2.invalidates(&m1),
+        "unexpected invalidation"
+    );
     assert!(m1.invalidates(&m1), "expected invalidation");
 }
 
@@ -231,7 +236,10 @@ fn test_is_valid_address_defaults() {
     ];
     for ip_str in tests {
         let ip: IpAddr = ip_str.parse().unwrap();
-        assert!(ip_allowed(None, ip).is_ok(), "IP {ip_str} should be allowed by default");
+        assert!(
+            ip_allowed(None, ip).is_ok(),
+            "IP {ip_str} should be allowed by default"
+        );
     }
 }
 
@@ -262,18 +270,30 @@ fn test_is_valid_address_override() {
             "Only 127.0.0.0/8 and ::1",
             Some(&["::1/128", "127.0.0.0/8"]),
             &["127.0.0.5", "::1"],
-            &["::2", "178.250.0.187", "10.0.0.9", "192.168.1.7", "fe80::38bc:4dff:fe62:b1ae"],
+            &[
+                "::2",
+                "178.250.0.187",
+                "10.0.0.9",
+                "192.168.1.7",
+                "fe80::38bc:4dff:fe62:b1ae",
+            ],
         ),
     ];
     for (name, allow, success, fail) in cases {
         let nets = allow.map(|a| parse_cidrs(a).unwrap());
         for s in success {
             let ip: IpAddr = s.parse().unwrap();
-            assert!(ip_allowed(nets.as_deref(), ip).is_ok(), "{name}: {s} should pass");
+            assert!(
+                ip_allowed(nets.as_deref(), ip).is_ok(),
+                "{name}: {s} should pass"
+            );
         }
         for f in fail {
             let ip: IpAddr = f.parse().unwrap();
-            assert!(ip_allowed(nets.as_deref(), ip).is_err(), "{name}: {f} should fail");
+            assert!(
+                ip_allowed(nets.as_deref(), ip).is_err(),
+                "{name}: {f} should fail"
+            );
         }
     }
 }
@@ -399,11 +419,20 @@ fn test_compress_decompress() {
 #[test]
 fn test_memberlist_init_compression_metric_labels() {
     assert_eq!(compression_type_label(Some(CompressionType::Lzw)), "lzw");
-    assert_eq!(compression_type_label(Some(CompressionType::Snappy)), "snappy");
+    assert_eq!(
+        compression_type_label(Some(CompressionType::Snappy)),
+        "snappy"
+    );
     assert_eq!(compression_type_label(None), "unknown");
     assert_eq!(resolve_compression_type("").unwrap(), CompressionType::Lzw);
-    assert_eq!(resolve_compression_type("lzw").unwrap(), CompressionType::Lzw);
-    assert_eq!(resolve_compression_type("snappy").unwrap(), CompressionType::Snappy);
+    assert_eq!(
+        resolve_compression_type("lzw").unwrap(),
+        CompressionType::Lzw
+    );
+    assert_eq!(
+        resolve_compression_type("snappy").unwrap(),
+        CompressionType::Snappy
+    );
     assert!(resolve_compression_type("zstd").is_err());
 }
 
@@ -444,7 +473,9 @@ fn test_decompress_errors() {
     assert_eq!(compression_type_label(got_type), "unknown");
 
     // unknown algorithm
-    let bad_frame = [0x82u8, 0xa4, b'A', b'l', b'g', b'o', 99, 0xa3, b'B', b'u', b'f', 0xc4, 0x00];
+    let bad_frame = [
+        0x82u8, 0xa4, b'A', b'l', b'g', b'o', 99, 0xa3, b'B', b'u', b'f', 0xc4, 0x00,
+    ];
     let err = decode_compressed_payload(&bad_frame).unwrap_err();
     assert_eq!(err, "cannot decompress unknown algorithm 99");
 }
@@ -453,7 +484,10 @@ fn test_decompress_errors() {
 #[test]
 fn test_compress_payload_unknown_algo() {
     let err = compress_payload_raw(255, b"data").unwrap_err();
-    assert_eq!(err, "memberlist: cannot compress with unknown algorithm 255");
+    assert_eq!(
+        err,
+        "memberlist: cannot compress with unknown algorithm 255"
+    );
 }
 
 // Upstream: github.com/hashicorp/memberlist/compress_test.go::TestDecompressBuffer_MalformedBody
@@ -512,7 +546,10 @@ async fn test_memberlist_compression() {
     )
     .await
     .unwrap();
-    let num = m2.join_members(&["snappy-1/127.0.10.1".to_string()]).await.unwrap();
+    let num = m2
+        .join_members(&["snappy-1/127.0.10.1".to_string()])
+        .await
+        .unwrap();
     assert_eq!(num, 1);
     assert_eq!(m2.members().len(), 2);
     m2.shutdown().await;
@@ -551,7 +588,10 @@ async fn test_memberlist_compression() {
     )
     .await
     .unwrap();
-    let num2 = m4.join_members(&["mixed-1/127.0.10.3".to_string()]).await.unwrap();
+    let num2 = m4
+        .join_members(&["mixed-1/127.0.10.3".to_string()])
+        .await
+        .unwrap();
     assert_eq!(num2, 1);
     assert_eq!(m4.members().len(), 2);
     assert_eq!(m3.members().len(), 2);

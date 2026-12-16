@@ -20,29 +20,29 @@ use crate::block::{
     list_block_dirs, read_meta_file, sync_dir, write_meta_file, Block, BlockDesc, BlockError,
     BlockMeta, BlockMetaCompaction, BlockStats, META_VERSION_1,
 };
-use crate::chunkenc::{
-    ChunkError, EncodedChunk, Encoding, FloatHistogram, FloatHistogramChunk,
-    FloatHistogramStChunk, Histogram, HistogramChunk, HistogramStChunk, Xor2Chunk, XorChunk,
-    MAX_BYTES_PER_XOR_CHUNK_BEFORE_APPEND, MIN_SAMPLES_PER_HISTOGRAM_CHUNK,
-    TARGET_BYTES_PER_HISTOGRAM_CHUNK,
-};
-use crate::chunkenc::float_histogram::{
-    AppendFloatHistogramOutcome, FloatHistogramAppenderState,
-};
+use crate::chunkenc::float_histogram::{AppendFloatHistogramOutcome, FloatHistogramAppenderState};
 use crate::chunkenc::float_histogram_st::AppendFloatHistogramStOutcome;
 use crate::chunkenc::histogram::{AppendHistogramOutcome, HistogramAppenderState};
 use crate::chunkenc::histogram_st::AppendHistogramStOutcome;
 use crate::chunkenc::st::StEncoder;
 use crate::chunkenc::xor::XorAppendState;
 use crate::chunkenc::xor2::Xor2AppendState;
-use crate::chunks_block::{BlockChunksError, BlockChunksReader, BlockChunksWriter, ChunkMeta, DEFAULT_CHUNK_SEGMENT_SIZE};
+use crate::chunkenc::{
+    ChunkError, EncodedChunk, Encoding, FloatHistogram, FloatHistogramChunk, FloatHistogramStChunk,
+    Histogram, HistogramChunk, HistogramStChunk, Xor2Chunk, XorChunk,
+    MAX_BYTES_PER_XOR_CHUNK_BEFORE_APPEND, MIN_SAMPLES_PER_HISTOGRAM_CHUNK,
+    TARGET_BYTES_PER_HISTOGRAM_CHUNK,
+};
+use crate::chunks_block::{
+    BlockChunksError, BlockChunksReader, BlockChunksWriter, ChunkMeta, DEFAULT_CHUNK_SEGMENT_SIZE,
+};
 use crate::head::{Head, HeadAppender, HeadError, HeadOptions, DEFAULT_SAMPLES_PER_CHUNK};
 use crate::index::{IndexError, IndexReader, IndexWriter, INDEX_FILENAME};
+use crate::labels::Labels;
 use crate::postings::PostingsIter;
 use crate::symbols_batch::{
     merge_symbol_files, SymbolFlushers, SymbolsBatchError, SymbolsBatcher, SymbolsIterator,
 };
-use crate::labels::Labels;
 use crate::tombstones::{write_tombstones_file, Interval, MemTombstones, TombstoneError};
 
 const TMP_BLOCK_DIR_SUFFIX: &str = ".tmp-for-creation";
@@ -320,93 +320,94 @@ pub fn encode_samples_into_chunks_with_encodings(
 
     let mut active = Active::None;
 
-    let flush_active = |active: &mut Active, out: &mut Vec<ChunkMeta>| {
-        match std::mem::replace(active, Active::None) {
-            Active::None => {}
-            Active::Xor {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::Xor(chunk)),
-                });
-            }
-            Active::Xor2 {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::Xor2(chunk)),
-                });
-            }
-            Active::Hist {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::Histogram(chunk)),
-                });
-            }
-            Active::HistSt {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::HistogramSt(chunk)),
-                });
-            }
-            Active::FloatHist {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::FloatHistogram(chunk)),
-                });
-            }
-            Active::FloatHistSt {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::FloatHistogramSt(chunk)),
-                });
-            }
+    let flush_active = |active: &mut Active, out: &mut Vec<ChunkMeta>| match std::mem::replace(
+        active,
+        Active::None,
+    ) {
+        Active::None => {}
+        Active::Xor {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::Xor(chunk)),
+            });
+        }
+        Active::Xor2 {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::Xor2(chunk)),
+            });
+        }
+        Active::Hist {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::Histogram(chunk)),
+            });
+        }
+        Active::HistSt {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::HistogramSt(chunk)),
+            });
+        }
+        Active::FloatHist {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::FloatHistogram(chunk)),
+            });
+        }
+        Active::FloatHistSt {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::FloatHistogramSt(chunk)),
+            });
         }
     };
 
@@ -430,7 +431,10 @@ pub fn encode_samples_into_chunks_with_encodings(
                             state: Xor2AppendState::new_empty(),
                         };
                     }
-                    if let Active::Xor2 { maxt, chunk, state, .. } = &mut active {
+                    if let Active::Xor2 {
+                        maxt, chunk, state, ..
+                    } = &mut active
+                    {
                         chunk.append_with_state(state, s.st, s.t, *v)?;
                         *maxt = s.t;
                     }
@@ -597,11 +601,12 @@ pub fn encode_samples_into_chunks_with_encodings(
                         _ => true,
                     };
                     if need_cut {
-                        let prev_from_cut = if let Active::FloatHistSt { ref mut state, .. } = active {
-                            state.take().map(|(fhs, _)| fhs)
-                        } else {
-                            None
-                        };
+                        let prev_from_cut =
+                            if let Active::FloatHistSt { ref mut state, .. } = active {
+                                state.take().map(|(fhs, _)| fhs)
+                            } else {
+                                None
+                            };
                         flush_active(&mut active, &mut out);
                         active = Active::FloatHistSt {
                             mint: s.t,
@@ -655,7 +660,8 @@ pub fn encode_samples_into_chunks_with_encodings(
                         _ => true,
                     };
                     if need_cut {
-                        let prev_from_cut = if let Active::FloatHist { ref mut state, .. } = active {
+                        let prev_from_cut = if let Active::FloatHist { ref mut state, .. } = active
+                        {
                             state.take()
                         } else {
                             None
@@ -746,10 +752,8 @@ fn reencode_single_chunk_filtered(
     maxt_inclusive: i64,
 ) -> Result<Option<ChunkMeta>, ChunkError> {
     let outside_range = cm.min_time < mint || cm.max_time > maxt_inclusive;
-    let overlaps_tombs = !tombs.is_empty()
-        && tombs
-            .iter()
-            .any(|iv| iv.overlaps(cm.min_time, cm.max_time));
+    let overlaps_tombs =
+        !tombs.is_empty() && tombs.iter().any(|iv| iv.overlaps(cm.min_time, cm.max_time));
     if !outside_range && !overlaps_tombs {
         compact_chunk_in_place(&mut cm);
         return Ok(Some(cm));
@@ -1035,93 +1039,94 @@ pub fn encode_iterable_chunks_with_float_encoding(
     let mut active = Active::None;
     let mut has_ts = false;
 
-    let flush_active = |active: &mut Active, out: &mut Vec<ChunkMeta>| {
-        match std::mem::replace(active, Active::None) {
-            Active::None => {}
-            Active::Xor {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::Xor(chunk)),
-                });
-            }
-            Active::Xor2 {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::Xor2(chunk)),
-                });
-            }
-            Active::Hist {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::Histogram(chunk)),
-                });
-            }
-            Active::HistSt {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::HistogramSt(chunk)),
-                });
-            }
-            Active::FloatHist {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::FloatHistogram(chunk)),
-                });
-            }
-            Active::FloatHistSt {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::FloatHistogramSt(chunk)),
-                });
-            }
+    let flush_active = |active: &mut Active, out: &mut Vec<ChunkMeta>| match std::mem::replace(
+        active,
+        Active::None,
+    ) {
+        Active::None => {}
+        Active::Xor {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::Xor(chunk)),
+            });
+        }
+        Active::Xor2 {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::Xor2(chunk)),
+            });
+        }
+        Active::Hist {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::Histogram(chunk)),
+            });
+        }
+        Active::HistSt {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::HistogramSt(chunk)),
+            });
+        }
+        Active::FloatHist {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::FloatHistogram(chunk)),
+            });
+        }
+        Active::FloatHistSt {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::FloatHistogramSt(chunk)),
+            });
         }
     };
 
@@ -1129,8 +1134,9 @@ pub fn encode_iterable_chunks_with_float_encoding(
         let need_ts = s.st != 0;
         match &s.value {
             SampleValue::Float(v) => {
-                let type_mismatch_or_st = !matches!(active, Active::Xor { .. } | Active::Xor2 { .. })
-                    || (!has_ts && need_ts);
+                let type_mismatch_or_st =
+                    !matches!(active, Active::Xor { .. } | Active::Xor2 { .. })
+                        || (!has_ts && need_ts);
                 let size_cut = !type_mismatch_or_st
                     && match &active {
                         Active::Xor { chunk, .. } => {
@@ -1176,7 +1182,9 @@ pub fn encode_iterable_chunks_with_float_encoding(
                         *prev_v = *v;
                         *maxt = s.t;
                     }
-                    Active::Xor2 { maxt, chunk, state, .. } => {
+                    Active::Xor2 {
+                        maxt, chunk, state, ..
+                    } => {
                         chunk.append_with_state(state, s.st, s.t, *v)?;
                         *maxt = s.t;
                     }
@@ -1568,93 +1576,94 @@ pub fn series_to_chunk_encoder_encode(
         }
     }
 
-    let flush_active = |active: &mut Active, out: &mut Vec<ChunkMeta>| {
-        match std::mem::replace(active, Active::None) {
-            Active::None => {}
-            Active::Xor {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::Xor(chunk)),
-                });
-            }
-            Active::Xor2 {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::Xor2(chunk)),
-                });
-            }
-            Active::Hist {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::Histogram(chunk)),
-                });
-            }
-            Active::HistSt {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::HistogramSt(chunk)),
-                });
-            }
-            Active::FloatHist {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::FloatHistogram(chunk)),
-                });
-            }
-            Active::FloatHistSt {
-                mint,
-                maxt,
-                mut chunk,
-                ..
-            } => {
-                chunk.compact();
-                out.push(ChunkMeta {
-                    ref_id: 0,
-                    min_time: mint,
-                    max_time: maxt,
-                    chunk: Some(EncodedChunk::FloatHistogramSt(chunk)),
-                });
-            }
+    let flush_active = |active: &mut Active, out: &mut Vec<ChunkMeta>| match std::mem::replace(
+        active,
+        Active::None,
+    ) {
+        Active::None => {}
+        Active::Xor {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::Xor(chunk)),
+            });
+        }
+        Active::Xor2 {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::Xor2(chunk)),
+            });
+        }
+        Active::Hist {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::Histogram(chunk)),
+            });
+        }
+        Active::HistSt {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::HistogramSt(chunk)),
+            });
+        }
+        Active::FloatHist {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::FloatHistogram(chunk)),
+            });
+        }
+        Active::FloatHistSt {
+            mint,
+            maxt,
+            mut chunk,
+            ..
+        } => {
+            chunk.compact();
+            out.push(ChunkMeta {
+                ref_id: 0,
+                min_time: mint,
+                max_time: maxt,
+                chunk: Some(EncodedChunk::FloatHistogramSt(chunk)),
+            });
         }
     };
 
@@ -1698,7 +1707,10 @@ pub fn series_to_chunk_encoder_encode(
             if cur_enc != desired {
                 let compatible = matches!(
                     (cur_enc, desired),
-                    (Encoding::Xor | Encoding::Xor2, Encoding::Xor | Encoding::Xor2)
+                    (
+                        Encoding::Xor | Encoding::Xor2,
+                        Encoding::Xor | Encoding::Xor2
+                    )
                 );
                 cut = !compatible || (has_st && cur_enc == Encoding::Xor);
             }
@@ -1767,10 +1779,7 @@ pub fn series_to_chunk_encoder_encode(
                     *maxt = s.t;
                 }
                 Active::Xor2 {
-                    maxt,
-                    chunk,
-                    state,
-                    ..
+                    maxt, chunk, state, ..
                 } => {
                     chunk.append_with_state(state, s.st, s.t, *v)?;
                     *maxt = s.t;
@@ -2178,9 +2187,7 @@ pub fn trim_and_merge_chunks(
         let mut all_clean = true;
         let mut prev_max = i64::MIN;
         for (i, c) in chunks.iter().enumerate() {
-            if c.min_time < mint
-                || c.max_time > maxt_inclusive
-                || (i > 0 && c.min_time <= prev_max)
+            if c.min_time < mint || c.max_time > maxt_inclusive || (i > 0 && c.min_time <= prev_max)
             {
                 all_clean = false;
                 break;
@@ -2214,47 +2221,46 @@ pub fn trim_and_merge_chunks(
     let mut cluster: Vec<ChunkMeta> = Vec::new();
     let mut cluster_max = i64::MIN;
 
-    let flush_cluster =
-        |cluster: &mut Vec<ChunkMeta>, out: &mut Vec<ChunkMeta>| -> Result<(), ChunkError> {
-            if cluster.is_empty() {
+    let flush_cluster = |cluster: &mut Vec<ChunkMeta>,
+                         out: &mut Vec<ChunkMeta>|
+     -> Result<(), ChunkError> {
+        if cluster.is_empty() {
+            return Ok(());
+        }
+        if cluster.len() == 1 {
+            let Some(cm) = cluster.pop() else {
                 return Ok(());
+            };
+            if let Some(c) = reencode_single_chunk_filtered(cm, tombstones, mint, maxt_inclusive)? {
+                out.push(c);
             }
-            if cluster.len() == 1 {
-                let Some(cm) = cluster.pop() else {
-                    return Ok(());
-                };
-                if let Some(c) =
-                    reencode_single_chunk_filtered(cm, tombstones, mint, maxt_inclusive)?
-                {
-                    out.push(c);
-                }
-                return Ok(());
-            }
-            let mut streams = Vec::with_capacity(cluster.len());
-            for cm in cluster.drain(..) {
-                let Some(ref encoded) = cm.chunk else {
+            return Ok(());
+        }
+        let mut streams = Vec::with_capacity(cluster.len());
+        for cm in cluster.drain(..) {
+            let Some(ref encoded) = cm.chunk else {
+                continue;
+            };
+            let mut stream = Vec::new();
+            for s in decode_chunk_samples(encoded)? {
+                if s.t < mint || s.t > maxt_inclusive {
                     continue;
-                };
-                let mut stream = Vec::new();
-                for s in decode_chunk_samples(encoded)? {
-                    if s.t < mint || s.t > maxt_inclusive {
-                        continue;
-                    }
-                    if !tombstones.is_empty() && tombstones.iter().any(|iv| iv.in_bounds(s.t)) {
-                        continue;
-                    }
-                    stream.push(s);
                 }
-                if !stream.is_empty() {
-                    streams.push(stream);
+                if !tombstones.is_empty() && tombstones.iter().any(|iv| iv.in_bounds(s.t)) {
+                    continue;
                 }
+                stream.push(s);
             }
-            let merged = chain_sample_merge(streams);
-            if !merged.is_empty() {
-                out.extend(encode_iterable_chunks(&merged)?);
+            if !stream.is_empty() {
+                streams.push(stream);
             }
-            Ok(())
-        };
+        }
+        let merged = chain_sample_merge(streams);
+        if !merged.is_empty() {
+            out.extend(encode_iterable_chunks(&merged)?);
+        }
+        Ok(())
+    };
 
     for cm in chunks {
         if cluster.is_empty() {
@@ -2326,7 +2332,8 @@ fn sort_and_dedup_candidates<T, RefFn, LblFn>(
     while i + 1 < candidates.len() {
         if get_labels(&candidates[i]) == get_labels(&candidates[i + 1]) {
             let mut end = i + 2;
-            while end < candidates.len() && get_labels(&candidates[end]) == get_labels(&candidates[i])
+            while end < candidates.len()
+                && get_labels(&candidates[end]) == get_labels(&candidates[i])
             {
                 end += 1;
             }
@@ -2705,7 +2712,15 @@ pub fn write_block_from_series(
     }
 
     prepared.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    write_prepared_block(dest, mint, maxt, prepared, compaction, out_of_order, segment_size)
+    write_prepared_block(
+        dest,
+        mint,
+        maxt,
+        prepared,
+        compaction,
+        out_of_order,
+        segment_size,
+    )
 }
 
 fn write_prepared_block(
@@ -2923,7 +2938,13 @@ mod probe {
     }
 
     pub(super) fn reset() {
-        for c in [&LIVE_CHUNK_BYTES, &PEAK_CHUNK_BYTES, &TOTAL_CHUNK_BYTES, &OPEN_SHARDS, &PEAK_OPEN_SHARDS] {
+        for c in [
+            &LIVE_CHUNK_BYTES,
+            &PEAK_CHUNK_BYTES,
+            &TOTAL_CHUNK_BYTES,
+            &OPEN_SHARDS,
+            &PEAK_OPEN_SHARDS,
+        ] {
             c.with(|v| v.set(0));
         }
     }
@@ -3009,7 +3030,9 @@ fn next_live_series(
         let tombs: Arc<[Interval]> = tomb_r.get(id).into();
         chks.retain(|c| {
             c.overlaps_closed_interval(mint, maxt_inclusive)
-                && !tombs.iter().any(|iv| iv.is_subrange(c.min_time, c.max_time))
+                && !tombs
+                    .iter()
+                    .any(|iv| iv.is_subrange(c.min_time, c.max_time))
         });
         if chks.is_empty() {
             continue;
@@ -3093,11 +3116,7 @@ impl<'a> MergedSeries<'a> {
                 return Ok(None);
             };
             let mut members = vec![first];
-            while self
-                .heap
-                .peek()
-                .is_some_and(|Reverse((l, _))| *l == labels)
-            {
+            while self.heap.peek().is_some_and(|Reverse((l, _))| *l == labels) {
                 if let Some(Reverse((_, bi))) = self.heap.pop() {
                     members.push(bi);
                 }
@@ -3147,7 +3166,8 @@ impl StreamShard {
         metrics: Option<&CompactorMetrics>,
     ) -> Result<(), CompactError> {
         self.chunkw.write_chunks(chks)?;
-        self.indexw.add_series(self.stats.num_series, labels, chks)?;
+        self.indexw
+            .add_series(self.stats.num_series, labels, chks)?;
         self.stats.num_series += 1;
         self.stats.num_chunks += chks.len() as u64;
         for chk in chks.iter() {
@@ -4025,8 +4045,12 @@ impl AsyncBlockWriter {
                 }
                 ref_id += 1;
             }
-            chunkw.close().map_err(|e| format!("closing chunk writer: {e}"))?;
-            indexw.close().map_err(|e| format!("closing index writer: {e}"))?;
+            chunkw
+                .close()
+                .map_err(|e| format!("closing chunk writer: {e}"))?;
+            indexw
+                .close()
+                .map_err(|e| format!("closing index writer: {e}"))?;
             Ok(stats)
         });
         Self {
@@ -4107,7 +4131,9 @@ impl BlockWriter {
             return Ok(None);
         }
         let maxt = maxt_incl.saturating_add(1);
-        let candidates = self.head.collect_compaction_candidate_entries(mint, maxt_incl)?;
+        let candidates = self
+            .head
+            .collect_compaction_candidate_entries(mint, maxt_incl)?;
         let meta_opt = write_head_block_streaming_entries_with_options(
             &self.dest_dir,
             mint,
@@ -4192,8 +4218,9 @@ pub fn plan_dir_metas(
             non_hint.push(dm);
         }
     }
-    let classes =
-        usize::from(!stale.is_empty()) + usize::from(!selected.is_empty()) + usize::from(!non_hint.is_empty());
+    let classes = usize::from(!stale.is_empty())
+        + usize::from(!selected.is_empty())
+        + usize::from(!non_hint.is_empty());
     if classes > 1 {
         if let Some(res) = plan_class(non_hint, ranges_ms, enable_overlapping) {
             return Ok(Some(res));
@@ -4292,8 +4319,7 @@ fn select_dirs<'a>(ds: &'a [DirMeta], ranges_ms: &[i64]) -> Vec<&'a DirMeta> {
             }
             let mint = p[0].meta.min_time;
             let maxt = p[p.len() - 1].meta.max_time;
-            if ((maxt as i128) - (mint as i128) == (iv as i128) || maxt <= high_time)
-                && p.len() > 1
+            if ((maxt as i128) - (mint as i128) == (iv as i128) || maxt <= high_time) && p.len() > 1
             {
                 return p;
             }
@@ -4338,7 +4364,10 @@ pub fn split_by_range(ds: &[DirMeta], tr: i64) -> Vec<Vec<&DirMeta>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chunkenc::{FloatHistogram, FloatHistogramStChunk, Histogram, HistogramSpan, HistogramStChunk, Xor2Chunk};
+    use crate::chunkenc::{
+        FloatHistogram, FloatHistogramStChunk, Histogram, HistogramSpan, HistogramStChunk,
+        Xor2Chunk,
+    };
 
     #[test]
     fn trim_and_merge_slow_path_preserves_st_encodings() {
@@ -4390,7 +4419,10 @@ mod tests {
             zero_count: 1,
             count: 2,
             sum: 3.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![1],
             ..Histogram::default()
         };
@@ -4438,7 +4470,10 @@ mod tests {
             zero_count: 1.0,
             count: 2.0,
             sum: 3.0,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![1.0],
             ..FloatHistogram::default()
         };
@@ -4492,7 +4527,10 @@ mod tests {
             zero_count: 1,
             count: cnt,
             sum,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![1],
             ..Histogram::default()
         };
@@ -4503,7 +4541,10 @@ mod tests {
             zero_count: 1.0,
             count: cnt,
             sum,
-            positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+            positive_spans: vec![HistogramSpan {
+                offset: 0,
+                length: 1,
+            }],
             positive_buckets: vec![1.0],
             ..FloatHistogram::default()
         };
@@ -4550,8 +4591,10 @@ mod tests {
             let mut fhsc = FloatHistogramStChunk::new();
             {
                 let mut a = fhsc.appender().unwrap();
-                a.append_float_histogram(None, 50, 100, &fh1, false).unwrap();
-                a.append_float_histogram(None, 50, 200, &fh2, false).unwrap();
+                a.append_float_histogram(None, 50, 100, &fh1, false)
+                    .unwrap();
+                a.append_float_histogram(None, 50, 200, &fh2, false)
+                    .unwrap();
                 a.set_counter_reset_header(orig_crh);
             }
 
@@ -4575,7 +4618,10 @@ mod tests {
                             max_time: 200,
                             chunk: Some(enc.clone()),
                         },
-                        &[Interval { mint: del_t, maxt: del_t }],
+                        &[Interval {
+                            mint: del_t,
+                            maxt: del_t,
+                        }],
                     )
                     .unwrap()
                     .unwrap();
@@ -4616,7 +4662,7 @@ mod tests {
         crate::chunkenc::varbit::put_varbit_uint(&mut bs, 0); // cnt = 0
         crate::chunkenc::varbit::put_varbit_uint(&mut bs, 0); // z_cnt = 0
         bs.write_bits(stale_nan().to_bits(), 64); // sample 0 sum = StaleNaN
-        // sample 1: t_dod=100, cnt_dod=1, z_cnt_dod=0, xor sum -> 5.0
+                                                  // sample 1: t_dod=100, cnt_dod=1, z_cnt_dod=0, xor sum -> 5.0
         crate::chunkenc::varbit::put_varbit_int(&mut bs, 100);
         crate::chunkenc::varbit::put_varbit_int(&mut bs, 1);
         crate::chunkenc::varbit::put_varbit_int(&mut bs, 0);
@@ -4633,9 +4679,15 @@ mod tests {
                 max_time: 200,
                 chunk: Some(EncodedChunk::Histogram(corrupt_stale_then_normal)),
             },
-            &[Interval { mint: 150, maxt: 160 }],
+            &[Interval {
+                mint: 150,
+                maxt: 160,
+            }],
         );
-        assert!(matches!(res_err, Err(ChunkError::HistogramSchemaChange)), "got {res_err:?}");
+        assert!(
+            matches!(res_err, Err(ChunkError::HistogramSchemaChange)),
+            "got {res_err:?}"
+        );
 
         let res = reencode_chunk_without_tombstones(
             ChunkMeta {
@@ -4644,7 +4696,10 @@ mod tests {
                 max_time: 200,
                 chunk: Some(EncodedChunk::Histogram(corrupt_hc)),
             },
-            &[Interval { mint: 200, maxt: 200 }],
+            &[Interval {
+                mint: 200,
+                maxt: 200,
+            }],
         );
         assert!(res.is_ok());
     }
@@ -4693,7 +4748,11 @@ mod tests {
             },
         ];
         let chks = encode_iterable_chunks_with_float_encoding(&samples, Encoding::Xor2).unwrap();
-        assert_eq!(chks.len(), 1, "Xor2 must not split on st=0 -> st!=0 transition");
+        assert_eq!(
+            chks.len(),
+            1,
+            "Xor2 must not split on st=0 -> st!=0 transition"
+        );
         let enc = chks[0].chunk.as_ref().unwrap();
         assert_eq!(enc.encoding(), Encoding::Xor2);
         assert_eq!(decode_chunk_samples(enc).unwrap(), samples);
@@ -4799,7 +4858,10 @@ mod tests {
         let seg_count = fs::read_dir(out_dir.path().join(merged.ulid.to_string()).join("chunks"))
             .unwrap()
             .count();
-        assert!(seg_count >= 2, "expected multiple chunk segments for segment_size=200, got {seg_count}");
+        assert!(
+            seg_count >= 2,
+            "expected multiple chunk segments for segment_size=200, got {seg_count}"
+        );
     }
 
     #[test]
@@ -4876,7 +4938,12 @@ mod tests {
         let bdir2 = dir.path().join(m2.ulid.to_string());
         let blk2 = Block::open(&bdir2).unwrap();
         let seg = bdir2.join("chunks").join("000001");
-        std::fs::OpenOptions::new().write(true).open(&seg).unwrap().set_len(8).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&seg)
+            .unwrap()
+            .set_len(8)
+            .unwrap();
         assert!(compact_blocks(out_dir.path(), &[&blk2]).is_err());
         assert!(blk2.compaction_failed());
         assert!(read_meta_file(&bdir2).unwrap().compaction.failed);
@@ -5005,7 +5072,9 @@ mod tests {
         #[test]
         fn merge_retains_one_series_of_chunks() {
             let dir = tempfile::tempdir().unwrap();
-            let blocks: Vec<Block> = (0..BLOCKS).map(|k| write_input_block(dir.path(), k)).collect();
+            let blocks: Vec<Block> = (0..BLOCKS)
+                .map(|k| write_input_block(dir.path(), k))
+                .collect();
             let bound = largest_series_chunk_bytes(&blocks);
             let refs: Vec<&Block> = blocks.iter().collect();
             probe::reset();
@@ -5018,7 +5087,9 @@ mod tests {
         #[test]
         fn single_block_write_retains_one_series_of_chunks() {
             let dir = tempfile::tempdir().unwrap();
-            let blocks: Vec<Block> = (0..BLOCKS).map(|k| write_input_block(dir.path(), k)).collect();
+            let blocks: Vec<Block> = (0..BLOCKS)
+                .map(|k| write_input_block(dir.path(), k))
+                .collect();
             let bound = largest_series_chunk_bytes(&blocks[..1]);
             probe::reset();
             let meta = write_block_from_block_with_base(
@@ -5047,13 +5118,17 @@ mod tests {
                 symbol_merge_fan_in: 2,
             };
             let dir = tempfile::tempdir().unwrap();
-            let blocks: Vec<Block> = (0..BLOCKS).map(|k| write_input_block(dir.path(), k)).collect();
+            let blocks: Vec<Block> = (0..BLOCKS)
+                .map(|k| write_input_block(dir.path(), k))
+                .collect();
             let bound = largest_series_chunk_bytes(&blocks);
             let refs: Vec<&Block> = blocks.iter().collect();
             let (mint, maxt, compaction) = merged_compaction(&refs);
             let base = Ulid::new();
             let uids: Vec<Ulid> = (0..SHARDS)
-                .map(|i| Ulid::from_parts(base.timestamp_ms(), base.random().wrapping_add(i as u128)))
+                .map(|i| {
+                    Ulid::from_parts(base.timestamp_ms(), base.random().wrapping_add(i as u128))
+                })
                 .collect();
             probe::reset();
             let metas = stream_compact_bounded(
@@ -5106,12 +5181,16 @@ mod tests {
                 ..SplitLimits::DEFAULT
             };
             let dir = tempfile::tempdir().unwrap();
-            let blocks: Vec<Block> = (0..BLOCKS).map(|k| write_input_block(dir.path(), k)).collect();
+            let blocks: Vec<Block> = (0..BLOCKS)
+                .map(|k| write_input_block(dir.path(), k))
+                .collect();
             let refs: Vec<&Block> = blocks.iter().collect();
             let (mint, maxt, compaction) = merged_compaction(&refs);
             let base = Ulid::new();
             let uids: Vec<Ulid> = (0..SHARDS)
-                .map(|i| Ulid::from_parts(base.timestamp_ms(), base.random().wrapping_add(i as u128)))
+                .map(|i| {
+                    Ulid::from_parts(base.timestamp_ms(), base.random().wrapping_add(i as u128))
+                })
                 .collect();
             let blocker = dir
                 .path()
@@ -5142,8 +5221,10 @@ mod tests {
             let mut before = before;
             before.sort();
             after.sort();
-            assert_eq!(after, before, "failed split must leave no output shard behind");
+            assert_eq!(
+                after, before,
+                "failed split must leave no output shard behind"
+            );
         }
     }
-
 }

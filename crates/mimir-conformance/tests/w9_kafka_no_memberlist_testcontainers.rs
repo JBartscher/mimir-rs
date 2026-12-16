@@ -170,7 +170,9 @@ impl Etcd {
     async fn start() -> Result<Self> {
         let port = free_test_port();
         let container = GenericImage::new(ETCD_IMAGE, ETCD_TAG)
-            .with_wait_for(WaitFor::message_on_either_std("ready to serve client requests"))
+            .with_wait_for(WaitFor::message_on_either_std(
+                "ready to serve client requests",
+            ))
             .with_entrypoint("etcd")
             .with_cmd([
                 "--name=w9",
@@ -307,8 +309,8 @@ fn process_bound_ports(pid: u32) -> BTreeSet<(&'static str, u16)> {
             }
             // Only inspect listening TCP sockets (`st == "0A"`) or bound UDP sockets (`st == "07"`).
             let st = cols[3];
-            let is_bound_listener =
-                (proto.starts_with("tcp") && st == "0A") || (proto.starts_with("udp") && st == "07");
+            let is_bound_listener = (proto.starts_with("tcp") && st == "0A")
+                || (proto.starts_with("udp") && st == "07");
             if !is_bound_listener {
                 continue;
             }
@@ -725,8 +727,8 @@ fn w9_01_twin_process_kafka_etcd_no_memberlist() {
     }
 
     block_on_for_tests(async {
-        let (rp, etcd) = tokio::try_join!(Redpanda::start(), Etcd::start())
-            .expect("start Redpanda + etcd");
+        let (rp, etcd) =
+            tokio::try_join!(Redpanda::start(), Etcd::start()).expect("start Redpanda + etcd");
         let tmp = tempfile::tempdir().unwrap();
         let client = http_client();
 
@@ -809,7 +811,10 @@ fn w9_01_twin_process_kafka_etcd_no_memberlist() {
             go_svcs, rust_svcs,
             "GET /services mismatch: go={go_svcs:?} rust={rust_svcs:?}"
         );
-        assert_eq!(go_svcs.get("memberlist-kv").map(String::as_str), Some("Running"));
+        assert_eq!(
+            go_svcs.get("memberlist-kv").map(String::as_str),
+            Some("Running")
+        );
         assert_eq!(
             go_svcs.get("ingester-partitions-ring").map(String::as_str),
             Some("Running")
@@ -891,7 +896,10 @@ fn w9_01_twin_process_kafka_etcd_no_memberlist() {
             assert_eq!(parts.len(), 1, "{} partitions: {pr}", s.which.name());
             assert_eq!(parts[0]["id"], 0);
             assert_eq!(parts[0]["state"], 2);
-            assert_eq!(parts[0]["owner_ids"], serde_json::json!(["ingester-zone-a-0"]));
+            assert_eq!(
+                parts[0]["owner_ids"],
+                serde_json::json!(["ingester-zone-a-0"])
+            );
 
             let stored_part = etcd
                 .get_raw(&client, &format!("{}ingester-partitions", s.part_prefix))
@@ -931,7 +939,11 @@ fn w9_01_twin_process_kafka_etcd_no_memberlist() {
                 if pr_after["partitions"][0]["state"] == 2 {
                     break;
                 }
-                assert!(Instant::now() < deadline, "{} partition 0 did not return to ACTIVE", s.which.name());
+                assert!(
+                    Instant::now() < deadline,
+                    "{} partition 0 did not return to ACTIVE",
+                    s.which.name()
+                );
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
@@ -966,10 +978,15 @@ fn w9_01_twin_process_kafka_etcd_no_memberlist() {
         let go_ring_series = ring_metric_series(&go_metrics);
         let rust_ring_series = ring_metric_series(&rust_metrics);
         assert_eq!(
-            go_ring_series, rust_ring_series,
+            go_ring_series,
+            rust_ring_series,
             "ring/lifecycler/KV metric series mismatch:\nonly in Go: {:?}\nonly in Rust: {:?}",
-            go_ring_series.difference(&rust_ring_series).collect::<Vec<_>>(),
-            rust_ring_series.difference(&go_ring_series).collect::<Vec<_>>()
+            go_ring_series
+                .difference(&rust_ring_series)
+                .collect::<Vec<_>>(),
+            rust_ring_series
+                .difference(&go_ring_series)
+                .collect::<Vec<_>>()
         );
 
         // 8. gRPC Push is disabled (push_grpc_method_enabled: false) identically in Go & Rust.
@@ -1011,8 +1028,8 @@ fn w9_02_mixed_cluster_etcd_redpanda_no_memberlist() {
     block_on_for_tests(async {
         let s3_port = free_test_port();
         let s3 = FakeS3::start(s3_port, None).await;
-        let (rp, etcd) = tokio::try_join!(Redpanda::start(), Etcd::start())
-            .expect("start Redpanda + etcd");
+        let (rp, etcd) =
+            tokio::try_join!(Redpanda::start(), Etcd::start()).expect("start Redpanda + etcd");
         let tmp = tempfile::tempdir().unwrap();
         let client = http_client();
 
@@ -1112,9 +1129,21 @@ fn w9_02_mixed_cluster_etcd_redpanda_no_memberlist() {
         );
 
         wait_ready(&client, &mut go_ing, go_ing_http, Duration::from_secs(45)).await;
-        wait_ready(&client, &mut rust_ing1, rust_ing1_http, Duration::from_secs(45)).await;
+        wait_ready(
+            &client,
+            &mut rust_ing1,
+            rust_ing1_http,
+            Duration::from_secs(45),
+        )
+        .await;
         wait_ready(&client, &mut go_dist, dist_http, Duration::from_secs(45)).await;
-        wait_ready(&client, &mut go_querier, querier_http, Duration::from_secs(45)).await;
+        wait_ready(
+            &client,
+            &mut go_querier,
+            querier_http,
+            Duration::from_secs(45),
+        )
+        .await;
 
         // Confirm ZERO processes bind port 7946.
         assert_no_memberlist_port_bound(&go_ing, &[go_ing_http, go_ing_grpc]);
@@ -1126,7 +1155,9 @@ fn w9_02_mixed_cluster_etcd_redpanda_no_memberlist() {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let dr = ingester_ring(&client, dist_http).await.unwrap_or_default();
-            let qr = ingester_ring(&client, querier_http).await.unwrap_or_default();
+            let qr = ingester_ring(&client, querier_http)
+                .await
+                .unwrap_or_default();
             let pr = partition_ring_json(&client, querier_http).await.ok();
             let owners: BTreeSet<String> = pr
                 .as_ref()
@@ -1297,8 +1328,14 @@ fn w9_02_mixed_cluster_etcd_redpanda_no_memberlist() {
             .await
             .expect("metadata");
         assert_eq!(meta["status"], "success");
-        assert!(meta["data"]["w9_up"].is_array(), "metadata missing w9_up: {meta}");
-        assert!(meta["data"]["w9_latency"].is_array(), "metadata missing w9_latency: {meta}");
+        assert!(
+            meta["data"]["w9_up"].is_array(),
+            "metadata missing w9_up: {meta}"
+        );
+        assert!(
+            meta["data"]["w9_latency"].is_array(),
+            "metadata missing w9_latency: {meta}"
+        );
 
         // 5. Live rolling replacement of Rust partition owner (ingester-zone-b-0 -> ingester-zone-c-0).
         let stop_poller = Arc::new(AtomicBool::new(false));
@@ -1317,7 +1354,9 @@ fn w9_02_mixed_cluster_etcd_redpanda_no_memberlist() {
                 )
                 .await
                 {
-                    Ok(v) if v["status"] == "success" && v["data"]["result"][0]["value"][1] == "3" => {}
+                    Ok(v)
+                        if v["status"] == "success"
+                            && v["data"]["result"][0]["value"][1] == "3" => {}
                     Ok(v) => failures.push(format!("bad query response: {v}")),
                     Err(e) => failures.push(format!("query error: {e}")),
                 }
@@ -1357,7 +1396,13 @@ fn w9_02_mixed_cluster_etcd_redpanda_no_memberlist() {
             ),
             &[],
         );
-        wait_ready(&client, &mut rust_ing2, rust_ing2_http, Duration::from_secs(45)).await;
+        wait_ready(
+            &client,
+            &mut rust_ing2,
+            rust_ing2_http,
+            Duration::from_secs(45),
+        )
+        .await;
         assert_no_memberlist_port_bound(&rust_ing2, &[rust_ing2_http, rust_ing2_grpc]);
 
         // Wait for ingester-zone-c-0 to appear as owner of partition 0 in etcd (via querier).
@@ -1384,10 +1429,9 @@ fn w9_02_mixed_cluster_etcd_redpanda_no_memberlist() {
 
         // 5c. POST /ingester/shutdown on first Rust owner (ingester-zone-b-0).
         let s3_puts_before = s3.requests().iter().filter(|r| r.method == "PUT").count();
-        let (sd_code, _, sd_body) =
-            post_form(&client, rust_ing1_http, "/ingester/shutdown", None)
-                .await
-                .unwrap();
+        let (sd_code, _, sd_body) = post_form(&client, rust_ing1_http, "/ingester/shutdown", None)
+            .await
+            .unwrap();
         assert_eq!(sd_code, 204, "shutdown failed: {sd_body}");
 
         // Verify flush uploaded blocks to S3 and ingester-zone-b-0 left both rings in etcd.
@@ -1398,7 +1442,9 @@ fn w9_02_mixed_cluster_etcd_redpanda_no_memberlist() {
                 .iter()
                 .filter(|r| r.method == "PUT" && r.path.contains("tenant-a"))
                 .count();
-            let qr = ingester_ring(&client, querier_http).await.unwrap_or_default();
+            let qr = ingester_ring(&client, querier_http)
+                .await
+                .unwrap_or_default();
             let pr = partition_ring_json(&client, querier_http).await.unwrap();
             let owners = pr["partitions"][0]["owner_ids"]
                 .as_array()
@@ -1461,7 +1507,10 @@ fn w9_02_mixed_cluster_etcd_redpanda_no_memberlist() {
             &client,
             querier_http,
             "tenant-a",
-            &format!("query?query=w9_up%7Bjob%3D%22w9-etcd%22%7D&time={}", fresh_ts / 1000 + 2),
+            &format!(
+                "query?query=w9_up%7Bjob%3D%22w9-etcd%22%7D&time={}",
+                fresh_ts / 1000 + 2
+            ),
             true,
         )
         .await
@@ -1579,7 +1628,13 @@ activity_tracker:
             Impl::Rust,
             "consul-ing-b",
             &rust_dir,
-            &consul_ing_yaml(&rust_dir, rust_http, rust_grpc, "ingester-zone-b-0", "zone-b"),
+            &consul_ing_yaml(
+                &rust_dir,
+                rust_http,
+                rust_grpc,
+                "ingester-zone-b-0",
+                "zone-b",
+            ),
             &[],
         );
 
@@ -1664,7 +1719,10 @@ activity_tracker:
             {
                 break;
             }
-            assert!(Instant::now() < deadline, "consul rings didn't converge: qr={qr:?} owners={owners:?}");
+            assert!(
+                Instant::now() < deadline,
+                "consul rings didn't converge: qr={qr:?} owners={owners:?}"
+            );
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
 
@@ -1821,7 +1879,10 @@ activity_tracker:
         // Confirm BOTH Consul (primary) and etcd (secondary mirrored) received BOTH keys.
         let c_ring = consul.keys(&client, "multi-ring/").await.unwrap();
         let c_part = consul.keys(&client, "multi-part/").await.unwrap();
-        assert!(c_ring.iter().any(|k| k == "multi-ring/ring"), "Consul missing multi-ring/ring: {c_ring:?}");
+        assert!(
+            c_ring.iter().any(|k| k == "multi-ring/ring"),
+            "Consul missing multi-ring/ring: {c_ring:?}"
+        );
         assert!(
             c_part.iter().any(|k| k == "multi-part/ingester-partitions"),
             "Consul missing multi-part/ingester-partitions: {c_part:?}"
@@ -2015,8 +2076,13 @@ activity_tracker:
             "runtime_config:\n  file: {}\n  period: 200ms\n",
             runtime_path.display()
         ));
-        let mut m_dist =
-            start_mimir(Impl::Go, "mig-dist", &mig_dir.join("dist"), &m_dist_yaml, &[]);
+        let mut m_dist = start_mimir(
+            Impl::Go,
+            "mig-dist",
+            &mig_dir.join("dist"),
+            &m_dist_yaml,
+            &[],
+        );
 
         let (m_q_http, m_q_grpc) = (free_test_port(), free_test_port());
         let m_q_dir = mig_dir.join("querier");
@@ -2055,7 +2121,10 @@ activity_tracker:
             {
                 break;
             }
-            assert!(Instant::now() < deadline, "mig partition 0 not active: {pr}");
+            assert!(
+                Instant::now() < deadline,
+                "mig partition 0 not active: {pr}"
+            );
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
 
@@ -2097,7 +2166,10 @@ activity_tracker:
 
         // Ensure mirrored keys exist in etcd before switching off Consul.
         assert!(
-            etcd.get_raw(&client, "mig-ring/ring").await.unwrap().is_some(),
+            etcd.get_raw(&client, "mig-ring/ring")
+                .await
+                .unwrap()
+                .is_some(),
             "etcd missing mirrored mig-ring/ring before switchover"
         );
         assert!(
@@ -2120,7 +2192,9 @@ activity_tracker:
         // Wait for Rust Ingester metrics to confirm primary=etcd and mirror_enabled=0 on BOTH rings.
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
-            let (_, _, metrics) = http_get(&client, m_ing_http, "/metrics", false).await.unwrap();
+            let (_, _, metrics) = http_get(&client, m_ing_http, "/metrics", false)
+                .await
+                .unwrap();
             let has_etcd_ring = metrics.lines().any(|l| {
                 l.starts_with("cortex_multikv_primary_store{")
                     && l.contains("kv_name=\"ingester-ring\"")
@@ -2297,7 +2371,10 @@ activity_tracker:
             {
                 break;
             }
-            assert!(Instant::now() < deadline, "chaos partition 0 not active: {pr}");
+            assert!(
+                Instant::now() < deadline,
+                "chaos partition 0 not active: {pr}"
+            );
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
 
@@ -2405,10 +2482,7 @@ activity_tracker:
             &client,
             c_q_http,
             "tenant-chaos",
-            &format!(
-                "query?query=w9_sigkill_before&time={}",
-                ts_post / 1000 + 2
-            ),
+            &format!("query?query=w9_sigkill_before&time={}", ts_post / 1000 + 2),
             true,
         )
         .await
@@ -2419,10 +2493,7 @@ activity_tracker:
             &client,
             c_q_http,
             "tenant-chaos",
-            &format!(
-                "query?query=w9_sigkill_after&time={}",
-                ts_post / 1000 + 2
-            ),
+            &format!("query?query=w9_sigkill_after&time={}", ts_post / 1000 + 2),
             true,
         )
         .await
@@ -2485,10 +2556,7 @@ activity_tracker:
             &client,
             c_q_http,
             "tenant-chaos",
-            &format!(
-                "query?query=w9_after_etcd_blip&time={}",
-                ts_blip / 1000 + 2
-            ),
+            &format!("query?query=w9_after_etcd_blip&time={}", ts_blip / 1000 + 2),
             true,
         )
         .await
@@ -2496,4 +2564,3 @@ activity_tracker:
         assert_eq!(q_blip["data"]["result"][0]["value"][1], "99");
     });
 }
-

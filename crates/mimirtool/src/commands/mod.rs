@@ -37,7 +37,11 @@ pub fn main(argv0: &str, args: &[String]) -> i32 {
         .unwrap_or_else(|| "mimirtool".to_string());
     let mut hooks = MainHooks;
     match crate::kingpin::parse_command_line(&program, args, &mut hooks) {
-        crate::kingpin::Outcome::Exit { code, stdout, stderr } => {
+        crate::kingpin::Outcome::Exit {
+            code,
+            stdout,
+            stderr,
+        } => {
             use std::io::Write;
             let _ = std::io::stdout().write_all(stdout.as_bytes());
             let _ = std::io::stderr().write_all(stderr.as_bytes());
@@ -71,7 +75,9 @@ impl crate::kingpin::Hooks for MainHooks {
     ) -> Result<(), String> {
         match action {
             // PushGatewayConfig.setup (app.PreAction registered by pushGateway.Register).
-            crate::kingpin::PreAction::App => push_gateway::start(ctx).map_err(|e| format!("{e:#}")),
+            crate::kingpin::PreAction::App => {
+                push_gateway::start(ctx).map_err(|e| format!("{e:#}"))
+            }
             crate::kingpin::PreAction::LogLevel(level) => {
                 // LoggerConfig.registerLogLevel.
                 let logger = crate::log::Logger::new(level)
@@ -115,7 +121,9 @@ fn dispatch(ctx: &crate::kingpin::Context, env: &env_var::EnvVarNames) -> Result
         "runtime-config" => runtimeconfig::run(ctx, env),
         "validate" => validate::run(ctx, env),
         "acl" => access_control::run(ctx, env),
-        other => Err(anyhow!("command {other:?} is not implemented by mimir-rs mimirtool")),
+        other => Err(anyhow!(
+            "command {other:?} is not implemented by mimir-rs mimirtool"
+        )),
     }
 }
 
@@ -146,7 +154,12 @@ mod github_request_tests {
         let request = super::github_latest_request(&reqwest::blocking::Client::new())
             .build()
             .unwrap();
-        let agent = request.headers().get("User-Agent").unwrap().to_str().unwrap();
+        let agent = request
+            .headers()
+            .get("User-Agent")
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert!(agent.starts_with("mimirtool/"), "{agent}");
     }
 }

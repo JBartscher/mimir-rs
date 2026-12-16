@@ -1,4 +1,3 @@
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +13,11 @@ use mimir_tsdb::chunkenc::{FloatHistogram, HistogramSpan};
 use mimir_tsdb::labels::{Labels, LabelsBuilder};
 use mimir_tsdb::matcher::LabelMatcher;
 
-fn series(name: &str, extra: &[(&str, &str)], samples: &[(i64, f64)]) -> Box<dyn StorageSeriesTrait> {
+fn series(
+    name: &str,
+    extra: &[(&str, &str)],
+    samples: &[(i64, f64)],
+) -> Box<dyn StorageSeriesTrait> {
     let mut b = LabelsBuilder::new(Labels::empty());
     b.set("__name__", name);
     for (k, v) in extra {
@@ -33,7 +36,11 @@ fn series(name: &str, extra: &[(&str, &str)], samples: &[(i64, f64)]) -> Box<dyn
     Box::new(StorageSeries::new(b.labels(), pts))
 }
 
-fn hist_series(name: &str, extra: &[(&str, &str)], samples: &[(i64, FloatHistogram)]) -> Box<dyn StorageSeriesTrait> {
+fn hist_series(
+    name: &str,
+    extra: &[(&str, &str)],
+    samples: &[(i64, FloatHistogram)],
+) -> Box<dyn StorageSeriesTrait> {
     let mut b = LabelsBuilder::new(Labels::empty());
     b.set("__name__", name);
     for (k, v) in extra {
@@ -77,7 +84,9 @@ impl Querier for FailingOnMetricQuerier {
             .iter()
             .any(|m| m.name == "__name__" && m.value == self.fail_metric)
         {
-            return Box::new(VecSeriesSet::new(Vec::new()).with_error("injected failure".to_string()));
+            return Box::new(
+                VecSeriesSet::new(Vec::new()).with_error("injected failure".to_string()),
+            );
         }
         self.inner.select(sort_series, matchers)
     }
@@ -92,7 +101,9 @@ impl Querier for FailingOnMetricQuerier {
             .iter()
             .any(|m| m.name == "__name__" && m.value == self.fail_metric)
         {
-            return Box::new(VecSeriesSet::new(Vec::new()).with_error("injected failure".to_string()));
+            return Box::new(
+                VecSeriesSet::new(Vec::new()).with_error("injected failure".to_string()),
+            );
         }
         self.inner.select_with_hints(sort_series, hints, matchers)
     }
@@ -162,7 +173,11 @@ fn p0_1_no_cross_tenant_selector_leak_and_nested_subquery() {
     match res_nested.value.unwrap() {
         Value::Vector(v) => {
             assert_eq!(v.len(), 1);
-            assert!(v[0].f > 0.0, "expected positive nested subquery sum, got {}", v[0].f);
+            assert!(
+                v[0].f > 0.0,
+                "expected positive nested subquery sum, got {}",
+                v[0].f
+            );
         }
         other => panic!("expected vector, got {other:?}"),
     }
@@ -418,7 +433,11 @@ fn p1_5_trim_upper_lower_on_floats_drops_and_annotates_with_pos() {
 fn p1_6_unary_and_range_call_drop_type_and_unit_metadata() {
     let q = Arc::new(StaticSeries::new(vec![series(
         "m",
-        &[("__type__", "counter"), ("__unit__", "seconds"), ("job", "a")],
+        &[
+            ("__type__", "counter"),
+            ("__unit__", "seconds"),
+            ("job", "a"),
+        ],
         &[(0, 10.0), (60_000, 20.0)],
     )]));
     let engine = Engine::new(EngineOpts {
@@ -487,7 +506,11 @@ fn p1_8_nhcb_classic_forwards_select_hints() {
             self.hints.lock().unwrap().push(hints.clone());
             Box::new(VecSeriesSet::new(Vec::new()))
         }
-        fn label_values(&self, _name: &str, _matchers: &[LabelMatcher]) -> Result<Vec<String>, String> {
+        fn label_values(
+            &self,
+            _name: &str,
+            _matchers: &[LabelMatcher],
+        ) -> Result<Vec<String>, String> {
             Ok(Vec::new())
         }
         fn label_names(&self, _matchers: &[LabelMatcher]) -> Result<Vec<String>, String> {
@@ -517,7 +540,9 @@ fn p1_8_nhcb_classic_forwards_select_hints() {
     while set.next_arc().is_some() {}
     let seen = recorded.lock().unwrap();
     assert_eq!(seen.len(), 2);
-    assert!(seen.iter().all(|h| h.start == 1000 && h.end == 2000 && h.func == "rate"));
+    assert!(seen
+        .iter()
+        .all(|h| h.start == 1000 && h.end == 2000 && h.func == "rate"));
 }
 
 #[test]
@@ -626,7 +651,10 @@ fn p2_promql_edge_cases() {
         .unwrap()
         .exec();
     let (warns, _) = r_mix.warnings.as_strings("", 0, 0);
-    assert!(!warns.is_empty(), "expected mixed classic+native histogram warning");
+    assert!(
+        !warns.is_empty(),
+        "expected mixed classic+native histogram warning"
+    );
 
     // P2-5: date_wrapper large seconds & pre-1970 start() timestamp.
     let r_year = engine

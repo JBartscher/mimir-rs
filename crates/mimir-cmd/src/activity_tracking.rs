@@ -170,14 +170,20 @@ pub async fn activity_tracking_middleware(
             Ok(c) => c.to_bytes(),
             Err(err) => {
                 if is_request_body_too_large(&err) {
-                    return (StatusCode::PAYLOAD_TOO_LARGE, "http: request body too large\n")
+                    return (
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "http: request body too large\n",
+                    )
                         .into_response();
                 }
                 let err_s = err.to_string();
                 st.logger.log(
                     LogLevel::Error,
                     &[
-                        ("msg", "failed to parse request params for activity tracking"),
+                        (
+                            "msg",
+                            "failed to parse request params for activity tracking",
+                        ),
                         ("path", req.uri().path()),
                         ("contentType", &content_type),
                         ("err", &err_s),
@@ -197,7 +203,10 @@ pub async fn activity_tracking_middleware(
                 st.logger.log(
                     LogLevel::Error,
                     &[
-                        ("msg", "failed to parse request params for activity tracking"),
+                        (
+                            "msg",
+                            "failed to parse request params for activity tracking",
+                        ),
                         ("path", req.uri().path()),
                         ("contentType", &content_type),
                         ("err", &err),
@@ -217,9 +226,9 @@ pub async fn activity_tracking_middleware(
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let headers = req.headers().clone();
-    let idx = st.tracker.insert(|| {
-        to_activity_tracker_string(&method, &path, &headers, &params)
-    });
+    let idx = st
+        .tracker
+        .insert(|| to_activity_tracker_string(&method, &path, &headers, &params));
     if idx < 0 {
         st.logger.log(
             LogLevel::Error,
@@ -239,8 +248,8 @@ pub fn to_activity_tracker_string(
     headers: &HeaderMap,
     request_params: &BTreeMap<String, Vec<String>>,
 ) -> String {
-    let tenant_id = extract_org_id_from_http_headers(headers)
-        .unwrap_or_else(|_| "(unknown)".to_string());
+    let tenant_id =
+        extract_org_id_from_http_headers(headers).unwrap_or_else(|_| "(unknown)".to_string());
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
@@ -313,8 +322,12 @@ fn form_unescape(s: &str) -> Result<String, String> {
                 if i + 2 >= bytes.len() {
                     return Err("invalid URL escape".to_string());
                 }
-                let hi = (bytes[i + 1] as char).to_digit(16).ok_or("invalid URL escape")?;
-                let lo = (bytes[i + 2] as char).to_digit(16).ok_or("invalid URL escape")?;
+                let hi = (bytes[i + 1] as char)
+                    .to_digit(16)
+                    .ok_or("invalid URL escape")?;
+                let lo = (bytes[i + 2] as char)
+                    .to_digit(16)
+                    .ok_or("invalid URL escape")?;
                 out.push(((hi << 4) | lo) as u8);
                 i += 3;
             }

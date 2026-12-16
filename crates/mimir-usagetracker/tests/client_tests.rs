@@ -1220,10 +1220,11 @@ async fn test_client_pool_follows_instance_address_changes() {
         .collect(),
     )));
     let (pr, partitions) = partition_ring_over(instances.clone());
-    let by_addr: HashMap<String, Arc<MockRpc>> = ["1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4", "9.9.9.9"]
-        .into_iter()
-        .map(|addr| (addr.to_string(), Arc::new(MockRpc::new(success))))
-        .collect();
+    let by_addr: HashMap<String, Arc<MockRpc>> =
+        ["1.1.1.1", "2.2.2.2", "3.3.3.3", "4.4.4.4", "9.9.9.9"]
+            .into_iter()
+            .map(|addr| (addr.to_string(), Arc::new(MockRpc::new(success))))
+            .collect();
     let dials = Arc::new(Mutex::new(Vec::<String>::new()));
     let mut cfg = test_config();
     cfg.prefer_availability_zone = "zone-b".to_string();
@@ -1260,7 +1261,12 @@ async fn test_client_pool_follows_instance_address_changes() {
     assert_eq!(1, by_addr["9.9.9.9"].count());
     assert_eq!(
         1,
-        dials.lock().unwrap().iter().filter(|a| *a == "9.9.9.9").count()
+        dials
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| *a == "9.9.9.9")
+            .count()
     );
 
     let before = c.pool_len();
@@ -1270,7 +1276,12 @@ async fn test_client_pool_follows_instance_address_changes() {
     assert_eq!(2, by_addr["9.9.9.9"].count());
     assert_eq!(
         1,
-        dials.lock().unwrap().iter().filter(|a| *a == "9.9.9.9").count()
+        dials
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| *a == "9.9.9.9")
+            .count()
     );
     c.stop_and_await_terminated().await;
 }

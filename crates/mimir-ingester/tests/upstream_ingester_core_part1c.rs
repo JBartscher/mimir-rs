@@ -17,8 +17,7 @@ use mimir_proto::ingesterpb;
 use mimir_proto::prost::Message;
 use mimir_proto::timeseries::PreallocWriteRequest;
 use mimir_proto::zerocopy::{
-    decode_write_request, from_write_request_to_rw2, DecodeMode, DecodeOptions,
-    WriteRequestScratch,
+    decode_write_request, from_write_request_to_rw2, DecodeMode, DecodeOptions, WriteRequestScratch,
 };
 use mimir_tsdb::chunkenc::{
     CounterResetHint, EncodedChunk, Encoding, FloatHistogram, Histogram, HistogramSpan,
@@ -1255,7 +1254,8 @@ async fn run_push_case(case: &PushCase, wire_mode: WireMode) {
                     skip_deduplicate_metadata: true,
                 };
                 let mut scratch = WriteRequestScratch::new();
-                let borrowed = decode_write_request(&bytes, opts, &mut scratch).expect("rw2 decode");
+                let borrowed =
+                    decode_write_request(&bytes, opts, &mut scratch).expect("rw2 decode");
                 ing.push_borrowed_to_storage(user_id, &borrowed, bytes.len() as i64)
                     .unwrap_or_else(|e| panic!("{}: RW2 borrowed push failed: {e}", case.name));
             }
@@ -1287,7 +1287,11 @@ async fn run_push_case(case: &PushCase, wire_mode: WireMode) {
         )
         .await
         .expect("query_exemplars");
-    assert!(ex_res.timeseries.is_empty(), "case '{}' ({wire_mode:?})", case.name);
+    assert!(
+        ex_res.timeseries.is_empty(),
+        "case '{}' ({wire_mode:?})",
+        case.name
+    );
 
     let meta_res = ing
         .handle_metrics_metadata(
@@ -1305,7 +1309,11 @@ async fn run_push_case(case: &PushCase, wire_mode: WireMode) {
     let mut exp_meta = case.expected_metadata_ingested.clone();
     got_meta.sort_by_key(|a| (a.metric_family_name.clone(), a.help.clone()));
     exp_meta.sort_by_key(|a| (a.metric_family_name.clone(), a.help.clone()));
-    assert_eq!(got_meta, exp_meta, "case '{}' ({wire_mode:?}) metadata mismatch", case.name);
+    assert_eq!(
+        got_meta, exp_meta,
+        "case '{}' ({wire_mode:?}) metadata mismatch",
+        case.name
+    );
 
     ing.update_active_series_metrics(SystemTime::now());
     let families = reg.gather();
@@ -1314,7 +1322,10 @@ async fn run_push_case(case: &PushCase, wire_mode: WireMode) {
     for (metric_name, expected_entries) in &case.expected_metrics {
         // In RW2, a metadata-only TimeSeriesRW2 carries a TimeSeries entry with empty samples,
         // so TSDB is created when pushed via PreallocWriteRequest/BorrowedWriteRequest.
-        if wire_mode != WireMode::Rw1 && is_metadata_only && *metric_name == "cortex_ingester_memory_users" {
+        if wire_mode != WireMode::Rw1
+            && is_metadata_only
+            && *metric_name == "cortex_ingester_memory_users"
+        {
             continue;
         }
         let actual = metric_value_map(&families, metric_name);
@@ -1356,7 +1367,11 @@ async fn run_push_case(case: &PushCase, wire_mode: WireMode) {
         "case '{}' ({wire_mode:?}) memory_series",
         case.name
     );
-    let expected_tenants = if case.expected_ingested.is_empty() { 0 } else { 1 };
+    let expected_tenants = if case.expected_ingested.is_empty() {
+        0
+    } else {
+        1
+    };
     assert_eq!(
         stats.memory_users, expected_tenants,
         "case '{}' ({wire_mode:?}) memory_users",
@@ -1635,7 +1650,8 @@ fn test_ingester_push_decrease_inactive_series() {
         );
         assert!(metric_value_map(&families, "cortex_ingester_active_series").is_empty());
         assert!(
-            metric_value_map(&families, "cortex_ingester_active_native_histogram_series").is_empty()
+            metric_value_map(&families, "cortex_ingester_active_native_histogram_series")
+                .is_empty()
         );
         assert!(
             metric_value_map(&families, "cortex_ingester_active_native_histogram_buckets")
@@ -1666,7 +1682,12 @@ fn test_ingester_push_on_error_and_replay_concurrency_scenarios() {
         ("no_wal_replay_concurrency", 0i64, 50usize, 1usize),
         ("low_wal_replay_concurrency", 100i64, 50usize, 4usize),
         ("high_wal_replay_concurrency", 1000i64, 50usize, 8usize),
-        ("very_high_wal_replay_concurrency", 2500i64, 20usize, 16usize),
+        (
+            "very_high_wal_replay_concurrency",
+            2500i64,
+            20usize,
+            16usize,
+        ),
     ];
 
     let error_cases = [
@@ -2065,7 +2086,10 @@ fn test_ingester_push_exemplars_multi_per_series() {
                 Some((series_count * per_series) as f64)
             );
             assert_eq!(
-                single_metric_value(&families, "cortex_ingester_ingested_exemplars_failures_total"),
+                single_metric_value(
+                    &families,
+                    "cortex_ingester_ingested_exemplars_failures_total"
+                ),
                 Some(0.0)
             );
 

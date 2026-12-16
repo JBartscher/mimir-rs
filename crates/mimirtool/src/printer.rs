@@ -173,8 +173,10 @@ impl Printer {
                         serde_yaml::Value::Mapping(item)
                     })
                     .collect();
-                let out = mimir_config::yaml_v3_emit::marshal_struct(&serde_yaml::Value::Sequence(values))
-                    .map_err(std::io::Error::other)?;
+                let out = mimir_config::yaml_v3_emit::marshal_struct(&serde_yaml::Value::Sequence(
+                    values,
+                ))
+                .map_err(std::io::Error::other)?;
                 if self.disable_color {
                     write!(writer, "{out}")?;
                 } else {
@@ -224,10 +226,12 @@ mod tests {
     fn rule_set(entries: &[(&str, &str)]) -> BTreeMap<String, Vec<RuleGroup>> {
         let mut out: BTreeMap<String, Vec<RuleGroup>> = BTreeMap::new();
         for (namespace, group) in entries {
-            out.entry(namespace.to_string()).or_default().push(RuleGroup {
-                name: group.to_string(),
-                ..Default::default()
-            });
+            out.entry(namespace.to_string())
+                .or_default()
+                .push(RuleGroup {
+                    name: group.to_string(),
+                    ..Default::default()
+                });
         }
         out
     }
@@ -267,13 +271,18 @@ mod tests {
 
     #[test]
     fn alertmanager_config_is_highlighted_when_colored() {
-        let templates = BTreeMap::from([("a.tmpl".to_string(), r#"{{ define "a" }}x{{ end }}"#.to_string())]);
-        let plain = Printer::new(true, false, false).render_alertmanager_config("route: {}\n", &templates);
+        let templates = BTreeMap::from([(
+            "a.tmpl".to_string(),
+            r#"{{ define "a" }}x{{ end }}"#.to_string(),
+        )]);
+        let plain =
+            Printer::new(true, false, false).render_alertmanager_config("route: {}\n", &templates);
         assert_eq!(
             plain,
             "route: {}\n\n\nTemplates:\na.tmpl:\n{{ define \"a\" }}x{{ end }}\n"
         );
-        let colored = Printer::new(false, true, false).render_alertmanager_config("route: {}\n", &templates);
+        let colored =
+            Printer::new(false, true, false).render_alertmanager_config("route: {}\n", &templates);
         assert!(colored.starts_with(&printer_color::colorize_yaml("route: {}\n")));
         assert!(colored.contains(''));
     }
@@ -286,7 +295,10 @@ mod tests {
             "\x1b[32m+ Namespace: \n\x1b[0m".replace("\n\x1b", "[red]ns\n\x1b")
         );
         let plain = Printer::new(true, false, false);
-        assert_eq!(plain.sprintf("[green]+ Namespace: %v\n", &["[red]ns"]), "+ Namespace: [red]ns\n");
+        assert_eq!(
+            plain.sprintf("[green]+ Namespace: %v\n", &["[red]ns"]),
+            "+ Namespace: [red]ns\n"
+        );
     }
 
     #[test]

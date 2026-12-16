@@ -47,12 +47,16 @@ pub mod store_gateway_client {
         <T::ResponseBody as Body>::Error: Into<StdError> + std::marker::Send,
     {
         pub fn new(inner: T) -> Self {
-            let inner = tonic::client::Grpc::new(crate::scheduler_transport::CheckedTransport(inner));
+            let inner =
+                tonic::client::Grpc::new(crate::scheduler_transport::CheckedTransport(inner));
             Self { inner }
         }
 
         pub fn with_origin(inner: T, origin: Uri) -> Self {
-            let inner = tonic::client::Grpc::with_origin(crate::scheduler_transport::CheckedTransport(inner), origin);
+            let inner = tonic::client::Grpc::with_origin(
+                crate::scheduler_transport::CheckedTransport(inner),
+                origin,
+            );
             Self { inner }
         }
 
@@ -83,9 +87,10 @@ pub mod store_gateway_client {
             tonic::Response<tonic::codec::Streaming<crate::storepb::SeriesResponse>>,
             tonic::Status,
         > {
-            self.inner.ready().await.map_err(|e| {
-                tonic::Status::unknown(format!("Service was not ready: {e}"))
-            })?;
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| tonic::Status::unknown(format!("Service was not ready: {e}")))?;
             let codec = tonic::codec::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static("/gatewaypb.StoreGateway/Series");
             let mut req = request.into_request();
@@ -101,9 +106,10 @@ pub mod store_gateway_client {
             tonic::Response<tonic::codec::Streaming<crate::storepb_dec::RawSeriesResponse>>,
             tonic::Status,
         > {
-            self.inner.ready().await.map_err(|e| {
-                tonic::Status::unknown(format!("Service was not ready: {e}"))
-            })?;
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| tonic::Status::unknown(format!("Service was not ready: {e}")))?;
             let codec = crate::storepb_dec::RawSeriesCodec::new();
             let path = http::uri::PathAndQuery::from_static("/gatewaypb.StoreGateway/Series");
             let mut req = request.into_request();
@@ -117,9 +123,10 @@ pub mod store_gateway_client {
             request: impl tonic::IntoRequest<crate::storepb::LabelNamesRequest>,
         ) -> std::result::Result<tonic::Response<crate::storepb::LabelNamesResponse>, tonic::Status>
         {
-            self.inner.ready().await.map_err(|e| {
-                tonic::Status::unknown(format!("Service was not ready: {e}"))
-            })?;
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| tonic::Status::unknown(format!("Service was not ready: {e}")))?;
             let codec = tonic::codec::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static("/gatewaypb.StoreGateway/LabelNames");
             let mut req = request.into_request();
@@ -133,9 +140,10 @@ pub mod store_gateway_client {
             request: impl tonic::IntoRequest<crate::storepb::LabelValuesRequest>,
         ) -> std::result::Result<tonic::Response<crate::storepb::LabelValuesResponse>, tonic::Status>
         {
-            self.inner.ready().await.map_err(|e| {
-                tonic::Status::unknown(format!("Service was not ready: {e}"))
-            })?;
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| tonic::Status::unknown(format!("Service was not ready: {e}")))?;
             let codec = tonic::codec::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static("/gatewaypb.StoreGateway/LabelValues");
             let mut req = request.into_request();
@@ -151,9 +159,10 @@ pub mod store_gateway_client {
             tonic::Response<tonic::codec::Streaming<crate::storepb::SearchResultBatch>>,
             tonic::Status,
         > {
-            self.inner.ready().await.map_err(|e| {
-                tonic::Status::unknown(format!("Service was not ready: {e}"))
-            })?;
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| tonic::Status::unknown(format!("Service was not ready: {e}")))?;
             let codec = tonic::codec::ProstCodec::default();
             let path =
                 http::uri::PathAndQuery::from_static("/gatewaypb.StoreGateway/SearchLabelNames");
@@ -172,9 +181,10 @@ pub mod store_gateway_client {
             tonic::Response<tonic::codec::Streaming<crate::storepb::SearchResultBatch>>,
             tonic::Status,
         > {
-            self.inner.ready().await.map_err(|e| {
-                tonic::Status::unknown(format!("Service was not ready: {e}"))
-            })?;
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| tonic::Status::unknown(format!("Service was not ready: {e}")))?;
             let codec = tonic::codec::ProstCodec::default();
             let path =
                 http::uri::PathAndQuery::from_static("/gatewaypb.StoreGateway/SearchLabelValues");

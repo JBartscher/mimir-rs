@@ -115,7 +115,9 @@ fn ensure_fresh_binaries() {
             .status()
             .map_err(|e| format!("spawn cargo build --release -p mimir-cmd: {e}"))?;
         if !status.success() {
-            return Err(format!("cargo build --release -p mimir-cmd exited with {status}"));
+            return Err(format!(
+                "cargo build --release -p mimir-cmd exited with {status}"
+            ));
         }
         Ok(())
     });
@@ -320,15 +322,23 @@ impl RackCluster {
         };
         c.wait_seed_ready().await?;
 
-        let starts = (1..3).map(|node| Self::build_node_request(node, &network, &names, &ports).start());
-        for (idx, r) in futures::future::join_all(starts).await.into_iter().enumerate() {
-            c.nodes.push(
-                r.with_context(|| format!("starting Redpanda node {} via testcontainers", idx + 1))?,
-            );
+        let starts =
+            (1..3).map(|node| Self::build_node_request(node, &network, &names, &ports).start());
+        for (idx, r) in futures::future::join_all(starts)
+            .await
+            .into_iter()
+            .enumerate()
+        {
+            c.nodes.push(r.with_context(|| {
+                format!("starting Redpanda node {} via testcontainers", idx + 1)
+            })?);
         }
         c.wait_all_brokers_ready().await?;
-        c.rpk(0, &["cluster", "config", "set", "enable_rack_awareness", "true"])
-            .await?;
+        c.rpk(
+            0,
+            &["cluster", "config", "set", "enable_rack_awareness", "true"],
+        )
+        .await?;
         Ok(c)
     }
 
@@ -339,11 +349,9 @@ impl RackCluster {
                 let logs = self.dump_logs().await;
                 bail!("Redpanda seed node 0 exited during startup:\n{logs}");
             }
-            let out = tokio::time::timeout(
-                Duration::from_secs(15),
-                self.rpk(0, &["cluster", "info"]),
-            )
-            .await;
+            let out =
+                tokio::time::timeout(Duration::from_secs(15), self.rpk(0, &["cluster", "info"]))
+                    .await;
             if let Ok(Ok(text)) = &out {
                 if text.contains("BROKERS") {
                     return Ok(());
@@ -361,7 +369,13 @@ impl RackCluster {
         let _ = self
             .rpk(
                 0,
-                &["cluster", "config", "set", "storage_space_alert_free_threshold_percent", "0"],
+                &[
+                    "cluster",
+                    "config",
+                    "set",
+                    "storage_space_alert_free_threshold_percent",
+                    "0",
+                ],
             )
             .await;
         self.wait_nodes_healthy(&["0", "1", "2"]).await
@@ -392,13 +406,13 @@ impl RackCluster {
                     bail!("Redpanda node {i} exited before cluster became healthy:\n{logs}");
                 }
             }
-            let out = tokio::time::timeout(
-                Duration::from_secs(30),
-                self.rpk(0, &["cluster", "health"]),
-            )
-            .await;
+            let out =
+                tokio::time::timeout(Duration::from_secs(30), self.rpk(0, &["cluster", "health"]))
+                    .await;
             if let Ok(Ok(text)) = &out {
-                let healthy = text.lines().any(|l| l.contains("Healthy:") && l.contains("true"));
+                let healthy = text
+                    .lines()
+                    .any(|l| l.contains("Healthy:") && l.contains("true"));
                 let all_up = text
                     .lines()
                     .any(|l| l.contains("All nodes:") && expected.iter().all(|n| l.contains(n)));
@@ -600,7 +614,10 @@ async fn query_stream(grpc_port: u16, offset: Option<i64>, base_ts: i64) -> Resu
     req.set_timeout(Duration::from_secs(30));
     let md = req.metadata_mut();
     md.insert(LOWER_ORG_ID_HEADER_NAME, MetadataValue::from_static(TENANT));
-    md.insert("__consistency_level__", MetadataValue::from_static("strong"));
+    md.insert(
+        "__consistency_level__",
+        MetadataValue::from_static("strong"),
+    );
     if let Some(off) = offset {
         md.insert(
             "__consistency_offsets__",
@@ -692,7 +709,14 @@ struct Instance {
     proc: ProcessGuard,
 }
 
-fn spawn_instance(side: Side, root: &Path, http: u16, grpc: u16, kafka_block: &str, group: &str) -> Instance {
+fn spawn_instance(
+    side: Side,
+    root: &Path,
+    http: u16,
+    grpc: u16,
+    kafka_block: &str,
+    group: &str,
+) -> Instance {
     let dir = root.join(side.label());
     fs::create_dir_all(dir.join("tsdb")).unwrap();
     fs::create_dir_all(dir.join("bucket")).unwrap();
@@ -755,7 +779,10 @@ fn http_client() -> reqwest::Client {
 }
 
 /// Polls `/ready` until 200 (`Ok(elapsed)`), the process exits, or `timeout`.
-async fn wait_ready(inst: &mut Instance, timeout: Duration) -> std::result::Result<Duration, String> {
+async fn wait_ready(
+    inst: &mut Instance,
+    timeout: Duration,
+) -> std::result::Result<Duration, String> {
     let http = http_client();
     let start = Instant::now();
     let mut last = String::from("no HTTP answer");
@@ -773,7 +800,10 @@ async fn wait_ready(inst: &mut Instance, timeout: Duration) -> std::result::Resu
             if status == 200 {
                 return Ok(start.elapsed());
             }
-            last = format!("/ready {status} {:?}", body.chars().take(200).collect::<String>());
+            last = format!(
+                "/ready {status} {:?}",
+                body.chars().take(200).collect::<String>()
+            );
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -839,7 +869,8 @@ async fn run_scenario(
     let base_ts = now_ms() - 10 * 60_000;
 
     // Backlog produced before the ingesters start.
-    let end0 = match oracle_kafka(&address, &topic, batch_records(scenario, base_ts, 0), &[]).await {
+    let end0 = match oracle_kafka(&address, &topic, batch_records(scenario, base_ts, 0), &[]).await
+    {
         Ok(r) => r.end_offsets.get("0").copied().unwrap_or(-1),
         Err(e) => return vec![format!("harness: producing backlog: {e:#}")],
     };
@@ -888,7 +919,9 @@ async fn run_scenario(
     if let Err(e) = r {
         errs.push(format!("Rust never became ready (Go did): {e}"));
         if let Ok(f) = scrape(&rust, "cortex_ingest_storage_reader_fetches_total", &[]).await {
-            errs.push(format!("Rust cortex_ingest_storage_reader_fetches_total = {f}"));
+            errs.push(format!(
+                "Rust cortex_ingest_storage_reader_fetches_total = {f}"
+            ));
         }
         errs.push(tails(&go, &rust));
         return errs;
@@ -933,7 +966,8 @@ async fn run_scenario(
     }
 
     // Live tail through strong consistency up to the last produced offset.
-    let end1 = match oracle_kafka(&address, &topic, batch_records(scenario, base_ts, 1), &[]).await {
+    let end1 = match oracle_kafka(&address, &topic, batch_records(scenario, base_ts, 1), &[]).await
+    {
         Ok(r) => r.end_offsets.get("0").copied().unwrap_or(-1),
         Err(e) => {
             errs.push(format!("harness: producing live batch: {e:#}"));
@@ -950,7 +984,10 @@ async fn run_scenario(
                 want.len(),
                 got.len()
             )),
-            Err(e) => errs.push(format!("{} live-tail QueryStream: {e:#}", inst.side.label())),
+            Err(e) => errs.push(format!(
+                "{} live-tail QueryStream: {e:#}",
+                inst.side.label()
+            )),
         }
     }
 
@@ -985,7 +1022,10 @@ async fn run_scenario(
     // Follower fetching (client path only): both read from the follower in their rack.
     if fetch_concurrency_max == Some(0) {
         let node = follower.to_string();
-        let lbl = [("component", "partition-reader"), ("node_id", node.as_str())];
+        let lbl = [
+            ("component", "partition-reader"),
+            ("node_id", node.as_str()),
+        ];
         let gb = scrape(&go, "cortex_ingest_storage_reader_read_bytes_total", &lbl)
             .await
             .unwrap_or(0.0);
@@ -1003,7 +1043,8 @@ async fn run_scenario(
         }
     } else {
         // With concurrent fetching both log that the rack has no effect.
-        let warn = "the configured Kafka client rack has no effect because concurrent fetching is enabled";
+        let warn =
+            "the configured Kafka client rack has no effect because concurrent fetching is enabled";
         if !go.proc.log_text().contains(warn) {
             errs.push("harness: Go did not warn that the client rack has no effect".to_string());
         } else if !rust.proc.log_text().contains(warn) {

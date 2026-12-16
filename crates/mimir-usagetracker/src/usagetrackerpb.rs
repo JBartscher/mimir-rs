@@ -142,13 +142,10 @@ pub mod usage_tracker_client {
             &mut self,
             request: impl tonic::IntoRequest<TrackSeriesBatchRequest>,
         ) -> Result<tonic::Response<TrackSeriesBatchResponse>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    let e: tonic::codegen::StdError = e.into();
-                    tonic::Status::unknown(format!("service was not ready: {}", e))
-                })?;
+            self.inner.ready().await.map_err(|e| {
+                let e: tonic::codegen::StdError = e.into();
+                tonic::Status::unknown(format!("service was not ready: {}", e))
+            })?;
             let codec = tonic::codec::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/usagetrackerpb.UsageTracker/TrackSeriesBatch",
@@ -161,13 +158,10 @@ pub mod usage_tracker_client {
             &mut self,
             request: impl tonic::IntoRequest<GetUsersCloseToLimitRequest>,
         ) -> Result<tonic::Response<GetUsersCloseToLimitResponse>, tonic::Status> {
-            self.inner
-                .ready()
-                .await
-                .map_err(|e| {
-                    let e: tonic::codegen::StdError = e.into();
-                    tonic::Status::unknown(format!("service was not ready: {}", e))
-                })?;
+            self.inner.ready().await.map_err(|e| {
+                let e: tonic::codegen::StdError = e.into();
+                tonic::Status::unknown(format!("service was not ready: {}", e))
+            })?;
             let codec = tonic::codec::ProstCodec::default();
             let path = http::uri::PathAndQuery::from_static(
                 "/usagetrackerpb.UsageTracker/GetUsersCloseToLimit",

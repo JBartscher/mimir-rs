@@ -5,13 +5,9 @@ use std::time::Instant;
 use prometheus::core::Collector;
 
 use mimir_tsdb::block::BlockMetaCompaction;
-use mimir_tsdb::chunkenc::float_histogram::{
-    AppendFloatHistogramOutcome, FloatHistogramChunk,
-};
+use mimir_tsdb::chunkenc::float_histogram::{AppendFloatHistogramOutcome, FloatHistogramChunk};
 use mimir_tsdb::chunkenc::histogram::{AppendHistogramOutcome, HistogramChunk};
-use mimir_tsdb::chunkenc::{
-    stale_nan, CounterResetHint, FloatHistogram, Histogram, HistogramSpan,
-};
+use mimir_tsdb::chunkenc::{stale_nan, CounterResetHint, FloatHistogram, Histogram, HistogramSpan};
 use mimir_tsdb::compact::{write_head_block_streaming, SampleValue};
 use mimir_tsdb::db::{Tsdb, TsdbOptions};
 use mimir_tsdb::go_regexp_syntax;
@@ -171,9 +167,15 @@ fn m20_03_summary_computes_sliding_window_quantiles() {
     let qs: Vec<f64> = proto.get_quantile().iter().map(|q| q.get_value()).collect();
     assert_eq!(qs.len(), 3);
     for &v in &qs {
-        assert!(v.is_finite(), "observed window quantile must be finite, got {v}");
+        assert!(
+            v.is_finite(),
+            "observed window quantile must be finite, got {v}"
+        );
     }
-    assert!(qs[0] <= qs[1] && qs[1] <= qs[2], "quantiles must be monotonic: {qs:?}");
+    assert!(
+        qs[0] <= qs[1] && qs[1] <= qs[2],
+        "quantiles must be monotonic: {qs:?}"
+    );
 }
 
 #[test]
@@ -196,7 +198,10 @@ fn m20_04_and_m20_02_per_tenant_tsdb_metrics_and_native_histograms() {
         zero_count: 1,
         count: 4,
         sum: 1.5,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 2 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 2,
+        }],
         positive_buckets: vec![1, 1],
         ..Histogram::default()
     };
@@ -216,11 +221,15 @@ fn m20_04_and_m20_02_per_tenant_tsdb_metrics_and_native_histograms() {
         // Duplicate at same timestamp
         app.append_float(Some(r_f), &pf, 25_000, 3.0).unwrap();
 
-        let r_h = app.append_histogram(None, &ph, 0, 1_000, h.clone()).unwrap();
-        app.append_histogram(Some(r_h), &ph, 0, 2_000, h.clone()).unwrap();
+        let r_h = app
+            .append_histogram(None, &ph, 0, 1_000, h.clone())
+            .unwrap();
+        app.append_histogram(Some(r_h), &ph, 0, 2_000, h.clone())
+            .unwrap();
 
         ref_sel = app.append_float(None, &ps, 1_000, 1.0).unwrap();
-        app.append_float(Some(ref_sel), &ps, 2_000, stale_nan()).unwrap();
+        app.append_float(Some(ref_sel), &ps, 2_000, stale_nan())
+            .unwrap();
         app.commit().unwrap();
     }
 
@@ -231,16 +240,28 @@ fn m20_04_and_m20_02_per_tenant_tsdb_metrics_and_native_histograms() {
             .get_gauge()
             .get_value()
     };
-    assert_eq!(gauge_value("prometheus_tsdb_head_native_histogram_series"), 1.0);
-    assert_eq!(gauge_value("prometheus_tsdb_head_native_histogram_buckets"), 2.0);
+    assert_eq!(
+        gauge_value("prometheus_tsdb_head_native_histogram_series"),
+        1.0
+    );
+    assert_eq!(
+        gauge_value("prometheus_tsdb_head_native_histogram_buckets"),
+        2.0
+    );
     assert_eq!(gauge_value("prometheus_tsdb_head_stale_series"), 1.0);
 
     // Exercise head compaction, OOO compaction, selected series compaction, and overlapping block compaction.
     db.compact_head_range(0, 10_000).unwrap();
     // Both series only had samples below 10_000: the head truncation deleted them, and Go
     // `Head.gc` subtracts deleted series from the gauges.
-    assert_eq!(gauge_value("prometheus_tsdb_head_native_histogram_series"), 0.0);
-    assert_eq!(gauge_value("prometheus_tsdb_head_native_histogram_buckets"), 0.0);
+    assert_eq!(
+        gauge_value("prometheus_tsdb_head_native_histogram_series"),
+        0.0
+    );
+    assert_eq!(
+        gauge_value("prometheus_tsdb_head_native_histogram_buckets"),
+        0.0
+    );
     assert_eq!(gauge_value("prometheus_tsdb_head_stale_series"), 0.0);
     db.compact_ooo_head().unwrap();
     db.compact_selected_series(&[ref_sel]).unwrap();
@@ -323,7 +344,10 @@ fn m20_04_and_m20_02_per_tenant_tsdb_metrics_and_native_histograms() {
         let h = mf.get_metric()[0].get_histogram();
         assert!(h.get_sample_count() > 0, "{nh_name} must have samples");
         assert!(
-            h.unknown_fields.fields.as_ref().is_some_and(|f| !f.is_empty()),
+            h.unknown_fields
+                .fields
+                .as_ref()
+                .is_some_and(|f| !f.is_empty()),
             "{nh_name} must carry native histogram fields in protobuf encoding"
         );
     }
@@ -333,13 +357,19 @@ fn m20_04_and_m20_02_per_tenant_tsdb_metrics_and_native_histograms() {
     let wal_sum = wal_fsync.get_metric()[0].get_summary();
     assert!(wal_sum.get_sample_count() > 0);
     for q in wal_sum.get_quantile() {
-        assert!(q.get_value().is_finite(), "WAL fsync quantile must be finite");
+        assert!(
+            q.get_value().is_finite(),
+            "WAL fsync quantile must be finite"
+        );
     }
 
     assert!(
-        metric_family(&families, "prometheus_tsdb_selected_series_compactions_triggered_total")
-            .unwrap()
-            .get_metric()[0]
+        metric_family(
+            &families,
+            "prometheus_tsdb_selected_series_compactions_triggered_total"
+        )
+        .unwrap()
+        .get_metric()[0]
             .get_counter()
             .get_value()
             >= 1.0
@@ -446,7 +476,11 @@ fn w20_sdw_04_regexp_check_limits_and_dfa_size() {
     valid(&format!("x(?:{}){{1000}}(y*)(z+)(w?)", a(3400)));
     // A second large count opens the gate, and the oversized repeat is found.
     too_large(&format!("x(?:{}){{1000}}y{{1000}}", a(3400)));
-    too_large(&format!("(?:{}){{1000}}(?:{}){{1000}}.*", "ab".repeat(900), "cd".repeat(900)));
+    too_large(&format!(
+        "(?:{}){{1000}}(?:{}){{1000}}.*",
+        "ab".repeat(900),
+        "cd".repeat(900)
+    ));
     // Without large repetition counts no literal or alternation is too large, whatever its
     // length (only `numRunes > maxRunes`, 33_554_432, is).
     valid(&format!("{}.*", a(3_400_000)));
@@ -523,7 +557,10 @@ fn w20_sdw_06_skip_empty_chunk_range_gaps_and_preserve_i64_max() {
     // Verify no .tmp directories remain.
     for ent in fs::read_dir(dir.path()).unwrap() {
         let name = ent.unwrap().file_name().into_string().unwrap();
-        assert!(!name.contains(".tmp"), "unexpected tmp dir left behind: {name}");
+        assert!(
+            !name.contains(".tmp"),
+            "unexpected tmp dir left behind: {name}"
+        );
     }
 
     // Verify i64::MAX sample survived in the compacted block!
@@ -562,7 +599,8 @@ fn w20_sdw_06_skip_empty_chunk_range_gaps_and_preserve_i64_max() {
         let p = [("__name__", "sdw06_ooo")];
         // Initialize head at 1_000_000_000_000; OOO window i64::MAX allows any t >= 1e12 - i64::MAX.
         let r = app.append_float(None, &p, 1_000_000_000_000, 10.0).unwrap();
-        app.append_float(Some(r), &p, -8_000_000_000_000_000_000, 1.0).unwrap();
+        app.append_float(Some(r), &p, -8_000_000_000_000_000_000, 1.0)
+            .unwrap();
         app.append_float(Some(r), &p, 0, 2.0).unwrap();
         app.commit().unwrap();
     }
@@ -615,7 +653,10 @@ fn w20_sdw_07_wide_histogram_span_indices_do_not_overflow_i32() {
             AppendHistogramOutcome::Appended { .. }
         ));
         let outcome = app.append_histogram(None, 0, 2_000, &h2, false).unwrap();
-        assert!(matches!(outcome, AppendHistogramOutcome::Appended { recoded: true, .. }));
+        assert!(matches!(
+            outcome,
+            AppendHistogramOutcome::Appended { recoded: true, .. }
+        ));
     }
     assert_eq!(hc.num_samples(), 2);
 
@@ -647,7 +688,10 @@ fn w20_sdw_07_wide_histogram_span_indices_do_not_overflow_i32() {
         let outcome = app
             .append_float_histogram(None, 0, 2_000, &fh2, false)
             .unwrap();
-        assert!(matches!(outcome, AppendFloatHistogramOutcome::Appended { recoded: true, .. }));
+        assert!(matches!(
+            outcome,
+            AppendFloatHistogramOutcome::Appended { recoded: true, .. }
+        ));
     }
     assert_eq!(fhc.num_samples(), 2);
 
@@ -678,15 +722,27 @@ fn w20_sdw_07_wide_histogram_span_indices_do_not_overflow_i32() {
             (
                 1_000,
                 vec![
-                    HistogramSpan { offset: -1_500_000_000, length: 1 },
-                    HistogramSpan { offset: wrapped_off, length: 1 },
+                    HistogramSpan {
+                        offset: -1_500_000_000,
+                        length: 1
+                    },
+                    HistogramSpan {
+                        offset: wrapped_off,
+                        length: 1
+                    },
                 ]
             ),
             (
                 2_000,
                 vec![
-                    HistogramSpan { offset: -1_500_000_000, length: 1 },
-                    HistogramSpan { offset: wrapped_off, length: 1 },
+                    HistogramSpan {
+                        offset: -1_500_000_000,
+                        length: 1
+                    },
+                    HistogramSpan {
+                        offset: wrapped_off,
+                        length: 1
+                    },
                 ]
             ),
         ]

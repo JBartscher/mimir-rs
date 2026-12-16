@@ -196,7 +196,12 @@ pub trait PrometheusApiLike {
         end: SystemTime,
         timeout: Duration,
     ) -> Result<Vec<String>>;
-    fn query(&self, query: &str, time: SystemTime, timeout: Duration) -> Result<Option<Vec<(String, f64)>>>;
+    fn query(
+        &self,
+        query: &str,
+        time: SystemTime,
+        timeout: Duration,
+    ) -> Result<Option<Vec<(String, f64)>>>;
 }
 
 impl PrometheusApiLike for PrometheusApi {
@@ -229,7 +234,12 @@ impl PrometheusApiLike for PrometheusApi {
             .collect())
     }
 
-    fn query(&self, query: &str, time: SystemTime, timeout: Duration) -> Result<Option<Vec<(String, f64)>>> {
+    fn query(
+        &self,
+        query: &str,
+        time: SystemTime,
+        timeout: Duration,
+    ) -> Result<Option<Vec<(String, f64)>>> {
         let url = self.url("/api/v1/query")?;
         let mut params = parse_query_values(&url);
         set_query_value(&mut params, "query", query.to_string());
@@ -656,7 +666,14 @@ pub fn identify_metrics_in_prometheus<A: PrometheusApiLike + Send + Sync>(
     logger: &crate::log::Logger,
 ) -> Result<MetricsInPrometheus> {
     logger.debug("starting to analyze metrics in use", &[]);
-    let in_use = analyze_prometheus(api, metrics_used, |_| false, job_concurrency, read_timeout, logger)?;
+    let in_use = analyze_prometheus(
+        api,
+        metrics_used,
+        |_| false,
+        job_concurrency,
+        read_timeout,
+        logger,
+    )?;
     logger.info(
         "active series are being used in dashboards",
         &[("count", in_use.cardinality.to_string())],
@@ -667,7 +684,11 @@ pub fn identify_metrics_in_prometheus<A: PrometheusApiLike + Send + Sync>(
     let not_in_use = analyze_prometheus(
         api,
         &metric_names,
-        move |metric| in_use_stats.get(metric).is_some_and(|stat| stat.total_count > 0),
+        move |metric| {
+            in_use_stats
+                .get(metric)
+                .is_some_and(|stat| stat.total_count > 0)
+        },
         job_concurrency,
         read_timeout,
         logger,
@@ -695,8 +716,10 @@ fn query_metric_names<A: PrometheusApiLike + Send + Sync>(
 ) -> Result<Vec<String>> {
     let end = SystemTime::now();
     let start = end - Duration::from_secs(10 * 60);
-    let names = with_backoff(read_timeout, || api.label_values("__name__", start, end, read_timeout))
-        .map_err(|err| anyhow!("error querying for metric names: {err}"))?;
+    let names = with_backoff(read_timeout, || {
+        api.label_values("__name__", start, end, read_timeout)
+    })
+    .map_err(|err| anyhow!("error querying for metric names: {err}"))?;
     logger.info("found metric names", &[("count", names.len().to_string())]);
     Ok(names)
 }
@@ -714,7 +737,11 @@ fn with_backoff<T>(timeout: Duration, f: impl Fn() -> Result<T>) -> Result<T> {
             break;
         }
         delay = (delay * 2).max(Duration::from_millis(100));
-        std::thread::sleep(delay.min(Duration::from_secs(10)).min(timeout.saturating_sub(start.elapsed())));
+        std::thread::sleep(
+            delay
+                .min(Duration::from_secs(10))
+                .min(timeout.saturating_sub(start.elapsed())),
+        );
     }
     Err(last_err.unwrap_or_else(|| anyhow!("context deadline exceeded")))
 }
@@ -722,7 +749,8 @@ fn with_backoff<T>(timeout: Duration, f: impl Fn() -> Result<T>) -> Result<T> {
 fn result(in_use: AnalyzeResult, not_in_use: AnalyzeResult) -> MetricsInPrometheus {
     let mut in_use_metric_counts = in_use.metrics_counts();
     let mut additional_metric_counts = not_in_use.metrics_counts();
-    in_use_metric_counts.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.metric.cmp(&b.metric)));
+    in_use_metric_counts
+        .sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.metric.cmp(&b.metric)));
     additional_metric_counts
         .sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.metric.cmp(&b.metric)));
     MetricsInPrometheus {
@@ -871,11 +899,11 @@ mod tests {
                     }
                     buf.extend_from_slice(&tmp[..n]);
                 }
-                let body = String::from_utf8_lossy(
-                    &buf[header_end + 4..header_end + 4 + content_len],
-                )
-                .to_string();
-                let resp_body = if target.starts_with("/prometheus/api/v1/query") && method == "POST"
+                let body =
+                    String::from_utf8_lossy(&buf[header_end + 4..header_end + 4 + content_len])
+                        .to_string();
+                let resp_body = if target.starts_with("/prometheus/api/v1/query")
+                    && method == "POST"
                 {
                     r#"{"status":"success","data":{"resultType":"vector","result":[{"metric":{"job":"app"},"value":[1700000000,"3"]}]}}"#
                 } else if target.starts_with("/prometheus/api/v1/label/__name__/values?")
@@ -933,7 +961,11 @@ mod tests {
             tenant_id: "tenant-1".to_string(),
             read_timeout: Duration::from_secs(5),
             grafana_metrics_file: grafana_file.to_string_lossy().to_string(),
-            ruler_metrics_file: dir.path().join("missing.json").to_string_lossy().to_string(),
+            ruler_metrics_file: dir
+                .path()
+                .join("missing.json")
+                .to_string_lossy()
+                .to_string(),
             output_file: output_file.to_string_lossy().to_string(),
             concurrency: 1,
             ..Default::default()
@@ -1026,10 +1058,8 @@ mod tests {
             }
             buf.extend_from_slice(&tmp[..n]);
         }
-        let body = String::from_utf8_lossy(
-            &buf[header_end + 4..header_end + 4 + content_len],
-        )
-        .to_string();
+        let body =
+            String::from_utf8_lossy(&buf[header_end + 4..header_end + 4 + content_len]).to_string();
         Ok(RecordedRequest {
             method,
             target,
@@ -1080,8 +1110,8 @@ mod tests {
                             let next_idx = Arc::clone(&next_idx);
                             workers.push(std::thread::spawn(move || {
                                 if let Ok(req) = read_http_request(&mut stream) {
-                                    let idx = next_idx
-                                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                    let idx =
+                                        next_idx.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                     recorded.lock().unwrap().push(req.clone());
                                     handler(idx, &req, &mut stream);
                                 }
@@ -1212,12 +1242,22 @@ mod tests {
                 auth_token: String::new(),
             };
             let result = api
-                .query("up", UNIX_EPOCH + Duration::from_secs(1_700_000_000), Duration::from_secs(5))
-                .unwrap_or_else(|err| panic!("expected fallback GET to succeed for HTTP {code}: {err}"));
+                .query(
+                    "up",
+                    UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+                    Duration::from_secs(5),
+                )
+                .unwrap_or_else(|err| {
+                    panic!("expected fallback GET to succeed for HTTP {code}: {err}")
+                });
             assert_eq!(result, Some(vec![("api".to_string(), 5.0)]));
 
             let requests = server.finish();
-            assert_eq!(requests.len(), 2, "HTTP {code} should perform POST then GET");
+            assert_eq!(
+                requests.len(),
+                2,
+                "HTTP {code} should perform POST then GET"
+            );
             assert_eq!(requests[0].method, "POST");
             assert_eq!(requests[0].target, "/prom/api/v1/query?cluster=eu");
             assert_eq!(requests[0].body, "cluster=eu&query=up&time=1700000000");
@@ -1243,7 +1283,11 @@ mod tests {
             auth_token: String::new(),
         };
         let err = api
-            .query("up", UNIX_EPOCH + Duration::from_secs(1_700_000_000), Duration::from_secs(5))
+            .query(
+                "up",
+                UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+                Duration::from_secs(5),
+            )
             .expect_err("HTTP 500 must not fall back to GET");
         assert!(err.to_string().contains("500"), "{err}");
         let requests = server.finish();
@@ -1267,12 +1311,18 @@ mod tests {
         let err = api
             .query("up", UNIX_EPOCH, Duration::ZERO)
             .expect_err("zero timeout on query must fail immediately");
-        assert!(err.to_string().contains("context deadline exceeded"), "{err}");
+        assert!(
+            err.to_string().contains("context deadline exceeded"),
+            "{err}"
+        );
 
         let err = api
             .label_values("__name__", UNIX_EPOCH, UNIX_EPOCH, Duration::ZERO)
             .expect_err("zero timeout on label_values must fail immediately");
-        assert!(err.to_string().contains("context deadline exceeded"), "{err}");
+        assert!(
+            err.to_string().contains("context deadline exceeded"),
+            "{err}"
+        );
 
         // CLI-level --read-timeout=0s must NOT silently substitute 30s.
         let dir = tempfile::tempdir().unwrap();
@@ -1284,7 +1334,10 @@ mod tests {
             .with_flag("address", &format!("http://{}/prom", server.addr))
             .with_flag("read-timeout", "0s")
             .with_flag("grafana-metrics-file", &grafana_file.display().to_string())
-            .with_flag("ruler-metrics-file", &dir.path().join("missing.json").display().to_string())
+            .with_flag(
+                "ruler-metrics-file",
+                &dir.path().join("missing.json").display().to_string(),
+            )
             .with_flag("output", &output_file.display().to_string())
             .with_flag("concurrency", "1");
         let cli_err = run(&ctx, &EnvVarNames::default())

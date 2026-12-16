@@ -9,7 +9,9 @@ use std::rc::Rc;
 
 use thiserror::Error;
 
-use super::gofmt::{duration_string, format_float, format_float_v, go_quote, query_escape, time_string};
+use super::gofmt::{
+    duration_string, format_float, format_float_v, go_quote, query_escape, time_string,
+};
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum TemplateError {
@@ -257,7 +259,11 @@ fn lex(s: &str) -> Result<Vec<Item>, ParseErr> {
                 return perr(start, "unclosed comment");
             };
             p = p + 2 + end + 2;
-            if s[p..].starts_with(" -}}") || s[p..].starts_with("\t-}}") || s[p..].starts_with("\n-}}") || s[p..].starts_with("\r-}}") {
+            if s[p..].starts_with(" -}}")
+                || s[p..].starts_with("\t-}}")
+                || s[p..].starts_with("\n-}}")
+                || s[p..].starts_with("\r-}}")
+            {
                 trim_next = true;
                 p += 4;
             } else if s[p..].starts_with("}}") {
@@ -278,7 +284,10 @@ fn lex(s: &str) -> Result<Vec<Item>, ParseErr> {
             }
             let c = b[p];
             if s[p..].starts_with("}}") {
-                items.push(Item { tok: Tok::Right, pos: p });
+                items.push(Item {
+                    tok: Tok::Right,
+                    pos: p,
+                });
                 p += 2;
                 break;
             }
@@ -288,47 +297,74 @@ fn lex(s: &str) -> Result<Vec<Item>, ParseErr> {
                     p += 1;
                 }
                 if s[p..].starts_with("-}}") {
-                    items.push(Item { tok: Tok::Right, pos: p });
+                    items.push(Item {
+                        tok: Tok::Right,
+                        pos: p,
+                    });
                     p += 3;
                     trim_next = true;
                     break;
                 }
-                items.push(Item { tok: Tok::Space, pos: sp });
+                items.push(Item {
+                    tok: Tok::Space,
+                    pos: sp,
+                });
                 continue;
             }
             let tp = p;
             match c {
                 b'|' => {
-                    items.push(Item { tok: Tok::Pipe, pos: tp });
+                    items.push(Item {
+                        tok: Tok::Pipe,
+                        pos: tp,
+                    });
                     p += 1;
                 }
                 b'(' => {
-                    items.push(Item { tok: Tok::LParen, pos: tp });
+                    items.push(Item {
+                        tok: Tok::LParen,
+                        pos: tp,
+                    });
                     p += 1;
                 }
                 b')' => {
-                    items.push(Item { tok: Tok::RParen, pos: tp });
+                    items.push(Item {
+                        tok: Tok::RParen,
+                        pos: tp,
+                    });
                     p += 1;
                 }
                 b',' => {
-                    items.push(Item { tok: Tok::Comma, pos: tp });
+                    items.push(Item {
+                        tok: Tok::Comma,
+                        pos: tp,
+                    });
                     p += 1;
                 }
                 b':' => {
                     if b.get(p + 1) == Some(&b'=') {
-                        items.push(Item { tok: Tok::Declare, pos: tp });
+                        items.push(Item {
+                            tok: Tok::Declare,
+                            pos: tp,
+                        });
                         p += 2;
                     } else {
                         return perr(tp, "expected :=");
                     }
                 }
                 b'=' => {
-                    items.push(Item { tok: Tok::Assign, pos: tp });
+                    items.push(Item {
+                        tok: Tok::Assign,
+                        pos: tp,
+                    });
                     p += 1;
                 }
                 b'"' => {
                     let (value, np) = lex_quote(s, p)?;
-                    items.push(Item { tok: Tok::Str(value), pos: tp });
+                    items.push(Item {
+                        tok: Tok::Str(value),
+                        pos: tp,
+                    });
                     p = np;
                 }
                 b'`' => {
@@ -343,7 +379,10 @@ fn lex(s: &str) -> Result<Vec<Item>, ParseErr> {
                 }
                 b'\'' => {
                     let (value, np) = lex_char(s, p)?;
-                    items.push(Item { tok: Tok::Char(value), pos: tp });
+                    items.push(Item {
+                        tok: Tok::Char(value),
+                        pos: tp,
+                    });
                     p = np;
                 }
                 b'$' => {
@@ -377,7 +416,10 @@ fn lex(s: &str) -> Result<Vec<Item>, ParseErr> {
                             q += ch.len_utf8();
                         }
                         if q == p + 1 {
-                            items.push(Item { tok: Tok::Dot, pos: tp });
+                            items.push(Item {
+                                tok: Tok::Dot,
+                                pos: tp,
+                            });
                         } else {
                             items.push(Item {
                                 tok: Tok::Field(s[p + 1..q].to_string()),
@@ -466,7 +508,11 @@ fn lex_number(s: &str, start: usize) -> usize {
     p
 }
 
-fn lex_escape(chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>, out: &mut String, pos: usize) -> Result<(), ParseErr> {
+fn lex_escape(
+    chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    out: &mut String,
+    pos: usize,
+) -> Result<(), ParseErr> {
     let Some((_, e)) = chars.next() else {
         return perr(pos, "unterminated quoted string");
     };
@@ -648,12 +694,54 @@ enum Term {
 }
 
 const FUNCS: &[&str] = &[
-    "and", "or", "not", "len", "index", "slice", "print", "printf", "println", "html", "js",
-    "urlquery", "eq", "ne", "lt", "le", "gt", "ge", "call", "query", "first", "label", "value",
-    "strvalue", "args", "reReplaceAll", "safeHtml", "match", "title", "toUpper", "toLower",
-    "graphLink", "tableLink", "sortByLabel", "stripPort", "stripDomain", "humanize",
-    "humanize1024", "humanizeDuration", "humanizePercentage", "humanizeTimestamp", "toTime",
-    "toDuration", "now", "pathPrefix", "externalURL", "parseDuration", "urlQueryEscape",
+    "and",
+    "or",
+    "not",
+    "len",
+    "index",
+    "slice",
+    "print",
+    "printf",
+    "println",
+    "html",
+    "js",
+    "urlquery",
+    "eq",
+    "ne",
+    "lt",
+    "le",
+    "gt",
+    "ge",
+    "call",
+    "query",
+    "first",
+    "label",
+    "value",
+    "strvalue",
+    "args",
+    "reReplaceAll",
+    "safeHtml",
+    "match",
+    "title",
+    "toUpper",
+    "toLower",
+    "graphLink",
+    "tableLink",
+    "sortByLabel",
+    "stripPort",
+    "stripDomain",
+    "humanize",
+    "humanize1024",
+    "humanizeDuration",
+    "humanizePercentage",
+    "humanizeTimestamp",
+    "toTime",
+    "toDuration",
+    "now",
+    "pathPrefix",
+    "externalURL",
+    "parseDuration",
+    "urlQueryEscape",
 ];
 
 struct Parser {
@@ -701,7 +789,10 @@ impl Parser {
     }
 
     fn peek_pos(&self) -> usize {
-        self.items.get(self.i).map(|i| i.pos).unwrap_or(self.end_pos)
+        self.items
+            .get(self.i)
+            .map(|i| i.pos)
+            .unwrap_or(self.end_pos)
     }
 
     fn next(&mut self) -> Option<Item> {
@@ -719,7 +810,9 @@ impl Parser {
     fn expect_right(&mut self, ctx: &str) -> Result<(), ParseErr> {
         self.skip_space();
         match self.next() {
-            Some(Item { tok: Tok::Right, .. }) => Ok(()),
+            Some(Item {
+                tok: Tok::Right, ..
+            }) => Ok(()),
             Some(item) => perr(item.pos, format!("unexpected {:?} in {ctx}", item.tok)),
             None => perr(self.end_pos, "unclosed action"),
         }
@@ -767,7 +860,13 @@ impl Parser {
                         Some("break") | Some("continue") => {
                             self.i += 1;
                             if self.range_depth == 0 {
-                                return perr(kw_pos, format!("{{{{{}}}}} outside {{{{range}}}}", kw.clone().unwrap_or_default()));
+                                return perr(
+                                    kw_pos,
+                                    format!(
+                                        "{{{{{}}}}} outside {{{{range}}}}",
+                                        kw.clone().unwrap_or_default()
+                                    ),
+                                );
                             }
                             self.expect_right(kw.as_deref().unwrap_or(""))?;
                             if kw.as_deref() == Some("break") {
@@ -804,7 +903,10 @@ impl Parser {
 
     fn enter(&mut self, pos: usize) -> Result<(), ParseErr> {
         if self.depth >= MAX_PARSE_DEPTH {
-            return perr(pos, format!("exceeded maximum template depth ({MAX_PARSE_DEPTH})"));
+            return perr(
+                pos,
+                format!("exceeded maximum template depth ({MAX_PARSE_DEPTH})"),
+            );
         }
         self.depth += 1;
         Ok(())
@@ -813,7 +915,9 @@ impl Parser {
     fn string_arg(&mut self, ctx: &str) -> Result<String, ParseErr> {
         self.skip_space();
         match self.next() {
-            Some(Item { tok: Tok::Str(s), .. }) => Ok(s),
+            Some(Item {
+                tok: Tok::Str(s), ..
+            }) => Ok(s),
             Some(item) => perr(item.pos, format!("unexpected {:?} in {ctx}", item.tok)),
             None => perr(self.end_pos, "unexpected EOF"),
         }
@@ -830,7 +934,9 @@ impl Parser {
         match result? {
             (nodes, Term::End) => Ok(nodes),
             (_, Term::Eof) => perr(pos, "unexpected EOF"),
-            (_, Term::Else(_)) => perr(self.last_pos(), format!("unexpected {{{{else}}}} in {ctx}")),
+            (_, Term::Else(_)) => {
+                perr(self.last_pos(), format!("unexpected {{{{else}}}} in {ctx}"))
+            }
         }
     }
 
@@ -844,7 +950,13 @@ impl Parser {
         match self.defs.get(&name) {
             Some(existing) if !empty(existing) => {
                 if !empty(&body) {
-                    return perr(pos, format!("template: multiple definition of template {}", go_quote(&name)));
+                    return perr(
+                        pos,
+                        format!(
+                            "template: multiple definition of template {}",
+                            go_quote(&name)
+                        ),
+                    );
                 }
             }
             _ => {
@@ -951,9 +1063,13 @@ impl Parser {
                         self.skip_space();
                         self.next()
                     }) {
-                        (Some(Item { tok: Tok::Var(second), .. }), Some(Item { tok, pos: tpos }))
-                            if tok == Tok::Declare || tok == Tok::Assign =>
-                        {
+                        (
+                            Some(Item {
+                                tok: Tok::Var(second),
+                                ..
+                            }),
+                            Some(Item { tok, pos: tpos }),
+                        ) if tok == Tok::Declare || tok == Tok::Assign => {
                             assign = tok == Tok::Assign;
                             decl.push(name);
                             decl.push(second);
@@ -1063,10 +1179,13 @@ impl Parser {
             Tok::Bool(b) => ArgKind::Bool(b),
             Tok::Str(s) => ArgKind::Str(s),
             Tok::Char(c) => ArgKind::Num(Num::Int(c), c.to_string()),
-            Tok::Number(text) => ArgKind::Num(parse_num(&text).ok_or_else(|| ParseErr {
-                pos,
-                msg: format!("bad number syntax: {text:?}"),
-            })?, text),
+            Tok::Number(text) => ArgKind::Num(
+                parse_num(&text).ok_or_else(|| ParseErr {
+                    pos,
+                    msg: format!("bad number syntax: {text:?}"),
+                })?,
+                text,
+            ),
             Tok::Field(name) => ArgKind::Field(vec![name]),
             Tok::Var(name) => {
                 if !self.vars.contains(&name) {
@@ -1210,7 +1329,12 @@ fn fmt_sample(s: &TemplateQuerySample) -> String {
 }
 
 enum ExecErr {
-    Msg { pos: usize, at: String, msg: String, tmpl: Option<String> },
+    Msg {
+        pos: usize,
+        at: String,
+        msg: String,
+        tmpl: Option<String>,
+    },
     NeedQuery(String),
     Panic(String),
 }
@@ -1311,9 +1435,19 @@ impl State<'_> {
                     let decl = std::mem::take(&mut decl_pipe.decl);
                     let value = self.eval_pipe(dot, &decl_pipe)?;
                     let elems: Vec<(V, V)> = match &value {
-                        V::Samples(l) => l.iter().enumerate().map(|(i, v)| (V::Int(i as i64), V::Sample(Rc::clone(v)))).collect(),
-                        V::StrMap(m) => m.iter().map(|(k, v)| (V::Str(k.clone()), V::Str(v.clone()))).collect(),
-                        V::AnyMap(m) => m.iter().map(|(k, v)| (V::Str(k.clone()), v.clone())).collect(),
+                        V::Samples(l) => l
+                            .iter()
+                            .enumerate()
+                            .map(|(i, v)| (V::Int(i as i64), V::Sample(Rc::clone(v))))
+                            .collect(),
+                        V::StrMap(m) => m
+                            .iter()
+                            .map(|(k, v)| (V::Str(k.clone()), V::Str(v.clone())))
+                            .collect(),
+                        V::AnyMap(m) => m
+                            .iter()
+                            .map(|(k, v)| (V::Str(k.clone()), v.clone()))
+                            .collect(),
                         V::Int(n) => (0..*n).map(|i| (V::Int(i), V::Int(i))).collect(),
                         V::Nil => Vec::new(),
                         other => {
@@ -1371,7 +1505,13 @@ impl State<'_> {
                         let stages: Vec<String> = pipe
                             .cmds
                             .iter()
-                            .map(|c| c.args.iter().map(Arg::display).collect::<Vec<_>>().join(" "))
+                            .map(|c| {
+                                c.args
+                                    .iter()
+                                    .map(Arg::display)
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            })
                             .collect();
                         at.push(' ');
                         at.push_str(&stages.join(" | "));
@@ -1389,10 +1529,8 @@ impl State<'_> {
                         Some(pipe) => self.eval_pipe(dot, pipe)?,
                         None => V::Nil,
                     };
-                    let saved = std::mem::replace(
-                        &mut self.vars,
-                        vec![("$".to_string(), new_dot.clone())],
-                    );
+                    let saved =
+                        std::mem::replace(&mut self.vars, vec![("$".to_string(), new_dot.clone())]);
                     let result = self.exec_list(body, &new_dot);
                     self.vars = saved;
                     match result {
@@ -1438,12 +1576,23 @@ impl State<'_> {
             return self.call(dot, first, name, rest, final_value);
         }
         if !rest.is_empty() || final_value.is_some() {
-            if let ArgKind::Field(chain) | ArgKind::Var(_, chain) | ArgKind::Pipe(_, chain) = &first.kind {
+            if let ArgKind::Field(chain) | ArgKind::Var(_, chain) | ArgKind::Pipe(_, chain) =
+                &first.kind
+            {
                 if !chain.is_empty() {
-                    return err_at(first, format!("{} is not a method but has arguments", chain.last().map(|s| s.as_str()).unwrap_or("")));
+                    return err_at(
+                        first,
+                        format!(
+                            "{} is not a method but has arguments",
+                            chain.last().map(|s| s.as_str()).unwrap_or("")
+                        ),
+                    );
                 }
             }
-            return err_at(first, format!("can't give argument to non-function {}", first.display()));
+            return err_at(
+                first,
+                format!("can't give argument to non-function {}", first.display()),
+            );
         }
         if matches!(first.kind, ArgKind::Nil) {
             return err_at(first, "nil is not a command");
@@ -1478,7 +1627,13 @@ impl State<'_> {
                 V::Struct(fields) => match fields.iter().find(|(n, _)| n == name) {
                     Some((_, v)) => v.clone(),
                     None => {
-                        return err_at(arg, format!("can't evaluate field {name} in type {}", receiver.type_name()))
+                        return err_at(
+                            arg,
+                            format!(
+                                "can't evaluate field {name} in type {}",
+                                receiver.type_name()
+                            ),
+                        )
                     }
                 },
                 V::StrMap(m) => V::Str(m.get(name).cloned().unwrap_or_default()),
@@ -1487,21 +1642,32 @@ impl State<'_> {
                     "Labels" => V::StrMap(Rc::new(s.labels.clone())),
                     "Value" => V::Float(s.value),
                     _ => {
-                        return err_at(arg, format!("can't evaluate field {name} in type *template.sample"))
+                        return err_at(
+                            arg,
+                            format!("can't evaluate field {name} in type *template.sample"),
+                        )
                     }
                 },
                 V::Nil => {
                     return err_at(arg, format!("nil pointer evaluating interface {{}}.{name}"))
                 }
                 other => {
-                    return err_at(arg, format!("can't evaluate field {name} in type {}", other.type_name()))
+                    return err_at(
+                        arg,
+                        format!("can't evaluate field {name} in type {}", other.type_name()),
+                    )
                 }
             };
         }
         Ok(receiver)
     }
 
-    fn eval_args(&mut self, dot: &V, args: &[Arg], final_value: Option<V>) -> Result<Vec<V>, ExecErr> {
+    fn eval_args(
+        &mut self,
+        dot: &V,
+        args: &[Arg],
+        final_value: Option<V>,
+    ) -> Result<Vec<V>, ExecErr> {
         let mut out = Vec::with_capacity(args.len() + 1);
         for arg in args {
             out.push(self.eval_arg(dot, arg)?);
@@ -1512,11 +1678,21 @@ impl State<'_> {
         Ok(out)
     }
 
-    fn call(&mut self, dot: &V, node: &Arg, name: &str, args: &[Arg], final_value: Option<V>) -> Result<V, ExecErr> {
+    fn call(
+        &mut self,
+        dot: &V,
+        node: &Arg,
+        name: &str,
+        args: &[Arg],
+        final_value: Option<V>,
+    ) -> Result<V, ExecErr> {
         if name == "and" || name == "or" {
             let total = args.len() + usize::from(final_value.is_some());
             if total == 0 {
-                return err_at(node, format!("wrong number of args for {name}: want at least 1 got 0"));
+                return err_at(
+                    node,
+                    format!("wrong number of args for {name}: want at least 1 got 0"),
+                );
             }
             let mut last = V::Nil;
             for arg in args {
@@ -1533,7 +1709,10 @@ impl State<'_> {
         let values = self.eval_args(dot, args, final_value)?;
         match self.builtin(name, values) {
             Ok(v) => Ok(v),
-            Err(CallErr::Arity(want, got)) => err_at(node, format!("wrong number of args for {name}: want {want} got {got}")),
+            Err(CallErr::Arity(want, got)) => err_at(
+                node,
+                format!("wrong number of args for {name}: want {want} got {got}"),
+            ),
             Err(CallErr::Type(msg)) => err_at(node, msg),
             Err(CallErr::Call(msg)) => err_at(node, format!("error calling {name}: {msg}")),
             Err(CallErr::NeedQuery(q)) => Err(ExecErr::NeedQuery(q)),
@@ -1574,9 +1753,23 @@ impl State<'_> {
                     item = match (&item, key) {
                         (V::StrMap(m), V::Str(k)) => V::Str(m.get(k).cloned().unwrap_or_default()),
                         (V::AnyMap(m), V::Str(k)) => m.get(k).cloned().unwrap_or(V::Nil),
-                        (V::Samples(l), V::Int(i)) => l.get(*i as usize).filter(|_| *i >= 0).map(|s| V::Sample(Rc::clone(s))).ok_or_else(|| CallErr::Call(format!("error calling index: index out of range: {i}")))?,
+                        (V::Samples(l), V::Int(i)) => l
+                            .get(*i as usize)
+                            .filter(|_| *i >= 0)
+                            .map(|s| V::Sample(Rc::clone(s)))
+                            .ok_or_else(|| {
+                                CallErr::Call(format!(
+                                    "error calling index: index out of range: {i}"
+                                ))
+                            })?,
                         (V::Nil, _) => return Err(CallErr::Call("index of untyped nil".into())),
-                        (other, key) => return Err(CallErr::Call(format!("can't index item of type {} with {}", other.type_name(), key.type_name()))),
+                        (other, key) => {
+                            return Err(CallErr::Call(format!(
+                                "can't index item of type {} with {}",
+                                other.type_name(),
+                                key.type_name()
+                            )))
+                        }
                     };
                 }
                 Ok(item)
@@ -1585,18 +1778,35 @@ impl State<'_> {
                 if n == 0 {
                     return Err(CallErr::Arity("at least 1".into(), 0));
                 }
-                let idx: Vec<i64> = a[1..].iter().map(|v| match v { V::Int(i) => Ok(*i), o => Err(CallErr::Call(format!("cannot index slice/array with type {}", o.type_name()))) }).collect::<Result<_, _>>()?;
+                let idx: Vec<i64> = a[1..]
+                    .iter()
+                    .map(|v| match v {
+                        V::Int(i) => Ok(*i),
+                        o => Err(CallErr::Call(format!(
+                            "cannot index slice/array with type {}",
+                            o.type_name()
+                        ))),
+                    })
+                    .collect::<Result<_, _>>()?;
                 match &a[0] {
                     V::Str(s) => {
                         let len = s.len() as i64;
                         let i = idx.first().copied().unwrap_or(0);
                         let j = idx.get(1).copied().unwrap_or(len);
-                        if i < 0 || j < i || j > len || !s.is_char_boundary(i as usize) || !s.is_char_boundary(j as usize) {
+                        if i < 0
+                            || j < i
+                            || j > len
+                            || !s.is_char_boundary(i as usize)
+                            || !s.is_char_boundary(j as usize)
+                        {
                             return Err(CallErr::Call(format!("index out of range: {j}")));
                         }
                         Ok(V::Str(s[i as usize..j as usize].to_string()))
                     }
-                    other => Err(CallErr::Call(format!("can't slice item of type {}", other.type_name()))),
+                    other => Err(CallErr::Call(format!(
+                        "can't slice item of type {}",
+                        other.type_name()
+                    ))),
                 }
             }
             "print" => Ok(V::Str(sprint(&a))),
@@ -1641,7 +1851,9 @@ impl State<'_> {
                 arity(1)?;
                 let q = want_string(&a[0])?;
                 match self.ctx.query_results.get(&q) {
-                    Some(Ok(samples)) => Ok(V::Samples(Rc::new(samples.iter().cloned().map(Rc::new).collect()))),
+                    Some(Ok(samples)) => Ok(V::Samples(Rc::new(
+                        samples.iter().cloned().map(Rc::new).collect(),
+                    ))),
                     Some(Err(e)) => Err(CallErr::Call(e.clone())),
                     None if self.allow_query => Err(CallErr::NeedQuery(q)),
                     None => Err(CallErr::Call("query is not supported".into())),
@@ -1650,7 +1862,9 @@ impl State<'_> {
             "first" => {
                 arity(1)?;
                 match &a[0] {
-                    V::Samples(l) => l.first().map(|s| V::Sample(Rc::clone(s))).ok_or_else(|| CallErr::Call("first() called on vector with no elements".into())),
+                    V::Samples(l) => l.first().map(|s| V::Sample(Rc::clone(s))).ok_or_else(|| {
+                        CallErr::Call("first() called on vector with no elements".into())
+                    }),
                     other => Err(wrong_type("template.queryResult", other)),
                 }
             }
@@ -1659,7 +1873,9 @@ impl State<'_> {
                 let label = want_string(&a[0])?;
                 match &a[1] {
                     V::Sample(s) => Ok(V::Str(s.labels.get(&label).cloned().unwrap_or_default())),
-                    V::Nil => Err(CallErr::Panic("runtime error: invalid memory address or nil pointer dereference".into())),
+                    V::Nil => Err(CallErr::Panic(
+                        "runtime error: invalid memory address or nil pointer dereference".into(),
+                    )),
                     other => Err(wrong_type("*template.sample", other)),
                 }
             }
@@ -1673,7 +1889,9 @@ impl State<'_> {
             "strvalue" => {
                 arity(1)?;
                 match &a[0] {
-                    V::Sample(s) => Ok(V::Str(s.labels.get("__value__").cloned().unwrap_or_default())),
+                    V::Sample(s) => Ok(V::Str(
+                        s.labels.get("__value__").cloned().unwrap_or_default(),
+                    )),
                     other => Err(wrong_type("*template.sample", other)),
                 }
             }
@@ -1690,7 +1908,10 @@ impl State<'_> {
                 let repl = want_string(&a[1])?;
                 let text = want_string(&a[2])?;
                 let re = regex::Regex::new(&pattern).map_err(|e| {
-                    CallErr::Panic(format!("regexp: Compile({}): error parsing regexp: {e}", go_backquote(&pattern)))
+                    CallErr::Panic(format!(
+                        "regexp: Compile({}): error parsing regexp: {e}",
+                        go_backquote(&pattern)
+                    ))
                 })?;
                 Ok(V::Str(re.replace_all(&text, repl.as_str()).into_owned()))
             }
@@ -1702,7 +1923,8 @@ impl State<'_> {
                 arity(2)?;
                 let pattern = want_string(&a[0])?;
                 let text = want_string(&a[1])?;
-                let re = regex::Regex::new(&pattern).map_err(|e| CallErr::Call(format!("error parsing regexp: {e}")))?;
+                let re = regex::Regex::new(&pattern)
+                    .map_err(|e| CallErr::Call(format!("error parsing regexp: {e}")))?;
                 Ok(V::Bool(re.is_match(&text)))
             }
             "title" => {
@@ -1719,11 +1941,17 @@ impl State<'_> {
             }
             "graphLink" => {
                 arity(1)?;
-                Ok(V::Str(format!("/graph?g0.expr={}&g0.tab=0", query_escape(&want_string(&a[0])?))))
+                Ok(V::Str(format!(
+                    "/graph?g0.expr={}&g0.tab=0",
+                    query_escape(&want_string(&a[0])?)
+                )))
             }
             "tableLink" => {
                 arity(1)?;
-                Ok(V::Str(format!("/graph?g0.expr={}&g0.tab=1", query_escape(&want_string(&a[0])?))))
+                Ok(V::Str(format!(
+                    "/graph?g0.expr={}&g0.tab=1",
+                    query_escape(&want_string(&a[0])?)
+                )))
             }
             "sortByLabel" => {
                 arity(2)?;
@@ -1733,7 +1961,10 @@ impl State<'_> {
                         let mut sorted: Vec<Rc<TemplateQuerySample>> = l.iter().cloned().collect();
                         sorted.sort_by(|x, y| {
                             let ex = String::new();
-                            x.labels.get(&label).unwrap_or(&ex).cmp(y.labels.get(&label).unwrap_or(&ex))
+                            x.labels
+                                .get(&label)
+                                .unwrap_or(&ex)
+                                .cmp(y.labels.get(&label).unwrap_or(&ex))
                         });
                         Ok(V::Samples(Rc::new(sorted)))
                     }
@@ -1751,7 +1982,8 @@ impl State<'_> {
             "stripDomain" => {
                 arity(1)?;
                 let host_port = want_string(&a[0])?;
-                let (host, port) = split_host_port(&host_port).unwrap_or((host_port.clone(), String::new()));
+                let (host, port) =
+                    split_host_port(&host_port).unwrap_or((host_port.clone(), String::new()));
                 if host.parse::<std::net::IpAddr>().is_ok() {
                     return Ok(V::Str(host_port));
                 }
@@ -1775,7 +2007,10 @@ impl State<'_> {
             }
             "humanizePercentage" => {
                 arity(1)?;
-                Ok(V::Str(format!("{}%", format_float(convert_to_float(&a[0])? * 100.0, 'g', 4))))
+                Ok(V::Str(format!(
+                    "{}%",
+                    format_float(convert_to_float(&a[0])? * 100.0, 'g', 4)
+                )))
             }
             "humanizeTimestamp" => {
                 arity(1)?;
@@ -1804,7 +2039,18 @@ impl State<'_> {
             }
             "pathPrefix" => {
                 arity(0)?;
-                Ok(V::Str(url::Url::parse(&self.ctx.external_url).map(|u| u.path().to_string()).map(|p| if p == "/" && !self.ctx.external_url.ends_with('/') { String::new() } else { p }).unwrap_or_default()))
+                Ok(V::Str(
+                    url::Url::parse(&self.ctx.external_url)
+                        .map(|u| u.path().to_string())
+                        .map(|p| {
+                            if p == "/" && !self.ctx.external_url.ends_with('/') {
+                                String::new()
+                            } else {
+                                p
+                            }
+                        })
+                        .unwrap_or_default(),
+                ))
             }
             "externalURL" => {
                 arity(0)?;
@@ -1817,7 +2063,8 @@ impl State<'_> {
                     Some(b) => (true, b),
                     None => (false, text.as_str()),
                 };
-                let nanos = mimir_config::parse_model_duration(body).map_err(|e| CallErr::Call(e.to_string()))?;
+                let nanos = mimir_config::parse_model_duration(body)
+                    .map_err(|e| CallErr::Call(e.to_string()))?;
                 let secs = nanos as f64 / 1e9;
                 Ok(V::Float(if neg { -secs } else { secs }))
             }
@@ -1839,7 +2086,10 @@ enum CallErr {
 }
 
 fn wrong_type(expected: &str, got: &V) -> CallErr {
-    CallErr::Type(format!("wrong type for value; expected {expected}; got {}", got.type_name()))
+    CallErr::Type(format!(
+        "wrong type for value; expected {expected}; got {}",
+        got.type_name()
+    ))
 }
 
 fn want_string(v: &V) -> Result<String, CallErr> {
@@ -1858,9 +2108,15 @@ fn convert_to_float(v: &V) -> Result<f64, CallErr> {
             "Inf" | "+Inf" | "inf" | "+inf" | "Infinity" | "+Infinity" => Ok(f64::INFINITY),
             "-Inf" | "-inf" | "-Infinity" => Ok(f64::NEG_INFINITY),
             "NaN" | "nan" => Ok(f64::NAN),
-            _ => Err(CallErr::Call(format!("strconv.ParseFloat: parsing {}: invalid syntax", go_quote(s)))),
+            _ => Err(CallErr::Call(format!(
+                "strconv.ParseFloat: parsing {}: invalid syntax",
+                go_quote(s)
+            ))),
         }),
-        other => Err(CallErr::Call(format!("can't convert {} to float", go_type_for_convert(other)))),
+        other => Err(CallErr::Call(format!(
+            "can't convert {} to float",
+            go_type_for_convert(other)
+        ))),
     }
 }
 
@@ -1874,7 +2130,10 @@ fn go_type_for_convert(v: &V) -> &'static str {
 fn float_to_time(v: f64) -> Result<i64, CallErr> {
     let ts = v * 1e9;
     if ts > i64::MAX as f64 || ts < i64::MIN as f64 {
-        return Err(CallErr::Call(format!("{} cannot be represented as a nanoseconds timestamp since it overflows int64", format_float_v(v))));
+        return Err(CallErr::Call(format!(
+            "{} cannot be represented as a nanoseconds timestamp since it overflows int64",
+            format_float_v(v)
+        )));
     }
     let nanos = ts as i64;
     Ok((nanos / 1_000_000) * 1_000_000)
@@ -2197,7 +2456,11 @@ fn format_one(verb: char, spec: &Spec, v: &V) -> String {
         },
         'q' => match v {
             V::Str(s) | V::Html(s) => pad(go_quote(s), spec, false),
-            V::Int(i) => pad(format!("'{}'", char::from_u32(*i as u32).unwrap_or('\u{FFFD}')), spec, false),
+            V::Int(i) => pad(
+                format!("'{}'", char::from_u32(*i as u32).unwrap_or('\u{FFFD}')),
+                spec,
+                false,
+            ),
             other => bad_verb('q', other),
         },
         'd' => match v {
@@ -2228,13 +2491,26 @@ fn format_one(verb: char, spec: &Spec, v: &V) -> String {
                 pad(sign_number(s, spec), spec, true)
             }
             V::Str(s) | V::Html(s) if verb == 'x' || verb == 'X' => {
-                let hex: String = s.bytes().map(|b| if verb == 'x' { format!("{b:02x}") } else { format!("{b:02X}") }).collect();
+                let hex: String = s
+                    .bytes()
+                    .map(|b| {
+                        if verb == 'x' {
+                            format!("{b:02x}")
+                        } else {
+                            format!("{b:02X}")
+                        }
+                    })
+                    .collect();
                 pad(hex, spec, false)
             }
             other => bad_verb(verb, other),
         },
         'c' => match v {
-            V::Int(i) => pad(char::from_u32(*i as u32).unwrap_or('\u{FFFD}').to_string(), spec, false),
+            V::Int(i) => pad(
+                char::from_u32(*i as u32).unwrap_or('\u{FFFD}').to_string(),
+                spec,
+                false,
+            ),
             other => bad_verb('c', other),
         },
         't' => match v {
@@ -2249,7 +2525,11 @@ fn format_one(verb: char, spec: &Spec, v: &V) -> String {
                     (_, None) => 6,
                 };
                 let s = format_float(*f, verb, prec);
-                pad(sign_number(strip_inf_sign(s, spec), spec), spec, !f.is_nan() && !f.is_infinite())
+                pad(
+                    sign_number(strip_inf_sign(s, spec), spec),
+                    spec,
+                    !f.is_nan() && !f.is_infinite(),
+                )
             }
             other => bad_verb(verb, other),
         },
@@ -2259,7 +2539,11 @@ fn format_one(verb: char, spec: &Spec, v: &V) -> String {
 
 fn strip_inf_sign(s: String, spec: &Spec) -> String {
     if s == "+Inf" && !spec.plus {
-        return if spec.space { " Inf".into() } else { "+Inf".into() };
+        return if spec.space {
+            " Inf".into()
+        } else {
+            "+Inf".into()
+        };
     }
     s
 }
@@ -2372,11 +2656,20 @@ mod tests {
     #[test]
     fn variables_fields_and_missing_keys() {
         assert_eq!(expand("{{ $labels.instance }} down"), "host-1:9100 down");
-        assert_eq!(expand("{{ .Labels.job }}/{{ $externalLabels.cluster }}"), "node/prod");
+        assert_eq!(
+            expand("{{ .Labels.job }}/{{ $externalLabels.cluster }}"),
+            "node/prod"
+        );
         assert_eq!(expand("[{{ $labels.missing }}]"), "[]");
         assert_eq!(expand("{{ $value }}"), "2");
-        assert_eq!(expand("{{ $externalURL }}"), "http://mimir.example/prometheus");
-        assert_eq!(expand("{{ $labels }}"), "map[instance:host-1:9100 job:node]");
+        assert_eq!(
+            expand("{{ $externalURL }}"),
+            "http://mimir.example/prometheus"
+        );
+        assert_eq!(
+            expand("{{ $labels }}"),
+            "map[instance:host-1:9100 job:node]"
+        );
     }
 
     #[test]
@@ -2385,7 +2678,10 @@ mod tests {
         assert_eq!(expand(r#"{{ $value | printf "%.2f" }}"#), "2.00");
         assert_eq!(expand(r#"{{ printf "%s=%v" "a" $value }}"#), "a=2");
         assert_eq!(expand(r#"{{ printf "%d" $value }}"#), "%!d(float64=2)");
-        assert_eq!(expand(r#"{{ printf "%5.1f|%-4s|" $value "x" }}"#), "  2.0|x   |");
+        assert_eq!(
+            expand(r#"{{ printf "%5.1f|%-4s|" $value "x" }}"#),
+            "  2.0|x   |"
+        );
         assert_eq!(expand(r#"{{ printf "%q" "a\"b" }}"#), r#""a\"b""#);
     }
 
@@ -2402,26 +2698,53 @@ mod tests {
 
     #[test]
     fn control_structures() {
-        assert_eq!(expand("{{ if gt $value 1.0 }}high{{ else }}low{{ end }}"), "high");
-        assert_eq!(expand("{{ if eq $labels.job \"node\" }}n{{ else if true }}x{{ end }}"), "n");
-        assert_eq!(expand("{{ range $k, $v := $labels }}{{ $k }}={{ $v }};{{ end }}"), "instance=host-1:9100;job=node;");
-        assert_eq!(expand("{{ with $labels.job }}job:{{ . }}{{ end }}"), "job:node");
+        assert_eq!(
+            expand("{{ if gt $value 1.0 }}high{{ else }}low{{ end }}"),
+            "high"
+        );
+        assert_eq!(
+            expand("{{ if eq $labels.job \"node\" }}n{{ else if true }}x{{ end }}"),
+            "n"
+        );
+        assert_eq!(
+            expand("{{ range $k, $v := $labels }}{{ $k }}={{ $v }};{{ end }}"),
+            "instance=host-1:9100;job=node;"
+        );
+        assert_eq!(
+            expand("{{ with $labels.job }}job:{{ . }}{{ end }}"),
+            "job:node"
+        );
         assert_eq!(expand("{{- \" a \" -}}  b"), " a b");
         assert_eq!(expand("{{/* comment */}}x"), "x");
         assert_eq!(expand("{{ $x := 1 }}{{ $x = 2 }}{{ $x }}"), "2");
-        assert_eq!(expand("{{ and 1 0 }} {{ or 0 \"y\" }} {{ not false }}"), "0 y true");
+        assert_eq!(
+            expand("{{ and 1 0 }} {{ or 0 \"y\" }} {{ not false }}"),
+            "0 y true"
+        );
     }
 
     #[test]
     fn prometheus_string_functions() {
         assert_eq!(expand("{{ $labels.instance | stripPort }}"), "host-1");
         assert_eq!(expand("{{ stripDomain \"foo.example.com:80\" }}"), "foo:80");
-        assert_eq!(expand("{{ reReplaceAll \"(.*):.*\" \"$1\" $labels.instance }}"), "host-1");
-        assert_eq!(expand("{{ toUpper \"abc\" }}{{ title \"hello world\" }}"), "ABCHello World");
+        assert_eq!(
+            expand("{{ reReplaceAll \"(.*):.*\" \"$1\" $labels.instance }}"),
+            "host-1"
+        );
+        assert_eq!(
+            expand("{{ toUpper \"abc\" }}{{ title \"hello world\" }}"),
+            "ABCHello World"
+        );
         assert_eq!(expand("{{ match \"^no\" $labels.job }}"), "true");
-        assert_eq!(expand("{{ tableLink \"up == 0\" }}"), "/graph?g0.expr=up+%3D%3D+0&g0.tab=1");
+        assert_eq!(
+            expand("{{ tableLink \"up == 0\" }}"),
+            "/graph?g0.expr=up+%3D%3D+0&g0.tab=1"
+        );
         assert_eq!(expand("{{ (args 1 \"x\").arg1 }}"), "x");
-        assert_eq!(expand("{{ toTime 1700000000 }}"), "2023-11-14 22:13:20 +0000 UTC");
+        assert_eq!(
+            expand("{{ toTime 1700000000 }}"),
+            "2023-11-14 22:13:20 +0000 UTC"
+        );
         assert_eq!(expand("{{ parseDuration \"1m\" }}"), "60");
     }
 
@@ -2436,10 +2759,16 @@ mod tests {
             "error parsing template __alert_Test: template: __alert_Test:1: function \"unknown\" not defined"
         );
         let e = expand("{{ .Foo }}");
-        assert!(e.starts_with("error executing template __alert_Test: template: __alert_Test:1:"), "{e}");
+        assert!(
+            e.starts_with("error executing template __alert_Test: template: __alert_Test:1:"),
+            "{e}"
+        );
         assert!(e.ends_with("executing \"__alert_Test\" at <.Foo>: can't evaluate field Foo in type struct { Labels map[string]string; ExternalLabels map[string]string; ExternalURL string; Value interface {} }"), "{e}");
         let e = expand("{{ humanize \"x\" }}");
-        assert!(e.contains("error calling humanize: strconv.ParseFloat: parsing \"x\": invalid syntax"), "{e}");
+        assert!(
+            e.contains("error calling humanize: strconv.ParseFloat: parsing \"x\": invalid syntax"),
+            "{e}"
+        );
     }
 
     #[test]

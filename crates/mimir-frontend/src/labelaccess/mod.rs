@@ -331,10 +331,7 @@ mod tests {
         .unwrap();
         assert_eq!(policies["user-1"].len(), 2);
         assert_eq!(policies["user-2"].len(), 2);
-        assert_eq!(
-            policies["user-1"][0].selector[0].to_string(),
-            "foo=\"bar\""
-        );
+        assert_eq!(policies["user-1"][0].selector[0].to_string(), "foo=\"bar\"");
     }
 
     #[test]
@@ -343,12 +340,16 @@ mod tests {
             extract_label_matchers_slice(&["%7Bfoo=%22bar%22%7D".to_string()]).unwrap_err(),
             ERR_INVALID_HEADER_PARSE
         );
-        assert!(extract_label_matchers_slice(&["user-1:%%7Bfoo=%22bar%22%7D".to_string()])
-            .unwrap_err()
-            .contains(ERR_INVALID_HEADER_ESCAPE));
-        assert!(extract_label_matchers_slice(&["user-1:{foo==\"bar\"}".to_string()])
-            .unwrap_err()
-            .contains(ERR_INVALID_SELECTOR));
+        assert!(
+            extract_label_matchers_slice(&["user-1:%%7Bfoo=%22bar%22%7D".to_string()])
+                .unwrap_err()
+                .contains(ERR_INVALID_HEADER_ESCAPE)
+        );
+        assert!(
+            extract_label_matchers_slice(&["user-1:{foo==\"bar\"}".to_string()])
+                .unwrap_err()
+                .contains(ERR_INVALID_SELECTOR)
+        );
     }
 
     #[test]

@@ -286,7 +286,10 @@ impl Default for DistributorConfig {
 
 impl DistributorConfig {
     pub fn validate(&self) -> Result<(), String> {
-        if !matches!(self.grpc_client_config.grpc_compression.as_str(), "" | "gzip" | "snappy" | "s2") {
+        if !matches!(
+            self.grpc_client_config.grpc_compression.as_str(),
+            "" | "gzip" | "snappy" | "s2"
+        ) {
             return Err(format!(
                 "ruler's distributor client gRPC settings: compression type {:?} has no payload-size bound",
                 self.grpc_client_config.grpc_compression

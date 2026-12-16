@@ -22,13 +22,13 @@ pub mod limits;
 pub mod mimir;
 pub mod runtime_config;
 pub mod schema;
-pub mod validate_sections;
 mod schema_hidden;
 pub mod secret;
 pub mod server;
 pub mod sha256;
 pub mod storage;
 pub mod types;
+pub mod validate_sections;
 pub mod yaml_v3;
 pub mod yaml_v3_emit;
 

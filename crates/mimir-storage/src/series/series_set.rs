@@ -57,7 +57,11 @@ pub trait SeriesIterator: Send {
     /// Pulls consecutive float samples into `dst`, stopping right after a sample with
     /// `t >= stop_after_t`. Returns the count and the type that ended the run; a non-float
     /// type leaves the iterator positioned on that sample.
-    fn next_float_batch(&mut self, dst: &mut [(i64, f64)], stop_after_t: i64) -> (usize, ValueType) {
+    fn next_float_batch(
+        &mut self,
+        dst: &mut [(i64, f64)],
+        stop_after_t: i64,
+    ) -> (usize, ValueType) {
         let mut n = 0;
         while n < dst.len() {
             let vt = self.next();

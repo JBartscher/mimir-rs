@@ -133,7 +133,13 @@ impl RingPageHandler {
 
     pub async fn handle_get(&self, headers: &HeaderMap, raw_query: Option<&str>) -> Response {
         let desc = self.access.get_ring_desc();
-        render_ring_response(&desc, self.heartbeat_timeout, &self.config, headers, raw_query)
+        render_ring_response(
+            &desc,
+            self.heartbeat_timeout,
+            &self.config,
+            headers,
+            raw_query,
+        )
     }
 
     pub async fn handle_post(&self, req: Request) -> Response {
@@ -158,7 +164,9 @@ impl RingPageHandler {
                     let mut desc = any
                         .downcast_ref::<Desc>()
                         .ok_or_else(|| {
-                            CasCallbackError::fatal(KvError::InvalidType("expected Desc".to_string()))
+                            CasCallbackError::fatal(KvError::InvalidType(
+                                "expected Desc".to_string(),
+                            ))
                         })?
                         .clone();
                     desc.remove_ingester(&forget_id);
@@ -184,7 +192,13 @@ pub async fn handle_ring_get(
 ) -> Response {
     let desc = state.ring.desc_snapshot();
     let hb_timeout = state.ring.heartbeat_timeout();
-    render_ring_response(&desc, hb_timeout, &state.config, &headers, raw_query.as_deref())
+    render_ring_response(
+        &desc,
+        hb_timeout,
+        &state.config,
+        &headers,
+        raw_query.as_deref(),
+    )
 }
 
 fn render_ring_response(
@@ -255,7 +269,15 @@ fn render_ring_response(
         .and_then(|v| v.first())
         .map(String::as_str)
         == Some("true");
-    let html = render_ring_html(&shards, &owned_tokens, now, now_local, show_tokens, config, desc);
+    let html = render_ring_html(
+        &shards,
+        &owned_tokens,
+        now,
+        now_local,
+        show_tokens,
+        config,
+        desc,
+    );
     ([(header::CONTENT_TYPE, "text/html")], html).into_response()
 }
 
@@ -292,12 +314,7 @@ pub async fn handle_ring_post(State(state): State<RingPageState>, req: Request) 
         .await;
 
     match res {
-        Ok(()) => (
-            StatusCode::FOUND,
-            [(header::LOCATION, "#")],
-            "",
-        )
-            .into_response(),
+        Ok(()) => (StatusCode::FOUND, [(header::LOCATION, "#")], "").into_response(),
         Err(err) => go_http_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("error forgetting instance '{forget}': {err}"),
@@ -316,14 +333,22 @@ fn ingester_desc_to_go_json(d: &IngesterHttpDesc) -> GoJson {
     let tokens = if d.tokens.is_empty() {
         GoJson::Null
     } else {
-        GoJson::Array(d.tokens.iter().map(|&t| GoJson::int(i128::from(t))).collect())
+        GoJson::Array(
+            d.tokens
+                .iter()
+                .map(|&t| GoJson::int(i128::from(t)))
+                .collect(),
+        )
     };
     let mut fields = vec![
         ("id".to_string(), GoJson::str(&d.id)),
         ("state".to_string(), GoJson::str(&d.state)),
         ("address".to_string(), GoJson::str(&d.address)),
         ("timestamp".to_string(), GoJson::str(&d.timestamp)),
-        ("registered_timestamp".to_string(), GoJson::str(&d.registered_timestamp)),
+        (
+            "registered_timestamp".to_string(),
+            GoJson::str(&d.registered_timestamp),
+        ),
         ("read_only".to_string(), GoJson::Bool(d.read_only)),
         (
             "read_only_updated_timestamp".to_string(),
@@ -458,7 +483,9 @@ fn render_ring_html(
         html_escape(&format_go_time_string(&now_local))
     ));
     out.push_str("<form action=\"\" method=\"POST\">\n");
-    out.push_str("    <input type=\"hidden\" name=\"csrf_token\" value=\"$__CSRF_TOKEN_PLACEHOLDER__\">\n");
+    out.push_str(
+        "    <input type=\"hidden\" name=\"csrf_token\" value=\"$__CSRF_TOKEN_PLACEHOLDER__\">\n",
+    );
     out.push_str("    <table width=\"100%\" border=\"1\">\n        <thead>\n        <tr>\n");
     out.push_str("            <th>Instance ID</th>\n            <th>Availability Zone</th>\n            <th>State</th>\n            <th>Address</th>\n            <th>Registered At</th>\n            <th>Read-Only</th>\n            <th>Read-Only Updated</th>\n            <th>Last Heartbeat</th>\n");
     if !config.hide_tokens_ui_elements {
@@ -467,7 +494,9 @@ fn render_ring_html(
     if config.show_versions {
         out.push_str("            <th>Versions</th>\n");
     }
-    out.push_str("            <th>Actions</th>\n        </tr>\n        </thead>\n        <tbody>\n");
+    out.push_str(
+        "            <th>Actions</th>\n        </tr>\n        </thead>\n        <tbody>\n",
+    );
 
     for (i, s) in shards.iter().enumerate() {
         let ing_raw = desc.ingesters.get(&s.id);
@@ -475,7 +504,11 @@ fn render_ring_html(
         let hb_ts = ing_raw.map_or(0, |d| d.timestamp);
         let ro_ts = ing_raw.map_or(0, |d| d.read_only_updated_timestamp);
 
-        let row_attr = if i % 2 == 0 { "" } else { " bgcolor=\"#BEBEBE\"" };
+        let row_attr = if i % 2 == 0 {
+            ""
+        } else {
+            " bgcolor=\"#BEBEBE\""
+        };
         out.push_str(&format!("            <tr{row_attr}>\n"));
         let link_html = config
             .instance_link
@@ -492,22 +525,36 @@ fn render_ring_html(
         }
         out.push_str(&format!("            <td>{}</td>\n", html_escape(&s.zone)));
         out.push_str(&format!("            <td>{}</td>\n", html_escape(&s.state)));
-        out.push_str(&format!("            <td>{}</td>\n", html_escape(&s.address)));
+        out.push_str(&format!(
+            "            <td>{}</td>\n",
+            html_escape(&s.address)
+        ));
         out.push_str(&format!(
             "            <td>{}</td>\n",
             html_escape(&time_or_empty_string_unix(reg_ts))
         ));
         out.push_str(&format!("            <td>{}</td>\n", s.read_only));
         if s.read_only {
-            let dt = if ro_ts > 0 { utc_from_unix_or_zero(ro_ts) } else { go_zero_time() };
+            let dt = if ro_ts > 0 {
+                utc_from_unix_or_zero(ro_ts)
+            } else {
+                go_zero_time()
+            };
             out.push_str(&format!(
                 "            <td>{} ago ({})</td>\n",
                 go_duration_since(now, dt),
                 format_time_millis_trimmed(&dt)
             ));
         } else {
-            let empty_or_ts = if ro_ts > 0 { time_or_empty_string_unix(ro_ts) } else { String::new() };
-            out.push_str(&format!("            <td>{}</td>\n", html_escape(&empty_or_ts)));
+            let empty_or_ts = if ro_ts > 0 {
+                time_or_empty_string_unix(ro_ts)
+            } else {
+                String::new()
+            };
+            out.push_str(&format!(
+                "            <td>{}</td>\n",
+                html_escape(&empty_or_ts)
+            ));
         }
         let hb_dt = utc_from_unix(hb_ts);
         out.push_str(&format!(
@@ -528,7 +575,10 @@ fn render_ring_html(
             out.push_str("            <td>\n");
             for (k, v) in &s.versions {
                 if let Some(cname) = config.component_names.get(k) {
-                    out.push_str(&format!("              {k} ({}): v{v}<br/>\n", html_escape(cname)));
+                    out.push_str(&format!(
+                        "              {k} ({}): v{v}<br/>\n",
+                        html_escape(cname)
+                    ));
                 } else {
                     out.push_str(&format!("              {k}: v{v}<br/>\n"));
                 }
@@ -545,7 +595,10 @@ fn render_ring_html(
         if show_tokens {
             out.push_str("        <input type=\"button\" value=\"Hide Tokens\" onclick=\"window.location.href = '?tokens=false' \"/>\n");
             for s in shards {
-                out.push_str(&format!("        <h2>Instance: {}</h2>\n        <p>\n            Tokens:<br/>\n", html_escape(&s.id)));
+                out.push_str(&format!(
+                    "        <h2>Instance: {}</h2>\n        <p>\n            Tokens:<br/>\n",
+                    html_escape(&s.id)
+                ));
                 for t in &s.tokens {
                     out.push_str(&format!("                {t}\n"));
                 }
@@ -694,7 +747,9 @@ pub async fn parse_go_form(req: Request) -> GoForm {
         }
         if media_type == "application/x-www-form-urlencoded" {
             match read_limited(body, MAX_FORM_SIZE + 1).await {
-                Ok(b) if b.len() > MAX_FORM_SIZE => form.set_err("http: POST too large".to_string()),
+                Ok(b) if b.len() > MAX_FORM_SIZE => {
+                    form.set_err("http: POST too large".to_string())
+                }
                 Ok(b) => {
                     let mut post = HashMap::new();
                     let err = go_parse_query(&mut post, &String::from_utf8_lossy(&b));
@@ -727,7 +782,9 @@ pub async fn parse_go_form(req: Request) -> GoForm {
 pub(crate) async fn parse_go_form_value(req: Request) -> GoForm {
     use axum::extract::{FromRequest, Multipart};
 
-    let is_multipart = req.headers().get(header::CONTENT_TYPE)
+    let is_multipart = req
+        .headers()
+        .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| go_parse_media_type(v).0 == "multipart/form-data");
     if !is_multipart {
@@ -735,7 +792,9 @@ pub(crate) async fn parse_go_form_value(req: Request) -> GoForm {
     }
     let mut form = GoForm::default();
     form.err = go_parse_query(&mut form.values, req.uri().query().unwrap_or(""));
-    let Ok(mut parts) = Multipart::from_request(req, &()).await else { return form };
+    let Ok(mut parts) = Multipart::from_request(req, &()).await else {
+        return form;
+    };
     let mut values: HashMap<String, Vec<String>> = HashMap::new();
     let mut count = 0;
     let mut remaining: usize = (32 + 10) << 20; // net/http.defaultMaxMemory + non-file allowance
@@ -743,11 +802,19 @@ pub(crate) async fn parse_go_form_value(req: Request) -> GoForm {
         match parts.next_field().await {
             Ok(Some(mut field)) => {
                 count += 1;
-                if count > 1000 { return form; }
-                let Some(name) = field.name().filter(|n| !n.is_empty()) else { continue };
-                let Some(rest) = remaining.checked_sub(name.len() + 200) else { return form };
+                if count > 1000 {
+                    return form;
+                }
+                let Some(name) = field.name().filter(|n| !n.is_empty()) else {
+                    continue;
+                };
+                let Some(rest) = remaining.checked_sub(name.len() + 200) else {
+                    return form;
+                };
                 remaining = rest;
-                if field.file_name().is_some_and(|v| !v.is_empty()) { continue; }
+                if field.file_name().is_some_and(|v| !v.is_empty()) {
+                    continue;
+                }
                 let name = name.to_owned();
                 let mut data = Vec::new();
                 loop {
@@ -760,7 +827,10 @@ pub(crate) async fn parse_go_form_value(req: Request) -> GoForm {
                         _ => return form,
                     }
                 }
-                values.entry(name).or_default().push(String::from_utf8_lossy(&data).into_owned());
+                values
+                    .entry(name)
+                    .or_default()
+                    .push(String::from_utf8_lossy(&data).into_owned());
             }
             Ok(None) => break,
             Err(_) => return form,
@@ -836,7 +906,10 @@ pub fn go_query_unescape(s: &str) -> Result<String, String> {
     let mut i = 0;
     while i < b.len() {
         match b[i] {
-            b'%' => match (b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            b'%' => match (
+                b.get(i + 1).copied().and_then(hex),
+                b.get(i + 2).copied().and_then(hex),
+            ) {
                 (Some(hi), Some(lo)) => {
                     out.push(hi << 4 | lo);
                     i += 3;
@@ -844,10 +917,7 @@ pub fn go_query_unescape(s: &str) -> Result<String, String> {
                 _ => {
                     let end = (i + 3).min(b.len());
                     let bad = String::from_utf8_lossy(&b[i..end]);
-                    return Err(format!(
-                        "invalid URL escape {}",
-                        crate::dns::go_quote(&bad)
-                    ));
+                    return Err(format!("invalid URL escape {}", crate::dns::go_quote(&bad)));
                 }
             },
             b'+' => {
@@ -933,7 +1003,11 @@ fn consume_value(v: &str) -> Option<(String, &str)> {
     let b = v.as_bytes();
     if b.first() != Some(&b'"') {
         let (tok, rest) = consume_token(v);
-        return if tok.is_empty() { None } else { Some((tok.to_string(), rest)) };
+        return if tok.is_empty() {
+            None
+        } else {
+            Some((tok.to_string(), rest))
+        };
     }
     let mut buf = Vec::new();
     let mut i = 1;
@@ -1085,14 +1159,20 @@ mod tests {
             go_parse_media_type("text/plain; a=\"x\\\"y\"; a=\"x\\\"y\""),
             ("text/plain".to_string(), None)
         );
-        assert_eq!(go_parse_media_type(""), (String::new(), Some("mime: no media type")));
+        assert_eq!(
+            go_parse_media_type(""),
+            (String::new(), Some("mime: no media type"))
+        );
         assert_eq!(
             go_parse_media_type("text/"),
             (String::new(), Some("mime: expected token after slash"))
         );
         assert_eq!(
             go_parse_media_type("text plain"),
-            (String::new(), Some("mime: expected slash after first token"))
+            (
+                String::new(),
+                Some("mime: expected slash after first token")
+            )
         );
     }
 
@@ -1104,7 +1184,10 @@ mod tests {
             resp.headers().get(header::CONTENT_TYPE).unwrap(),
             "text/plain; charset=utf-8"
         );
-        assert_eq!(resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+        assert_eq!(
+            resp.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
     }
 
     /// Expected values produced by Go `html/template` with dskit's
@@ -1112,7 +1195,10 @@ mod tests {
     #[test]
     fn url_attr_and_html_escaping_match_go_html_template() {
         for (link, want) in [
-            ("http://10.0.0.1:8080/ingester/tenants", "http://10.0.0.1:8080/ingester/tenants"),
+            (
+                "http://10.0.0.1:8080/ingester/tenants",
+                "http://10.0.0.1:8080/ingester/tenants",
+            ),
             (
                 "http://[::1]:8080/x?a=b&c=d e+f'\"<>%41%zz%4",
                 "http://[::1]:8080/x?a=b&amp;c=d%20e&#43;f%27%22%3c%3e%41%25zz%254",
@@ -1126,7 +1212,10 @@ mod tests {
         ] {
             assert_eq!(html_url_attr_escape(link), want, "{link:?}");
         }
-        assert_eq!(html_escape("ing-1<&\"'+>"), "ing-1&lt;&amp;&#34;&#39;&#43;&gt;");
+        assert_eq!(
+            html_escape("ing-1<&\"'+>"),
+            "ing-1&lt;&amp;&#34;&#39;&#43;&gt;"
+        );
     }
 
     #[test]
@@ -1139,7 +1228,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        desc.ingesters.insert("ingester-2".to_string(), InstanceDesc::default());
+        desc.ingesters
+            .insert("ingester-2".to_string(), InstanceDesc::default());
         let shard = |id: &str| IngesterHttpDesc {
             id: id.to_string(),
             state: "ACTIVE".to_string(),
@@ -1154,11 +1244,14 @@ mod tests {
         };
         let shards = [shard("ingester-1"), shard("ingester-2")];
         let mut cfg = mimir_config::ingester::RingConfig {
-            status_page_ingester_link_template: "http://{host}:8080/{ingester}/x?a=1&b=2".to_string(),
+            status_page_ingester_link_template: "http://{host}:8080/{ingester}/x?a=1&b=2"
+                .to_string(),
             ..Default::default()
         };
         let now = SystemTime::now();
-        let now_local = chrono::DateTime::<Utc>::from(now).with_timezone(&chrono::Local).fixed_offset();
+        let now_local = chrono::DateTime::<Utc>::from(now)
+            .with_timezone(&chrono::Local)
+            .fixed_offset();
         let page = render_ring_html(
             &shards,
             &HashMap::new(),
@@ -1175,7 +1268,10 @@ mod tests {
             "{page}"
         );
         // An address without port is used as the host as is.
-        assert!(page.contains("<a href=\"http://:8080/ingester-2/x?a=1&amp;b=2\">ingester-2</a>"), "{page}");
+        assert!(
+            page.contains("<a href=\"http://:8080/ingester-2/x?a=1&amp;b=2\">ingester-2</a>"),
+            "{page}"
+        );
 
         // Empty template: no links.
         cfg.status_page_ingester_link_template.clear();
@@ -1188,13 +1284,18 @@ mod tests {
             &super::super::to_status_page_config(&cfg),
             &desc,
         );
-        assert!(page.contains("<td>ingester-1</td>") && !page.contains("<a href"), "{page}");
+        assert!(
+            page.contains("<td>ingester-1</td>") && !page.contains("<a href"),
+            "{page}"
+        );
     }
 
     #[tokio::test]
-    async fn w21_aps_01_and_07_ring_router_rejects_head_405_and_empty_ring_forget_no_key_not_found() {
-        let kv: Arc<dyn crate::kv::KvClient> =
-            Arc::new(crate::kv::inmemory::InMemoryKv::new(crate::ring::ring_desc_codec()));
+    async fn w21_aps_01_and_07_ring_router_rejects_head_405_and_empty_ring_forget_no_key_not_found()
+    {
+        let kv: Arc<dyn crate::kv::KvClient> = Arc::new(crate::kv::inmemory::InMemoryKv::new(
+            crate::ring::ring_desc_codec(),
+        ));
         let mut ring_cfg = mimir_config::ingester::RingConfig::default();
         ring_cfg.kvstore.store = "inmemory".to_string();
         ring_cfg.replication_factor = 1;
@@ -1229,7 +1330,10 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(post_resp.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            post_resp.status(),
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        );
         let body = post_resp.text().await.unwrap();
         assert_eq!(
             body,
@@ -1315,7 +1419,10 @@ mod tests {
             .text()
             .await
             .unwrap();
-        assert!(html.contains("<td>5</td>"), "unknown state must render numerically in HTML: {html}");
+        assert!(
+            html.contains("<td>5</td>"),
+            "unknown state must render numerically in HTML: {html}"
+        );
         // read_only with zero timestamp uses 0001-01-01 -> durationSince saturates at math.MaxInt64 ns.
         assert!(
             html.contains("<td>2562047h47m16s ago (00:00:00)</td>"),

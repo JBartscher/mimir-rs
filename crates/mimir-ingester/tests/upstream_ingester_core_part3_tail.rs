@@ -320,7 +320,9 @@ struct DecodedSeries {
     histograms: Vec<(i64, FloatHistogram)>,
 }
 
-fn decode_query_stream_responses(responses: &[ingesterpb::QueryStreamResponse]) -> Vec<DecodedSeries> {
+fn decode_query_stream_responses(
+    responses: &[ingesterpb::QueryStreamResponse],
+) -> Vec<DecodedSeries> {
     let mut series_list: Vec<DecodedSeries> = Vec::new();
     for resp in responses {
         for s in &resp.streaming_series {
@@ -373,7 +375,8 @@ fn decode_query_stream_responses(responses: &[ingesterpb::QueryStreamResponse]) 
                     }
                     EncodedChunk::FloatHistogram(c) => {
                         let mut it = c.iter();
-                        while let Some((t, mut fh)) = it.next_float_histogram().expect("fhist next") {
+                        while let Some((t, mut fh)) = it.next_float_histogram().expect("fhist next")
+                        {
                             fh.counter_reset_hint = CounterResetHint::UnknownCounterReset;
                             entry.histograms.push((t, fh));
                         }
@@ -504,7 +507,11 @@ fn build_active_series_config(pairs: &[(&str, &str)]) -> LimitsMap<String> {
         .collect()
 }
 
-async fn push_test_metadata(ing: &Ingester, num_metadata: usize, metadata_per_metric: usize) -> Vec<String> {
+async fn push_test_metadata(
+    ing: &Ingester,
+    num_metadata: usize,
+    metadata_per_metric: usize,
+) -> Vec<String> {
     let user_ids = vec!["1".to_string(), "2".to_string(), "3".to_string()];
     for uid in &user_ids {
         let mut metadata = Vec::with_capacity(num_metadata * metadata_per_metric);
@@ -839,9 +846,15 @@ fn test_ingester_push_instance_limits() {
                     push_idx += 1;
                     let res = ing.push_grpc(uid, req).await;
                     if push_idx < total_pushes {
-                        assert!(res.is_ok(), "{}: push {push_idx} failed: {:?}", tc.name, res);
+                        assert!(
+                            res.is_ok(),
+                            "{}: push {push_idx} failed: {:?}",
+                            tc.name,
+                            res
+                        );
                     } else if let Some(ref exp_err) = tc.expected_err {
-                        let err = res.expect_err(&format!("{}: expected final push error", tc.name));
+                        let err =
+                            res.expect_err(&format!("{}: expected final push error", tc.name));
                         assert!(
                             err.to_string().contains(&exp_err.to_string()),
                             "{}: expected error containing {:?}, got {:?}",
@@ -865,8 +878,10 @@ fn test_ingester_push_instance_limits() {
 
                     ing.ingestion_rate.tick();
                     let families = reg.gather();
-                    let rate =
-                        get_single_gauge(&families, "cortex_ingester_ingestion_rate_samples_per_second");
+                    let rate = get_single_gauge(
+                        &families,
+                        "cortex_ingester_ingestion_rate_samples_per_second",
+                    );
                     assert!(rate > 0.0, "{}: expected non-zero ingestion rate", tc.name);
                 }
             }
@@ -1408,10 +1423,10 @@ fn test_ingester_user_limit_exceeded() {
                         &MetadataMap::new(),
                         USER_ID,
                         ingesterpb::MetricsMetadataRequest {
-                        limit: -1,
-                        limit_per_metric: -1,
-                        ..Default::default()
-                    },
+                            limit: -1,
+                            limit_per_metric: -1,
+                            ..Default::default()
+                        },
                     )
                     .await
                     .unwrap();
@@ -1558,10 +1573,10 @@ fn test_ingester_metric_limit_exceeded() {
                         &MetadataMap::new(),
                         USER_ID,
                         ingesterpb::MetricsMetadataRequest {
-                        limit: -1,
-                        limit_per_metric: -1,
-                        ..Default::default()
-                    },
+                            limit: -1,
+                            limit_per_metric: -1,
+                            ..Default::default()
+                        },
                     )
                     .await
                     .unwrap();
@@ -1765,11 +1780,17 @@ fn test_ingester_active_series() {
                 metric_value_map(&f, "cortex_ingester_active_series_custom_tracker"),
                 BTreeMap::from([
                     (
-                        vec![("name".into(), "team_a".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_a".into()),
+                            ("user".into(), user1.into())
+                        ],
                         6.0
                     ),
                     (
-                        vec![("name".into(), "team_b".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_b".into()),
+                            ("user".into(), user1.into())
+                        ],
                         6.0
                     ),
                     (
@@ -1802,11 +1823,17 @@ fn test_ingester_active_series() {
                 ),
                 BTreeMap::from([
                     (
-                        vec![("name".into(), "team_a".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_a".into()),
+                            ("user".into(), user1.into())
+                        ],
                         2.0
                     ),
                     (
-                        vec![("name".into(), "team_b".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_b".into()),
+                            ("user".into(), user1.into())
+                        ],
                         2.0
                     ),
                     (
@@ -1839,11 +1866,17 @@ fn test_ingester_active_series() {
                 ),
                 BTreeMap::from([
                     (
-                        vec![("name".into(), "team_a".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_a".into()),
+                            ("user".into(), user1.into())
+                        ],
                         16.0
                     ),
                     (
-                        vec![("name".into(), "team_b".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_b".into()),
+                            ("user".into(), user1.into())
+                        ],
                         16.0
                     ),
                     (
@@ -1943,11 +1976,17 @@ fn test_ingester_active_series() {
                 metric_value_map(&f, "cortex_ingester_active_series_custom_tracker"),
                 BTreeMap::from([
                     (
-                        vec![("name".into(), "team_a".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_a".into()),
+                            ("user".into(), user1.into())
+                        ],
                         6.0
                     ),
                     (
-                        vec![("name".into(), "team_b".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_b".into()),
+                            ("user".into(), user1.into())
+                        ],
                         6.0
                     ),
                 ])
@@ -1981,7 +2020,10 @@ fn test_ingester_active_series() {
             let f = reg.gather();
             assert!(metric_value_map(&f, "cortex_ingester_active_series").is_empty());
 
-            assert_eq!(ing.get_tsdb(user1).unwrap().active_series.active(), (0, 0, 0, 0));
+            assert_eq!(
+                ing.get_tsdb(user1).unwrap().active_series.active(),
+                (0, 0, 0, 0)
+            );
             let batches = ing
                 .handle_active_series(
                     &MetadataMap::new(),
@@ -2296,11 +2338,17 @@ fn test_ingester_active_series_config_changes() {
                         4.0
                     ),
                     (
-                        vec![("name".into(), "team_a".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_a".into()),
+                            ("user".into(), user1.into())
+                        ],
                         4.0
                     ),
                     (
-                        vec![("name".into(), "team_b".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_b".into()),
+                            ("user".into(), user1.into())
+                        ],
                         4.0
                     ),
                 ])
@@ -2341,12 +2389,15 @@ fn test_ingester_active_series_config_changes() {
             }
             ing.update_active_series_metrics(SystemTime::now());
             assert_eq!(
-                metric_value_map(&reg.gather(), "cortex_ingester_active_series_custom_tracker")
-                    .get(&vec![
-                        ("name".into(), "team_a".into()),
-                        ("user".into(), user1.into())
-                    ])
-                    .copied(),
+                metric_value_map(
+                    &reg.gather(),
+                    "cortex_ingester_active_series_custom_tracker"
+                )
+                .get(&vec![
+                    ("name".into(), "team_a".into()),
+                    ("user".into(), user1.into())
+                ])
+                .copied(),
                 Some(4.0)
             );
 
@@ -2432,19 +2483,31 @@ fn test_ingester_active_series_config_changes() {
                 metric_value_map(&f, "cortex_ingester_active_series_custom_tracker"),
                 BTreeMap::from([
                     (
-                        vec![("name".into(), "team_a".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_a".into()),
+                            ("user".into(), user1.into())
+                        ],
                         4.0
                     ),
                     (
-                        vec![("name".into(), "team_b".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_b".into()),
+                            ("user".into(), user1.into())
+                        ],
                         4.0
                     ),
                     (
-                        vec![("name".into(), "team_c".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_c".into()),
+                            ("user".into(), user1.into())
+                        ],
                         4.0
                     ),
                     (
-                        vec![("name".into(), "team_d".into()), ("user".into(), user1.into())],
+                        vec![
+                            ("name".into(), "team_d".into()),
+                            ("user".into(), user1.into())
+                        ],
                         4.0
                     ),
                 ])
@@ -2489,7 +2552,9 @@ fn test_ingester_active_series_config_changes() {
             overrides.set_defaults(default_limits_test_config());
             ing.update_active_series_metrics(SystemTime::now());
             let f = reg.gather();
-            assert!(metric_value_map(&f, "cortex_ingester_active_series_custom_tracker").is_empty());
+            assert!(
+                metric_value_map(&f, "cortex_ingester_active_series_custom_tracker").is_empty()
+            );
             assert_eq!(
                 metric_value_map(&f, "cortex_ingester_active_series"),
                 BTreeMap::from([
@@ -2527,7 +2592,12 @@ impl SampleScenario {
         [Self::Float, Self::IntHistogram, Self::FloatHistogram]
     }
 
-    fn make_write_request(&self, start_min: i64, end_min: i64, labels: &[(&str, &str)]) -> cortexpb::WriteRequest {
+    fn make_write_request(
+        &self,
+        start_min: i64,
+        end_min: i64,
+        labels: &[(&str, &str)],
+    ) -> cortexpb::WriteRequest {
         let mut ts = cortexpb::TimeSeries {
             labels: labels
                 .iter()
@@ -2545,9 +2615,10 @@ impl SampleScenario {
                 Self::IntHistogram => ts
                     .histograms
                     .push(int_histogram_to_proto(t, &generate_test_histogram(m))),
-                Self::FloatHistogram => ts
-                    .histograms
-                    .push(float_histogram_to_proto(t, &generate_test_float_histogram(m))),
+                Self::FloatHistogram => ts.histograms.push(float_histogram_to_proto(
+                    t,
+                    &generate_test_float_histogram(m),
+                )),
             }
         }
         cortexpb::WriteRequest {
@@ -2557,7 +2628,12 @@ impl SampleScenario {
         }
     }
 
-    fn make_expected_series(&self, start_min: i64, end_min: i64, labels: BTreeMap<String, String>) -> DecodedSeries {
+    fn make_expected_series(
+        &self,
+        start_min: i64,
+        end_min: i64,
+        labels: BTreeMap<String, String>,
+    ) -> DecodedSeries {
         let mut floats = Vec::new();
         let mut histograms = Vec::new();
         for m in start_min..=end_min {
@@ -2626,7 +2702,10 @@ fn test_ingester_out_of_order() {
                 "test_1",
             )
             .await;
-            assert_eq!(got, vec![scenario.make_expected_series(100, 100, exp_lbls.clone())]);
+            assert_eq!(
+                got,
+                vec![scenario.make_expected_series(100, 100, exp_lbls.clone())]
+            );
 
             // OOO disabled -> rejected.
             let err = ing
@@ -2647,12 +2726,17 @@ fn test_ingester_out_of_order() {
 
             let families = reg.gather();
             assert_eq!(
-                metric_value_map(&families, "cortex_ingester_tsdb_out_of_order_samples_appended_total"),
+                metric_value_map(
+                    &families,
+                    "cortex_ingester_tsdb_out_of_order_samples_appended_total"
+                ),
                 BTreeMap::from([(vec![("user".into(), user.into())], 0.0)])
             );
-            let delta_mf =
-                find_family(&families, "cortex_ingester_tsdb_sample_out_of_order_delta_seconds")
-                    .unwrap();
+            let delta_mf = find_family(
+                &families,
+                "cortex_ingester_tsdb_sample_out_of_order_delta_seconds",
+            )
+            .unwrap();
             let delta_h = delta_mf.get_metric()[0].get_histogram();
             assert_eq!(delta_h.get_sample_count(), 10);
             assert!((delta_h.get_sample_sum() - 3300.0).abs() < 1e-6);
@@ -2672,18 +2756,26 @@ fn test_ingester_out_of_order() {
                 "test_1",
             )
             .await;
-            assert_eq!(got, vec![scenario.make_expected_series(90, 100, exp_lbls.clone())]);
+            assert_eq!(
+                got,
+                vec![scenario.make_expected_series(90, 100, exp_lbls.clone())]
+            );
 
             let families = reg.gather();
             assert_eq!(
-                metric_value_map(&families, "cortex_ingester_tsdb_out_of_order_samples_appended_total"),
+                metric_value_map(
+                    &families,
+                    "cortex_ingester_tsdb_out_of_order_samples_appended_total"
+                ),
                 BTreeMap::from([(vec![("user".into(), user.into())], 10.0)])
             );
-            let delta_h =
-                find_family(&families, "cortex_ingester_tsdb_sample_out_of_order_delta_seconds")
-                    .unwrap()
-                    .get_metric()[0]
-                    .get_histogram();
+            let delta_h = find_family(
+                &families,
+                "cortex_ingester_tsdb_sample_out_of_order_delta_seconds",
+            )
+            .unwrap()
+            .get_metric()[0]
+                .get_histogram();
             assert_eq!(delta_h.get_sample_count(), 20);
             assert!((delta_h.get_sample_sum() - 6600.0).abs() < 1e-6);
 
@@ -2693,7 +2785,8 @@ fn test_ingester_out_of_order() {
                 .await
                 .unwrap_err();
             assert!(
-                err.to_string().contains("beyond the out-of-order time window"),
+                err.to_string()
+                    .contains("beyond the out-of-order time window"),
                 "unexpected error: {err}"
             );
             let got = run_test_query(
@@ -2704,11 +2797,17 @@ fn test_ingester_out_of_order() {
                 "test_1",
             )
             .await;
-            assert_eq!(got, vec![scenario.make_expected_series(70, 100, exp_lbls.clone())]);
+            assert_eq!(
+                got,
+                vec![scenario.make_expected_series(70, 100, exp_lbls.clone())]
+            );
 
             let families = reg.gather();
             assert_eq!(
-                metric_value_map(&families, "cortex_ingester_tsdb_out_of_order_samples_appended_total"),
+                metric_value_map(
+                    &families,
+                    "cortex_ingester_tsdb_out_of_order_samples_appended_total"
+                ),
                 BTreeMap::from([(vec![("user".into(), user.into())], 30.0)])
             );
 
@@ -2717,7 +2816,9 @@ fn test_ingester_out_of_order() {
                 .push_grpc(user, &scenario.make_write_request(50, 69, &lbls))
                 .await
                 .unwrap_err();
-            assert!(err.to_string().contains("beyond the out-of-order time window"));
+            assert!(err
+                .to_string()
+                .contains("beyond the out-of-order time window"));
 
             let stats = ing.update_usage_stats();
             assert_eq!(stats.tenants_with_out_of_order_enabled, 1);
@@ -2738,10 +2839,16 @@ fn test_ingester_out_of_order() {
                 "test_1",
             )
             .await;
-            assert_eq!(got, vec![scenario.make_expected_series(50, 100, exp_lbls.clone())]);
+            assert_eq!(
+                got,
+                vec![scenario.make_expected_series(50, 100, exp_lbls.clone())]
+            );
             let families = reg.gather();
             assert_eq!(
-                metric_value_map(&families, "cortex_ingester_tsdb_out_of_order_samples_appended_total"),
+                metric_value_map(
+                    &families,
+                    "cortex_ingester_tsdb_out_of_order_samples_appended_total"
+                ),
                 BTreeMap::from([(vec![("user".into(), user.into())], 50.0)])
             );
 
@@ -2757,7 +2864,9 @@ fn test_ingester_out_of_order() {
                 .push_grpc(user, &scenario.make_write_request(50, 69, &lbls))
                 .await
                 .unwrap_err();
-            assert!(err.to_string().contains("beyond the out-of-order time window"));
+            assert!(err
+                .to_string()
+                .contains("beyond the out-of-order time window"));
 
             let stats = ing.update_usage_stats();
             assert_eq!(stats.tenants_with_out_of_order_enabled, 1);
@@ -2788,7 +2897,8 @@ fn test_ingester_out_of_order_compact_head() {
                 HashMap::from([(USER_ID.to_string(), tenant_limits)]),
             );
 
-            let ing = prepare_ingester_with_blocks_storage(cfg, blocks, overrides, None, None).await;
+            let ing =
+                prepare_ingester_with_blocks_storage(cfg, blocks, overrides, None, None).await;
             let lbls = [(METRIC_NAME_LABEL, "test_1"), ("status", "200")];
             let exp_lbls = BTreeMap::from([
                 (METRIC_NAME_LABEL.into(), "test_1".into()),
@@ -2862,7 +2972,8 @@ fn test_ingester_out_of_order_compact_head_still_active() {
                 HashMap::from([(USER_ID.to_string(), tenant_limits)]),
             );
 
-            let ing = prepare_ingester_with_blocks_storage(cfg, blocks, overrides, None, None).await;
+            let ing =
+                prepare_ingester_with_blocks_storage(cfg, blocks, overrides, None, None).await;
 
             let push_one = |ts_min: i64, series_val: &str| {
                 scenario.make_write_request(
@@ -2872,7 +2983,9 @@ fn test_ingester_out_of_order_compact_head_still_active() {
                 )
             };
 
-            ing.push_grpc(USER_ID, &push_one(1, "series")).await.unwrap();
+            ing.push_grpc(USER_ID, &push_one(1, "series"))
+                .await
+                .unwrap();
             ing.push_grpc(USER_ID, &push_one(240, "series"))
                 .await
                 .unwrap();
@@ -2919,7 +3032,8 @@ fn test_ingester_shipper_labels_out_of_order_blocks_on_upload() {
             cfg.tsdb_config_update_period = GoDuration::from_secs(1);
             blocks.tsdb.ship_interval = GoDuration::from_hours(1);
             blocks.bucket.backend_cfg.backend = "filesystem".to_string();
-            blocks.bucket.backend_cfg.filesystem.dir = bucket_dir.path().to_string_lossy().into_owned();
+            blocks.bucket.backend_cfg.filesystem.dir =
+                bucket_dir.path().to_string_lossy().into_owned();
 
             let mut tenant_limits = default_limits_test_config();
             tenant_limits.out_of_order_time_window = ModelDuration::from_secs(30 * 60);
@@ -2929,7 +3043,8 @@ fn test_ingester_shipper_labels_out_of_order_blocks_on_upload() {
                 HashMap::from([(tenant.to_string(), tenant_limits)]),
             );
 
-            let ing = prepare_ingester_with_blocks_storage(cfg, blocks, overrides, None, None).await;
+            let ing =
+                prepare_ingester_with_blocks_storage(cfg, blocks, overrides, None, None).await;
             let lbls = [(METRIC_NAME_LABEL, "test_1"), ("status", "200")];
             ing.push_grpc(
                 tenant,
@@ -3171,17 +3286,14 @@ fn test_ingester_can_enable_ingest_and_query_native_histograms() {
 // Upstream: pkg/ingester/ingester_test.go::TestIngester_GetOpenTSDBsConcurrencyConfig
 #[test]
 fn test_ingester_get_open_tsdbs_concurrency_config() {
-    let cases = [
-        (0, 5, 10, 0),
-        (3, 5, 1, 3),
-        (3, 15, 3, 1),
-    ];
+    let cases = [(0, 5, 10, 0), (3, 5, 1, 3), (3, 15, 3, 1)];
     for (wal_replay_concurrency, tenant_count, exp_open, exp_wal) in cases {
         let tsdb_cfg = TSDBConfig {
             wal_replay_concurrency,
             ..Default::default()
         };
-        let (open_c, wal_c) = get_open_tsdbs_concurrency_config(tsdb_cfg.wal_replay_concurrency, tenant_count);
+        let (open_c, wal_c) =
+            get_open_tsdbs_concurrency_config(tsdb_cfg.wal_replay_concurrency, tenant_count);
         assert_eq!(open_c, exp_open);
         assert_eq!(wal_c, exp_wal);
     }
@@ -3704,7 +3816,8 @@ fn test_ingester_push_with_sampled_errors() {
                     );
                 }
 
-                if let (Some(reason), Some((c0, c1))) = (case.expected_reason, case.expected_counts) {
+                if let (Some(reason), Some((c0, c1))) = (case.expected_reason, case.expected_counts)
+                {
                     let vals = metric_value_map(&reg.gather(), "cortex_discarded_samples_total");
                     assert_eq!(
                         vals.get(&vec![
@@ -3816,7 +3929,9 @@ fn test_ingester_sampled_user_limit_exceeded() {
                     .await
                     .unwrap_err();
                 assert_eq!(status.code(), Code::FailedPrecondition);
-                assert!(status.message().contains("per-user series limit of 1 exceeded"));
+                assert!(status
+                    .message()
+                    .contains("per-user series limit of 1 exceeded"));
             }
 
             assert_eq!(log_buf.count("per-user series limit of 1 exceeded"), 2);
@@ -3916,7 +4031,9 @@ fn test_ingester_sampled_metric_limit_exceeded() {
                     .await
                     .unwrap_err();
                 assert_eq!(status.code(), Code::FailedPrecondition);
-                assert!(status.message().contains("per-metric series limit of 1 exceeded"));
+                assert!(status
+                    .message()
+                    .contains("per-metric series limit of 1 exceeded"));
             }
 
             assert_eq!(log_buf.count("per-metric series limit of 1 exceeded"), 2);
@@ -4034,7 +4151,8 @@ fn test_ingester_starting() {
             expected_ring_state: None,
         },
         Case {
-            name: "in ring LEAVING + context.Canceled -> lifecycler terminated and ring state LEAVING",
+            name:
+                "in ring LEAVING + context.Canceled -> lifecycler terminated and ring state LEAVING",
             mode: FailureMode::ContextCanceled,
             in_ring_leaving: true,
             expected_ring_state: Some(InstanceState::Leaving),
@@ -4076,7 +4194,12 @@ fn test_ingester_starting() {
                     .map(|inst| InstanceState::try_from(inst.state).unwrap())
             };
 
-            assert_eq!(get_ring_inst_state().await, case.expected_ring_state, "{}", case.name);
+            assert_eq!(
+                get_ring_inst_state().await,
+                case.expected_ring_state,
+                "{}",
+                case.name
+            );
 
             // Prepare second ingester that fails during starting().
             let mut blocks2 = blocks.clone();
@@ -4131,7 +4254,12 @@ fn test_ingester_starting() {
             if st != State::New {
                 assert_eq!(st, State::Terminated, "{}", case.name);
             }
-            assert_eq!(get_ring_inst_state().await, case.expected_ring_state, "{}", case.name);
+            assert_eq!(
+                get_ring_inst_state().await,
+                case.expected_ring_state,
+                "{}",
+                case.name
+            );
         }
     });
 }
@@ -4398,7 +4526,12 @@ fn test_block_generation_calculator() {
 
         let cases = [
             ("head block", true, 0, "0"),
-            ("persisted block generation 1", false, head_min_time - block_range, "1"),
+            (
+                "persisted block generation 1",
+                false,
+                head_min_time - block_range,
+                "1",
+            ),
             (
                 "persisted block generation 3",
                 false,
@@ -4456,7 +4589,10 @@ fn test_block_generation_calculator_empty_head() {
         let user_db = ing.get_or_create_tsdb(USER_ID).unwrap();
         assert_eq!(user_db.db.head().min_time(), i64::MAX);
 
-        assert_eq!(block_generation_calculator(&user_db, block_range, true, 0), "0");
+        assert_eq!(
+            block_generation_calculator(&user_db, block_range, true, 0),
+            "0"
+        );
         assert_eq!(
             block_generation_calculator(&user_db, block_range, false, 1000),
             "unknown"
@@ -4533,14 +4669,8 @@ async fn run_xor2_encoding_test(xor2_enabled: bool) {
         limits.float_chunk_encoding = "xor2".to_string();
     }
 
-    let ing = prepare_ingester_with_blocks_storage(
-        cfg,
-        blocks,
-        Overrides::new(limits),
-        None,
-        None,
-    )
-    .await;
+    let ing =
+        prepare_ingester_with_blocks_storage(cfg, blocks, Overrides::new(limits), None, None).await;
 
     let ts = 1000i64;
     ing.push_grpc(
@@ -4592,14 +4722,9 @@ fn test_ingester_push_created_timestamp_xor2_encoding() {
         let mut limits = default_limits_test_config();
         limits.float_chunk_encoding = "xor2".to_string();
 
-        let ing = prepare_ingester_with_blocks_storage(
-            cfg,
-            blocks,
-            Overrides::new(limits),
-            None,
-            None,
-        )
-        .await;
+        let ing =
+            prepare_ingester_with_blocks_storage(cfg, blocks, Overrides::new(limits), None, None)
+                .await;
 
         let metric_name = "testmetric_xor2_created_timestamp";
         let created_ts = 500i64;
@@ -4640,7 +4765,13 @@ fn test_ingester_push_created_timestamp_xor2_encoding() {
 fn test_ingester_xor2_encoding_runtime_toggle() {
     let cases = [
         ("enabling XOR2", "xor", "xor2", 4i32, 7i32),
-        ("clearing the limit falls back to XOR", "xor2", "", 7i32, 4i32),
+        (
+            "clearing the limit falls back to XOR",
+            "xor2",
+            "",
+            7i32,
+            4i32,
+        ),
     ];
 
     block_on_for_tests(async {
@@ -4659,14 +4790,9 @@ fn test_ingester_xor2_encoding_runtime_toggle() {
                 HashMap::from([(user_id.to_string(), t_lim)]),
             );
 
-            let ing = prepare_ingester_with_blocks_storage(
-                cfg,
-                blocks,
-                overrides.clone(),
-                None,
-                None,
-            )
-            .await;
+            let ing =
+                prepare_ingester_with_blocks_storage(cfg, blocks, overrides.clone(), None, None)
+                    .await;
 
             ing.push_grpc(
                 user_id,
@@ -4788,8 +4914,7 @@ fn test_ingester_histogram_st_encoding() {
             assert_eq!(chunks[0].encoding, exp_wire, "{enc_name}");
             verify_histogram_chunk_sample(exp_chunk_enc, &chunks[0].data, ts, &h.to_float());
 
-            let chunks =
-                query_chunks_for_metric(&ing, "user1", "testmetric_float_histogram").await;
+            let chunks = query_chunks_for_metric(&ing, "user1", "testmetric_float_histogram").await;
             assert_eq!(chunks.len(), 1, "{enc_name}");
             assert_eq!(chunks[0].encoding, exp_fwire, "{enc_name}");
             verify_histogram_chunk_sample(exp_fchunk_enc, &chunks[0].data, ts, &fh);
@@ -4868,21 +4993,14 @@ fn test_ingester_histogram_st_encoding_runtime_toggle() {
 
             // A new series still uses the encoding the open TSDB was seeded with.
             push_hist(&ing, user_id, "testmetric_histogram_after", 2000).await;
-            let chunks =
-                query_chunks_for_metric(&ing, user_id, "testmetric_histogram_after").await;
+            let chunks = query_chunks_for_metric(&ing, user_id, "testmetric_histogram_after").await;
             assert_eq!(chunks.len(), 1, "{name}");
             assert_eq!(chunks[0].encoding, exp_before, "{name}");
 
             // Restarting the ingester reopens the tenant's TSDB, which picks up the updated setting.
             ing.stop().await.unwrap();
-            let ing = prepare_ingester_with_blocks_storage(
-                cfg,
-                blocks,
-                overrides,
-                None,
-                None,
-            )
-            .await;
+            let ing =
+                prepare_ingester_with_blocks_storage(cfg, blocks, overrides, None, None).await;
 
             push_hist(&ing, user_id, "testmetric_histogram_after_reopen", 3000).await;
             let chunks =
@@ -4894,4 +5012,3 @@ fn test_ingester_histogram_st_encoding_runtime_toggle() {
         }
     });
 }
-

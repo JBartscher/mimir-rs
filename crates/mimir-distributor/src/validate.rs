@@ -70,8 +70,15 @@ pub const OUT_OF_ORDER_TIME_WINDOW_FLAG: &str = "ingester.out-of-order-time-wind
 /// Value of the configured group label on the first series of the request.
 ///
 /// Ported from validation.GroupLabel in pkg/util/validation/separate_metrics.go.
-pub fn metrics_group_label(limits: &Overrides, user_id: &str, req: &cortexpb::WriteRequest) -> String {
-    let label_name = limits.for_tenant(user_id).separate_metrics_group_label.clone();
+pub fn metrics_group_label(
+    limits: &Overrides,
+    user_id: &str,
+    req: &cortexpb::WriteRequest,
+) -> String {
+    let label_name = limits
+        .for_tenant(user_id)
+        .separate_metrics_group_label
+        .clone();
     if label_name.is_empty() {
         return String::new();
     }
@@ -481,7 +488,9 @@ pub fn validate_sample(
     ls: &[LabelAdapter],
     sample: &Sample,
 ) -> bool {
-    validate_sample_impl(res, now_ms, cfg, sample, &|| metric_name_for_error(ls).to_string())
+    validate_sample_impl(res, now_ms, cfg, sample, &|| {
+        metric_name_for_error(ls).to_string()
+    })
 }
 
 /// Like [`validate_sample`] on raw label pairs; the metric name is only looked up on rejection.
@@ -1223,7 +1232,8 @@ pub fn validate_label_pairs_tracking_changes(
     total_samples_and_histograms: i64,
     labels_changed: &mut bool,
 ) -> bool {
-    let series_string = |ls: &[cortexpb::LabelPair]| from_label_adapters_to_string(&pairs_to_adapters(ls));
+    let series_string =
+        |ls: &[cortexpb::LabelPair]| from_label_adapters_to_string(&pairs_to_adapters(ls));
 
     let Some(metric_idx) = ls.iter().position(|l| l.name.as_ref() == b"__name__") else {
         if res.add(REASON_MISSING_METRIC_NAME, total_samples_and_histograms) {
@@ -1285,7 +1295,8 @@ pub fn validate_label_pairs_tracking_changes(
     let mut last_label_idx: Option<usize> = None;
     let blocked_enabled = !cfg.blocked_label_names_for_label_value_bytes.is_empty();
     for i in 0..ls.len() {
-        if !skip_label_validation && !label_name_bytes_valid(cfg.name_validation_scheme, &ls[i].name)
+        if !skip_label_validation
+            && !label_name_bytes_valid(cfg.name_validation_scheme, &ls[i].name)
         {
             if res.add(REASON_INVALID_LABEL, total_samples_and_histograms) {
                 res.first_err = Some(validation_error(format!(
@@ -1910,8 +1921,16 @@ mod pair_tests {
                     ),
                     Err(_) => (false, false),
                 };
-                assert_eq!(legacy_label_name_bytes_valid(&name), label, "label {name:?}");
-                assert_eq!(legacy_metric_name_bytes_valid(&name), metric, "metric {name:?}");
+                assert_eq!(
+                    legacy_label_name_bytes_valid(&name),
+                    label,
+                    "label {name:?}"
+                );
+                assert_eq!(
+                    legacy_metric_name_bytes_valid(&name),
+                    metric,
+                    "metric {name:?}"
+                );
             }
         }
         assert!(!legacy_label_name_bytes_valid(b""));
@@ -1922,16 +1941,24 @@ mod pair_tests {
     use bytes::Bytes;
 
     fn pairs(ls: &[(&str, &str)]) -> Vec<cortexpb::LabelPair> {
-        ls.iter().map(|(n, v)| cortexpb::LabelPair::from_strs(n, v)).collect()
+        ls.iter()
+            .map(|(n, v)| cortexpb::LabelPair::from_strs(n, v))
+            .collect()
     }
 
     fn adapters(ls: &[(&str, &str)]) -> Vec<LabelAdapter> {
         ls.iter()
-            .map(|(n, v)| LabelAdapter { name: n.to_string(), value: v.to_string() })
+            .map(|(n, v)| LabelAdapter {
+                name: n.to_string(),
+                value: v.to_string(),
+            })
             .collect()
     }
 
-    fn cfg(strategy: LabelValueLengthOverLimitStrategy, scheme: NameValidationScheme) -> LabelValidationConfig {
+    fn cfg(
+        strategy: LabelValueLengthOverLimitStrategy,
+        scheme: NameValidationScheme,
+    ) -> LabelValidationConfig {
         LabelValidationConfig {
             max_label_names_per_series: 4,
             max_label_names_per_info_series: 6,
@@ -1939,7 +1966,9 @@ mod pair_tests {
             max_label_value_length: 20,
             label_value_length_over_limit_strategy: strategy,
             name_validation_scheme: scheme,
-            blocked_label_names_for_label_value_bytes: new_blocked_label_names(&["blocked".to_string()]),
+            blocked_label_names_for_label_value_bytes: new_blocked_label_names(&[
+                "blocked".to_string()
+            ]),
         }
     }
 
@@ -1953,7 +1982,10 @@ mod pair_tests {
         let mut s2 = LabelValueTooLongSummaries::default();
         let ok2 = validate_label_pairs(&mut r2, c, &mut p, skip, false, Some(&mut s2), 3);
         assert_eq!(ok1, ok2, "{ls:?}");
-        assert_eq!(r1.discarded_samples_by_reason, r2.discarded_samples_by_reason, "{ls:?}");
+        assert_eq!(
+            r1.discarded_samples_by_reason, r2.discarded_samples_by_reason,
+            "{ls:?}"
+        );
         assert_eq!(r1.rejected_samples, r2.rejected_samples);
         assert_eq!(
             r1.first_err.as_ref().map(ToString::to_string),
@@ -1971,8 +2003,10 @@ mod pair_tests {
                     )
                 })
                 .collect();
-            let want: Vec<(String, String)> =
-                a.iter().map(|l| (l.name.clone(), l.value.clone())).collect();
+            let want: Vec<(String, String)> = a
+                .iter()
+                .map(|l| (l.name.clone(), l.value.clone()))
+                .collect();
             assert_eq!(got, want, "{ls:?}");
         }
     }
@@ -1989,8 +2023,20 @@ mod pair_tests {
             vec![("__name__", "up"), ("verylonglabelname", "a")],
             vec![("__name__", "up"), ("job", long.as_str())],
             vec![("__name__", "up"), ("blocked", "a")],
-            vec![("__name__", "up"), ("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")],
-            vec![("__name__", "x_info"), ("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")],
+            vec![
+                ("__name__", "up"),
+                ("a", "1"),
+                ("b", "2"),
+                ("c", "3"),
+                ("d", "4"),
+            ],
+            vec![
+                ("__name__", "x_info"),
+                ("a", "1"),
+                ("b", "2"),
+                ("c", "3"),
+                ("d", "4"),
+            ],
             vec![("__name__", "up"), ("job", "héllo")],
             vec![("__name__", "up"), ("a.b", "1")],
         ];
@@ -2011,26 +2057,47 @@ mod pair_tests {
 
     #[test]
     fn label_pairs_reject_invalid_utf8_value() {
-        let c = cfg(LabelValueLengthOverLimitStrategy::Error, NameValidationScheme::Legacy);
+        let c = cfg(
+            LabelValueLengthOverLimitStrategy::Error,
+            NameValidationScheme::Legacy,
+        );
         let mut ls = pairs(&[("__name__", "up")]);
-        ls.push(cortexpb::LabelPair { name: Bytes::from_static(b"job"), value: Bytes::from_static(b"\xff\xfe") });
+        ls.push(cortexpb::LabelPair {
+            name: Bytes::from_static(b"job"),
+            value: Bytes::from_static(b"\xff\xfe"),
+        });
         let mut res = ValidationResult::default();
-        assert!(!validate_label_pairs(&mut res, &c, &mut ls, false, false, None, 1));
-        assert!(res.first_err.unwrap().to_string().contains("err-mimir-label-value-invalid"));
-        assert!(res.discarded_samples_by_reason.contains_key(REASON_INVALID_LABEL_VALUE));
+        assert!(!validate_label_pairs(
+            &mut res, &c, &mut ls, false, false, None, 1
+        ));
+        assert!(res
+            .first_err
+            .unwrap()
+            .to_string()
+            .contains("err-mimir-label-value-invalid"));
+        assert!(res
+            .discarded_samples_by_reason
+            .contains_key(REASON_INVALID_LABEL_VALUE));
         let mut res = ValidationResult::default();
-        assert!(validate_label_pairs(&mut res, &c, &mut ls, true, false, None, 1));
+        assert!(validate_label_pairs(
+            &mut res, &c, &mut ls, true, false, None, 1
+        ));
     }
 
     #[test]
     fn truncate_and_drop_rewrite_values_in_place() {
         let long = "y".repeat(300);
-        for strategy in [LabelValueLengthOverLimitStrategy::Truncate, LabelValueLengthOverLimitStrategy::Drop] {
+        for strategy in [
+            LabelValueLengthOverLimitStrategy::Truncate,
+            LabelValueLengthOverLimitStrategy::Drop,
+        ] {
             let mut c = cfg(strategy, NameValidationScheme::Legacy);
             c.max_label_value_length = 100;
             let mut ls = pairs(&[("__name__", "up"), ("job", long.as_str())]);
             let mut res = ValidationResult::default();
-            assert!(validate_label_pairs(&mut res, &c, &mut ls, false, false, None, 1));
+            assert!(validate_label_pairs(
+                &mut res, &c, &mut ls, false, false, None, 1
+            ));
             assert!(ls[1].value.len() <= 100 && ls[1].value.ends_with(b")"));
         }
     }
@@ -2041,12 +2108,18 @@ mod pair_tests {
             creation_grace_period: ModelDuration::ZERO,
             ..Default::default()
         };
-        let sample = Sample { timestamp_ms: 10_000, value: 1.0 };
+        let sample = Sample {
+            timestamp_ms: 10_000,
+            value: 1.0,
+        };
         let mut r1 = ValidationResult::default();
         let mut r2 = ValidationResult::default();
         let ok1 = validate_sample(&mut r1, 0, &c, &adapters(&[("__name__", "m")]), &sample);
         let ok2 = validate_sample_pairs(&mut r2, 0, &c, &pairs(&[("__name__", "m")]), &sample);
         assert!(!ok1 && !ok2);
-        assert_eq!(r1.first_err.unwrap().to_string(), r2.first_err.unwrap().to_string());
+        assert_eq!(
+            r1.first_err.unwrap().to_string(),
+            r2.first_err.unwrap().to_string()
+        );
     }
 }

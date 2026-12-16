@@ -6,8 +6,8 @@ use mimirtool::client::client::{
     path_escape, user_agent, ClientError, Config, MimirClient, ERR_RESOURCE_NOT_FOUND,
 };
 use mimirtool::commands::alerts::{
-    apply_verify_result, metrics_http_response, new_non_duplicate_alerts_gauge,
-    write_private_file, AlertmanagerCommand,
+    apply_verify_result, metrics_http_response, new_non_duplicate_alerts_gauge, write_private_file,
+    AlertmanagerCommand,
 };
 
 fn serve_once(status_line: &'static str, body: &'static [u8]) -> String {
@@ -47,7 +47,9 @@ fn path_escape_matches_go_path_escape() {
 #[test]
 fn not_found_keeps_request_wrap() {
     let address = serve_once("404 Not Found", b"nope");
-    let err = client(address.clone()).get_alertmanager_config().unwrap_err();
+    let err = client(address.clone())
+        .get_alertmanager_config()
+        .unwrap_err();
     assert!(err.is_not_found());
     assert_eq!(
         err.to_string(),
@@ -58,7 +60,9 @@ fn not_found_keeps_request_wrap() {
 #[test]
 fn server_error_is_wrapped_with_quoted_body() {
     let address = serve_once("500 Internal Server Error", b"bo\"om\xff\n");
-    let err = client(address.clone()).delete_alertmanager_config().unwrap_err();
+    let err = client(address.clone())
+        .delete_alertmanager_config()
+        .unwrap_err();
     assert!(!err.is_not_found());
     assert_eq!(
         err.to_string(),
@@ -147,10 +151,18 @@ fn metrics_server_serves_only_metrics_path() {
     gauge.set(2.0);
     let registry = prometheus::Registry::new();
     registry.register(Box::new(gauge)).unwrap();
-    let other = String::from_utf8(metrics_http_response("GET /foo HTTP/1.1\r\n\r\n", &registry)).unwrap();
+    let other = String::from_utf8(metrics_http_response(
+        "GET /foo HTTP/1.1\r\n\r\n",
+        &registry,
+    ))
+    .unwrap();
     assert!(other.starts_with("HTTP/1.1 404 Not Found"));
     assert!(other.ends_with("404 page not found\n"));
-    let ok = String::from_utf8(metrics_http_response("GET /metrics?x=1 HTTP/1.1\r\n\r\n", &registry)).unwrap();
+    let ok = String::from_utf8(metrics_http_response(
+        "GET /metrics?x=1 HTTP/1.1\r\n\r\n",
+        &registry,
+    ))
+    .unwrap();
     assert!(ok.starts_with("HTTP/1.1 200 OK"));
     assert!(ok.contains("mimirtool_alerts_single_source 2\n"));
 }

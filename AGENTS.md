@@ -103,6 +103,7 @@ Unit tests translated by hand are necessary but **never sufficient** — ported 
 - **No silent stubs or fake implementations.** Never return `Ok(())` or dummy empty responses for unimplemented behavior to make something "look green". If a target or optional backend is not yet wired in the current milestone, return an explicit error and track it in `PORT_STATUS.md`.
 - **Port upstream tests alongside code.** When porting `pkg/foo/bar.go`, port the test cases from `.ref/mimir/pkg/foo/bar_test.go` in the same task, plus add differential Go-vs-Rust tests for wire/disk formats and hashes.
 - **Verification before completion:** Every task must pass (or run `just qa` for the full suite):
+  - `just fmt-check` (`cargo fmt --all -- --check`, enforced in CI)
   - `just check` (`cargo check --workspace --all-targets`)
   - `just lint` (`cargo clippy --workspace --all-targets -- -D warnings`)
   - `just test` (`cargo test --workspace`)

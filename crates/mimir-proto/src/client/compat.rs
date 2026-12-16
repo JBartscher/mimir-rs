@@ -53,8 +53,16 @@ impl PromLabelMatcher {
     }
 
     /// Forward an existing Prometheus matcher without reinterpreting its RE2 expression.
-    pub fn from_validated(match_type: PromMatchType, name: impl Into<String>, value: impl Into<String>) -> Self {
-        Self { match_type, name: name.into(), value: value.into() }
+    pub fn from_validated(
+        match_type: PromMatchType,
+        name: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Self {
+        Self {
+            match_type,
+            name: name.into(),
+            value: value.into(),
+        }
     }
 
     pub fn must_new(
@@ -289,7 +297,12 @@ pub fn from_label_names_request(
     } else {
         None
     };
-    Ok((req.start_timestamp_ms, req.end_timestamp_ms, hints, matchers))
+    Ok((
+        req.start_timestamp_ms,
+        req.end_timestamp_ms,
+        hints,
+        matchers,
+    ))
 }
 
 pub fn to_active_series_request(

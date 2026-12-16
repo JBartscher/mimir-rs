@@ -169,7 +169,10 @@ pub fn inject_read_consistency_headers(
     headers: &mut BTreeMap<String, String>,
 ) {
     if let Some(level) = ctx.read_consistency {
-        headers.insert(READ_CONSISTENCY_HEADER.to_string(), level.as_str().to_string());
+        headers.insert(
+            READ_CONSISTENCY_HEADER.to_string(),
+            level.as_str().to_string(),
+        );
     }
     if let Some(delay) = ctx.read_consistency_max_delay {
         if !delay.is_zero() {
@@ -193,14 +196,20 @@ impl<Q> ReadConsistencyRuleQueryable<Q> {
 }
 
 #[async_trait]
-impl<Q: crate::query::RuleQueryable> crate::query::RuleQueryable for ReadConsistencyRuleQueryable<Q> {
+impl<Q: crate::query::RuleQueryable> crate::query::RuleQueryable
+    for ReadConsistencyRuleQueryable<Q>
+{
     async fn instant_query(
         &self,
         query: &str,
         timestamp_ms: i64,
     ) -> Result<crate::query::QueryResult, String> {
-        self.instant_query_with_context(&crate::query_utils::QueryContext::default(), query, timestamp_ms)
-            .await
+        self.instant_query_with_context(
+            &crate::query_utils::QueryContext::default(),
+            query,
+            timestamp_ms,
+        )
+        .await
     }
 
     fn failed_query_reason(&self, err: &str) -> Option<&'static str> {
@@ -212,8 +221,12 @@ impl<Q: crate::query::RuleQueryable> crate::query::RuleQueryable for ReadConsist
         query: &str,
         timestamp_ms: i64,
     ) -> Result<Vec<crate::query::RuleSeries>, String> {
-        self.select_series_with_context(&crate::query_utils::QueryContext::default(), query, timestamp_ms)
-            .await
+        self.select_series_with_context(
+            &crate::query_utils::QueryContext::default(),
+            query,
+            timestamp_ms,
+        )
+        .await
     }
 
     async fn select_series_for_tenant(
@@ -270,7 +283,13 @@ impl<Q: crate::query::RuleQueryable> crate::query::RuleQueryable for ReadConsist
     ) -> Result<crate::query::QueryResult, String> {
         let updated = apply_read_consistency_for_rule(ctx, self.max_delay);
         self.inner
-            .instant_query_for_tenant_with_context(&updated, tenant, source_tenants, query, timestamp_ms)
+            .instant_query_for_tenant_with_context(
+                &updated,
+                tenant,
+                source_tenants,
+                query,
+                timestamp_ms,
+            )
             .await
     }
 

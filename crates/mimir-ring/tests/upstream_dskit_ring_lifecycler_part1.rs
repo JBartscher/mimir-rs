@@ -56,11 +56,8 @@ type OnRegisterFn = Arc<
         + Sync,
 >;
 type OnTokensFn = Arc<dyn Fn(&BasicLifecycler, &[u32]) + Send + Sync>;
-type OnStoppingFn = Arc<
-    dyn for<'a> Fn(&'a BasicLifecycler) -> BoxFuture<'a, ()> + Send + Sync,
->;
-type OnHeartbeatFn =
-    Arc<dyn Fn(&BasicLifecycler, &mut Desc, &mut InstanceDesc) + Send + Sync>;
+type OnStoppingFn = Arc<dyn for<'a> Fn(&'a BasicLifecycler) -> BoxFuture<'a, ()> + Send + Sync>;
+type OnHeartbeatFn = Arc<dyn Fn(&BasicLifecycler, &mut Desc, &mut InstanceDesc) + Send + Sync>;
 
 #[derive(Default)]
 struct MockDelegate {
@@ -106,7 +103,13 @@ impl BasicLifecyclerDelegate for MockDelegate {
     ) -> (InstanceState, Vec<u32>) {
         let cb = self.on_register.lock().clone();
         if let Some(f) = cb {
-            f(lifecycler, ring_desc, instance_exists, instance_id, instance_desc)
+            f(
+                lifecycler,
+                ring_desc,
+                instance_exists,
+                instance_id,
+                instance_desc,
+            )
         } else {
             (InstanceState::Pending, Vec::new())
         }
@@ -236,7 +239,9 @@ async fn test_leave_on_stopping_delegate() {
     start_and_await_running(ServiceContext::background(), svc.as_ref())
         .await
         .unwrap();
-    stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+        .await
+        .unwrap();
     assert!(on_stopping_called.load(Ordering::SeqCst));
 }
 
@@ -270,7 +275,9 @@ async fn test_tokens_persistency_delegate_should_skip_tokens_loading_if_file_doe
     assert_eq!(vec![1, 2, 3, 4, 5], lifecycler.get_tokens());
     assert!(lifecycler.is_registered());
 
-    stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+        .await
+        .unwrap();
 
     let actual_tokens = load_tokens_from_file(&tokens_path).unwrap();
     assert_eq!(vec![1, 2, 3, 4, 5], actual_tokens);
@@ -316,7 +323,9 @@ async fn test_tokens_persistency_delegate_should_load_tokens_from_file_if_file_e
     let reg_secs = system_time_to_unix_secs(lifecycler.get_registered_at().unwrap());
     assert!((now_secs - reg_secs).abs() <= 2);
 
-    stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+        .await
+        .unwrap();
 
     let actual_tokens = load_tokens_from_file(&tokens_path).unwrap();
     assert_eq!(stored_tokens, actual_tokens);
@@ -324,7 +333,8 @@ async fn test_tokens_persistency_delegate_should_load_tokens_from_file_if_file_e
 
 // Upstream: github.com/grafana/dskit/ring/basic_lifecycler_delegates_test.go::TestTokensPersistencyDelegate_ShouldHandleTheCaseTheInstanceIsAlreadyInTheRing
 #[tokio::test]
-async fn test_tokens_persistency_delegate_should_handle_the_case_the_instance_is_already_in_the_ring() {
+async fn test_tokens_persistency_delegate_should_handle_the_case_the_instance_is_already_in_the_ring(
+) {
     let stored_tokens = vec![6, 7, 8, 9, 10];
     let different_tokens = vec![1, 2, 3, 4, 5];
 
@@ -411,7 +421,9 @@ async fn test_tokens_persistency_delegate_should_handle_the_case_the_instance_is
             system_time_to_unix_secs(lifecycler.get_registered_at().unwrap())
         );
 
-        stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+        stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+            .await
+            .unwrap();
     }
 }
 
@@ -457,7 +469,9 @@ async fn test_delegates_chain() {
     assert_eq!(vec![1, 2, 3, 4, 5], lifecycler.get_tokens());
     assert!(lifecycler.is_registered());
 
-    stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+        .await
+        .unwrap();
     assert!(on_stopping_called.load(Ordering::SeqCst));
 
     let actual_tokens = load_tokens_from_file(&tokens_path).unwrap();
@@ -581,7 +595,9 @@ async fn test_auto_forget_delegate() {
         expected.sort();
         assert_eq!(expected, actual);
 
-        stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+        stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+            .await
+            .unwrap();
     }
 }
 
@@ -615,13 +631,8 @@ fn test_instance_register_delegate_on_ring_instance_register() {
             HashMap::new(),
         );
 
-        let (state, tokens) = delegate.on_ring_instance_register(
-            &lifecycler,
-            &desc,
-            false,
-            "test-instance",
-            None,
-        );
+        let (state, tokens) =
+            delegate.on_ring_instance_register(&lifecycler, &desc, false, "test-instance", None);
         assert_eq!(InstanceState::Joining, state);
         assert_eq!(TOKEN_COUNT, tokens.len());
         for tok in &other_tokens {
@@ -695,8 +706,13 @@ fn test_instance_register_delegate_on_ring_instance_register() {
 fn test_basic_lifecycler_get_token_generator() {
     let base_cfg = prepare_basic_lifecycler_config();
     let smt = Arc::new(
-        SpreadMinimizingTokenGenerator::new(&base_cfg.id, &base_cfg.zone, &[zone(1), zone(2), zone(3)], true)
-            .unwrap(),
+        SpreadMinimizingTokenGenerator::new(
+            &base_cfg.id,
+            &base_cfg.zone,
+            &[zone(1), zone(2), zone(3)],
+            true,
+        )
+        .unwrap(),
     );
 
     let generators: Vec<(Option<Arc<dyn TokenGenerator>>, bool)> = vec![
@@ -719,7 +735,10 @@ fn test_basic_lifecycler_get_token_generator() {
                 lifecycler.token_generator().generate_tokens(10, &[])
             );
         } else {
-            assert_eq!(10, lifecycler.token_generator().generate_tokens(10, &[]).len());
+            assert_eq!(
+                10,
+                lifecycler.token_generator().generate_tokens(10, &[]).len()
+            );
         }
     }
 }
@@ -829,7 +848,10 @@ async fn test_basic_lifecycler_register_on_start() {
                     Box::new(move |_| {
                         let mut ring_desc = Desc::default();
                         let ro_ts = if d.read_only_updated_timestamp > 0 {
-                            Some(UNIX_EPOCH + Duration::from_secs(d.read_only_updated_timestamp as u64))
+                            Some(
+                                UNIX_EPOCH
+                                    + Duration::from_secs(d.read_only_updated_timestamp as u64),
+                            )
                         } else {
                             None
                         };
@@ -955,7 +977,9 @@ async fn test_basic_lifecycler_register_on_start() {
             assert!((now_s - inst_desc.registered_timestamp).abs() <= 2);
         }
 
-        stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+        stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+            .await
+            .unwrap();
     }
 }
 
@@ -990,7 +1014,9 @@ async fn test_basic_lifecycler_unregister_on_stop() {
         gather_metric(&reg, "ring_member_tokens_to_own")
     );
 
-    stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+        .await
+        .unwrap();
     assert_eq!(InstanceState::Pending, lifecycler.get_state());
     assert!(lifecycler.get_tokens().is_empty());
     assert!(!lifecycler.is_registered());
@@ -1037,7 +1063,9 @@ async fn test_basic_lifecycler_keep_in_the_ring_on_stop() {
         gather_metric(&reg, "ring_member_tokens_to_own")
     );
 
-    stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+        .await
+        .unwrap();
     assert_eq!(InstanceState::Leaving, lifecycler.get_state());
     assert_eq!(vec![1, 2, 3, 4, 5], lifecycler.get_tokens());
     assert!(lifecycler.is_registered());
@@ -1097,7 +1125,9 @@ async fn test_basic_lifecycler_unregister_from_the_ring_on_stop() {
 
     lifecycler.set_keep_instance_in_the_ring_on_shutdown(false);
 
-    stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+        .await
+        .unwrap();
     assert_ne!(InstanceState::Active, lifecycler.get_state());
     assert_ne!(InstanceState::Leaving, lifecycler.get_state());
     assert!(lifecycler.get_tokens().is_empty());
@@ -1142,7 +1172,9 @@ async fn test_basic_lifecycler_heartbeat_while_running() {
     assert!(ok, "expected timestamp to be updated");
     assert!(gather_metric(&reg, "ring_member_heartbeats_total") > 0.0);
 
-    stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+        .await
+        .unwrap();
 }
 
 // Upstream: github.com/grafana/dskit/ring/basic_lifecycler_test.go::TestBasicLifecycler_HeartbeatWhileStopping
@@ -1196,7 +1228,9 @@ async fn test_basic_lifecycler_heartbeat_while_stopping() {
         })
     });
 
-    stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+        .await
+        .unwrap();
     assert!(on_stopping_called.load(Ordering::SeqCst));
 }
 
@@ -1256,7 +1290,9 @@ async fn test_basic_lifecycler_heartbeat_after_backend_reset() {
             > system_time_to_unix_secs(prev_registered_at)
     );
 
-    stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+        .await
+        .unwrap();
 }
 
 // Upstream: github.com/grafana/dskit/ring/basic_lifecycler_test.go::TestBasicLifecycler_ChangeState
@@ -1281,7 +1317,9 @@ async fn test_basic_lifecycler_change_state() {
         assert_eq!(state, desc.instance_state());
     }
 
-    stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+        .await
+        .unwrap();
 }
 
 // Upstream: github.com/grafana/dskit/ring/basic_lifecycler_test.go::TestBasicLifecycler_ChangeReadOnlyState
@@ -1344,7 +1382,9 @@ async fn test_basic_lifecycler_change_read_only_state() {
         assert!(ro_since.unwrap() > prev_ro_since);
     }
 
-    stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+        .await
+        .unwrap();
 }
 
 // Upstream: github.com/grafana/dskit/ring/basic_lifecycler_test.go::TestBasicLifecycler_TokensObservePeriod
@@ -1403,12 +1443,15 @@ async fn test_basic_lifecycler_tokens_observe_period() {
     assert!(!toks.contains(&2));
     assert!(!toks.contains(&3));
 
-    stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+    stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+        .await
+        .unwrap();
 }
 
 // Upstream: github.com/grafana/dskit/ring/basic_lifecycler_test.go::TestBasicLifecycler_updateInstance_ShouldAddInstanceToTheRingIfDoesNotExistEvenIfNotChanged
 #[tokio::test]
-async fn test_basic_lifecycler_update_instance_should_add_instance_to_the_ring_if_does_not_exist_even_if_not_changed() {
+async fn test_basic_lifecycler_update_instance_should_add_instance_to_the_ring_if_does_not_exist_even_if_not_changed(
+) {
     for read_only in [false, true] {
         let mut cfg = prepare_basic_lifecycler_config();
         cfg.heartbeat_period = Duration::from_secs(3600);
@@ -1468,6 +1511,8 @@ async fn test_basic_lifecycler_update_instance_should_add_instance_to_the_ring_i
             gather_metric(&reg, "lifecycler_read_only")
         );
 
-        stop_and_await_terminated(ServiceContext::background(), svc.as_ref()).await.unwrap();
+        stop_and_await_terminated(ServiceContext::background(), svc.as_ref())
+            .await
+            .unwrap();
     }
 }

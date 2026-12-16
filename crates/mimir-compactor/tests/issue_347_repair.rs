@@ -35,14 +35,21 @@ fn series(name: &str, samples: &[(i64, f64)]) -> CompactionSeries {
 }
 
 /// Writes a block over [0, 2000), uploads it with the meta max time lowered to `meta_max`.
-async fn upload_block_with_meta_max(bucket: &BucketClient, series: Vec<CompactionSeries>, meta_max: i64) -> Ulid {
+async fn upload_block_with_meta_max(
+    bucket: &BucketClient,
+    series: Vec<CompactionSeries>,
+    meta_max: i64,
+) -> Ulid {
     let stage = tempfile::tempdir().unwrap();
     let written = write_block_from_series(
         stage.path(),
         0,
         2000,
         series,
-        BlockMetaCompaction { level: 1, ..Default::default() },
+        BlockMetaCompaction {
+            level: 1,
+            ..Default::default()
+        },
         false,
         0,
     )
@@ -54,7 +61,9 @@ async fn upload_block_with_meta_max(bucket: &BucketClient, series: Vec<Compactio
     meta.thanos.source = SourceType::Receive;
     meta.thanos.labels.insert("zone".into(), "a".into());
     meta.max_time = meta_max;
-    mimir_storage::shipper::upload_block(bucket, &dir, Some(meta)).await.unwrap();
+    mimir_storage::shipper::upload_block(bucket, &dir, Some(meta))
+        .await
+        .unwrap();
     written.ulid
 }
 
@@ -89,7 +98,10 @@ async fn repair_drops_chunks_starting_at_block_max_time_and_replaces_the_block()
     // "bad" holds a chunk [1000, 1030] that starts exactly at the block max time: Prometheus issue 347.
     let id = upload_block_with_meta_max(
         &bucket,
-        vec![series("good", &[(10, 1.0), (500, 2.0), (999, 3.0)]), series("bad", &[(1000, 1.0), (1030, 2.0)])],
+        vec![
+            series("good", &[(10, 1.0), (500, 2.0), (999, 3.0)]),
+            series("bad", &[(1000, 1.0), (1030, 2.0)]),
+        ],
         1000,
     )
     .await;
@@ -98,22 +110,47 @@ async fn repair_drops_chunks_starting_at_block_max_time_and_replaces_the_block()
     repair_issue_347(&bucket, &marked, id).await.unwrap();
 
     assert_eq!(marked.get() as u64, 1);
-    assert!(bucket.exists(&format!("{id}/deletion-mark.json")).await.unwrap(), "the broken block must be marked for deletion");
-    assert!(bucket.exists(&format!("markers/{id}-deletion-mark.json")).await.unwrap(), "and carry a global marker");
+    assert!(
+        bucket
+            .exists(&format!("{id}/deletion-mark.json"))
+            .await
+            .unwrap(),
+        "the broken block must be marked for deletion"
+    );
+    assert!(
+        bucket
+            .exists(&format!("markers/{id}-deletion-mark.json"))
+            .await
+            .unwrap(),
+        "and carry a global marker"
+    );
 
     let ids = block_ids(&bucket).await;
     assert_eq!(ids.len(), 2, "broken and repaired block: {ids:?}");
     let repaired = ids.into_iter().find(|i| *i != id).unwrap();
     let dest = tempfile::tempdir().unwrap();
-    download_block(&bucket, repaired, &dest.path().join("b")).await.unwrap();
-    assert_eq!(series_names(&dest.path().join("b")), vec!["good".to_string()]);
+    download_block(&bucket, repaired, &dest.path().join("b"))
+        .await
+        .unwrap();
+    assert_eq!(
+        series_names(&dest.path().join("b")),
+        vec!["good".to_string()]
+    );
 
     let meta = BlockMeta::read_from_dir(dest.path().join("b")).unwrap();
     assert_eq!(meta.thanos.source, SourceType::CompactorRepair);
-    assert_eq!(meta.thanos.labels.get("zone").map(String::as_str), Some("a"), "external labels are kept");
+    assert_eq!(
+        meta.thanos.labels.get("zone").map(String::as_str),
+        Some("a"),
+        "external labels are kept"
+    );
     assert_eq!((meta.min_time, meta.max_time), (0, 1000));
     assert_eq!(meta.compaction.level, 1);
-    assert_eq!(meta.compaction.sources, vec![id], "Go copies the compaction metadata of the broken block");
+    assert_eq!(
+        meta.compaction.sources,
+        vec![id],
+        "Go copies the compaction metadata of the broken block"
+    );
     assert_eq!(meta.stats.num_series, 1);
     assert_eq!(meta.stats.num_samples, 3);
 }
@@ -121,10 +158,18 @@ async fn repair_drops_chunks_starting_at_block_max_time_and_replaces_the_block()
 #[tokio::test]
 async fn repair_of_a_block_without_valid_series_only_retires_it() {
     let bucket = BucketClient::new_in_memory("test");
-    let id = upload_block_with_meta_max(&bucket, vec![series("bad", &[(1000, 1.0), (1030, 2.0)])], 1000).await;
+    let id = upload_block_with_meta_max(
+        &bucket,
+        vec![series("bad", &[(1000, 1.0), (1030, 2.0)])],
+        1000,
+    )
+    .await;
     let marked = Counter::new("marked", "marked").unwrap();
     repair_issue_347(&bucket, &marked, id).await.unwrap();
-    assert!(bucket.exists(&format!("{id}/deletion-mark.json")).await.unwrap());
+    assert!(bucket
+        .exists(&format!("{id}/deletion-mark.json"))
+        .await
+        .unwrap());
     assert_eq!(block_ids(&bucket).await, vec![id]);
 }
 
@@ -132,7 +177,9 @@ async fn repair_of_a_block_without_valid_series_only_retires_it() {
 async fn repair_of_a_missing_block_fails_without_marking_anything() {
     let bucket = BucketClient::new_in_memory("test");
     let marked = Counter::new("marked", "marked").unwrap();
-    let err = repair_issue_347(&bucket, &marked, Ulid::new()).await.unwrap_err();
+    let err = repair_issue_347(&bucket, &marked, Ulid::new())
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("download block"), "{err}");
     assert_eq!(marked.get() as u64, 0);
 }

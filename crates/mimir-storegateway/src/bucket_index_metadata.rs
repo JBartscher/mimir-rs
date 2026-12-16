@@ -316,9 +316,7 @@ impl BucketIndexBlockMetadataFetcher {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs_f64();
-                self.metrics
-                    .block_discovery_latency
-                    .observe(now - created);
+                self.metrics.block_discovery_latency.observe(now - created);
             }
             metas.insert(block.id, block.thanos_meta());
         }
@@ -334,9 +332,7 @@ impl BucketIndexBlockMetadataFetcher {
                 return Err(err.to_string());
             }
         }
-        staged
-            .with_label_values(&[LOADED])
-            .set(metas.len() as f64);
+        staged.with_label_values(&[LOADED]).set(metas.len() as f64);
         self.metrics.publish_synced(&staged);
         deletion_marks.retain(|id, _| metas.contains_key(id));
         let _ = (&self.user_id, partials.drain(..), deletion_marks);
@@ -388,7 +384,10 @@ mod perf_w3_synced_states_tests {
     fn synced_exports_all_thirteen_states_before_and_after_a_sync() {
         let registry = Registry::new();
         let metrics = Arc::new(BucketIndexBlockMetadataFetcherMetrics::new(Some(&registry)));
-        let names: Vec<String> = exported_states(&registry).into_iter().map(|(n, _)| n).collect();
+        let names: Vec<String> = exported_states(&registry)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
         assert_eq!(names, GO_STATES);
 
         let loader = Arc::new(BucketIndexLoader::new(
@@ -430,10 +429,14 @@ mod perf_w3_synced_states_tests {
             _metas: &mut HashMap<Ulid, BlockMeta>,
             synced: &GaugeVec,
         ) -> Result<(), mimir_storage::tsdb_blocks::block::fetcher::MetaFetcherError> {
-            self.seen_loaded.lock().push(self.metrics.synced_value(LOADED));
+            self.seen_loaded
+                .lock()
+                .push(self.metrics.synced_value(LOADED));
             synced.with_label_values(&["duplicate"]).set(7.0);
             if self.fail {
-                return Err(mimir_storage::tsdb_blocks::block::fetcher::MetaFetcherError::MetaCorrupted);
+                return Err(
+                    mimir_storage::tsdb_blocks::block::fetcher::MetaFetcherError::MetaCorrupted,
+                );
             }
             Ok(())
         }
@@ -502,7 +505,11 @@ mod perf_w3_synced_states_tests {
             vec![probe.clone()],
         );
         runtime.block_on(second.fetch()).unwrap();
-        assert_eq!(vec![3.0], *probe.seen_loaded.lock(), "mid-sync scrape saw a reset gauge");
+        assert_eq!(
+            vec![3.0],
+            *probe.seen_loaded.lock(),
+            "mid-sync scrape saw a reset gauge"
+        );
         assert_eq!(7.0, metrics.synced_value("duplicate"));
 
         let failing = Arc::new(ProbeFilter {

@@ -115,7 +115,10 @@ fn s2_01_otlp_protocol_validation_and_endpoints() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_tracing_env();
 
-    assert_eq!(otlp_protocol_from_env().unwrap(), OtlpProtocol::HttpProtobuf);
+    assert_eq!(
+        otlp_protocol_from_env().unwrap(),
+        OtlpProtocol::HttpProtobuf
+    );
 
     std::env::set_var("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc");
     assert_eq!(otlp_protocol_from_env().unwrap(), OtlpProtocol::Grpc);
@@ -288,7 +291,9 @@ fn s2_01_s2_05_wire_encoders_handle_links_events_and_attrs() {
         attributes: Vec::new(),
     });
     span.push_event(SpanEvent {
-        name: "Client sent too many headers, some of them were not included in the span attributes: ".to_string(),
+        name:
+            "Client sent too many headers, some of them were not included in the span attributes: "
+                .to_string(),
         time_unix_nano: 1_700_000_000_001_000_000,
         attributes: vec![SpanAttribute {
             key: "headers_total".to_string(),
@@ -303,8 +308,12 @@ fn s2_01_s2_05_wire_encoders_handle_links_events_and_attrs() {
 
     let pb = encode_otlp_trace_request_protobuf(&span, &res_attrs);
     assert!(!pb.is_empty());
-    assert!(pb.windows("mimir-ingester".len()).any(|w| w == b"mimir-ingester"));
-    assert!(pb.windows("HTTP GET - ready".len()).any(|w| w == b"HTTP GET - ready"));
+    assert!(pb
+        .windows("mimir-ingester".len())
+        .any(|w| w == b"mimir-ingester"));
+    assert!(pb
+        .windows("HTTP GET - ready".len())
+        .any(|w| w == b"HTTP GET - ready"));
     assert!(pb.windows("rojo=1".len()).any(|w| w == b"rojo=1"));
 
     let grpc_frame = encode_otlp_grpc_frame(&pb);
@@ -315,12 +324,20 @@ fn s2_01_s2_05_wire_encoders_handle_links_events_and_attrs() {
     );
 
     let thrift_bin = encode_jaeger_thrift_batch_binary(&span, &res_attrs);
-    assert!(thrift_bin.windows("mimir-ingester".len()).any(|w| w == b"mimir-ingester"));
-    assert!(thrift_bin.windows("HTTP GET - ready".len()).any(|w| w == b"HTTP GET - ready"));
+    assert!(thrift_bin
+        .windows("mimir-ingester".len())
+        .any(|w| w == b"mimir-ingester"));
+    assert!(thrift_bin
+        .windows("HTTP GET - ready".len())
+        .any(|w| w == b"HTTP GET - ready"));
 
     let thrift_compact = encode_jaeger_agent_emit_batch_compact(&span, &res_attrs);
     assert_eq!(thrift_compact[0], 0x82);
     assert_eq!(thrift_compact[1], 0x21); // version=1, type=CALL(1)
-    assert!(thrift_compact.windows("emitBatch".len()).any(|w| w == b"emitBatch"));
-    assert!(thrift_compact.windows("HTTP GET - ready".len()).any(|w| w == b"HTTP GET - ready"));
+    assert!(thrift_compact
+        .windows("emitBatch".len())
+        .any(|w| w == b"emitBatch"));
+    assert!(thrift_compact
+        .windows("HTTP GET - ready".len())
+        .any(|w| w == b"HTTP GET - ready"));
 }

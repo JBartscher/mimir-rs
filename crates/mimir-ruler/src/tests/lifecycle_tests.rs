@@ -1,8 +1,8 @@
 //! Ported from github.com/grafana/mimir/pkg/ruler/lifecycle_test.go.
 
-use mimir_proto::ringpb::InstanceState;
 use crate::config::RingConfig;
 use crate::ring::{desc_from_instances, instance_desc, RulerRing};
+use mimir_proto::ringpb::InstanceState;
 
 // Upstream: pkg/ruler/lifecycle_test.go::TestRulerShutdown
 #[test]
@@ -30,8 +30,18 @@ fn test_ruler_shutdown() {
 // Upstream: pkg/ruler/lifecycle_test.go::TestRuler_RingLifecyclerShouldAutoForgetUnhealthyInstances
 #[test]
 fn test_ruler_ring_lifecycler_should_auto_forget_unhealthy_instances() {
-    let unhealthy = instance_desc("unhealthy-id", "1.1.1.1", vec![1, 2, 3], InstanceState::Active);
-    let healthy = instance_desc("healthy-id", "2.2.2.2", vec![4, 5, 6], InstanceState::Active);
+    let unhealthy = instance_desc(
+        "unhealthy-id",
+        "1.1.1.1",
+        vec![1, 2, 3],
+        InstanceState::Active,
+    );
+    let healthy = instance_desc(
+        "healthy-id",
+        "2.2.2.2",
+        vec![4, 5, 6],
+        InstanceState::Active,
+    );
     let ring = RulerRing::from_desc(
         desc_from_instances(vec![unhealthy.clone(), healthy.clone()]),
         1,

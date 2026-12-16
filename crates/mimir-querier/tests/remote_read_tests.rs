@@ -1198,7 +1198,12 @@ fn test_remote_read_streamed_skips_zero_chunk_series_without_premature_eof() {
         }
 
         fn chunk_querier(&self, _: i64, _: i64) -> Result<Box<dyn RemoteReadChunkQuerier>, String> {
-            let series = self.per_query.lock().unwrap().pop_front().unwrap_or_default();
+            let series = self
+                .per_query
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_default();
             Ok(Box::new(StaticChunkQuerier { series }))
         }
     }
@@ -1420,6 +1425,9 @@ fn test_remote_read_streamed_yields_bounded_incremental_frames() {
         let msg = ChunkedReadResponse::decode(frame.as_slice()).unwrap();
         assert_eq!(msg.chunked_series.len(), 1);
         assert_eq!(msg.chunked_series[0].chunks.len(), 1);
-        assert_eq!(msg.chunked_series[0].chunks[0].min_time_ms, (idx as i64) * 100);
+        assert_eq!(
+            msg.chunked_series[0].chunks[0].min_time_ms,
+            (idx as i64) * 100
+        );
     }
 }

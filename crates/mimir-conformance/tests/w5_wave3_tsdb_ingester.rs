@@ -73,8 +73,10 @@ fn lp(name: &str, value: &str) -> cortexpb::LabelPair {
 
 fn with_org<T>(org: &str, msg: T) -> tonic::Request<T> {
     let mut req = tonic::Request::new(msg);
-    req.metadata_mut()
-        .insert("x-scope-orgid", MetadataValue::try_from(org).expect("ascii org"));
+    req.metadata_mut().insert(
+        "x-scope-orgid",
+        MetadataValue::try_from(org).expect("ascii org"),
+    );
     req
 }
 
@@ -285,7 +287,11 @@ async fn query_stream_summary(
     while let Some(msg) = stream.next().await {
         let msg = msg.expect("QueryStream frame");
         for s in msg.streaming_series {
-            series_desc.push(format!("{}(cc={})", format_labels(&s.labels), s.chunk_count));
+            series_desc.push(format!(
+                "{}(cc={})",
+                format_labels(&s.labels),
+                s.chunk_count
+            ));
         }
         for sc in msg.streaming_series_chunks {
             chunks_by_idx
@@ -684,14 +690,9 @@ fn wave3_push_read_rpcs_label_churn_and_error_parity() {
                 .expect("W3-02 push OOO StaleNaN");
         }
         for m in ["w3_02_ih_ooo_stale", "w3_02_fh_ooo_stale"] {
-            let g_q = query_stream_summary(
-                &mut go.ing,
-                "t-ooo",
-                min_q,
-                max_q,
-                vec![eq("__name__", m)],
-            )
-            .await;
+            let g_q =
+                query_stream_summary(&mut go.ing, "t-ooo", min_q, max_q, vec![eq("__name__", m)])
+                    .await;
             let r_q = query_stream_summary(
                 &mut rust.ing,
                 "t-ooo",
@@ -700,7 +701,10 @@ fn wave3_push_read_rpcs_label_churn_and_error_parity() {
                 vec![eq("__name__", m)],
             )
             .await;
-            assert!(g_q.contains("7ff0000000000002"), "expected stale sum in {g_q}");
+            assert!(
+                g_q.contains("7ff0000000000002"),
+                "expected stale sum in {g_q}"
+            );
             assert_eq!(g_q, r_q, "W3-02 mismatch on {m}");
         }
 
@@ -854,7 +858,10 @@ fn wave3_push_read_rpcs_label_churn_and_error_parity() {
                 vec![re("__name__", ".+")],
             )
             .await;
-            assert!(!g_qs.is_empty(), "expected non-empty QueryStream on {label}");
+            assert!(
+                !g_qs.is_empty(),
+                "expected non-empty QueryStream on {label}"
+            );
             assert_eq!(g_qs, r_qs, "W3-03 QueryStream mismatch on {label}");
         }
 
@@ -1133,14 +1140,9 @@ fn wave3_push_read_rpcs_label_churn_and_error_parity() {
             ("w3_05_ih_st", "enc=8"),
             ("w3_05_fh_st", "enc=9"),
         ] {
-            let g_q = query_stream_summary(
-                &mut go.ing,
-                "t-enc",
-                min_q,
-                max_q,
-                vec![eq("__name__", m)],
-            )
-            .await;
+            let g_q =
+                query_stream_summary(&mut go.ing, "t-enc", min_q, max_q, vec![eq("__name__", m)])
+                    .await;
             let r_q = query_stream_summary(
                 &mut rust.ing,
                 "t-enc",
@@ -1149,7 +1151,10 @@ fn wave3_push_read_rpcs_label_churn_and_error_parity() {
                 vec![eq("__name__", m)],
             )
             .await;
-            assert!(g_q.contains(expected_enc), "expected {expected_enc} in {g_q}");
+            assert!(
+                g_q.contains(expected_enc),
+                "expected {expected_enc} in {g_q}"
+            );
             assert_eq!(g_q, r_q, "W3-05 encoding mismatch on {m}");
         }
 
@@ -1350,7 +1355,10 @@ fn wave3_push_read_rpcs_label_churn_and_error_parity() {
         let g_as_err = collect_as_err(&mut go.ing, "t-blk-ooo").await;
         let r_as_err = collect_as_err(&mut rust.ing, "t-blk-ooo").await;
         assert!(g_as_err.contains("error listing active series: error removing shard matcher:"));
-        assert_eq!(g_as_err, r_as_err, "W3-13 ActiveSeries shard error mismatch");
+        assert_eq!(
+            g_as_err, r_as_err,
+            "W3-13 ActiveSeries shard error mismatch"
+        );
 
         // Non-existent tenant returns empty OK before shard parsing in Go (`active_series.go:57`).
         assert_eq!(
@@ -1580,7 +1588,10 @@ async fn populate_handoff_workload(s: &mut RunningIngester, base_ts: i64) {
                     cortexpb::WriteRequest {
                         timeseries: vec![
                             cortexpb::TimeSeries {
-                                labels: vec![lp("__name__", "float_series_total"), lp("job", "api")],
+                                labels: vec![
+                                    lp("__name__", "float_series_total"),
+                                    lp("job", "api"),
+                                ],
                                 samples: vec![cortexpb::Sample {
                                     value: v,
                                     timestamp_ms: ts,
@@ -1648,7 +1659,10 @@ async fn populate_handoff_workload(s: &mut RunningIngester, base_ts: i64) {
                     cortexpb::WriteRequest {
                         timeseries: vec![
                             cortexpb::TimeSeries {
-                                labels: vec![lp("__name__", "float_series_total"), lp("job", "api")],
+                                labels: vec![
+                                    lp("__name__", "float_series_total"),
+                                    lp("job", "api"),
+                                ],
                                 samples: vec![cortexpb::Sample {
                                     value: 1_000.0 + j as f64,
                                     timestamp_ms: ooo_ts,
@@ -1700,7 +1714,10 @@ async fn snapshot_handoff_tenant(
     max_ts: i64,
 ) -> TenantHandoffSnapshot {
     let tsdb_metrics_resp = http_client
-        .get(format!("http://127.0.0.1:{}/ingester/tsdb_metrics", s.http_port))
+        .get(format!(
+            "http://127.0.0.1:{}/ingester/tsdb_metrics",
+            s.http_port
+        ))
         .header("X-Scope-OrgID", tenant)
         .send()
         .await
@@ -1854,7 +1871,11 @@ async fn snapshot_handoff_tenant(
         .await
         .unwrap()
         .into_inner();
-    let matchers_res: Vec<String> = mflm.metric.iter().map(|m| format_labels(&m.labels)).collect();
+    let matchers_res: Vec<String> = mflm
+        .metric
+        .iter()
+        .map(|m| format_labels(&m.labels))
+        .collect();
 
     let mut lnv_st = s
         .ing
@@ -1970,7 +1991,12 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
         .args(["-a", &src.to_string_lossy(), &dst.to_string_lossy()])
         .status()
         .expect("cp -a");
-    assert!(status.success(), "cp -a {} -> {} failed", src.display(), dst.display());
+    assert!(
+        status.success(),
+        "cp -a {} -> {} failed",
+        src.display(),
+        dst.display()
+    );
 }
 
 #[test]
@@ -1984,17 +2010,12 @@ fn wave3_bidirectional_sigkill_wal_wbl_chunks_head_handoff() {
 
         for seed_impl in IMPLS {
             let seed_dir = tmp.path().join(format!("seed-{}", seed_impl.name()));
-            let mut seed =
-                boot_wave3_ingester(seed_impl, "seed", &seed_dir, &http_client).await;
+            let mut seed = boot_wave3_ingester(seed_impl, "seed", &seed_dir, &http_client).await;
             populate_handoff_workload(&mut seed, base_ts).await;
             seed.kill9();
 
-            let go_copy = tmp
-                .path()
-                .join(format!("{}-to-go", seed_impl.name()));
-            let rust_copy = tmp
-                .path()
-                .join(format!("{}-to-rust", seed_impl.name()));
+            let go_copy = tmp.path().join(format!("{}-to-go", seed_impl.name()));
+            let rust_copy = tmp.path().join(format!("{}-to-rust", seed_impl.name()));
             copy_dir_recursive(&seed_dir, &go_copy);
             copy_dir_recursive(&seed_dir, &rust_copy);
 
@@ -2004,14 +2025,9 @@ fn wave3_bidirectional_sigkill_wal_wbl_chunks_head_handoff() {
                 boot_wave3_ingester(Impl::Rust, "rec-rust", &rust_copy, &http_client).await;
 
             for tenant in ["t-rich", "t-enc"] {
-                let g_snap = snapshot_handoff_tenant(
-                    &http_client,
-                    &mut recovered_go,
-                    tenant,
-                    min_q,
-                    max_q,
-                )
-                .await;
+                let g_snap =
+                    snapshot_handoff_tenant(&http_client, &mut recovered_go, tenant, min_q, max_q)
+                        .await;
                 let r_snap = snapshot_handoff_tenant(
                     &http_client,
                     &mut recovered_rust,

@@ -42,9 +42,8 @@ pub struct WriterOptions {
 impl Default for WriterOptions {
     fn default() -> Self {
         static CACHED_CPUS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-        let cpus = *CACHED_CPUS.get_or_init(|| {
-            std::thread::available_parallelism().map_or(1, |n| n.get())
-        });
+        let cpus = *CACHED_CPUS
+            .get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
         Self {
             block_size: DEFAULT_BLOCK_SIZE,
             level: WriterLevel::Fast,
@@ -569,7 +568,11 @@ impl<R: Read> Reader<R> {
         Ok(())
     }
 
-    fn read_exact_or_eof(&mut self, dst: &mut [u8], allow_eof_at_start: bool) -> Result<bool, S2Error> {
+    fn read_exact_or_eof(
+        &mut self,
+        dst: &mut [u8],
+        allow_eof_at_start: bool,
+    ) -> Result<bool, S2Error> {
         let mut pos = 0;
         while pos < dst.len() {
             match self.r.read(&mut dst[pos..]) {
@@ -898,8 +901,7 @@ impl<R: Read> Reader<R> {
             match self.read(&mut buf) {
                 Ok(0) => return Ok(written),
                 Ok(n) => {
-                    w.write_all(&buf[..n])
-                        .map_err(|e| S2Error::Io(e.kind()))?;
+                    w.write_all(&buf[..n]).map_err(|e| S2Error::Io(e.kind()))?;
                     written += n as i64;
                 }
                 Err(e) => {
@@ -937,7 +939,11 @@ impl<R: Read> Read for Reader<R> {
 }
 
 impl<R: Read + Seek> Reader<R> {
-    pub fn read_seeker(mut self, random: bool, index: Option<&[u8]>) -> Result<ReadSeeker<R>, S2Error> {
+    pub fn read_seeker(
+        mut self,
+        random: bool,
+        index: Option<&[u8]>,
+    ) -> Result<ReadSeeker<R>, S2Error> {
         if let Some(idx_bytes) = index {
             if !idx_bytes.is_empty() {
                 let mut idx = Index::new();
@@ -1035,7 +1041,10 @@ impl<R: Read + Seek> Seek for ReadSeeker<R> {
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 return Ok((self.reader.block_start + self.reader.i as i64) as u64);
             }
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "cannot seek backwards"));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "cannot seek backwards",
+            ));
         };
         let (c, u) = idx
             .find(abs_offset)

@@ -411,12 +411,14 @@ fn middleware_cache_keys_are_versioned_exactly_once() {
     let limiter_cache = Arc::new(InstrumentedMockCache::new());
     let rt = builder(limiter_cache.clone(), false)
         .with_limited_queries(Arc::new(|_| {
-            vec![mimir_frontend::querymiddleware::query_limiter::LimitedQuery {
-                query: "up".to_string(),
-                allowed_frequency: Duration::from_secs(60),
-                reason: "too frequent".to_string(),
-                id: "rule-1".to_string(),
-            }]
+            vec![
+                mimir_frontend::querymiddleware::query_limiter::LimitedQuery {
+                    query: "up".to_string(),
+                    allowed_frequency: Duration::from_secs(60),
+                    reason: "too frequent".to_string(),
+                    id: "rule-1".to_string(),
+                },
+            ]
         }))
         .build()(Arc::new(|_: &Request<Vec<u8>>| Ok(json(MATRIX))));
     rt.round_trip(&request(RANGE)).unwrap();

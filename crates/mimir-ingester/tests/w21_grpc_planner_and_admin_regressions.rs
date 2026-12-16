@@ -35,18 +35,16 @@ use mimir_ingester::lookupplan::{
     BlockIndexReader, LookupPlanner, NoopPlanner, PlannerFactoryTrait, PlannerProvider,
     PlanningBlockMeta,
 };
-use mimir_ingester::mirror_querier::{
-    ChunkBlockMeta, ChunkSeriesSet, MirroredChunkQuerier,
-};
+use mimir_ingester::mirror_querier::{ChunkBlockMeta, ChunkSeriesSet, MirroredChunkQuerier};
 use mimir_ingester::owned_series::{OwnedSeriesRingStrategy, OwnedSeriesService};
 use mimir_ingester::query::PlannedTsdbChunkQuerier;
 use mimir_ingester::user_tsdb::{SharedTsdbMetrics, UserTsdb};
-use mimir_storage::shipper::ShipperMetrics;
 use mimir_ingester::{Ingester, IngesterService};
 use mimir_proto::cortexpb;
 use mimir_proto::ingesterpb;
 use mimir_proto::prost::Message;
 use mimir_proto::ref_leaks::InstrumentRefLeaksConfig;
+use mimir_storage::shipper::ShipperMetrics;
 
 use mimir_storage::ingest::pusher::PusherConsumerMetrics;
 use mimir_storage::ingest::version::{RecordSerializer, RecordVersion};
@@ -58,8 +56,8 @@ use tonic::codec::CompressionEncoding;
 use tower::ServiceExt;
 
 use common::{
-    default_ingester_test_config, default_limits_test_config,
-    prepare_ingester_with_blocks_storage, start_and_wait_healthy,
+    default_ingester_test_config, default_limits_test_config, prepare_ingester_with_blocks_storage,
+    start_and_wait_healthy,
 };
 
 struct SingleChunkBody(Option<Bytes>);
@@ -238,13 +236,17 @@ async fn w21_df_01_non_client_streaming_grpc_cardinality_and_per_frame_bounds() 
             builder = builder.header("grpc-encoding", enc);
         }
         let req = builder
-            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(Bytes::from(
-                two,
-            )))))
+            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                Bytes::from(two),
+            ))))
             .unwrap();
         let resp = svc.clone().oneshot(req).await.unwrap();
         let status = tonic::Status::from_header_map(resp.headers()).expect("grpc-status");
-        assert_eq!(status.code(), tonic::Code::Internal, "enc={enc}: {status:?}");
+        assert_eq!(
+            status.code(),
+            tonic::Code::Internal,
+            "enc={enc}: {status:?}"
+        );
         assert_eq!(status.message(), MULTI_MSG, "enc={enc}");
         // Verify handler was NOT invoked on frame 1!
         assert!(
@@ -279,13 +281,17 @@ async fn w21_df_01_non_client_streaming_grpc_cardinality_and_per_frame_bounds() 
             builder = builder.header("grpc-encoding", enc);
         }
         let req = builder
-            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(Bytes::from(
-                two_q,
-            )))))
+            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                Bytes::from(two_q),
+            ))))
             .unwrap();
         let resp = svc.clone().oneshot(req).await.unwrap();
         let status = tonic::Status::from_header_map(resp.headers()).expect("grpc-status");
-        assert_eq!(status.code(), tonic::Code::Internal, "QueryStream enc={enc}");
+        assert_eq!(
+            status.code(),
+            tonic::Code::Internal,
+            "QueryStream enc={enc}"
+        );
         assert_eq!(status.message(), MULTI_MSG, "QueryStream enc={enc}");
     }
 
@@ -306,9 +312,9 @@ async fn w21_df_01_non_client_streaming_grpc_cardinality_and_per_frame_bounds() 
             .header("grpc-encoding", enc)
             .header("te", "trailers")
             .header("x-scope-orgid", "tenant-df01")
-            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(Bytes::from(
-                two_600.clone(),
-            )))))
+            .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+                Bytes::from(two_600.clone()),
+            ))))
             .unwrap();
         let resp = svc.clone().oneshot(req).await.unwrap();
         let status = tonic::Status::from_header_map(resp.headers()).expect("grpc-status");
@@ -333,9 +339,9 @@ async fn w21_df_01_non_client_streaming_grpc_cardinality_and_per_frame_bounds() 
         .header("grpc-encoding", "gzip")
         .header("te", "trailers")
         .header("x-scope-orgid", "tenant-df01")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(Bytes::from(
-            gz_bomb_two,
-        )))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+            Bytes::from(gz_bomb_two),
+        ))))
         .unwrap();
     let resp_gz = svc.clone().oneshot(req_gz).await.unwrap();
     let status_gz = tonic::Status::from_header_map(resp_gz.headers()).expect("grpc-status");
@@ -353,9 +359,9 @@ async fn w21_df_01_non_client_streaming_grpc_cardinality_and_per_frame_bounds() 
         .header("grpc-encoding", "zstd")
         .header("te", "trailers")
         .header("x-scope-orgid", "tenant-df01")
-        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(Bytes::from(
-            zs_bomb_two,
-        )))))
+        .body(tonic::body::BoxBody::new(SingleChunkBody(Some(
+            Bytes::from(zs_bomb_two),
+        ))))
         .unwrap();
     let resp_zs = svc.clone().oneshot(req_zs).await.unwrap();
     let status_zs = tonic::Status::from_header_map(resp_zs.headers()).expect("grpc-status");
@@ -385,15 +391,27 @@ async fn w21_df_02_block_planner_cached_and_guards_held_and_ooo_mirrored_outside
     let dir = TempDir::new().unwrap();
     let (mut cfg, mut blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
     cfg.push_grpc_method_enabled = true;
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_enabled = true;
-    blocks_cfg.tsdb.index_lookup_planning.index_lookup_planning_comparison_portion = 1.0;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_enabled = true;
+    blocks_cfg
+        .tsdb
+        .index_lookup_planning
+        .index_lookup_planning_comparison_portion = 1.0;
 
     let mut limits = default_limits_test_config();
     limits.out_of_order_time_window = ModelDuration(3600 * 1_000_000_000);
 
     let reg = Registry::new();
-    let (ing, _, _) =
-        prepare_ingester_with_blocks_storage(dir.path(), cfg, blocks_cfg, ingest_cfg, limits, Some(&reg));
+    let (ing, _, _) = prepare_ingester_with_blocks_storage(
+        dir.path(),
+        cfg,
+        blocks_cfg,
+        ingest_cfg,
+        limits,
+        Some(&reg),
+    );
     start_and_wait_healthy(&ing).await;
 
     // Part A: block_lookup_planner caches once per opened ULID block and prunes on block unload.
@@ -430,7 +448,7 @@ async fn w21_df_02_block_planner_cached_and_guards_held_and_ooo_mirrored_outside
         calls: AtomicUsize::new(0),
     });
     cache_db.set_planner_provider(Arc::new(PlannerProvider::new(
-        Arc::clone(&factory) as Arc<dyn PlannerFactoryTrait>,
+        Arc::clone(&factory) as Arc<dyn PlannerFactoryTrait>
     )));
     {
         let mut app = cache_db.db.appender();
@@ -440,7 +458,11 @@ async fn w21_df_02_block_planner_cached_and_guards_held_and_ooo_mirrored_outside
             .unwrap();
         app.commit().unwrap();
     }
-    let cache_ulid = cache_db.db.compact_head_all().unwrap().expect("compacted block");
+    let cache_ulid = cache_db
+        .db
+        .compact_head_all()
+        .unwrap()
+        .expect("compacted block");
     let cache_blk = Arc::clone(&cache_db.db.blocks()[0]);
     assert_eq!(cache_blk.meta().ulid, cache_ulid);
     let p1 = cache_db.block_lookup_planner(&cache_blk);
@@ -468,7 +490,11 @@ async fn w21_df_02_block_planner_cached_and_guards_held_and_ooo_mirrored_outside
     let stash_dir = cache_dir.path().join("stashed-blk");
     std::fs::rename(&blk_dir, &stash_dir).unwrap();
     cache_db.db.reload_blocks().unwrap();
-    assert!(cache_db.db.blocks().iter().all(|b| b.meta().ulid != cache_ulid));
+    assert!(cache_db
+        .db
+        .blocks()
+        .iter()
+        .all(|b| b.meta().ulid != cache_ulid));
     drop(cache_blk);
     assert!(
         weak_planner.upgrade().is_none(),
@@ -506,11 +532,7 @@ async fn w21_df_02_block_planner_cached_and_guards_held_and_ooo_mirrored_outside
 
     // Part B: BlockReadGuard stays pinned across MirroredChunkQuerier::select and close()
     // even when Block::close_and_wait() is invoked concurrently between select() and close().
-    let outcomes = CounterVec::new(
-        Opts::new("test_df02_outcomes", "test"),
-        &["outcome"],
-    )
-    .unwrap();
+    let outcomes = CounterVec::new(Opts::new("test_df02_outcomes", "test"), &["outcome"]).unwrap();
     let pq = PlannedTsdbChunkQuerier::new_block(
         Arc::clone(&db.db),
         Arc::clone(&blk),
@@ -753,7 +775,10 @@ async fn w21_df_03_ref_leaks_kafka_records_collector_drain_cap_1000_and_page_siz
     let rec_v99 = FetchedRecord {
         key: Bytes::from_static(b"t-leaks"),
         value: Bytes::from_static(b"ignored"),
-        headers: vec![("Version".to_string(), Bytes::copy_from_slice(&99u32.to_be_bytes()))],
+        headers: vec![(
+            "Version".to_string(),
+            Bytes::copy_from_slice(&99u32.to_be_bytes()),
+        )],
         offset: 4,
         timestamp_ms: ts,
     };
@@ -817,7 +842,10 @@ async fn w21_df_08_reactive_limiter_deadline_expiry_increments_rejected_requests
     let dir = TempDir::new().unwrap();
     let (mut cfg, blocks_cfg, ingest_cfg) = default_ingester_test_config(dir.path());
     cfg.push_grpc_method_enabled = true;
-    for rl in [&mut cfg.push_reactive_limiter, &mut cfg.read_reactive_limiter] {
+    for rl in [
+        &mut cfg.push_reactive_limiter,
+        &mut cfg.read_reactive_limiter,
+    ] {
         rl.enabled = true;
         rl.initial_limit = 1;
         rl.min_limit = 1;
@@ -840,8 +868,22 @@ async fn w21_df_08_reactive_limiter_deadline_expiry_increments_rejected_requests
     ing.set_state_for_test(State::Running);
 
     // Saturate both push and read reactive limiters (capacity 1)
-    let _held_push = ing.reactive_limiter.push.as_ref().unwrap().acquire_permit().await.unwrap();
-    let _held_read = ing.reactive_limiter.read.as_ref().unwrap().acquire_permit().await.unwrap();
+    let _held_push = ing
+        .reactive_limiter
+        .push
+        .as_ref()
+        .unwrap()
+        .acquire_permit()
+        .await
+        .unwrap();
+    let _held_read = ing
+        .reactive_limiter
+        .read
+        .as_ref()
+        .unwrap()
+        .acquire_permit()
+        .await
+        .unwrap();
 
     let svc = IngesterService::new(Arc::clone(&ing)).into_server();
 
@@ -857,7 +899,9 @@ async fn w21_df_08_reactive_limiter_deadline_expiry_increments_rejected_requests
         .unwrap();
     push_req
         .extensions_mut()
-        .insert(RpcDeadlineContext::new(Some(Instant::now() + Duration::from_millis(25))));
+        .insert(RpcDeadlineContext::new(Some(
+            Instant::now() + Duration::from_millis(25),
+        )));
     let push_resp = tokio::time::timeout(Duration::from_secs(2), svc.clone().oneshot(push_req))
         .await
         .expect("push must not block past deadline")
@@ -866,17 +910,19 @@ async fn w21_df_08_reactive_limiter_deadline_expiry_increments_rejected_requests
     assert_eq!(push_status.code(), tonic::Code::Unavailable);
 
     // QueryStream (read) with 25ms RpcDeadlineContext
-    let q_body = unframed(&ingesterpb::QueryRequest {
-        start_timestamp_ms: 0,
-        end_timestamp_ms: 1000,
-        matchers: vec![ingesterpb::LabelMatcher {
-            r#type: ingesterpb::MatchType::Equal as i32,
-            name: "__name__".to_string(),
-            value: "m_df08".to_string(),
-        }],
-        streaming_chunks_batch_size: 0,
-    }
-    .encode_to_vec());
+    let q_body = unframed(
+        &ingesterpb::QueryRequest {
+            start_timestamp_ms: 0,
+            end_timestamp_ms: 1000,
+            matchers: vec![ingesterpb::LabelMatcher {
+                r#type: ingesterpb::MatchType::Equal as i32,
+                name: "__name__".to_string(),
+                value: "m_df08".to_string(),
+            }],
+            streaming_chunks_batch_size: 0,
+        }
+        .encode_to_vec(),
+    );
     let mut read_req = http::Request::builder()
         .method("POST")
         .uri("/cortex.Ingester/QueryStream")
@@ -887,7 +933,9 @@ async fn w21_df_08_reactive_limiter_deadline_expiry_increments_rejected_requests
         .unwrap();
     read_req
         .extensions_mut()
-        .insert(RpcDeadlineContext::new(Some(Instant::now() + Duration::from_millis(25))));
+        .insert(RpcDeadlineContext::new(Some(
+            Instant::now() + Duration::from_millis(25),
+        )));
     let read_resp = tokio::time::timeout(Duration::from_secs(2), svc.oneshot(read_req))
         .await
         .expect("read must not block past deadline")
@@ -1055,7 +1103,9 @@ fn w21_df_10_postings_cache_invalidations_gated_until_after_open_and_compact() {
     let (_, mut blocks_cfg, _) = default_ingester_test_config(dir.path());
     blocks_cfg.tsdb.ship_interval = GoDuration(0);
     blocks_cfg.tsdb.shared_postings_for_matchers_cache = true;
-    blocks_cfg.tsdb.head_postings_for_matchers_cache_invalidation = true;
+    blocks_cfg
+        .tsdb
+        .head_postings_for_matchers_cache_invalidation = true;
     blocks_cfg.tsdb.head_postings_for_matchers_cache_versions = 4096;
 
     let overrides = Overrides::new(default_limits_test_config());
@@ -1100,8 +1150,10 @@ fn w21_df_10_postings_cache_invalidations_gated_until_after_open_and_compact() {
         )
         .unwrap();
         let mut app = db1.db.appender();
-        app.append_float(None, &[("__name__", "m1")], 1_000, 1.0).unwrap();
-        app.append_float(None, &[("__name__", "m2")], 2_000, 2.0).unwrap();
+        app.append_float(None, &[("__name__", "m1")], 1_000, 1.0)
+            .unwrap();
+        app.append_float(None, &[("__name__", "m2")], 2_000, 2.0)
+            .unwrap();
         app.commit().unwrap();
         assert_eq!(inv_count(&reg1), 2);
         db1.db.close().unwrap();
@@ -1168,7 +1220,11 @@ impl OwnedSeriesRingStrategy for ErrorRingStrategy {
         1
     }
 
-    fn token_ranges_for_user(&self, _user_id: &str, _shard_size: usize) -> Result<Vec<u32>, String> {
+    fn token_ranges_for_user(
+        &self,
+        _user_id: &str,
+        _shard_size: usize,
+    ) -> Result<Vec<u32>, String> {
         Ok(vec![0, u32::MAX])
     }
 
@@ -1214,15 +1270,21 @@ async fn w21_df_11_owned_series_cancellable_and_logs_ring_error_at_error_level()
     let dir = TempDir::new().unwrap();
     let ing = new_running_ingester(dir.path(), default_limits_test_config(), None);
     let ts = now_ms();
-    ing.push_grpc("u1", &cortexpb::WriteRequest {
-        source: cortexpb::write_request::SourceEnum::Api as i32,
-        timeseries: vec![cortexpb::TimeSeries {
-            labels: vec![cortexpb::LabelPair::from_static("__name__", "os_m")],
-            samples: vec![cortexpb::Sample { timestamp_ms: ts, value: 1.0 }],
+    ing.push_grpc(
+        "u1",
+        &cortexpb::WriteRequest {
+            source: cortexpb::write_request::SourceEnum::Api as i32,
+            timeseries: vec![cortexpb::TimeSeries {
+                labels: vec![cortexpb::LabelPair::from_static("__name__", "os_m")],
+                samples: vec![cortexpb::Sample {
+                    timestamp_ms: ts,
+                    value: 1.0,
+                }],
+                ..Default::default()
+            }],
             ..Default::default()
-        }],
-        ..Default::default()
-    })
+        },
+    )
     .await
     .unwrap();
 
@@ -1241,7 +1303,10 @@ async fn w21_df_11_owned_series_cancellable_and_logs_ring_error_at_error_level()
     );
     let canceled_ctx = ServiceContext::background();
     canceled_ctx.cancel();
-    assert_eq!(oss.update_all_tenants_with_ctx(true, Some(&canceled_ctx)), 0);
+    assert_eq!(
+        oss.update_all_tenants_with_ctx(true, Some(&canceled_ctx)),
+        0
+    );
 
     // 2. Running logs error! on check_ring_for_changes() failure.
     struct EmptyThenErrStrategy(AtomicUsize);
@@ -1310,15 +1375,21 @@ async fn w21_aps_01_head_requests_return_405_without_side_effects() {
     ing.set_state_for_test(State::Running);
 
     let ts = now_ms();
-    ing.push_grpc("t-aps01", &cortexpb::WriteRequest {
-        source: cortexpb::write_request::SourceEnum::Api as i32,
-        timeseries: vec![cortexpb::TimeSeries {
-            labels: vec![cortexpb::LabelPair::from_static("__name__", "aps01_m")],
-            samples: vec![cortexpb::Sample { timestamp_ms: ts, value: 1.0 }],
+    ing.push_grpc(
+        "t-aps01",
+        &cortexpb::WriteRequest {
+            source: cortexpb::write_request::SourceEnum::Api as i32,
+            timeseries: vec![cortexpb::TimeSeries {
+                labels: vec![cortexpb::LabelPair::from_static("__name__", "aps01_m")],
+                samples: vec![cortexpb::Sample {
+                    timestamp_ms: ts,
+                    value: 1.0,
+                }],
+                ..Default::default()
+            }],
             ..Default::default()
-        }],
-        ..Default::default()
-    })
+        },
+    )
     .await
     .unwrap();
 
@@ -1396,18 +1467,24 @@ async fn w21_aps_06_label_churn_go_parse_query_and_pre_1970_since_ms() {
     ing.set_state_for_test(State::Running);
 
     let ts = now_ms();
-    ing.push_grpc("t-aps06", &cortexpb::WriteRequest {
-        source: cortexpb::write_request::SourceEnum::Api as i32,
-        timeseries: vec![cortexpb::TimeSeries {
-            labels: vec![
-                cortexpb::LabelPair::from_static("__name__", "aps06_m"),
-                cortexpb::LabelPair::from_static("env", "prod"),
-            ],
-            samples: vec![cortexpb::Sample { timestamp_ms: ts, value: 1.0 }],
+    ing.push_grpc(
+        "t-aps06",
+        &cortexpb::WriteRequest {
+            source: cortexpb::write_request::SourceEnum::Api as i32,
+            timeseries: vec![cortexpb::TimeSeries {
+                labels: vec![
+                    cortexpb::LabelPair::from_static("__name__", "aps06_m"),
+                    cortexpb::LabelPair::from_static("env", "prod"),
+                ],
+                samples: vec![cortexpb::Sample {
+                    timestamp_ms: ts,
+                    value: 1.0,
+                }],
+                ..Default::default()
+            }],
             ..Default::default()
-        }],
-        ..Default::default()
-    })
+        },
+    )
     .await
     .unwrap();
 
@@ -1439,15 +1516,21 @@ async fn w21_aps_06_label_churn_go_parse_query_and_pre_1970_since_ms() {
     }
 
     // Remove the recent record by replacing history? Wait: test pre-1970 on a second tenant with ONLY pre-1970 record!
-    ing.push_grpc("t-aps06-pre", &cortexpb::WriteRequest {
-        source: cortexpb::write_request::SourceEnum::Api as i32,
-        timeseries: vec![cortexpb::TimeSeries {
-            labels: vec![cortexpb::LabelPair::from_static("__name__", "aps06_pre")],
-            samples: vec![cortexpb::Sample { timestamp_ms: ts, value: 1.0 }],
+    ing.push_grpc(
+        "t-aps06-pre",
+        &cortexpb::WriteRequest {
+            source: cortexpb::write_request::SourceEnum::Api as i32,
+            timeseries: vec![cortexpb::TimeSeries {
+                labels: vec![cortexpb::LabelPair::from_static("__name__", "aps06_pre")],
+                samples: vec![cortexpb::Sample {
+                    timestamp_ms: ts,
+                    value: 1.0,
+                }],
+                ..Default::default()
+            }],
             ..Default::default()
-        }],
-        ..Default::default()
-    })
+        },
+    )
     .await
     .unwrap();
     let db_pre = ing.get_tsdb("t-aps06-pre").unwrap();

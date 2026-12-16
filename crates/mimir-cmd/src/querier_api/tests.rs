@@ -4,13 +4,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
-use futures::StreamExt as _;
 use axum::extract::Request;
 use axum::http::HeaderMap;
+use futures::StreamExt as _;
 use mimir_config::{LimitsConfig, MimirConfig, Overrides};
 use mimir_promql::engine as classic;
-use mimir_storage::lazyquery::{Annotations, Context as LazyContext, LabelHints, Querier, Queryable, SelectHints};
-use mimir_storage::series::{new_concrete_series, ConcreteSeriesSet, Labels, SamplePair, Series, SeriesSet};
+use mimir_storage::lazyquery::{
+    Annotations, Context as LazyContext, LabelHints, Querier, Queryable, SelectHints,
+};
+use mimir_storage::series::{
+    new_concrete_series, ConcreteSeriesSet, Labels, SamplePair, Series, SeriesSet,
+};
 use mimir_tsdb::matcher::LabelMatcher;
 use prost::Message;
 
@@ -80,7 +84,13 @@ impl FakeQuerier {
 }
 
 impl Querier for FakeQuerier {
-    fn select(&self, ctx: &LazyContext, _sort: bool, _hints: Option<&SelectHints>, matchers: &[LabelMatcher]) -> Box<dyn SeriesSet> {
+    fn select(
+        &self,
+        ctx: &LazyContext,
+        _sort: bool,
+        _hints: Option<&SelectHints>,
+        matchers: &[LabelMatcher],
+    ) -> Box<dyn SeriesSet> {
         self.record(ctx);
         if let Some(err) = &self.select_err {
             return Box::new(ErrSet(err.clone()));
@@ -88,13 +98,21 @@ impl Querier for FakeQuerier {
         let mut series: Vec<Arc<dyn Series>> = self
             .matching(matchers)
             .into_iter()
-            .map(|(labels, samples)| Arc::new(new_concrete_series(labels, samples, Vec::new())) as Arc<dyn Series>)
+            .map(|(labels, samples)| {
+                Arc::new(new_concrete_series(labels, samples, Vec::new())) as Arc<dyn Series>
+            })
             .collect();
         series.sort_by_key(|s| s.labels());
         Box::new(ConcreteSeriesSet::from_sorted_series(series))
     }
 
-    fn label_values(&self, ctx: &LazyContext, name: &str, _hints: Option<&LabelHints>, matchers: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+    fn label_values(
+        &self,
+        ctx: &LazyContext,
+        name: &str,
+        _hints: Option<&LabelHints>,
+        matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
         self.record(ctx);
         let mut values: Vec<String> = self
             .matching(matchers)
@@ -107,12 +125,22 @@ impl Querier for FakeQuerier {
         Ok((values, Annotations::new()))
     }
 
-    fn label_names(&self, ctx: &LazyContext, _hints: Option<&LabelHints>, matchers: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+    fn label_names(
+        &self,
+        ctx: &LazyContext,
+        _hints: Option<&LabelHints>,
+        matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
         self.record(ctx);
         let mut names: Vec<String> = self
             .matching(matchers)
             .iter()
-            .flat_map(|(labels, _)| labels.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>())
+            .flat_map(|(labels, _)| {
+                labels
+                    .iter()
+                    .map(|(n, _)| n.to_string())
+                    .collect::<Vec<_>>()
+            })
             .collect();
         names.sort();
         names.dedup();
@@ -127,7 +155,10 @@ impl Querier for FakeQuerier {
 fn series(pairs: &[&str], samples: &[(i64, f64)]) -> (Labels, Vec<SamplePair>) {
     (
         Labels::from_strings(pairs),
-        samples.iter().map(|(t, v)| SamplePair::new(*t, *v)).collect(),
+        samples
+            .iter()
+            .map(|(t, v)| SamplePair::new(*t, *v))
+            .collect(),
     )
 }
 
@@ -139,21 +170,43 @@ pub(super) struct Harness {
 
 fn histogram_samples(registry: &prometheus::Registry, name: &str) -> (u64, f64) {
     let families = registry.gather();
-    let family = families.iter().find(|f| f.get_name() == name).unwrap_or_else(|| panic!("{name} not registered"));
+    let family = families
+        .iter()
+        .find(|f| f.get_name() == name)
+        .unwrap_or_else(|| panic!("{name} not registered"));
     let histogram = family.get_metric()[0].get_histogram();
     (histogram.get_sample_count(), histogram.get_sample_sum())
 }
 
-pub(super) fn harness_with(cfg: MimirConfig, limits: LimitsConfig, engine: &str, select_err: Option<&str>, federation: bool) -> Harness {
+pub(super) fn harness_with(
+    cfg: MimirConfig,
+    limits: LimitsConfig,
+    engine: &str,
+    select_err: Option<&str>,
+    federation: bool,
+) -> Harness {
     harness_full(cfg, limits, engine, select_err, federation, false)
 }
 
-fn harness_full(cfg: MimirConfig, limits: LimitsConfig, engine: &str, select_err: Option<&str>, federation: bool, lbac: bool) -> Harness {
+fn harness_full(
+    cfg: MimirConfig,
+    limits: LimitsConfig,
+    engine: &str,
+    select_err: Option<&str>,
+    federation: bool,
+    lbac: bool,
+) -> Harness {
     let seen = Arc::new(Seen::default());
     let fake: Arc<dyn Queryable> = Arc::new(FakeQueryable {
         series: vec![
-            series(&["__name__", "audit_counter", "job", "demo"], &[(1_000, 13.0)]),
-            series(&["__name__", "audit_counter", "job", "other"], &[(1_000, 7.0)]),
+            series(
+                &["__name__", "audit_counter", "job", "demo"],
+                &[(1_000, 13.0)],
+            ),
+            series(
+                &["__name__", "audit_counter", "job", "other"],
+                &[(1_000, 7.0)],
+            ),
         ],
         seen: Arc::clone(&seen),
         select_err: select_err.map(str::to_string),
@@ -170,18 +223,26 @@ fn harness_from(
     federation: bool,
     lbac: bool,
 ) -> Harness {
-    let ruler_queryable: Arc<dyn Queryable> =
-        Arc::new(mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(Arc::clone(&fake)));
+    let ruler_queryable: Arc<dyn Queryable> = Arc::new(
+        mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(Arc::clone(&fake)),
+    );
     let registry = prometheus::Registry::new();
     let search_queryable =
-        crate::targets_querier::querier_search_queryable(fake, federation, lbac, Some(&registry)).unwrap();
+        crate::targets_querier::querier_search_queryable(fake, federation, lbac, Some(&registry))
+            .unwrap();
     let queryable: Arc<dyn Queryable> = Arc::new(
-        mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(Arc::clone(&search_queryable)),
+        mimir_querier::error_translate_queryable::ErrorTranslateQueryable::new(Arc::clone(
+            &search_queryable,
+        )),
     );
     let mut streaming_opts = mimir_streamingpromql::EngineOptions::default();
     streaming_opts.lookback_delta_ms = 300_000;
     let streaming_engine = Arc::new(
-        mimir_streamingpromql::Engine::new(streaming_opts, mimir_streamingpromql::QueryLimits::default()).unwrap(),
+        mimir_streamingpromql::Engine::new(
+            streaming_opts,
+            mimir_streamingpromql::QueryLimits::default(),
+        )
+        .unwrap(),
     );
     let mut classic_opts = classic::engine::EngineOpts::default();
     classic_opts.lookback_delta = std::time::Duration::from_secs(300);
@@ -189,7 +250,9 @@ fn harness_from(
         queryable,
         search_queryable,
         ruler_queryable,
-        request_metrics: Arc::new(mimir_querier::dispatcher::RequestMetrics::new(Some(&prometheus::Registry::new()))),
+        request_metrics: Arc::new(mimir_querier::dispatcher::RequestMetrics::new(Some(
+            &prometheus::Registry::new(),
+        ))),
         classic_engine: Arc::new(classic::Engine::new(classic_opts)),
         streaming_engine,
         service: mimir_common::services::basic_service(None, None, None),
@@ -206,7 +269,11 @@ fn harness_from(
         tenant_federation_max_tenants: 0,
         label_access_control_enabled: lbac,
         exemplar_tenants_queried: federation.then(|| {
-            mimir_querier::tenantfederation::new_exemplar_tenants_queried_histogram(&registry, Default::default()).unwrap()
+            mimir_querier::tenantfederation::new_exemplar_tenants_queried_histogram(
+                &registry,
+                Default::default(),
+            )
+            .unwrap()
         }),
         config: Arc::new(cfg),
         query_timeout: std::time::Duration::from_secs(120),
@@ -223,11 +290,25 @@ pub(super) fn harness_with_queryable(
     limits: LimitsConfig,
     queryable: Arc<dyn Queryable>,
 ) -> Harness {
-    harness_from(cfg, limits, "mimir", queryable, Arc::new(Seen::default()), false, false)
+    harness_from(
+        cfg,
+        limits,
+        "mimir",
+        queryable,
+        Arc::new(Seen::default()),
+        false,
+        false,
+    )
 }
 
 pub(super) fn harness() -> Harness {
-    harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", None, false)
+    harness_with(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        None,
+        false,
+    )
 }
 
 fn config(yaml: &str) -> MimirConfig {
@@ -257,11 +338,23 @@ impl Captured {
 pub(super) async fn capture(response: Response) -> Captured {
     let status = response.status().as_u16();
     let headers = response.headers().clone();
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec();
-    Captured { status, headers, body }
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
+    Captured {
+        status,
+        headers,
+        body,
+    }
 }
 
-pub(super) fn request(method: &str, uri: &str, org: Option<&str>, body: Option<(&str, Vec<u8>)>) -> Request {
+pub(super) fn request(
+    method: &str,
+    uri: &str,
+    org: Option<&str>,
+    body: Option<(&str, Vec<u8>)>,
+) -> Request {
     let mut builder = Request::builder().method(method).uri(uri);
     if let Some(org) = org {
         builder = builder.header("X-Scope-OrgID", org);
@@ -298,7 +391,10 @@ async fn tenant_is_validated_before_any_read_route() {
 
     let multi = worker(&h, "GET", "/prometheus/api/v1/labels", Some("a|b")).await;
     assert_eq!(multi.status, 422);
-    assert_eq!(multi.text(), "too many tenant IDs present in the request. max: 1 actual: 2\n");
+    assert_eq!(
+        multi.text(),
+        "too many tenant IDs present in the request. max: 1 actual: 2\n"
+    );
 
     let unsafe_id = worker(&h, "GET", "/prometheus/api/v1/labels", Some("..")).await;
     assert_eq!(unsafe_id.status, 401);
@@ -308,10 +404,19 @@ async fn tenant_is_validated_before_any_read_route() {
     assert_eq!(ok.status, 200);
     assert_eq!(h.seen.tenants.lock().unwrap().last().unwrap(), "team");
 
-    let federated = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", None, true);
+    let federated = harness_with(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        None,
+        true,
+    );
     let resp = worker(&federated, "GET", "/prometheus/api/v1/labels", Some("b|a")).await;
     assert_eq!(resp.status, 200);
-    assert_eq!(resp.text(), "{\"status\":\"success\",\"data\":[\"__name__\",\"__tenant_id__\",\"job\"]}");
+    assert_eq!(
+        resp.text(),
+        "{\"status\":\"success\",\"data\":[\"__name__\",\"__tenant_id__\",\"job\"]}"
+    );
     let mut seen_tenants = federated.seen.tenants.lock().unwrap().clone();
     seen_tenants.sort();
     assert_eq!(seen_tenants, vec!["a".to_string(), "b".to_string()]);
@@ -319,19 +424,49 @@ async fn tenant_is_validated_before_any_read_route() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn tenant_federation_merges_series_with_tenant_label() {
-    let federated = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", None, true);
-    let resp = worker(&federated, "GET", "/prometheus/api/v1/series?match%5B%5D=audit_counter%7Bjob%3D%22demo%22%7D", Some("b|a")).await;
+    let federated = harness_with(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        None,
+        true,
+    );
+    let resp = worker(
+        &federated,
+        "GET",
+        "/prometheus/api/v1/series?match%5B%5D=audit_counter%7Bjob%3D%22demo%22%7D",
+        Some("b|a"),
+    )
+    .await;
     assert_eq!(resp.status, 200, "{}", resp.text());
     assert_eq!(
         resp.text(),
         "{\"status\":\"success\",\"data\":[{\"__name__\":\"audit_counter\",\"__tenant_id__\":\"a\",\"job\":\"demo\"},{\"__name__\":\"audit_counter\",\"__tenant_id__\":\"b\",\"job\":\"demo\"}]}"
     );
-    let only_b = worker(&federated, "GET", "/prometheus/api/v1/query?query=sum(audit_counter%7B__tenant_id__%3D%22b%22%7D)&time=21", Some("b|a")).await;
+    let only_b = worker(
+        &federated,
+        "GET",
+        "/prometheus/api/v1/query?query=sum(audit_counter%7B__tenant_id__%3D%22b%22%7D)&time=21",
+        Some("b|a"),
+    )
+    .await;
     assert_eq!(only_b.text(), "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[21,\"20\"]}]}}");
 
-    let single = worker(&federated, "GET", "/prometheus/api/v1/series?match%5B%5D=audit_counter%7Bjob%3D%22demo%22%7D", Some("a")).await;
-    assert_eq!(single.text(), "{\"status\":\"success\",\"data\":[{\"__name__\":\"audit_counter\",\"job\":\"demo\"}]}");
-    let (count, sum) = histogram_samples(&federated.registry, "cortex_querier_federation_tenants_queried");
+    let single = worker(
+        &federated,
+        "GET",
+        "/prometheus/api/v1/series?match%5B%5D=audit_counter%7Bjob%3D%22demo%22%7D",
+        Some("a"),
+    )
+    .await;
+    assert_eq!(
+        single.text(),
+        "{\"status\":\"success\",\"data\":[{\"__name__\":\"audit_counter\",\"job\":\"demo\"}]}"
+    );
+    let (count, sum) = histogram_samples(
+        &federated.registry,
+        "cortex_querier_federation_tenants_queried",
+    );
     assert!(count >= 3, "{count}");
     assert!(sum >= 5.0, "{sum}");
 }
@@ -342,24 +477,36 @@ async fn httpgrpc_stream_error_after_headers_is_a_500_not_an_empty_200() {
         Ok(bytes::Bytes::from_static(b"{\"status\":\"succ")),
         Err(std::io::Error::other("series set failed mid-stream")),
     ];
-    let response = response(200, Some("application/json"), Body::from_stream(futures::stream::iter(chunks)));
+    let response = response(
+        200,
+        Some("application/json"),
+        Body::from_stream(futures::stream::iter(chunks)),
+    );
     assert_eq!(response.status(), 200);
 
     let out = into_httpgrpc_response(response, 1024, None).await;
     let body = String::from_utf8_lossy(&out.body).into_owned();
     assert_eq!(out.code, 500, "{body}");
     assert!(body.contains("series set failed mid-stream"), "{body}");
-    assert!(out.headers.is_empty(), "Go sends the 500 without a Content-Type: {:?}", out.headers);
+    assert!(
+        out.headers.is_empty(),
+        "Go sends the 500 without a Content-Type: {:?}",
+        out.headers
+    );
 }
 
 #[tokio::test]
 async fn httpgrpc_response_over_the_size_limit_is_a_413() {
-    let ok = into_httpgrpc_response(response(200, Some("text/plain"), "0123456789"), 10, None).await;
+    let ok =
+        into_httpgrpc_response(response(200, Some("text/plain"), "0123456789"), 10, None).await;
     assert_eq!((ok.code, ok.body.len()), (200, 10));
 
-    let over = into_httpgrpc_response(response(200, Some("text/plain"), "0123456789!"), 10, None).await;
+    let over =
+        into_httpgrpc_response(response(200, Some("text/plain"), "0123456789!"), 10, None).await;
     assert_eq!(over.code, 413);
-    assert!(String::from_utf8_lossy(&over.body).contains("response larger than the max message size"));
+    assert!(
+        String::from_utf8_lossy(&over.body).contains("response larger than the max message size")
+    );
     assert!(over.headers.is_empty(), "{:?}", over.headers);
 
     let Err(err) = mimir_frontend::querymiddleware::decode_metrics_query_response(
@@ -370,7 +517,10 @@ async fn httpgrpc_response_over_the_size_limit_is_a_413() {
         panic!("a 413 is an error");
     };
     let api = err.api_error.expect("a 413 maps to an API error");
-    assert_eq!(api.error_type, mimir_frontend::querymiddleware::APIErrorType::TooLargeEntry);
+    assert_eq!(
+        api.error_type,
+        mimir_frontend::querymiddleware::APIErrorType::TooLargeEntry
+    );
 }
 
 #[tokio::test]
@@ -437,7 +587,9 @@ fn lbac_header(tenant: &str, selector: &str) -> String {
     result.unwrap();
     mimir_querier::labelaccess::policy_to_header_value(
         tenant,
-        &mimir_querier::labelaccess::LabelPolicy { selector: matchers.unwrap() },
+        &mimir_querier::labelaccess::LabelPolicy {
+            selector: matchers.unwrap(),
+        },
     )
     .unwrap()
 }
@@ -455,36 +607,94 @@ async fn worker_with_policy(h: &Harness, uri: &str, org: &str, policies: &[Strin
 
 #[tokio::test(flavor = "multi_thread")]
 async fn label_access_policies_filter_series_labels_and_queries() {
-    let h = harness_full(MimirConfig::default(), LimitsConfig::default(), "mimir", None, false, true);
+    let h = harness_full(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        None,
+        false,
+        true,
+    );
     let demo = [lbac_header("t", "{job=\"demo\"}")];
 
-    let series = worker_with_policy(&h, "/prometheus/api/v1/series?match%5B%5D=audit_counter", "t", &demo).await;
-    assert_eq!(series.text(), "{\"status\":\"success\",\"data\":[{\"__name__\":\"audit_counter\",\"job\":\"demo\"}]}");
+    let series = worker_with_policy(
+        &h,
+        "/prometheus/api/v1/series?match%5B%5D=audit_counter",
+        "t",
+        &demo,
+    )
+    .await;
+    assert_eq!(
+        series.text(),
+        "{\"status\":\"success\",\"data\":[{\"__name__\":\"audit_counter\",\"job\":\"demo\"}]}"
+    );
     let values = worker_with_policy(&h, "/prometheus/api/v1/label/job/values", "t", &demo).await;
-    assert_eq!(values.text(), "{\"status\":\"success\",\"data\":[\"demo\"]}");
-    let query = worker_with_policy(&h, "/prometheus/api/v1/query?query=sum(audit_counter)&time=21", "t", &demo).await;
+    assert_eq!(
+        values.text(),
+        "{\"status\":\"success\",\"data\":[\"demo\"]}"
+    );
+    let query = worker_with_policy(
+        &h,
+        "/prometheus/api/v1/query?query=sum(audit_counter)&time=21",
+        "t",
+        &demo,
+    )
+    .await;
     assert_eq!(query.text(), "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[21,\"13\"]}]}}");
 
-    let both = [lbac_header("t", "{job=\"demo\"}"), lbac_header("t", "{job=\"other\"}")];
-    let union = worker_with_policy(&h, "/prometheus/api/v1/query?query=sum(audit_counter)&time=21", "t", &both).await;
+    let both = [
+        lbac_header("t", "{job=\"demo\"}"),
+        lbac_header("t", "{job=\"other\"}"),
+    ];
+    let union = worker_with_policy(
+        &h,
+        "/prometheus/api/v1/query?query=sum(audit_counter)&time=21",
+        "t",
+        &both,
+    )
+    .await;
     assert_eq!(union.text(), "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[21,\"20\"]}]}}");
 
-    let other_tenant = worker_with_policy(&h, "/prometheus/api/v1/label/job/values", "u", &demo).await;
-    assert_eq!(other_tenant.text(), "{\"status\":\"success\",\"data\":[\"demo\",\"other\"]}");
+    let other_tenant =
+        worker_with_policy(&h, "/prometheus/api/v1/label/job/values", "u", &demo).await;
+    assert_eq!(
+        other_tenant.text(),
+        "{\"status\":\"success\",\"data\":[\"demo\",\"other\"]}"
+    );
     let no_header = worker_with_policy(&h, "/prometheus/api/v1/label/job/values", "t", &[]).await;
-    assert_eq!(no_header.text(), "{\"status\":\"success\",\"data\":[\"demo\",\"other\"]}");
+    assert_eq!(
+        no_header.text(),
+        "{\"status\":\"success\",\"data\":[\"demo\",\"other\"]}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn label_access_middleware_rejects_invalid_policies_and_cardinality_endpoints() {
-    let h = harness_full(MimirConfig::default(), LimitsConfig::default(), "mimir", None, false, true);
-    let bad = worker_with_policy(&h, "/prometheus/api/v1/labels", "t", &["garbage".to_string()]).await;
+    let h = harness_full(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        None,
+        false,
+        true,
+    );
+    let bad = worker_with_policy(
+        &h,
+        "/prometheus/api/v1/labels",
+        "t",
+        &["garbage".to_string()],
+    )
+    .await;
     assert_eq!(bad.status, 400);
-    assert_eq!(bad.text(), "invalid label policy header value, unable to parse tenant and selector\n");
+    assert_eq!(
+        bad.text(),
+        "invalid label policy header value, unable to parse tenant and selector\n"
+    );
     assert_eq!(bad.content_type(), "text/plain; charset=utf-8");
 
     let demo = [lbac_header("t", "{job=\"demo\"}")];
-    let cardinality = worker_with_policy(&h, "/prometheus/api/v1/cardinality/label_names", "t", &demo).await;
+    let cardinality =
+        worker_with_policy(&h, "/prometheus/api/v1/cardinality/label_names", "t", &demo).await;
     assert_eq!(cardinality.status, 400);
     assert_eq!(
         cardinality.text(),
@@ -492,7 +702,13 @@ async fn label_access_middleware_rejects_invalid_policies_and_cardinality_endpoi
     );
 
     let disabled = harness();
-    let ignored = worker_with_policy(&disabled, "/prometheus/api/v1/labels", "t", &["garbage".to_string()]).await;
+    let ignored = worker_with_policy(
+        &disabled,
+        "/prometheus/api/v1/labels",
+        "t",
+        &["garbage".to_string()],
+    )
+    .await;
     assert_eq!(ignored.status, 200, "{}", ignored.text());
 }
 
@@ -510,20 +726,34 @@ struct FakeExemplarQuerier {
 impl query::TenantExemplarQueryable for FakeExemplars {
     type Querier = FakeExemplarQuerier;
     fn exemplar_querier(&self, tenant: &str) -> Result<FakeExemplarQuerier, String> {
-        Ok(FakeExemplarQuerier { tenant: tenant.to_string(), seen: Arc::clone(&self.seen) })
+        Ok(FakeExemplarQuerier {
+            tenant: tenant.to_string(),
+            seen: Arc::clone(&self.seen),
+        })
     }
 }
 
 impl mimir_querier::tenantfederation::ExemplarQuerier for FakeExemplarQuerier {
-    fn select(&self, _start: i64, _end: i64, matchers: &[Vec<LabelMatcher>]) -> Result<Vec<query::ExemplarQueryResult>, String> {
+    fn select(
+        &self,
+        _start: i64,
+        _end: i64,
+        matchers: &[Vec<LabelMatcher>],
+    ) -> Result<Vec<query::ExemplarQueryResult>, String> {
         self.seen.lock().unwrap().push((
             self.tenant.clone(),
-            matchers.iter().map(|set| set.iter().map(ToString::to_string).collect()).collect(),
+            matchers
+                .iter()
+                .map(|set| set.iter().map(ToString::to_string).collect())
+                .collect(),
         ));
         Ok(["demo", "other"]
             .iter()
             .map(|job| query::ExemplarQueryResult {
-                series_labels: mimir_tsdb::labels::Labels::from_pairs([("__name__", "up"), ("job", *job)]),
+                series_labels: mimir_tsdb::labels::Labels::from_pairs([
+                    ("__name__", "up"),
+                    ("job", *job),
+                ]),
                 exemplars: vec![mimir_querier::labelaccess::Exemplar {
                     labels: mimir_tsdb::labels::Labels::from_pairs([("trace_id", "abc")]),
                     value: 1.0,
@@ -535,18 +765,35 @@ impl mimir_querier::tenantfederation::ExemplarQuerier for FakeExemplarQuerier {
 }
 
 fn exemplar_series(results: &[query::ExemplarQueryResult]) -> Vec<String> {
-    results.iter().map(|r| r.series_labels.to_string()).collect()
+    results
+        .iter()
+        .map(|r| r.series_labels.to_string())
+        .collect()
 }
 
 #[test]
 fn exemplar_queryable_chain_applies_federation_and_label_access() {
-    let up = vec![vec![LabelMatcher::new(mimir_tsdb::matcher::MatchType::Equal, "__name__", "up").unwrap()]];
+    let up = vec![vec![LabelMatcher::new(
+        mimir_tsdb::matcher::MatchType::Equal,
+        "__name__",
+        "up",
+    )
+    .unwrap()]];
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let fake = || FakeExemplars { seen: Arc::clone(&seen) };
+    let fake = || FakeExemplars {
+        seen: Arc::clone(&seen),
+    };
     let background = mimir_common::propagation::Context::background();
 
-    let federated = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", None, true);
-    let results = query::select_exemplars(&federated.module, fake(), "a|b", &background, 0, 10, &up).unwrap();
+    let federated = harness_with(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        None,
+        true,
+    );
+    let results =
+        query::select_exemplars(&federated.module, fake(), "a|b", &background, 0, 10, &up).unwrap();
     assert_eq!(
         exemplar_series(&results),
         vec![
@@ -556,47 +803,145 @@ fn exemplar_queryable_chain_applies_federation_and_label_access() {
             "{__name__=\"up\", __tenant_id__=\"b\", job=\"other\"}",
         ]
     );
-    let single = query::select_exemplars(&federated.module, fake(), "a", &background, 0, 10, &up).unwrap();
-    assert_eq!(exemplar_series(&single), vec!["{__name__=\"up\", job=\"demo\"}", "{__name__=\"up\", job=\"other\"}"]);
-    assert_eq!(histogram_samples(&federated.registry, "cortex_querier_federation_exemplar_tenants_queried"), (2, 3.0));
+    let single =
+        query::select_exemplars(&federated.module, fake(), "a", &background, 0, 10, &up).unwrap();
+    assert_eq!(
+        exemplar_series(&single),
+        vec![
+            "{__name__=\"up\", job=\"demo\"}",
+            "{__name__=\"up\", job=\"other\"}"
+        ]
+    );
+    assert_eq!(
+        histogram_samples(
+            &federated.registry,
+            "cortex_querier_federation_exemplar_tenants_queried"
+        ),
+        (2, 3.0)
+    );
 
-    let lbac = harness_full(MimirConfig::default(), LimitsConfig::default(), "mimir", None, false, true);
-    let err = query::select_exemplars(&lbac.module, fake(), "t", &background, 0, 10, &up).unwrap_err();
+    let lbac = harness_full(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        None,
+        false,
+        true,
+    );
+    let err =
+        query::select_exemplars(&lbac.module, fake(), "t", &background, 0, 10, &up).unwrap_err();
     assert_eq!(err, "no label matcher source");
 
     let mut headers = HeaderMap::new();
-    headers.append(mimir_querier::labelaccess::HTTP_HEADER_KEY, lbac_header("t", "{job=\"demo\"}").parse().unwrap());
+    headers.append(
+        mimir_querier::labelaccess::HTTP_HEADER_KEY,
+        lbac_header("t", "{job=\"demo\"}").parse().unwrap(),
+    );
     let one = crate::targets_querier::query_propagation_with(&headers, true);
     seen.lock().unwrap().clear();
     query::select_exemplars(&lbac.module, fake(), "t", &one, 0, 10, &up).unwrap();
-    assert_eq!(seen.lock().unwrap()[0].1, vec![vec!["__name__=\"up\"".to_string(), "job=\"demo\"".to_string()]]);
+    assert_eq!(
+        seen.lock().unwrap()[0].1,
+        vec![vec![
+            "__name__=\"up\"".to_string(),
+            "job=\"demo\"".to_string()
+        ]]
+    );
 
-    headers.append(mimir_querier::labelaccess::HTTP_HEADER_KEY, lbac_header("t", "{job=\"nope\"}").parse().unwrap());
+    headers.append(
+        mimir_querier::labelaccess::HTTP_HEADER_KEY,
+        lbac_header("t", "{job=\"nope\"}").parse().unwrap(),
+    );
     let two = crate::targets_querier::query_propagation_with(&headers, true);
     let filtered = query::select_exemplars(&lbac.module, fake(), "t", &two, 0, 10, &up).unwrap();
-    assert_eq!(exemplar_series(&filtered), vec!["{__name__=\"up\", job=\"demo\"}"]);
+    assert_eq!(
+        exemplar_series(&filtered),
+        vec!["{__name__=\"up\", job=\"demo\"}"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn routes_follow_prometheus_http_prefix_and_upstream_methods() {
     let h = harness();
-    assert_eq!(worker(&h, "PUT", "/prometheus/api/v1/query?query=1", Some("t")).await.status, 405);
-    assert_eq!(worker(&h, "POST", "/prometheus/api/v1/label/job/values", Some("t")).await.status, 405);
-    assert_eq!(worker(&h, "GET", "/prometheus/api/v1/read", Some("t")).await.status, 405);
+    assert_eq!(
+        worker(&h, "PUT", "/prometheus/api/v1/query?query=1", Some("t"))
+            .await
+            .status,
+        405
+    );
+    assert_eq!(
+        worker(&h, "POST", "/prometheus/api/v1/label/job/values", Some("t"))
+            .await
+            .status,
+        405
+    );
+    assert_eq!(
+        worker(&h, "GET", "/prometheus/api/v1/read", Some("t"))
+            .await
+            .status,
+        405
+    );
     let bare = worker(&h, "GET", "/api/v1/query?query=1", Some("t")).await;
     assert_eq!(bare.status, 404);
     assert_eq!(bare.text(), "404 page not found\n");
-    assert_eq!(worker(&h, "GET", "/api/prom/api/v1/query?query=1", Some("t")).await.status, 404);
+    assert_eq!(
+        worker(&h, "GET", "/api/prom/api/v1/query?query=1", Some("t"))
+            .await
+            .status,
+        404
+    );
 
-    let custom = harness_with(config("api:\n  prometheus_http_prefix: /prom\n"), LimitsConfig::default(), "mimir", None, false);
-    assert_eq!(worker(&custom, "GET", &format!("/prom/api/v1/query?query=1&{T}"), Some("t")).await.status, 200);
-    assert_eq!(worker(&custom, "GET", &format!("/prometheus/api/v1/query?query=1&{T}"), Some("t")).await.status, 404);
-    let ext = external(&custom, request("GET", &format!("/prom/api/v1/query?query=1&{T}"), Some("t"), None)).await;
+    let custom = harness_with(
+        config("api:\n  prometheus_http_prefix: /prom\n"),
+        LimitsConfig::default(),
+        "mimir",
+        None,
+        false,
+    );
+    assert_eq!(
+        worker(
+            &custom,
+            "GET",
+            &format!("/prom/api/v1/query?query=1&{T}"),
+            Some("t")
+        )
+        .await
+        .status,
+        200
+    );
+    assert_eq!(
+        worker(
+            &custom,
+            "GET",
+            &format!("/prometheus/api/v1/query?query=1&{T}"),
+            Some("t")
+        )
+        .await
+        .status,
+        404
+    );
+    let ext = external(
+        &custom,
+        request(
+            "GET",
+            &format!("/prom/api/v1/query?query=1&{T}"),
+            Some("t"),
+            None,
+        ),
+    )
+    .await;
     assert_eq!(ext.status, 200);
-    let put = external(&custom, request("PUT", "/prom/api/v1/query?query=1", Some("t"), None)).await;
+    let put = external(
+        &custom,
+        request("PUT", "/prom/api/v1/query?query=1", Some("t"), None),
+    )
+    .await;
     assert_eq!(put.status, 405);
 
-    let names: Vec<String> = internal_routes(&h.module).iter().map(|r| r.template.clone()).collect();
+    let names: Vec<String> = internal_routes(&h.module)
+        .iter()
+        .map(|r| r.template.clone())
+        .collect();
     for suffix in [
         "cardinality/label_names",
         "cardinality/label_values",
@@ -607,10 +952,16 @@ async fn routes_follow_prometheus_http_prefix_and_upstream_methods() {
         "search/label_values",
         "read",
     ] {
-        assert!(names.contains(&format!("/prometheus/api/v1/{suffix}")), "{suffix}");
+        assert!(
+            names.contains(&format!("/prometheus/api/v1/{suffix}")),
+            "{suffix}"
+        );
     }
     assert!(!names.iter().any(|n| n.ends_with("status/buildinfo")));
-    let ext_names: Vec<String> = external_routes(&h.module).iter().map(|r| r.template.clone()).collect();
+    let ext_names: Vec<String> = external_routes(&h.module)
+        .iter()
+        .map(|r| r.template.clone())
+        .collect();
     assert!(ext_names.contains(&"/prometheus/api/v1/status/buildinfo".to_string()));
     assert_eq!(user_stats_route().template, "/api/v1/user_stats");
 }
@@ -619,10 +970,19 @@ async fn routes_follow_prometheus_http_prefix_and_upstream_methods() {
 async fn route_label_is_the_mux_route_name() {
     let h = harness();
     let routes = internal_routes(&h.module);
-    let label_values = routes.iter().find(|r| r.endpoint == Endpoint::LabelValues).unwrap();
+    let label_values = routes
+        .iter()
+        .find(|r| r.endpoint == Endpoint::LabelValues)
+        .unwrap();
     assert_eq!(label_values.name, "prometheus_api_v1_label_name_values");
     worker(&h, "GET", "/prometheus/api/v1/label/job/values", Some("t")).await;
-    worker(&h, "GET", "/prometheus/api/v1/label/instance/values", Some("t")).await;
+    worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/label/instance/values",
+        Some("t"),
+    )
+    .await;
     let metric = h.module.request_metrics.request_duration.as_ref().unwrap();
     assert_eq!(
         metric
@@ -635,21 +995,43 @@ async fn route_label_is_the_mux_route_name() {
 #[tokio::test(flavor = "multi_thread")]
 async fn buildinfo_reports_the_live_config() {
     let h = harness_with(config("ingest_storage:\n  enabled: true\n  kafka:\n    address: localhost:9092\n    topic: t\n"), LimitsConfig::default(), "mimir", None, false);
-    let resp = external(&h, request("GET", "/prometheus/api/v1/status/buildinfo", None, None)).await;
+    let resp = external(
+        &h,
+        request("GET", "/prometheus/api/v1/status/buildinfo", None, None),
+    )
+    .await;
     assert_eq!(resp.status, 200);
-    assert!(resp.text().contains("\"ingest_storage\":\"true\""), "{}", resp.text());
+    assert!(
+        resp.text().contains("\"ingest_storage\":\"true\""),
+        "{}",
+        resp.text()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn lookback_delta_override_is_honoured_by_both_engines() {
     for engine in ["mimir", "prometheus"] {
-        let h = harness_with(MimirConfig::default(), LimitsConfig::default(), engine, None, false);
+        let h = harness_with(
+            MimirConfig::default(),
+            LimitsConfig::default(),
+            engine,
+            None,
+            false,
+        );
         let url = "/prometheus/api/v1/query?query=audit_counter%7Bjob%3D%22demo%22%7D&time=21";
         let default = worker(&h, "GET", url, Some("t")).await;
         assert_eq!(default.status, 200, "{engine}: {}", default.text());
-        assert!(default.text().contains("\"13\""), "{engine}: {}", default.text());
+        assert!(
+            default.text().contains("\"13\""),
+            "{engine}: {}",
+            default.text()
+        );
         let short = worker(&h, "GET", &format!("{url}&lookback_delta=1s"), Some("t")).await;
-        assert_eq!(short.text(), "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[]}}", "{engine}");
+        assert_eq!(
+            short.text(),
+            "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[]}}",
+            "{engine}"
+        );
         let bad = worker(&h, "GET", &format!("{url}&lookback_delta=x"), Some("t")).await;
         assert_eq!(bad.status, 400);
         assert_eq!(bad.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"error parsing lookback delta duration: cannot parse \\\"x\\\" to a valid duration\"}");
@@ -659,59 +1041,165 @@ async fn lookback_delta_override_is_honoured_by_both_engines() {
 #[tokio::test(flavor = "multi_thread")]
 async fn limit_truncates_query_results_with_warning() {
     let h = harness();
-    let resp = worker(&h, "GET", "/prometheus/api/v1/query?query=audit_counter&time=21&limit=1", Some("t")).await;
+    let resp = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/query?query=audit_counter&time=21&limit=1",
+        Some("t"),
+    )
+    .await;
     assert_eq!(
         resp.text(),
         "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{\"__name__\":\"audit_counter\",\"job\":\"demo\"},\"value\":[21,\"13\"]}]},\"warnings\":[\"results truncated due to limit\"]}"
     );
-    let range = worker(&h, "GET", "/prometheus/api/v1/query_range?query=audit_counter&start=1&end=2&step=1&limit=1", Some("t")).await;
-    assert!(range.text().contains("\"warnings\":[\"results truncated due to limit\"]"), "{}", range.text());
-    let bad = worker(&h, "GET", "/prometheus/api/v1/query?query=1&limit=abc", Some("t")).await;
+    let range = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/query_range?query=audit_counter&start=1&end=2&step=1&limit=1",
+        Some("t"),
+    )
+    .await;
+    assert!(
+        range
+            .text()
+            .contains("\"warnings\":[\"results truncated due to limit\"]"),
+        "{}",
+        range.text()
+    );
+    let bad = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/query?query=1&limit=abc",
+        Some("t"),
+    )
+    .await;
     assert_eq!(bad.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"limit\\\": strconv.Atoi: parsing \\\"abc\\\": invalid syntax\"}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn form_post_bodies_are_read_with_go_precedence() {
     let h = harness();
-    let form = |body: &str| Some(("application/x-www-form-urlencoded", body.as_bytes().to_vec()));
-    let query = capture(route_query_request(
-        Arc::clone(&h.module),
-        request("POST", "/prometheus/api/v1/query?query=2", Some("t"), form("query=1%2B1&time=21")),
-    ).await).await;
-    assert_eq!(query.text(), "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[21,\"2\"]}}");
-    let fmt = capture(route_query_request(
-        Arc::clone(&h.module),
-        request("POST", "/prometheus/api/v1/format_query", Some("t"), form("query=sum(up)")),
-    ).await).await;
+    let form = |body: &str| {
+        Some((
+            "application/x-www-form-urlencoded",
+            body.as_bytes().to_vec(),
+        ))
+    };
+    let query = capture(
+        route_query_request(
+            Arc::clone(&h.module),
+            request(
+                "POST",
+                "/prometheus/api/v1/query?query=2",
+                Some("t"),
+                form("query=1%2B1&time=21"),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        query.text(),
+        "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[21,\"2\"]}}"
+    );
+    let fmt = capture(
+        route_query_request(
+            Arc::clone(&h.module),
+            request(
+                "POST",
+                "/prometheus/api/v1/format_query",
+                Some("t"),
+                form("query=sum(up)"),
+            ),
+        )
+        .await,
+    )
+    .await;
     assert_eq!(fmt.text(), "{\"status\":\"success\",\"data\":\"sum(up)\"}");
-    let series = capture(route_query_request(
-        Arc::clone(&h.module),
-        request("POST", "/prometheus/api/v1/series", Some("t"), form("match%5B%5D=audit_counter%7Bjob%3D%22demo%22%7D")),
-    ).await).await;
-    assert_eq!(series.text(), "{\"status\":\"success\",\"data\":[{\"__name__\":\"audit_counter\",\"job\":\"demo\"}]}");
+    let series = capture(
+        route_query_request(
+            Arc::clone(&h.module),
+            request(
+                "POST",
+                "/prometheus/api/v1/series",
+                Some("t"),
+                form("match%5B%5D=audit_counter%7Bjob%3D%22demo%22%7D"),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        series.text(),
+        "{\"status\":\"success\",\"data\":[{\"__name__\":\"audit_counter\",\"job\":\"demo\"}]}"
+    );
 }
 
 #[tokio::test]
 async fn storage_errors_classify_as_internal_on_current_thread_runtime() {
-    let storage = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", Some("store-gateway unavailable"), false);
-    let resp = worker(&storage, "GET", "/prometheus/api/v1/query?query=audit_counter&time=21", Some("t")).await;
+    let storage = harness_with(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        Some("store-gateway unavailable"),
+        false,
+    );
+    let resp = worker(
+        &storage,
+        "GET",
+        "/prometheus/api/v1/query?query=audit_counter&time=21",
+        Some("t"),
+    )
+    .await;
     assert_eq!(resp.status, 500, "{}", resp.text());
-    assert!(resp.text().contains("\"errorType\":\"internal\""), "{}", resp.text());
+    assert!(
+        resp.text().contains("\"errorType\":\"internal\""),
+        "{}",
+        resp.text()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn query_errors_map_like_return_api_error() {
     let h = harness();
-    let parse = worker(&h, "GET", "/prometheus/api/v1/query?query=1+%2B&time=21", Some("t")).await;
+    let parse = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/query?query=1+%2B&time=21",
+        Some("t"),
+    )
+    .await;
     assert_eq!(parse.status, 400);
     assert_eq!(parse.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"query\\\": 1:4: parse error: unexpected end of input\"}");
-    let unclosed = worker(&h, "GET", "/prometheus/api/v1/query?query=sum(vector(1)&time=21", Some("t")).await;
+    let unclosed = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/query?query=sum(vector(1)&time=21",
+        Some("t"),
+    )
+    .await;
     assert_eq!(unclosed.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"query\\\": 1:14: parse error: unclosed left parenthesis\"}");
 
-    let storage = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", Some("store-gateway unavailable"), false);
-    let resp = worker(&storage, "GET", "/prometheus/api/v1/query?query=audit_counter&time=21", Some("t")).await;
+    let storage = harness_with(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        Some("store-gateway unavailable"),
+        false,
+    );
+    let resp = worker(
+        &storage,
+        "GET",
+        "/prometheus/api/v1/query?query=audit_counter&time=21",
+        Some("t"),
+    )
+    .await;
     assert_eq!(resp.status, 500, "{}", resp.text());
-    assert!(resp.text().contains("\"errorType\":\"internal\""), "{}", resp.text());
+    assert!(
+        resp.text().contains("\"errorType\":\"internal\""),
+        "{}",
+        resp.text()
+    );
 
     let limit = harness_with(
         MimirConfig::default(),
@@ -720,26 +1208,71 @@ async fn query_errors_map_like_return_api_error() {
         Some("the query exceeded the maximum number of series (limit: 1 series) (err-mimir-max-series-per-query)"),
         false,
     );
-    let resp = worker(&limit, "GET", "/prometheus/api/v1/query?query=audit_counter&time=21", Some("t")).await;
+    let resp = worker(
+        &limit,
+        "GET",
+        "/prometheus/api/v1/query?query=audit_counter&time=21",
+        Some("t"),
+    )
+    .await;
     assert_eq!(resp.status, 422, "{}", resp.text());
-    assert!(resp.text().contains("\"errorType\":\"execution\""), "{}", resp.text());
+    assert!(
+        resp.text().contains("\"errorType\":\"execution\""),
+        "{}",
+        resp.text()
+    );
 
-    let series = worker(&storage, "GET", "/prometheus/api/v1/series?match[]=audit_counter", Some("t")).await;
+    let series = worker(
+        &storage,
+        "GET",
+        "/prometheus/api/v1/series?match[]=audit_counter",
+        Some("t"),
+    )
+    .await;
     assert_eq!(series.status, 500, "{}", series.text());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn time_and_step_parameters_are_validated() {
     let h = harness();
-    let no_start = worker(&h, "GET", "/prometheus/api/v1/query_range?query=up&end=1&step=60", Some("t")).await;
+    let no_start = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/query_range?query=up&end=1&step=60",
+        Some("t"),
+    )
+    .await;
     assert_eq!(no_start.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"start\\\": cannot parse \\\"\\\" to a valid timestamp\"}");
-    let no_step = worker(&h, "GET", "/prometheus/api/v1/query_range?query=up&start=0&end=1", Some("t")).await;
+    let no_step = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/query_range?query=up&start=0&end=1",
+        Some("t"),
+    )
+    .await;
     assert_eq!(no_step.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"step\\\": cannot parse \\\"\\\" to a valid duration\"}");
-    let inf = worker(&h, "GET", "/prometheus/api/v1/query_range?query=up&start=0&end=1&step=Inf", Some("t")).await;
+    let inf = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/query_range?query=up&start=0&end=1&step=Inf",
+        Some("t"),
+    )
+    .await;
     assert_eq!(inf.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"step\\\": cannot parse \\\"Inf\\\" to a valid duration. It overflows int64\"}");
-    for path in ["labels", "label/job/values", "series?match[]=up&x=1", "query_exemplars?query=up&x=1"] {
+    for path in [
+        "labels",
+        "label/job/values",
+        "series?match[]=up&x=1",
+        "query_exemplars?query=up&x=1",
+    ] {
         let sep = if path.contains('?') { '&' } else { '?' };
-        let resp = worker(&h, "GET", &format!("/prometheus/api/v1/{path}{sep}start=garbage"), Some("t")).await;
+        let resp = worker(
+            &h,
+            "GET",
+            &format!("/prometheus/api/v1/{path}{sep}start=garbage"),
+            Some("t"),
+        )
+        .await;
         assert_eq!(resp.status, 400, "{path}");
         assert!(
             resp.text().contains("invalid parameter \\\"start\\\": invalid time value for 'start': cannot parse \\\"garbage\\\" to a valid timestamp"),
@@ -747,26 +1280,44 @@ async fn time_and_step_parameters_are_validated() {
             resp.text()
         );
     }
-    let timeout = worker(&h, "GET", "/prometheus/api/v1/query?query=1&timeout=0", Some("t")).await;
+    let timeout = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/query?query=1&timeout=0",
+        Some("t"),
+    )
+    .await;
     assert_eq!(timeout.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"timeout\\\": timeout must be positive, got 0s\"}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn empty_matchers_are_rejected() {
     let h = harness();
-    for path in ["series?match[]=%7Bfoo%3D%22%22%7D", "labels?match[]=%7B__name__%3D~%22.*%22%7D"] {
+    for path in [
+        "series?match[]=%7Bfoo%3D%22%22%7D",
+        "labels?match[]=%7B__name__%3D~%22.*%22%7D",
+    ] {
         let resp = worker(&h, "GET", &format!("/prometheus/api/v1/{path}"), Some("t")).await;
         assert_eq!(resp.status, 400, "{path}");
-        assert!(resp.text().contains("match[] must contain at least one non-empty matcher"), "{}", resp.text());
+        assert!(
+            resp.text()
+                .contains("match[] must contain at least one non-empty matcher"),
+            "{}",
+            resp.text()
+        );
     }
 }
 
 #[test]
 fn exemplars_use_prometheus_json_shape() {
     let series = mimir_proto::cortexpb::TimeSeries {
-        labels: vec![mimir_proto::cortexpb::LabelPair::from_strs("__name__", "up")],
+        labels: vec![mimir_proto::cortexpb::LabelPair::from_strs(
+            "__name__", "up",
+        )],
         exemplars: vec![mimir_proto::cortexpb::Exemplar {
-            labels: vec![mimir_proto::cortexpb::LabelPair::from_strs("trace_id", "abc")],
+            labels: vec![mimir_proto::cortexpb::LabelPair::from_strs(
+                "trace_id", "abc",
+            )],
             value: 1.5,
             timestamp_ms: 1_600_000_000_123,
         }],
@@ -781,7 +1332,13 @@ fn exemplars_use_prometheus_json_shape() {
 #[tokio::test(flavor = "multi_thread")]
 async fn exemplars_without_selectors_answer_no_content() {
     let h = harness();
-    let resp = worker(&h, "GET", "/prometheus/api/v1/query_exemplars?query=1", Some("t")).await;
+    let resp = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/query_exemplars?query=1",
+        Some("t"),
+    )
+    .await;
     assert_eq!(resp.status, 204);
     assert!(resp.body.is_empty());
 }
@@ -789,11 +1346,29 @@ async fn exemplars_without_selectors_answer_no_content() {
 #[tokio::test(flavor = "multi_thread")]
 async fn metadata_parse_errors_use_the_metadata_error_body() {
     let h = harness();
-    let resp = worker(&h, "GET", "/prometheus/api/v1/metadata?limit=abc", Some("t")).await;
+    let resp = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/metadata?limit=abc",
+        Some("t"),
+    )
+    .await;
     assert_eq!(resp.status, 400);
-    assert_eq!(resp.text(), "{\"status\":\"error\",\"error\":\"limit must be a number\"}");
-    let resp = worker(&h, "GET", "/prometheus/api/v1/metadata?limit_per_metric=1.5", Some("t")).await;
-    assert_eq!(resp.text(), "{\"status\":\"error\",\"error\":\"limit_per_metric must be a number\"}");
+    assert_eq!(
+        resp.text(),
+        "{\"status\":\"error\",\"error\":\"limit must be a number\"}"
+    );
+    let resp = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/metadata?limit_per_metric=1.5",
+        Some("t"),
+    )
+    .await;
+    assert_eq!(
+        resp.text(),
+        "{\"status\":\"error\",\"error\":\"limit_per_metric must be a number\"}"
+    );
     let ok = worker(&h, "GET", "/prometheus/api/v1/metadata", Some("t")).await;
     assert_eq!(ok.text(), "{\"status\":\"success\",\"data\":{}}");
 }
@@ -805,25 +1380,48 @@ fn native_histograms_are_encoded_like_json_codec() {
         schema: 0,
         count: 2.0,
         sum: 1.5,
-        positive_spans: vec![HistogramSpan { offset: 0, length: 1 }],
+        positive_spans: vec![HistogramSpan {
+            offset: 0,
+            length: 1,
+        }],
         positive_buckets: vec![2.0],
         ..FloatHistogram::default()
     };
     let mut out = String::new();
-    json::write_sample(&mut out, &Labels::from_strings(&["__name__", "h"]), 1_500, 0.0, Some(&h));
+    json::write_sample(
+        &mut out,
+        &Labels::from_strings(&["__name__", "h"]),
+        1_500,
+        0.0,
+        Some(&h),
+    );
     assert_eq!(
         out,
         "{\"metric\":{\"__name__\":\"h\"},\"histogram\":[1.500,{\"count\":\"2\",\"sum\":\"1.5\",\"buckets\":[[0,\"0.5\",\"1\",\"2\"]]}]}"
     );
     let mut matrix = String::new();
-    json::write_series(&mut matrix, &Labels::from_strings(&["a", "b"]), std::iter::empty(), [(2_000, &h)].into_iter());
-    assert!(matrix.starts_with("{\"metric\":{\"a\":\"b\"},\"histograms\":[[2,{"), "{matrix}");
+    json::write_series(
+        &mut matrix,
+        &Labels::from_strings(&["a", "b"]),
+        std::iter::empty(),
+        [(2_000, &h)].into_iter(),
+    );
+    assert!(
+        matrix.starts_with("{\"metric\":{\"a\":\"b\"},\"histograms\":[[2,{"),
+        "{matrix}"
+    );
 }
 
 #[test]
 fn float_strings_follow_go_formatting() {
-    assert_eq!(json::scalar(21_000, 1.2e-12).unwrap(), "[21,\"0.0000000000012\"]");
-    assert_eq!(json::scalar(21_000, 1.2e21).unwrap(), "[21,\"1200000000000000000000\"]");
+    assert_eq!(
+        json::scalar(21_000, 1.2e-12).unwrap(),
+        "[21,\"0.0000000000012\"]"
+    );
+    assert_eq!(
+        json::scalar(21_000, 1.2e21).unwrap(),
+        "[21,\"1200000000000000000000\"]"
+    );
     assert_eq!(json::scalar(21_000, f64::NAN).unwrap(), "[21,\"NaN\"]");
     let mut out = String::new();
     json::write_marshal_float(&mut out, 1.2e-7);
@@ -834,53 +1432,141 @@ fn float_strings_follow_go_formatting() {
     let mut ts = String::new();
     json::write_timestamp(&mut ts, -1_500);
     assert_eq!(ts, "-1.500");
-    assert_eq!(json::string("a<b>&\u{2028}\u{1}", json::Escape::Jsoniter), "\"a\\u003cb\\u003e\\u0026\\u2028\\u0001\"");
+    assert_eq!(
+        json::string("a<b>&\u{2028}\u{1}", json::Escape::Jsoniter),
+        "\"a\\u003cb\\u003e\\u0026\\u2028\\u0001\""
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn format_query_uses_the_mimir_function_registry() {
     let h = harness();
-    let resp = worker(&h, "GET", "/prometheus/api/v1/format_query?query=holt_winters(up%5B5m%5D%2C0.2%2C0.4)", Some("t")).await;
+    let resp = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/format_query?query=holt_winters(up%5B5m%5D%2C0.2%2C0.4)",
+        Some("t"),
+    )
+    .await;
     assert_eq!(resp.status, 200, "{}", resp.text());
-    assert_eq!(resp.text(), "{\"status\":\"success\",\"data\":\"double_exponential_smoothing(up[5m], 0.2, 0.4)\"}");
+    assert_eq!(
+        resp.text(),
+        "{\"status\":\"success\",\"data\":\"double_exponential_smoothing(up[5m], 0.2, 0.4)\"}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cardinality_routes_check_tenant_limits_and_decode_requests() {
     let h = harness();
-    let disabled = worker(&h, "GET", "/prometheus/api/v1/cardinality/label_names", Some("t")).await;
+    let disabled = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/cardinality/label_names",
+        Some("t"),
+    )
+    .await;
     assert_eq!(disabled.status, 400);
-    assert_eq!(disabled.text(), "cardinality analysis is disabled for the tenant: t\n");
+    assert_eq!(
+        disabled.text(),
+        "cardinality analysis is disabled for the tenant: t\n"
+    );
 
     let mut limits = LimitsConfig::default();
     limits.cardinality_analysis_enabled = true;
     limits.cardinality_analysis_max_results = 10;
     let enabled = harness_with(MimirConfig::default(), limits, "mimir", None, false);
-    let bad_limit = worker(&enabled, "GET", "/prometheus/api/v1/cardinality/label_names?limit=x", Some("t")).await;
-    assert_eq!(bad_limit.text(), "strconv.Atoi: parsing \"x\": invalid syntax\n");
-    let too_big = worker(&enabled, "GET", "/prometheus/api/v1/cardinality/label_names?limit=11", Some("t")).await;
-    assert_eq!(too_big.text(), "'limit' param cannot be greater than '10'\n");
-    let no_names = worker(&enabled, "POST", "/prometheus/api/v1/cardinality/label_values", Some("t")).await;
+    let bad_limit = worker(
+        &enabled,
+        "GET",
+        "/prometheus/api/v1/cardinality/label_names?limit=x",
+        Some("t"),
+    )
+    .await;
+    assert_eq!(
+        bad_limit.text(),
+        "strconv.Atoi: parsing \"x\": invalid syntax\n"
+    );
+    let too_big = worker(
+        &enabled,
+        "GET",
+        "/prometheus/api/v1/cardinality/label_names?limit=11",
+        Some("t"),
+    )
+    .await;
+    assert_eq!(
+        too_big.text(),
+        "'limit' param cannot be greater than '10'\n"
+    );
+    let no_names = worker(
+        &enabled,
+        "POST",
+        "/prometheus/api/v1/cardinality/label_values",
+        Some("t"),
+    )
+    .await;
     assert_eq!(no_names.text(), "'label_names[]' param is required\n");
-    let no_selector = worker(&enabled, "GET", "/prometheus/api/v1/cardinality/active_series", Some("t")).await;
+    let no_selector = worker(
+        &enabled,
+        "GET",
+        "/prometheus/api/v1/cardinality/active_series",
+        Some("t"),
+    )
+    .await;
     assert_eq!(no_selector.text(), "missing 'selector' parameter\n");
-    let bad_count = worker(&enabled, "GET", "/prometheus/api/v1/cardinality/label_names?count_method=x", Some("t")).await;
-    assert_eq!(bad_count.text(), "invalid 'count_method' param 'x'. valid options are: [active,inmemory]\n");
+    let bad_count = worker(
+        &enabled,
+        "GET",
+        "/prometheus/api/v1/cardinality/label_names?count_method=x",
+        Some("t"),
+    )
+    .await;
+    assert_eq!(
+        bad_count.text(),
+        "invalid 'count_method' param 'x'. valid options are: [active,inmemory]\n"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn search_routes_are_feature_gated() {
     let h = harness();
-    let disabled = worker(&h, "GET", "/prometheus/api/v1/search/label_names", Some("t")).await;
+    let disabled = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/search/label_names",
+        Some("t"),
+    )
+    .await;
     assert_eq!(disabled.status, 404);
     assert_eq!(disabled.text(), "{\"status\":\"error\",\"errorType\":\"feature_not_enabled\",\"error\":\"the experimental search API is not enabled\"}\n");
-    let enabled = harness_with(config("querier:\n  experimental_search_api_enabled: true\n"), LimitsConfig::default(), "mimir", None, false);
-    let missing_label = worker(&enabled, "GET", "/prometheus/api/v1/search/label_values", Some("t")).await;
+    let enabled = harness_with(
+        config("querier:\n  experimental_search_api_enabled: true\n"),
+        LimitsConfig::default(),
+        "mimir",
+        None,
+        false,
+    );
+    let missing_label = worker(
+        &enabled,
+        "GET",
+        "/prometheus/api/v1/search/label_values",
+        Some("t"),
+    )
+    .await;
     assert_eq!(missing_label.status, 400);
     assert_eq!(missing_label.text(), "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"missing required parameter \\\"label\\\"\"}\n");
-    let unsupported = worker(&enabled, "GET", "/prometheus/api/v1/search/metric_names", Some("t")).await;
+    let unsupported = worker(
+        &enabled,
+        "GET",
+        "/prometheus/api/v1/search/metric_names",
+        Some("t"),
+    )
+    .await;
     assert_eq!(unsupported.status, 500);
-    assert!(unsupported.text().contains("\"errorType\":\"internal\""), "{}", unsupported.text());
+    assert!(
+        unsupported.text().contains("\"errorType\":\"internal\""),
+        "{}",
+        unsupported.text()
+    );
 }
 
 pub(super) fn read_request(response_types: Vec<i32>) -> Vec<u8> {
@@ -898,48 +1584,92 @@ pub(super) fn read_request(response_types: Vec<i32>) -> Vec<u8> {
         }],
         accepted_response_types: response_types,
     };
-    snap::raw::Encoder::new().compress_vec(&request.encode_to_vec()).unwrap()
+    snap::raw::Encoder::new()
+        .compress_vec(&request.encode_to_vec())
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn remote_read_serves_samples_and_streamed_chunks() {
     let h = harness();
-    let empty = capture(route_query_request(
-        Arc::clone(&h.module),
-        request("POST", "/prometheus/api/v1/read", Some("t"), Some(("application/x-protobuf", vec![0]))),
-    ).await).await;
+    let empty = capture(
+        route_query_request(
+            Arc::clone(&h.module),
+            request(
+                "POST",
+                "/prometheus/api/v1/read",
+                Some("t"),
+                Some(("application/x-protobuf", vec![0])),
+            ),
+        )
+        .await,
+    )
+    .await;
     assert_eq!(empty.status, 200, "{}", empty.text());
     assert_eq!(empty.content_type(), "application/x-protobuf");
     assert_eq!(empty.headers.get("content-encoding").unwrap(), "snappy");
     assert_eq!(empty.body, vec![0]);
 
-    let samples = capture(route_query_request(
-        Arc::clone(&h.module),
-        request("POST", "/prometheus/api/v1/read", Some("t"), Some(("application/x-protobuf", read_request(vec![0])))),
-    ).await).await;
+    let samples = capture(
+        route_query_request(
+            Arc::clone(&h.module),
+            request(
+                "POST",
+                "/prometheus/api/v1/read",
+                Some("t"),
+                Some(("application/x-protobuf", read_request(vec![0]))),
+            ),
+        )
+        .await,
+    )
+    .await;
     assert_eq!(samples.status, 200, "{}", samples.text());
-    let decoded = snap::raw::Decoder::new().decompress_vec(&samples.body).unwrap();
+    let decoded = snap::raw::Decoder::new()
+        .decompress_vec(&samples.body)
+        .unwrap();
     let response = mimir_querier::remote_read::ReadResponse::decode(decoded.as_slice()).unwrap();
     assert_eq!(response.results.len(), 1);
     assert_eq!(response.results[0].timeseries.len(), 1);
     assert_eq!(response.results[0].timeseries[0].samples[0].value, 13.0);
 
-    let streamed = capture(route_query_request(
-        Arc::clone(&h.module),
-        request("POST", "/prometheus/api/v1/read", Some("t"), Some(("application/x-protobuf", read_request(vec![1])))),
-    ).await).await;
+    let streamed = capture(
+        route_query_request(
+            Arc::clone(&h.module),
+            request(
+                "POST",
+                "/prometheus/api/v1/read",
+                Some("t"),
+                Some(("application/x-protobuf", read_request(vec![1]))),
+            ),
+        )
+        .await,
+    )
+    .await;
     assert_eq!(streamed.status, 200, "{}", streamed.text());
-    assert_eq!(streamed.content_type(), mimir_querier::api::CONTENT_TYPE_REMOTE_READ_STREAMED_CHUNKS);
+    assert_eq!(
+        streamed.content_type(),
+        mimir_querier::api::CONTENT_TYPE_REMOTE_READ_STREAMED_CHUNKS
+    );
     let frames = mimir_querier::remote_read::read_chunked_frames(&streamed.body, 1 << 20).unwrap();
     assert_eq!(frames.len(), 1);
-    let frame = mimir_querier::remote_read::ChunkedReadResponse::decode(frames[0].as_slice()).unwrap();
+    let frame =
+        mimir_querier::remote_read::ChunkedReadResponse::decode(frames[0].as_slice()).unwrap();
     assert_eq!(frame.chunked_series.len(), 1);
     assert_eq!(frame.chunked_series[0].chunks.len(), 1);
 
-    let garbage = capture(route_query_request(
-        Arc::clone(&h.module),
-        request("POST", "/prometheus/api/v1/read", Some("t"), Some(("application/x-protobuf", b"zz".to_vec()))),
-    ).await).await;
+    let garbage = capture(
+        route_query_request(
+            Arc::clone(&h.module),
+            request(
+                "POST",
+                "/prometheus/api/v1/read",
+                Some("t"),
+                Some(("application/x-protobuf", b"zz".to_vec())),
+            ),
+        )
+        .await,
+    )
+    .await;
     assert_eq!(garbage.status, 400);
     assert_eq!(garbage.content_type(), "text/plain; charset=utf-8");
 }
@@ -950,9 +1680,24 @@ async fn label_values_unescape_utf8_names_and_series_rejects_delete() {
     assert_eq!(labels::unescape_name("U__a__b"), "a_b");
     assert_eq!(labels::unescape_name("U__bad_zz_"), "U__bad_zz_");
     let h = harness();
-    let resp = worker(&h, "GET", "/prometheus/api/v1/label/U__job/values", Some("t")).await;
-    assert_eq!(resp.text(), "{\"status\":\"success\",\"data\":[\"demo\",\"other\"]}");
-    let delete = worker(&h, "DELETE", "/prometheus/api/v1/series?match[]=up", Some("t")).await;
+    let resp = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/label/U__job/values",
+        Some("t"),
+    )
+    .await;
+    assert_eq!(
+        resp.text(),
+        "{\"status\":\"success\",\"data\":[\"demo\",\"other\"]}"
+    );
+    let delete = worker(
+        &h,
+        "DELETE",
+        "/prometheus/api/v1/series?match[]=up",
+        Some("t"),
+    )
+    .await;
     assert_eq!(delete.status, 405);
     assert_eq!(delete.text(), "Method Not Allowed\n");
 }
@@ -960,18 +1705,37 @@ async fn label_values_unescape_utf8_names_and_series_rejects_delete() {
 #[test]
 fn form_values_follow_net_http_semantics() {
     let mut headers = HeaderMap::new();
-    headers.insert("content-type", "application/x-www-form-urlencoded; charset=utf-8".parse().unwrap());
-    let form = form::Form::parse(&axum::http::Method::POST, &headers, Some("a=query&b=%zz&a=q2"), b"a=body");
+    headers.insert(
+        "content-type",
+        "application/x-www-form-urlencoded; charset=utf-8"
+            .parse()
+            .unwrap(),
+    );
+    let form = form::Form::parse(
+        &axum::http::Method::POST,
+        &headers,
+        Some("a=query&b=%zz&a=q2"),
+        b"a=body",
+    );
     assert_eq!(form.all("a"), vec!["body", "query", "q2"]);
     assert_eq!(form.get("b"), "");
     assert_eq!(form.error.as_deref(), Some("invalid URL escape \"%zz\""));
     let get = form::Form::parse(&axum::http::Method::GET, &headers, Some("a=1"), b"a=body");
     assert_eq!(get.get("a"), "1");
     assert_eq!(form::parse_time("1.5").unwrap(), 1_500);
-    assert_eq!(form::parse_time("-292273086-05-16T16:47:06Z").unwrap(), form::MIN_TIME_MS);
+    assert_eq!(
+        form::parse_time("-292273086-05-16T16:47:06Z").unwrap(),
+        form::MIN_TIME_MS
+    );
     assert_eq!(form::parse_duration("1m30s").unwrap(), 90_000_000_000);
-    assert_eq!(path_join(&["", "/prometheus", "/api/v1"]), "/prometheus/api/v1");
-    assert_eq!(path_join(&["/base/", "prom/", "/api/v1"]), "/base/prom/api/v1");
+    assert_eq!(
+        path_join(&["", "/prometheus", "/api/v1"]),
+        "/prometheus/api/v1"
+    );
+    assert_eq!(
+        path_join(&["/base/", "prom/", "/api/v1"]),
+        "/base/prom/api/v1"
+    );
 }
 
 mod search_handler {
@@ -980,8 +1744,8 @@ mod search_handler {
     use mimir_proto::cortexpb::metric_metadata::MetricType;
     use mimir_proto::cortexpb::MetricMetadata;
     use mimir_storage::lazyquery::{
-        MetricMetadataFetcher, SearchHints, SearchParams, SearchQuerier, SearchResult, SearchResultSet,
-        VecSearchResultSet,
+        MetricMetadataFetcher, SearchHints, SearchParams, SearchQuerier, SearchResult,
+        SearchResultSet, VecSearchResultSet,
     };
 
     use super::*;
@@ -1023,15 +1787,35 @@ mod search_handler {
             Some(self)
         }
         fn as_metadata_fetcher(&self) -> Option<&dyn MetricMetadataFetcher> {
-            self.0.metadata.as_ref().map(|_| self as &dyn MetricMetadataFetcher)
+            self.0
+                .metadata
+                .as_ref()
+                .map(|_| self as &dyn MetricMetadataFetcher)
         }
-        fn select(&self, _: &LazyContext, _: bool, _: Option<&SelectHints>, _: &[LabelMatcher]) -> Box<dyn SeriesSet> {
+        fn select(
+            &self,
+            _: &LazyContext,
+            _: bool,
+            _: Option<&SelectHints>,
+            _: &[LabelMatcher],
+        ) -> Box<dyn SeriesSet> {
             Box::new(ConcreteSeriesSet::from_sorted_series(Vec::new()))
         }
-        fn label_values(&self, _: &LazyContext, _: &str, _: Option<&LabelHints>, _: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+        fn label_values(
+            &self,
+            _: &LazyContext,
+            _: &str,
+            _: Option<&LabelHints>,
+            _: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
             Ok((Vec::new(), Annotations::new()))
         }
-        fn label_names(&self, _: &LazyContext, _: Option<&LabelHints>, _: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+        fn label_names(
+            &self,
+            _: &LazyContext,
+            _: Option<&LabelHints>,
+            _: &[LabelMatcher],
+        ) -> Result<(Vec<String>, Annotations), String> {
             Ok((Vec::new(), Annotations::new()))
         }
         fn close(&self) -> Result<(), String> {
@@ -1040,20 +1824,41 @@ mod search_handler {
     }
 
     impl SearchQuerier for SearchFake {
-        fn search_label_names(&self, _: &LazyContext, _: Option<&SearchParams>, hints: Option<&SearchHints>, _: &[LabelMatcher]) -> Box<dyn SearchResultSet> {
+        fn search_label_names(
+            &self,
+            _: &LazyContext,
+            _: Option<&SearchParams>,
+            hints: Option<&SearchHints>,
+            _: &[LabelMatcher],
+        ) -> Box<dyn SearchResultSet> {
             self.set(hints)
         }
-        fn search_label_values(&self, _: &LazyContext, name: &str, _: Option<&SearchParams>, hints: Option<&SearchHints>, _: &[LabelMatcher]) -> Box<dyn SearchResultSet> {
+        fn search_label_values(
+            &self,
+            _: &LazyContext,
+            name: &str,
+            _: Option<&SearchParams>,
+            hints: Option<&SearchHints>,
+            _: &[LabelMatcher],
+        ) -> Box<dyn SearchResultSet> {
             *self.0.last_name.lock().unwrap() = Some(name.to_string());
             self.set(hints)
         }
     }
 
     impl MetricMetadataFetcher for SearchFake {
-        fn fetch_metric_metadata(&self, _: &LazyContext, names: &[String], _: &[Vec<LabelMatcher>]) -> Result<BTreeMap<String, MetricMetadata>, String> {
+        fn fetch_metric_metadata(
+            &self,
+            _: &LazyContext,
+            names: &[String],
+            _: &[Vec<LabelMatcher>],
+        ) -> Result<BTreeMap<String, MetricMetadata>, String> {
             self.0.fetched.lock().unwrap().push(names.to_vec());
             let md = self.0.metadata.clone().unwrap_or_default();
-            Ok(names.iter().filter_map(|n| md.get(n).map(|m| (n.clone(), m.clone()))).collect())
+            Ok(names
+                .iter()
+                .filter_map(|n| md.get(n).map(|m| (n.clone(), m.clone())))
+                .collect())
         }
     }
 
@@ -1083,11 +1888,20 @@ mod search_handler {
     }
 
     async fn get(fixture: &Arc<Fixture>, uri: &str) -> Captured {
-        worker(&search(fixture), "GET", &format!("/prometheus/api/v1/search/{uri}"), Some("test")).await
+        worker(
+            &search(fixture),
+            "GET",
+            &format!("/prometheus/api/v1/search/{uri}"),
+            Some("test"),
+        )
+        .await
     }
 
     fn lines(c: &Captured) -> Vec<serde_json::Value> {
-        c.text().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        c.text()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
     }
 
     // Upstream: pkg/querier/search_handler_test.go::TestSearchLabelNamesHandler_HappyPath
@@ -1100,7 +1914,10 @@ mod search_handler {
         let c = get(&fixture, "label_names").await;
         assert_eq!(c.status, 200);
         assert_eq!(c.content_type(), "application/x-ndjson; charset=utf-8");
-        assert_eq!(c.headers.get("X-Mimir-Stream-Grpc-Response").unwrap(), "true");
+        assert_eq!(
+            c.headers.get("X-Mimir-Stream-Grpc-Response").unwrap(),
+            "true"
+        );
         assert_eq!(
             c.text(),
             "{\"results\":[{\"name\":\"a\"},{\"name\":\"b\"}]}\n{\"status\":\"success\",\"has_more\":false,\"returned\":2}\n"
@@ -1144,7 +1961,11 @@ mod search_handler {
         });
         let c = get(&fixture, "label_names?limit=2").await;
         let l = lines(&c);
-        assert_eq!(l[0]["results"].as_array().unwrap().len(), 2, "probe record is dropped");
+        assert_eq!(
+            l[0]["results"].as_array().unwrap().len(),
+            2,
+            "probe record is dropped"
+        );
         assert_eq!(l[1]["has_more"], true);
         assert_eq!(l[1]["returned"], 2);
 
@@ -1161,12 +1982,21 @@ mod search_handler {
     async fn label_names_no_results_and_hints_limit_probe() {
         let fixture = Arc::new(Fixture::default());
         let c = get(&fixture, "label_names?limit=10").await;
-        assert_eq!(c.text(), "{\"status\":\"success\",\"has_more\":false,\"returned\":0}\n");
+        assert_eq!(
+            c.text(),
+            "{\"status\":\"success\",\"has_more\":false,\"returned\":0}\n"
+        );
         assert_eq!(c.content_type(), "application/x-ndjson; charset=utf-8");
         get(&fixture, "label_names?limit=50").await;
-        assert_eq!(fixture.last_hints.lock().unwrap().as_ref().unwrap().limit, 51);
+        assert_eq!(
+            fixture.last_hints.lock().unwrap().as_ref().unwrap().limit,
+            51
+        );
         get(&fixture, "label_names?limit=0").await;
-        assert_eq!(fixture.last_hints.lock().unwrap().as_ref().unwrap().limit, 0);
+        assert_eq!(
+            fixture.last_hints.lock().unwrap().as_ref().unwrap().limit,
+            0
+        );
     }
 
     // Upstream: TestSearchLabelNamesHandler_WarningsRideOnTrailer / HasMoreWhenClampFires / UnrelatedLimitErrorDoesNotFlipHasMore
@@ -1183,11 +2013,16 @@ mod search_handler {
 
         for (uri, flag) in [
             ("label_names?limit=10000", "querier.max-label-names-limit"),
-            ("label_values?label=instance&limit=10000", "querier.max-label-values-limit"),
+            (
+                "label_values?label=instance&limit=10000",
+                "querier.max-label-values-limit",
+            ),
         ] {
             let fixture = Arc::new(Fixture {
                 results: values(&["a", "b", "c", "d", "e"]),
-                warnings: vec![mimir_querier::querier::new_max_limit_error(10_000, 5, flag).to_string()],
+                warnings: vec![
+                    mimir_querier::querier::new_max_limit_error(10_000, 5, flag).to_string()
+                ],
                 ..Fixture::default()
             });
             let l = lines(&get(&fixture, uri).await);
@@ -1198,7 +2033,12 @@ mod search_handler {
 
         let fixture = Arc::new(Fixture {
             results: values(&["a", "b", "c", "d", "e"]),
-            warnings: vec![mimir_querier::querier::new_max_limit_error(10_000, 5, "querier.max-series-query-limit").to_string()],
+            warnings: vec![mimir_querier::querier::new_max_limit_error(
+                10_000,
+                5,
+                "querier.max-series-query-limit",
+            )
+            .to_string()],
             ..Fixture::default()
         });
         let l = lines(&get(&fixture, "label_names?limit=10000").await);
@@ -1232,7 +2072,10 @@ mod search_handler {
         assert_eq!(c.status, 500);
         assert_eq!(c.content_type(), "application/json");
         assert!(c.headers.get("X-Mimir-Stream-Grpc-Response").is_none());
-        assert_eq!(c.text(), "{\"status\":\"error\",\"errorType\":\"internal\",\"error\":\"pre-flush boom\"}\n");
+        assert_eq!(
+            c.text(),
+            "{\"status\":\"error\",\"errorType\":\"internal\",\"error\":\"pre-flush boom\"}\n"
+        );
 
         let fixture = Arc::new(Fixture {
             err: Some("context canceled".into()),
@@ -1256,7 +2099,10 @@ mod search_handler {
         assert_eq!(lines(&c)[0]["results"][0]["value"], "prod");
         let c = get(&fixture, "metric_names").await;
         assert_eq!(c.status, 200);
-        assert_eq!(fixture.last_name.lock().unwrap().as_deref(), Some("__name__"));
+        assert_eq!(
+            fixture.last_name.lock().unwrap().as_deref(),
+            Some("__name__")
+        );
         assert_eq!(lines(&c)[0]["results"][0]["name"], "prod");
     }
 
@@ -1279,12 +2125,25 @@ mod search_handler {
             c.text(),
             "{\"results\":[{\"name\":\"latency_bucket\",\"type\":\"histogram\",\"help\":\"Latency <ms> & more\",\"unit\":\"seconds\"},{\"name\":\"other\"}]}\n{\"status\":\"success\",\"has_more\":false,\"returned\":2}\n"
         );
-        assert_eq!(*fixture.fetched.lock().unwrap(), vec![vec!["latency_bucket", "latency", "other"]]);
+        assert_eq!(
+            *fixture.fetched.lock().unwrap(),
+            vec![vec!["latency_bucket", "latency", "other"]]
+        );
 
         let c = get(&fixture, "metric_names").await;
-        assert!(!c.text().contains("histogram"), "metadata is only fetched with include_metadata=true");
-        let c = get(&fixture, "label_values?label=__name__&include_metadata=true").await;
-        assert!(!c.text().contains("histogram"), "label_values is never enriched");
+        assert!(
+            !c.text().contains("histogram"),
+            "metadata is only fetched with include_metadata=true"
+        );
+        let c = get(
+            &fixture,
+            "label_values?label=__name__&include_metadata=true",
+        )
+        .await;
+        assert!(
+            !c.text().contains("histogram"),
+            "label_values is never enriched"
+        );
         assert_eq!(fixture.fetched.lock().unwrap().len(), 1);
         let c = get(&fixture, "metric_names?include_metadata=maybe").await;
         assert_eq!(c.status, 400);
@@ -1293,8 +2152,21 @@ mod search_handler {
     // Upstream: searcherForRequest type-assertion failure
     #[tokio::test(flavor = "multi_thread")]
     async fn queryable_without_search_is_a_server_error() {
-        let h = harness_full(config("querier:\n  experimental_search_api_enabled: true\n"), LimitsConfig::default(), "mimir", None, false, true);
-        let c = worker(&h, "GET", "/prometheus/api/v1/search/label_names", Some("test")).await;
+        let h = harness_full(
+            config("querier:\n  experimental_search_api_enabled: true\n"),
+            LimitsConfig::default(),
+            "mimir",
+            None,
+            false,
+            true,
+        );
+        let c = worker(
+            &h,
+            "GET",
+            "/prometheus/api/v1/search/label_names",
+            Some("test"),
+        )
+        .await;
         assert_eq!(c.status, 500);
         assert_eq!(
             c.text(),
@@ -1307,7 +2179,13 @@ mod search_handler {
 #[tokio::test(flavor = "multi_thread")]
 async fn query_range_rejects_sub_millisecond_step() {
     for engine in ["mimir", "prometheus"] {
-        let h = harness_with(MimirConfig::default(), LimitsConfig::default(), engine, None, false);
+        let h = harness_with(
+            MimirConfig::default(),
+            LimitsConfig::default(),
+            engine,
+            None,
+            false,
+        );
         let resp = worker(
             &h,
             "GET",
@@ -1328,7 +2206,13 @@ async fn query_range_rejects_sub_millisecond_step() {
 #[tokio::test(flavor = "multi_thread")]
 async fn query_engine_fallback_runs_classic_on_unsupported_and_forced_header() {
     let make_harness = |fallback: bool| {
-        let base = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", None, false);
+        let base = harness_with(
+            MimirConfig::default(),
+            LimitsConfig::default(),
+            "mimir",
+            None,
+            false,
+        );
         let mut streaming_opts = mimir_streamingpromql::EngineOptions::default();
         streaming_opts.lookback_delta_ms = 300_000;
         let streaming = mimir_streamingpromql::Engine::new(
@@ -1361,8 +2245,15 @@ async fn query_engine_fallback_runs_classic_on_unsupported_and_forced_header() {
         Some("test"),
     )
     .await;
-    assert_eq!(err_resp.status, 400, "expected error without fallback: {}", err_resp.text());
-    assert!(err_resp.text().contains("not supported by streaming engine"));
+    assert_eq!(
+        err_resp.status,
+        400,
+        "expected error without fallback: {}",
+        err_resp.text()
+    );
+    assert!(err_resp
+        .text()
+        .contains("not supported by streaming engine"));
 
     let with_fallback = make_harness(true);
     let ok_instant = worker(
@@ -1372,7 +2263,12 @@ async fn query_engine_fallback_runs_classic_on_unsupported_and_forced_header() {
         Some("test"),
     )
     .await;
-    assert_eq!(ok_instant.status, 200, "instant fallback failed: {}", ok_instant.text());
+    assert_eq!(
+        ok_instant.status,
+        200,
+        "instant fallback failed: {}",
+        ok_instant.text()
+    );
     assert!(ok_instant.text().contains("\"status\":\"success\""));
 
     let ok_range = worker(
@@ -1382,23 +2278,44 @@ async fn query_engine_fallback_runs_classic_on_unsupported_and_forced_header() {
         Some("test"),
     )
     .await;
-    assert_eq!(ok_range.status, 200, "range fallback failed: {}", ok_range.text());
+    assert_eq!(
+        ok_range.status,
+        200,
+        "range fallback failed: {}",
+        ok_range.text()
+    );
     assert!(ok_range.text().contains("\"status\":\"success\""));
 
     // Explicit header forces fallback even for supported expressions.
-    let mut forced_req = request("GET", "/prometheus/api/v1/query?query=up&time=21", Some("test"), None);
+    let mut forced_req = request(
+        "GET",
+        "/prometheus/api/v1/query?query=up&time=21",
+        Some("test"),
+        None,
+    );
     forced_req.headers_mut().insert(
         mimir_streamingpromql::compat::FORCE_FALLBACK_HEADER_NAME,
         axum::http::HeaderValue::from_static("true"),
     );
-    let forced_resp = capture(route_query_request(Arc::clone(&with_fallback.module), forced_req).await).await;
-    assert_eq!(forced_resp.status, 200, "forced fallback failed: {}", forced_resp.text());
+    let forced_resp =
+        capture(route_query_request(Arc::clone(&with_fallback.module), forced_req).await).await;
+    assert_eq!(
+        forced_resp.status,
+        200,
+        "forced fallback failed: {}",
+        forced_resp.text()
+    );
 
     let families = with_fallback.registry.gather();
     let unsupported_total: f64 = families
         .iter()
         .find(|f| f.get_name() == "cortex_mimir_query_engine_unsupported_queries_total")
-        .map(|f| f.get_metric().iter().map(|m| m.get_counter().get_value()).sum())
+        .map(|f| {
+            f.get_metric()
+                .iter()
+                .map(|m| m.get_counter().get_value())
+                .sum()
+        })
         .unwrap_or(0.0);
     assert!(
         unsupported_total >= 3.0,
@@ -1426,11 +2343,17 @@ fn only_the_typed_not_supported_error_triggers_fallback_with_a_bounded_reason() 
         Some("aggregation operation with 'topk'")
     );
     assert_eq!(
-        not_supported_reason(&format!("{prefix}: 'fill' modifier with __name__ in the 'on' clause")).as_deref(),
+        not_supported_reason(&format!(
+            "{prefix}: 'fill' modifier with __name__ in the 'on' clause"
+        ))
+        .as_deref(),
         Some("'fill' modifier with __name__ in the 'on' clause")
     );
     assert_eq!(
-        not_supported_reason(&format!("{prefix}: attacker-controlled free text {{tenant=\"x\"}}")).as_deref(),
+        not_supported_reason(&format!(
+            "{prefix}: attacker-controlled free text {{tenant=\"x\"}}"
+        ))
+        .as_deref(),
         Some("unsupported")
     );
 
@@ -1452,7 +2375,13 @@ async fn storage_errors_spoofing_not_supported_text_never_fall_back() {
         format!("{prefix}: 'fill' modifier with __name__ in the 'on' clause"),
         format!("{prefix}: 'evil_fn' function"),
     ] {
-        let base = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", Some(&text), false);
+        let base = harness_with(
+            MimirConfig::default(),
+            LimitsConfig::default(),
+            "mimir",
+            Some(&text),
+            false,
+        );
         let streaming = mimir_streamingpromql::Engine::new(
             {
                 let mut opts = mimir_streamingpromql::EngineOptions::default();
@@ -1467,12 +2396,25 @@ async fn storage_errors_spoofing_not_supported_text_never_fall_back() {
         let mut module = (*base.module).clone();
         module.streaming_engine = Arc::new(streaming);
         module.fallback = true;
-        let h = Harness { module: Arc::new(module), seen: base.seen, registry: base.registry };
-        let resp = worker(&h, "GET", "/prometheus/api/v1/query?query=audit_counter&time=1", Some("test")).await;
+        let h = Harness {
+            module: Arc::new(module),
+            seen: base.seen,
+            registry: base.registry,
+        };
+        let resp = worker(
+            &h,
+            "GET",
+            "/prometheus/api/v1/query?query=audit_counter&time=1",
+            Some("test"),
+        )
+        .await;
         assert_eq!(resp.status, 500, "{}", resp.text());
         assert!(resp.text().contains(&text), "{}", resp.text());
         let reasons = unsupported_query_reasons(&h.registry);
-        assert!(reasons.is_empty(), "no fallback may be recorded: {reasons:?}");
+        assert!(
+            reasons.is_empty(),
+            "no fallback may be recorded: {reasons:?}"
+        );
     }
 }
 
@@ -1486,10 +2428,17 @@ fn dynamic_function_names_collapse_to_one_metric_label() {
     .unwrap()
     .with_fallback_metrics(&registry)
     .unwrap();
-    for f in ["'dyn_fn_1' function", "'dyn_fn_2' function", "'attacker_999' function"] {
+    for f in [
+        "'dyn_fn_1' function",
+        "'dyn_fn_2' function",
+        "'attacker_999' function",
+    ] {
         query::record_unsupported_query(&engine, f);
     }
-    assert_eq!(unsupported_query_reasons(&registry), vec!["unsupported function".to_string()]);
+    assert_eq!(
+        unsupported_query_reasons(&registry),
+        vec!["unsupported function".to_string()]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1498,8 +2447,18 @@ async fn consistency_check_errors_are_500_on_both_engines_and_limits_stay_422() 
     let too_old = "the bucket index is too old (err-mimir-bucket-index-too-old)";
     let limit = "the query exceeded the maximum number of series (limit: 1 series) (err-mimir-max-series-per-query)";
     for engine in ["mimir", "prometheus"] {
-        for (err, status, kind) in [(blocks, 500, "internal"), (too_old, 500, "internal"), (limit, 422, "execution")] {
-            let h = harness_with(MimirConfig::default(), LimitsConfig::default(), engine, Some(err), false);
+        for (err, status, kind) in [
+            (blocks, 500, "internal"),
+            (too_old, 500, "internal"),
+            (limit, 422, "execution"),
+        ] {
+            let h = harness_with(
+                MimirConfig::default(),
+                LimitsConfig::default(),
+                engine,
+                Some(err),
+                false,
+            );
             for uri in [
                 "/prometheus/api/v1/query?query=audit_counter&time=21",
                 "/prometheus/api/v1/query_range?query=audit_counter&start=0&end=60&step=15",
@@ -1507,7 +2466,11 @@ async fn consistency_check_errors_are_500_on_both_engines_and_limits_stay_422() 
             ] {
                 let resp = worker(&h, "GET", uri, Some("t")).await;
                 assert_eq!(resp.status, status, "{engine} {uri}: {}", resp.text());
-                assert!(resp.text().contains(&format!("\"errorType\":\"{kind}\"")), "{engine} {uri}: {}", resp.text());
+                assert!(
+                    resp.text().contains(&format!("\"errorType\":\"{kind}\"")),
+                    "{engine} {uri}: {}",
+                    resp.text()
+                );
                 assert!(resp.text().contains(err), "{engine} {uri}: {}", resp.text());
             }
         }
@@ -1543,7 +2506,13 @@ async fn ordinary_errors_mentioning_is_not_supported_do_not_fall_back_or_pollute
         registry: base.registry,
     };
 
-    let resp = worker(&h, "GET", "/prometheus/api/v1/query?query=audit_counter&time=1", Some("test")).await;
+    let resp = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/query?query=audit_counter&time=1",
+        Some("test"),
+    )
+    .await;
     assert_ne!(resp.status, 200, "{}", resp.text());
     assert!(
         resp.text().contains("caller_text"),
@@ -1555,7 +2524,10 @@ async fn ordinary_errors_mentioning_is_not_supported_do_not_fall_back_or_pollute
         reasons.iter().all(|r| !r.contains("caller_text")),
         "caller text leaked into the metric: {reasons:?}"
     );
-    assert!(reasons.is_empty(), "no fallback may be recorded: {reasons:?}");
+    assert!(
+        reasons.is_empty(),
+        "no fallback may be recorded: {reasons:?}"
+    );
 }
 
 // Regression test for Finding #5: streamed remote read streams frames incrementally without buffering all frames upfront.
@@ -1580,7 +2552,9 @@ async fn remote_read_streamed_chunks_streams_incrementally() {
             true
         }
         fn at(&mut self) -> Option<Arc<dyn Series>> {
-            self.idx.checked_sub(1).and_then(|i| self.series.get(i).cloned())
+            self.idx
+                .checked_sub(1)
+                .and_then(|i| self.series.get(i).cloned())
         }
         fn err(&self) -> Option<String> {
             None
@@ -1648,8 +2622,14 @@ async fn remote_read_streamed_chunks_streams_incrementally() {
             Arc::new(new_concrete_series(
                 Labels::from_pairs([("__name__", "stream_metric"), ("instance", inst.as_str())]),
                 vec![
-                    SamplePair { timestamp: 10_000, value: i as f64 },
-                    SamplePair { timestamp: 20_000, value: (i + 1) as f64 },
+                    SamplePair {
+                        timestamp: 10_000,
+                        value: i as f64,
+                    },
+                    SamplePair {
+                        timestamp: 20_000,
+                        value: (i + 1) as f64,
+                    },
                 ],
                 Vec::new(),
             )) as Arc<dyn Series>
@@ -1776,7 +2756,8 @@ mod cancellation {
     impl SeriesSet for ProbeSet {
         fn next(&mut self) -> bool {
             self.probe.pulled.fetch_add(1, Ordering::SeqCst);
-            if self.probe.cancel_aware && self.probe.cancel().is_some_and(|ctx| ctx.is_cancelled()) {
+            if self.probe.cancel_aware && self.probe.cancel().is_some_and(|ctx| ctx.is_cancelled())
+            {
                 self.probe.truncated.store(true, Ordering::SeqCst);
                 return false;
             }
@@ -1787,7 +2768,9 @@ mod cancellation {
             true
         }
         fn at(&mut self) -> Option<Arc<dyn Series>> {
-            self.idx.checked_sub(1).and_then(|i| self.series.get(i).cloned())
+            self.idx
+                .checked_sub(1)
+                .and_then(|i| self.series.get(i).cloned())
         }
         fn err(&self) -> Option<String> {
             None
@@ -1814,7 +2797,9 @@ mod cancellation {
                 let cancel = cancel.expect("the request context must carry its cancellation");
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while !cancel.wait_timeout(Duration::from_millis(5)) && Instant::now() < deadline {}
-                probe.released.store(cancel.is_cancelled(), Ordering::SeqCst);
+                probe
+                    .released
+                    .store(cancel.is_cancelled(), Ordering::SeqCst);
                 return Box::new(ErrSet("context canceled".to_string()));
             }
             std::thread::sleep(probe.select_delay);
@@ -1823,8 +2808,14 @@ mod cancellation {
                     let inst = format!("inst-{i:02}");
                     Arc::new(ProbeSeries {
                         inner: Arc::new(new_concrete_series(
-                            Labels::from_pairs([("__name__", "probe_metric"), ("instance", inst.as_str())]),
-                            vec![SamplePair { timestamp: 1_000, value: i as f64 }],
+                            Labels::from_pairs([
+                                ("__name__", "probe_metric"),
+                                ("instance", inst.as_str()),
+                            ]),
+                            vec![SamplePair {
+                                timestamp: 1_000,
+                                value: i as f64,
+                            }],
                             Vec::new(),
                         )),
                         probe: Arc::clone(probe),
@@ -1867,7 +2858,11 @@ mod cancellation {
         }
     }
 
-    fn harness_for(engine: &str, probe: &Arc<Probe>, query_timeout: Duration) -> Arc<QuerierModule> {
+    fn harness_for(
+        engine: &str,
+        probe: &Arc<Probe>,
+        query_timeout: Duration,
+    ) -> Arc<QuerierModule> {
         let h = harness_from(
             MimirConfig::default(),
             LimitsConfig::default(),
@@ -1925,14 +2920,23 @@ mod cancellation {
                 all_bytes.extend_from_slice(&data);
             }
             if let Some(ctx) = probe.cancel() {
-                assert!(!ctx.is_cancelled(), "the backend was cancelled while the body was still streaming");
+                assert!(
+                    !ctx.is_cancelled(),
+                    "the backend was cancelled while the body was still streaming"
+                );
             }
         }
-        assert!(!probe.truncated.load(Ordering::SeqCst), "the backend stream was truncated");
+        assert!(
+            !probe.truncated.load(Ordering::SeqCst),
+            "the backend stream was truncated"
+        );
         let frames = mimir_querier::remote_read::read_chunked_frames(&all_bytes, 1 << 20).unwrap();
         assert_eq!(frames.len(), 12);
         drop(body);
-        assert!(probe.cancel().unwrap().is_cancelled(), "finishing the body must release the backend");
+        assert!(
+            probe.cancel().unwrap().is_cancelled(),
+            "finishing the body must release the backend"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1964,25 +2968,49 @@ mod cancellation {
             let resp = capture(
                 route_query_request(
                     module,
-                    request("GET", "/prometheus/api/v1/query?query=probe_metric&time=1", Some("test"), None),
+                    request(
+                        "GET",
+                        "/prometheus/api/v1/query?query=probe_metric&time=1",
+                        Some("test"),
+                        None,
+                    ),
                 )
                 .await,
             )
             .await;
             if engine == "prometheus" {
                 assert_eq!(resp.status, 503, "{engine}: {}", resp.text());
-                assert!(resp.text().contains("query timed out in query execution"), "{engine}: {}", resp.text());
+                assert!(
+                    resp.text().contains("query timed out in query execution"),
+                    "{engine}: {}",
+                    resp.text()
+                );
             } else {
                 assert_eq!(resp.status, 500, "{engine}: {}", resp.text());
-                assert!(resp.text().contains("\"errorType\":\"internal\""), "{engine}: {}", resp.text());
-                assert!(resp.text().contains("context deadline exceeded"), "{engine}: {}", resp.text());
+                assert!(
+                    resp.text().contains("\"errorType\":\"internal\""),
+                    "{engine}: {}",
+                    resp.text()
+                );
+                assert!(
+                    resp.text().contains("context deadline exceeded"),
+                    "{engine}: {}",
+                    resp.text()
+                );
             }
-            assert!(started.elapsed() < Duration::from_secs(3), "{engine}: {:?}", started.elapsed());
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "{engine}: {:?}",
+                started.elapsed()
+            );
             let deadline = Instant::now() + Duration::from_secs(2);
             while !probe.released.load(Ordering::SeqCst) && Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            assert!(probe.released.load(Ordering::SeqCst), "{engine}: the backend read was not cancelled");
+            assert!(
+                probe.released.load(Ordering::SeqCst),
+                "{engine}: the backend read was not cancelled"
+            );
         }
     }
 
@@ -1999,7 +3027,12 @@ mod cancellation {
             let resp = capture(
                 route_query_request(
                     module,
-                    request("GET", "/prometheus/api/v1/query?query=probe_metric&time=1", Some("test"), None),
+                    request(
+                        "GET",
+                        "/prometheus/api/v1/query?query=probe_metric&time=1",
+                        Some("test"),
+                        None,
+                    ),
                 )
                 .await,
             )
@@ -2025,7 +3058,12 @@ mod cancellation {
             let resp = capture(
                 route_query_request_with_context(
                     module,
-                    request("GET", "/prometheus/api/v1/query?query=probe_metric&time=1", Some("test"), None),
+                    request(
+                        "GET",
+                        "/prometheus/api/v1/query?query=probe_metric&time=1",
+                        Some("test"),
+                        None,
+                    ),
                     Some(worker),
                 )
                 .await,
@@ -2071,10 +3109,21 @@ fn ref_write_string(s: &str, escape: json::Escape) -> String {
 #[test]
 fn write_string_matches_char_loop_reference() {
     let inputs = [
-        "", "plain_ascii", "a\"b\\c", "<a href=\"x\">&</a>", "tab\there\nnl\rcr\u{8}\u{c}\u{1}\u{1f}",
-        "h\u{e9}llo w\u{f6}rld", "\u{2028}x\u{2029}", "\u{1F600} emoji", "mix\u{2028}<\u{e9}\"end",
+        "",
+        "plain_ascii",
+        "a\"b\\c",
+        "<a href=\"x\">&</a>",
+        "tab\there\nnl\rcr\u{8}\u{c}\u{1}\u{1f}",
+        "h\u{e9}llo w\u{f6}rld",
+        "\u{2028}x\u{2029}",
+        "\u{1F600} emoji",
+        "mix\u{2028}<\u{e9}\"end",
     ];
-    for escape in [json::Escape::Jsoniter, json::Escape::Std, json::Escape::StdNoHtml] {
+    for escape in [
+        json::Escape::Jsoniter,
+        json::Escape::Std,
+        json::Escape::StdNoHtml,
+    ] {
         for s in inputs {
             let mut out = String::new();
             json::write_string(&mut out, s, escape);
@@ -2085,7 +3134,25 @@ fn write_string_matches_char_loop_reference() {
 
 #[test]
 fn write_timestamp_matches_reference() {
-    for t in [0i64, 1, 9, 10, 99, 100, 999, 1000, 1001, 1010, 1500, -1, -1500, -1000, 123_456_789, i64::MAX, i64::MIN] {
+    for t in [
+        0i64,
+        1,
+        9,
+        10,
+        99,
+        100,
+        999,
+        1000,
+        1001,
+        1010,
+        1500,
+        -1,
+        -1500,
+        -1000,
+        123_456_789,
+        i64::MAX,
+        i64::MIN,
+    ] {
         let mut out = String::new();
         json::write_timestamp(&mut out, t);
         let mut r = String::new();
@@ -2106,9 +3173,32 @@ fn write_timestamp_matches_reference() {
 #[test]
 fn write_marshal_float_matches_reference() {
     let values = [
-        0.0, -0.0, 1.0, -1.0, 42.0, -42.0, 1.5, -1.5, 0.1, 1e-6, 9.99e-7, 1.2e-7, -1.2e-7, 1e20, 1e21, -1e21, 1.5e300,
-        5e-324, 9_007_199_254_740_991.0, 9_007_199_254_740_992.0, 123_456_789_012.0, f64::NAN, f64::INFINITY,
-        f64::NEG_INFINITY, f64::MAX, f64::MIN_POSITIVE,
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        42.0,
+        -42.0,
+        1.5,
+        -1.5,
+        0.1,
+        1e-6,
+        9.99e-7,
+        1.2e-7,
+        -1.2e-7,
+        1e20,
+        1e21,
+        -1e21,
+        1.5e300,
+        5e-324,
+        9_007_199_254_740_991.0,
+        9_007_199_254_740_992.0,
+        123_456_789_012.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MAX,
+        f64::MIN_POSITIVE,
     ];
     for f in values {
         let abs = f.abs();
@@ -2128,8 +3218,13 @@ fn write_marshal_float_matches_reference() {
 
 #[test]
 fn write_prom_labels_matches_write_label_pairs() {
-    let labels = mimir_proto::compat::PromLabels::from_strings(&["__name__", "m<", "a", "b\"\u{2028}"]);
-    let pairs: Vec<(String, String)> = labels.labels.iter().map(|l| (l.name.clone(), l.value.clone())).collect();
+    let labels =
+        mimir_proto::compat::PromLabels::from_strings(&["__name__", "m<", "a", "b\"\u{2028}"]);
+    let pairs: Vec<(String, String)> = labels
+        .labels
+        .iter()
+        .map(|l| (l.name.clone(), l.value.clone()))
+        .collect();
     for escape in [json::Escape::Jsoniter, json::Escape::Std] {
         let mut a = String::new();
         let mut b = String::new();
@@ -2168,7 +3263,11 @@ async fn httpgrpc_response_with_a_stalled_body_returns_promptly_when_the_worker_
     )
     .await
     .expect("a stalled body wedged the worker after cancellation");
-    assert!(started.elapsed() >= Duration::from_millis(80), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() >= Duration::from_millis(80),
+        "{:?}",
+        started.elapsed()
+    );
     assert_eq!(out.code, 499, "{}", String::from_utf8_lossy(&out.body));
     assert!(String::from_utf8_lossy(&out.body).contains("canceled"));
 }
@@ -2205,7 +3304,13 @@ impl Queryable for InstrumentedQueryable {
 }
 
 impl Querier for InstrumentedQuerier {
-    fn select(&self, ctx: &LazyContext, sort: bool, hints: Option<&SelectHints>, matchers: &[LabelMatcher]) -> Box<dyn SeriesSet> {
+    fn select(
+        &self,
+        ctx: &LazyContext,
+        sort: bool,
+        hints: Option<&SelectHints>,
+        matchers: &[LabelMatcher],
+    ) -> Box<dyn SeriesSet> {
         if let Some(stats) = mimir_querier::query_context::query_stats(&ctx.propagation) {
             stats.add_fetched_series(2);
             stats.add_fetched_chunks(2);
@@ -2227,11 +3332,22 @@ impl Querier for InstrumentedQuerier {
         self.inner.select(ctx, sort, hints, matchers)
     }
 
-    fn label_values(&self, ctx: &LazyContext, name: &str, hints: Option<&LabelHints>, matchers: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+    fn label_values(
+        &self,
+        ctx: &LazyContext,
+        name: &str,
+        hints: Option<&LabelHints>,
+        matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
         self.inner.label_values(ctx, name, hints, matchers)
     }
 
-    fn label_names(&self, ctx: &LazyContext, hints: Option<&LabelHints>, matchers: &[LabelMatcher]) -> Result<(Vec<String>, Annotations), String> {
+    fn label_names(
+        &self,
+        ctx: &LazyContext,
+        hints: Option<&LabelHints>,
+        matchers: &[LabelMatcher],
+    ) -> Result<(Vec<String>, Annotations), String> {
         self.inner.label_names(ctx, hints, matchers)
     }
 
@@ -2245,15 +3361,29 @@ fn instrumented_harness(engine: &str, charge_bytes: u64) -> Harness {
     let fake: Arc<dyn Queryable> = Arc::new(InstrumentedQueryable {
         inner: Arc::new(FakeQueryable {
             series: vec![
-                series(&["__name__", "audit_counter", "job", "demo"], &[(1_000, 13.0)]),
-                series(&["__name__", "audit_counter", "job", "other"], &[(1_000, 7.0)]),
+                series(
+                    &["__name__", "audit_counter", "job", "demo"],
+                    &[(1_000, 13.0)],
+                ),
+                series(
+                    &["__name__", "audit_counter", "job", "other"],
+                    &[(1_000, 7.0)],
+                ),
             ],
             seen: Arc::clone(&seen),
             select_err: None,
         }),
         charge_bytes,
     });
-    harness_from(MimirConfig::default(), LimitsConfig::default(), engine, fake, seen, false, false)
+    harness_from(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        engine,
+        fake,
+        seen,
+        false,
+        false,
+    )
 }
 
 fn http_request(method: &str, url: &str, headers: &[(&str, &str)], body: Vec<u8>) -> HttpRequest {
@@ -2271,19 +3401,32 @@ fn http_request(method: &str, url: &str, headers: &[(&str, &str)], body: Vec<u8>
     }
 }
 
-async fn serve_with_stats(h: &Harness, request: HttpRequest) -> (HttpResponse, Arc<mimir_querier::stats::SafeStats>) {
+async fn serve_with_stats(
+    h: &Harness,
+    request: HttpRequest,
+) -> (HttpResponse, Arc<mimir_querier::stats::SafeStats>) {
     let stats = Arc::new(mimir_querier::stats::SafeStats::default());
     let worker_ctx = WorkerContext::background().with_stats(Arc::clone(&stats));
-    let response = serve_query_http_with_context(Arc::clone(&h.module), &request, Some(worker_ctx)).await;
+    let response =
+        serve_query_http_with_context(Arc::clone(&h.module), &request, Some(worker_ctx)).await;
     (response, stats)
 }
 
 fn assert_query_stats(stats: &mimir_querier::stats::SafeStats, context: &str) {
-    assert!(stats.load_wall_time() > Duration::ZERO, "{context}: wall time");
-    assert!(stats.load_samples_processed() > 0, "{context}: samples processed");
+    assert!(
+        stats.load_wall_time() > Duration::ZERO,
+        "{context}: wall time"
+    );
+    assert!(
+        stats.load_samples_processed() > 0,
+        "{context}: samples processed"
+    );
     assert!(stats.load_fetched_series() > 0, "{context}: fetched series");
     assert!(stats.load_fetched_chunks() > 0, "{context}: fetched chunks");
-    assert!(stats.load_fetched_chunk_bytes() > 0, "{context}: fetched chunk bytes");
+    assert!(
+        stats.load_fetched_chunk_bytes() > 0,
+        "{context}: fetched chunk bytes"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2300,10 +3443,18 @@ async fn worker_query_stats_reach_storage_and_renderer_on_both_engines() {
             ),
         )
         .await;
-        assert_eq!(response.code, 200, "{engine}: {}", String::from_utf8_lossy(&response.body));
+        assert_eq!(
+            response.code,
+            200,
+            "{engine}: {}",
+            String::from_utf8_lossy(&response.body)
+        );
         assert_query_stats(&stats, engine);
         if engine == "mimir" {
-            assert!(stats.load_physical_samples_read() > 0, "physical samples read");
+            assert!(
+                stats.load_physical_samples_read() > 0,
+                "physical samples read"
+            );
             let seen = stats
                 .load_seen_selector_cardinalities()
                 .expect("selector cardinality must reach the worker stats");
@@ -2322,18 +3473,32 @@ async fn worker_remote_read_stats_reach_storage_and_wall_time() {
             http_request(
                 "POST",
                 "/prometheus/api/v1/read",
-                &[("X-Scope-OrgID", "t"), ("Content-Type", "application/x-protobuf")],
+                &[
+                    ("X-Scope-OrgID", "t"),
+                    ("Content-Type", "application/x-protobuf"),
+                ],
                 read_request(vec![response_type]),
             ),
         )
         .await;
-        assert_eq!(response.code, 200, "{}", String::from_utf8_lossy(&response.body));
+        assert_eq!(
+            response.code,
+            200,
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
         assert!(stats.load_wall_time() > Duration::ZERO, "wall time");
         assert!(stats.load_fetched_series() > 0, "fetched series");
         assert!(stats.load_fetched_chunks() > 0, "fetched chunks");
         assert!(stats.load_fetched_chunk_bytes() > 0, "fetched chunk bytes");
-        assert!(stats.load_physical_samples_read() > 0, "physical samples read");
-        assert!(stats.load_equivalent_samples_read() > 0, "equivalent samples read");
+        assert!(
+            stats.load_physical_samples_read() > 0,
+            "physical samples read"
+        );
+        assert!(
+            stats.load_equivalent_samples_read() > 0,
+            "equivalent samples read"
+        );
     }
 }
 
@@ -2344,9 +3509,13 @@ async fn mqe_query_memory_tracker_is_charged_by_storage_selects() {
         &["reason"],
     )
     .unwrap();
-    let reason = mimir_proto::client::streaming::REJECT_REASON_MAX_ESTIMATED_QUERY_MEMORY_CONSUMPTION;
+    let reason =
+        mimir_proto::client::streaming::REJECT_REASON_MAX_ESTIMATED_QUERY_MEMORY_CONSUMPTION;
     let counter = rejected.with_label_values(&[reason]);
-    let factory = mimir_proto::client::streaming::InflightMemoryConsumptionTracker::new(None, Some(counter.clone()));
+    let factory = mimir_proto::client::streaming::InflightMemoryConsumptionTracker::new(
+        None,
+        Some(counter.clone()),
+    );
     let base = instrumented_harness("mimir", 1_000_000);
     let mut streaming_opts = mimir_streamingpromql::EngineOptions::default();
     streaming_opts.lookback_delta_ms = 300_000;
@@ -2366,10 +3535,17 @@ async fn mqe_query_memory_tracker_is_charged_by_storage_selects() {
         seen: base.seen,
         registry: base.registry,
     };
-    let resp = worker(&h, "GET", "/prometheus/api/v1/query?query=audit_counter&time=21", Some("t")).await;
+    let resp = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/query?query=audit_counter&time=21",
+        Some("t"),
+    )
+    .await;
     assert_eq!(resp.status, 422, "{}", resp.text());
     assert!(
-        resp.text().contains("err-mimir-max-estimated-memory-consumption-per-query"),
+        resp.text()
+            .contains("err-mimir-max-estimated-memory-consumption-per-query"),
         "{}",
         resp.text()
     );
@@ -2378,7 +3554,13 @@ async fn mqe_query_memory_tracker_is_charged_by_storage_selects() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn serve_query_http_canonicalizes_httpgrpc_response_headers() {
-    let h = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", None, false);
+    let h = harness_with(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        None,
+        false,
+    );
     let req = HttpRequest {
         method: "GET".to_string(),
         url: "/prometheus/api/v1/labels".to_string(),
@@ -2396,7 +3578,9 @@ async fn serve_query_http_canonicalizes_httpgrpc_response_headers() {
         resp.headers.iter().map(|hdr| &hdr.key).collect::<Vec<_>>()
     );
     assert!(
-        resp.headers.iter().all(|hdr| hdr.key == mimir_proto::httpgrpcpb::canonical_header_key(&hdr.key)),
+        resp.headers
+            .iter()
+            .all(|hdr| hdr.key == mimir_proto::httpgrpcpb::canonical_header_key(&hdr.key)),
         "all httpgrpc response header keys must be canonical: {:?}",
         resp.headers.iter().map(|hdr| &hdr.key).collect::<Vec<_>>()
     );
@@ -2424,7 +3608,13 @@ async fn serve_query_http_canonicalizes_httpgrpc_response_headers() {
 #[tokio::test(flavor = "multi_thread")]
 async fn querier_api_responses_emit_vary_origin_on_success_and_error() {
     let h = harness();
-    let ok = worker(&h, "GET", &format!("/prometheus/api/v1/query?query=1&{T}"), Some("t")).await;
+    let ok = worker(
+        &h,
+        "GET",
+        &format!("/prometheus/api/v1/query?query=1&{T}"),
+        Some("t"),
+    )
+    .await;
     assert_eq!(ok.status, 200);
     assert!(
         ok.headers
@@ -2435,7 +3625,13 @@ async fn querier_api_responses_emit_vary_origin_on_success_and_error() {
         ok.headers
     );
 
-    let err = worker(&h, "GET", "/prometheus/api/v1/query?query=invalid(((", Some("t")).await;
+    let err = worker(
+        &h,
+        "GET",
+        "/prometheus/api/v1/query?query=invalid(((",
+        Some("t"),
+    )
+    .await;
     assert_eq!(err.status, 400);
     assert!(
         err.headers
@@ -2526,7 +3722,9 @@ async fn label_values_cardinality_limit_returns_http_400_without_newline() {
         Some("text/plain; charset=utf-8")
     );
     assert!(
-        resp.headers.get(axum::http::header::X_CONTENT_TYPE_OPTIONS).is_none(),
+        resp.headers
+            .get(axum::http::header::X_CONTENT_TYPE_OPTIONS)
+            .is_none(),
         "Go respondFromError does not set nosniff on httpgrpc 400"
     );
     assert_eq!(
@@ -2617,7 +3815,8 @@ async fn metadata_endpoint_propagates_read_consistency_context_to_ingester() {
             _: &'a RingContext,
             _: &'a str,
             _: &'a ingesterpb::MetricsForLabelMatchersRequest,
-        ) -> BoxFuture<'a, Result<ingesterpb::MetricsForLabelMatchersResponse, QueryError>> {
+        ) -> BoxFuture<'a, Result<ingesterpb::MetricsForLabelMatchersResponse, QueryError>>
+        {
             async { Err(QueryError::message("unused")) }.boxed()
         }
         fn metrics_metadata<'a>(
@@ -2673,10 +3872,8 @@ async fn metadata_endpoint_propagates_read_consistency_context_to_ingester() {
             _: &'a RingContext,
             _: &'a str,
             _: &'a ingesterpb::SearchLabelNamesRequest,
-        ) -> BoxFuture<
-            'a,
-            Result<Box<dyn ResponseStream<ingesterpb::SearchResultBatch>>, QueryError>,
-        > {
+        ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<ingesterpb::SearchResultBatch>>, QueryError>>
+        {
             async { Err(QueryError::message("unused")) }.boxed()
         }
         fn search_label_values<'a>(
@@ -2684,10 +3881,8 @@ async fn metadata_endpoint_propagates_read_consistency_context_to_ingester() {
             _: &'a RingContext,
             _: &'a str,
             _: &'a ingesterpb::SearchLabelValuesRequest,
-        ) -> BoxFuture<
-            'a,
-            Result<Box<dyn ResponseStream<ingesterpb::SearchResultBatch>>, QueryError>,
-        > {
+        ) -> BoxFuture<'a, Result<Box<dyn ResponseStream<ingesterpb::SearchResultBatch>>, QueryError>>
+        {
             async { Err(QueryError::message("unused")) }.boxed()
         }
         fn user_stats<'a>(
@@ -2762,7 +3957,10 @@ async fn metadata_endpoint_propagates_read_consistency_context_to_ingester() {
     let ring_svc = Arc::clone(&ring).into_service();
     {
         use mimir_common::services::{Service as _, ServiceContext};
-        ring_svc.start_async(ServiceContext::background()).await.unwrap();
+        ring_svc
+            .start_async(ServiceContext::background())
+            .await
+            .unwrap();
         ring_svc.await_running().await.unwrap();
     }
     let captured = Arc::new(CapturedConsistency::default());
@@ -2778,7 +3976,13 @@ async fn metadata_endpoint_propagates_read_consistency_context_to_ingester() {
     builder.query_client_pool = Some(Arc::new(CaptureQueryPool(Arc::clone(&captured))));
     let distributor = Arc::new(builder.build());
 
-    let mut h = harness_with(MimirConfig::default(), LimitsConfig::default(), "mimir", None, false);
+    let mut h = harness_with(
+        MimirConfig::default(),
+        LimitsConfig::default(),
+        "mimir",
+        None,
+        false,
+    );
     let mut module = (*h.module).clone();
     module.distributor = Some(distributor);
     h.module = Arc::new(module);
@@ -2816,11 +4020,14 @@ async fn metadata_endpoint_propagates_read_consistency_context_to_ingester() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn worker_deadline_expiry_returns_503_timeout_while_explicit_cancel_returns_499_across_dispatch_and_httpgrpc() {
+async fn worker_deadline_expiry_returns_503_timeout_while_explicit_cancel_returns_499_across_dispatch_and_httpgrpc(
+) {
     use mimir_proto::httpgrpcpb::{Header as HttpGrpcHeader, HttpRequest};
     use mimir_querier::remote_read::{Query as RrQuery, ReadRequest, RemoteLabelMatcher};
     use mimir_querier::worker::context::WorkerContext;
-    use mimir_storage::lazyquery::{Context as LazyContext, LabelHints, Querier, Queryable, SelectHints};
+    use mimir_storage::lazyquery::{
+        Context as LazyContext, LabelHints, Querier, Queryable, SelectHints,
+    };
     use mimir_storage::series::{
         Annotations, ConcreteSeriesSet, Series, SeriesIterator, SeriesSet, ValueType,
     };
@@ -3004,8 +4211,18 @@ async fn worker_deadline_expiry_returns_503_timeout_while_explicit_cancel_return
     )
     .await;
     assert_eq!(axum_resp.status, 503, "{}", axum_resp.text());
-    assert!(axum_resp.text().contains("\"errorType\":\"timeout\""), "{}", axum_resp.text());
-    assert!(axum_resp.text().contains("query timed out in query execution"), "{}", axum_resp.text());
+    assert!(
+        axum_resp.text().contains("\"errorType\":\"timeout\""),
+        "{}",
+        axum_resp.text()
+    );
+    assert!(
+        axum_resp
+            .text()
+            .contains("query timed out in query execution"),
+        "{}",
+        axum_resp.text()
+    );
 
     let grpc_expired = serve_query_http_with_context(
         Arc::clone(&module_stall),
@@ -3015,8 +4232,14 @@ async fn worker_deadline_expiry_returns_503_timeout_while_explicit_cancel_return
     .await;
     let grpc_expired_body = String::from_utf8_lossy(&grpc_expired.body);
     assert_eq!(grpc_expired.code, 503, "{grpc_expired_body}");
-    assert!(grpc_expired_body.contains("\"errorType\":\"timeout\""), "{grpc_expired_body}");
-    assert!(grpc_expired_body.contains("query timed out in query execution"), "{grpc_expired_body}");
+    assert!(
+        grpc_expired_body.contains("\"errorType\":\"timeout\""),
+        "{grpc_expired_body}"
+    );
+    assert!(
+        grpc_expired_body.contains("query timed out in query execution"),
+        "{grpc_expired_body}"
+    );
 
     // 2. Worker deadline shorter than query timeout expiring while selector stalls -> 503 Timeout.
     let short_worker = WorkerContext::background().with_timeout(Duration::from_millis(60));
@@ -3028,7 +4251,10 @@ async fn worker_deadline_expiry_returns_503_timeout_while_explicit_cancel_return
     .await;
     let grpc_inflight_body = String::from_utf8_lossy(&grpc_inflight.body);
     assert_eq!(grpc_inflight.code, 503, "{grpc_inflight_body}");
-    assert!(grpc_inflight_body.contains("\"errorType\":\"timeout\""), "{grpc_inflight_body}");
+    assert!(
+        grpc_inflight_body.contains("\"errorType\":\"timeout\""),
+        "{grpc_inflight_body}"
+    );
 
     // 3. Explicit worker cancellation -> 499 Canceled (both dispatch and httpgrpc).
     let explicit_cancel = WorkerContext::background();
@@ -3041,8 +4267,14 @@ async fn worker_deadline_expiry_returns_503_timeout_while_explicit_cancel_return
     .await;
     let grpc_canceled_body = String::from_utf8_lossy(&grpc_canceled.body);
     assert_eq!(grpc_canceled.code, 499, "{grpc_canceled_body}");
-    assert!(grpc_canceled_body.contains("\"errorType\":\"canceled\""), "{grpc_canceled_body}");
-    assert!(grpc_canceled_body.contains("query was canceled in query execution"), "{grpc_canceled_body}");
+    assert!(
+        grpc_canceled_body.contains("\"errorType\":\"canceled\""),
+        "{grpc_canceled_body}"
+    );
+    assert!(
+        grpc_canceled_body.contains("query was canceled in query execution"),
+        "{grpc_canceled_body}"
+    );
 
     // 4. Stalled streamed body inside into_httpgrpc_response: expiry -> 503, explicit cancel -> 499.
     let rr_pb = ReadRequest {
@@ -3088,7 +4320,10 @@ async fn worker_deadline_expiry_returns_503_timeout_while_explicit_cancel_return
     .await;
     let body_exp_text = String::from_utf8_lossy(&body_exp_resp.body);
     assert_eq!(body_exp_resp.code, 503, "{body_exp_text}");
-    assert!(body_exp_text.contains("\"errorType\":\"timeout\""), "{body_exp_text}");
+    assert!(
+        body_exp_text.contains("\"errorType\":\"timeout\""),
+        "{body_exp_text}"
+    );
 
     let body_cancel_worker = WorkerContext::background();
     let cancel_trigger = body_cancel_worker.clone();
@@ -3104,7 +4339,10 @@ async fn worker_deadline_expiry_returns_503_timeout_while_explicit_cancel_return
     .await;
     let body_cancel_text = String::from_utf8_lossy(&body_cancel_resp.body);
     assert_eq!(body_cancel_resp.code, 499, "{body_cancel_text}");
-    assert!(body_cancel_text.contains("\"errorType\":\"canceled\""), "{body_cancel_text}");
+    assert!(
+        body_cancel_text.contains("\"errorType\":\"canceled\""),
+        "{body_cancel_text}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3113,7 +4351,9 @@ async fn classic_and_streaming_engines_classify_expired_stream_deadline_directly
     use mimir_querier::error_translate_queryable::{
         restore_last_error_classification, take_last_error_classification, ErrorClassification,
     };
-    use mimir_storage::lazyquery::{Context as LazyContext, LabelHints, Querier, Queryable, SelectHints};
+    use mimir_storage::lazyquery::{
+        Context as LazyContext, LabelHints, Querier, Queryable, SelectHints,
+    };
     use mimir_storage::series::{Annotations, Series, SeriesSet};
     use mimir_tsdb::matcher::LabelMatcher;
 
@@ -3149,7 +4389,8 @@ async fn classic_and_streaming_engines_classify_expired_stream_deadline_directly
         ) -> Box<dyn SeriesSet> {
             // Simulate a backend error arriving right as the StreamContext deadline expires
             // (with a stale non-timeout classification recorded on this worker thread).
-            if let Some(cancel) = mimir_querier::query_context::query_cancellation(&ctx.propagation) {
+            if let Some(cancel) = mimir_querier::query_context::query_cancellation(&ctx.propagation)
+            {
                 cancel.set_deadline(std::time::Instant::now() - Duration::from_millis(5));
                 assert!(cancel.is_cancelled());
             }
@@ -3157,7 +4398,9 @@ async fn classic_and_streaming_engines_classify_expired_stream_deadline_directly
                 status: 400,
                 error_type: "bad_data",
             }));
-            Box::new(ErrSeriesSet("backend read failed after deadline".to_string()))
+            Box::new(ErrSeriesSet(
+                "backend read failed after deadline".to_string(),
+            ))
         }
         fn label_values(
             &self,
@@ -3217,7 +4460,8 @@ async fn classic_and_streaming_engines_classify_expired_stream_deadline_directly
         });
 
         let (resp, remaining_cls) = tokio::task::spawn_blocking(move || {
-            let resp = super::query::handle_query_blocking_for_test(&module, "tenant-a", &api_req, false);
+            let resp =
+                super::query::handle_query_blocking_for_test(&module, "tenant-a", &api_req, false);
             let cls = take_last_error_classification();
             (resp, cls)
         })
@@ -3237,7 +4481,9 @@ async fn classic_and_streaming_engines_classify_expired_stream_deadline_directly
                 captured.text()
             );
             assert!(
-                captured.text().contains("query timed out in query execution"),
+                captured
+                    .text()
+                    .contains("query timed out in query execution"),
                 "{engine}: {}",
                 captured.text()
             );
@@ -3261,7 +4507,12 @@ async fn classic_and_streaming_engines_classify_expired_stream_deadline_directly
 async fn direct_querier_http_1ns_timeout_matches_go_per_engine() {
     for (engine, expected_status, expected_type, expected_msg) in [
         ("mimir", 500, "internal", "context deadline exceeded"),
-        ("prometheus", 503, "timeout", "query timed out in query execution"),
+        (
+            "prometheus",
+            503,
+            "timeout",
+            "query timed out in query execution",
+        ),
     ] {
         let seen = Arc::new(Seen::default());
         let mut h = harness_from(
@@ -3293,7 +4544,12 @@ async fn direct_querier_http_1ns_timeout_matches_go_per_engine() {
                 .await,
             )
             .await;
-            assert_eq!(resp.status, expected_status, "{engine} {uri}: {}", resp.text());
+            assert_eq!(
+                resp.status,
+                expected_status,
+                "{engine} {uri}: {}",
+                resp.text()
+            );
             let body: serde_json::Value = serde_json::from_str(&resp.text()).unwrap();
             assert_eq!(body["status"], "error", "{engine} {uri}: {body}");
             assert_eq!(body["errorType"], expected_type, "{engine} {uri}: {body}");
@@ -3315,7 +4571,9 @@ async fn direct_querier_http_1ns_timeout_matches_go_per_engine() {
         ) -> Box<dyn SeriesSet> {
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             while std::time::Instant::now() < deadline {
-                if let Some(cancel) = mimir_querier::query_context::query_cancellation(&ctx.propagation) {
+                if let Some(cancel) =
+                    mimir_querier::query_context::query_cancellation(&ctx.propagation)
+                {
                     if cancel.is_cancelled() {
                         return Box::new(ErrSet("context deadline exceeded".to_string()));
                     }
@@ -3385,7 +4643,12 @@ async fn direct_querier_http_1ns_timeout_matches_go_per_engine() {
         .await,
     )
     .await;
-    assert_eq!(auto_fb.status, 503, "automatic classic fallback timeout must be 503: {}", auto_fb.text());
+    assert_eq!(
+        auto_fb.status,
+        503,
+        "automatic classic fallback timeout must be 503: {}",
+        auto_fb.text()
+    );
     let auto_body: serde_json::Value = serde_json::from_str(&auto_fb.text()).unwrap();
     assert_eq!(auto_body["errorType"], "timeout", "{auto_body}");
 
@@ -3401,14 +4664,20 @@ async fn direct_querier_http_1ns_timeout_matches_go_per_engine() {
         axum::http::HeaderValue::from_static("true"),
     );
     let forced_fb = capture(route_query_request(Arc::clone(&module), forced_req).await).await;
-    assert_eq!(forced_fb.status, 503, "forced classic fallback timeout must be 503: {}", forced_fb.text());
+    assert_eq!(
+        forced_fb.status,
+        503,
+        "forced classic fallback timeout must be 503: {}",
+        forced_fb.text()
+    );
     let forced_body: serde_json::Value = serde_json::from_str(&forced_fb.text()).unwrap();
     assert_eq!(forced_body["errorType"], "timeout", "{forced_body}");
 
     // 3. Ordinary EXECUTION error containing literal "context deadline exceeded" (not a parse/
     // constructor error): original errorType and message MUST survive untouched on both engines!
     let label_replace_uri = "/prometheus/api/v1/query?query=label_replace(vector(1)%2C%22dst%22%2C%22%241%22%2C%22src%22%2C%22context+deadline+exceeded%5B%22)&time=1000";
-    let expected_exec_msg = "invalid regular expression in label_replace(): context deadline exceeded[";
+    let expected_exec_msg =
+        "invalid regular expression in label_replace(): context deadline exceeded[";
     let storage_err_msg = "upstream backend failure: context deadline exceeded";
     for engine in ["mimir", "prometheus"] {
         let seen_exec = Arc::new(Seen::default());
@@ -3448,8 +4717,7 @@ async fn direct_querier_http_1ns_timeout_matches_go_per_engine() {
         assert_eq!(body["status"], "error", "{engine}: {body}");
         assert_eq!(body["errorType"], "execution", "{engine}: {body}");
         assert_eq!(
-            body["error"],
-            expected_exec_msg,
+            body["error"], expected_exec_msg,
             "{engine}: original execution error message must survive untouched: {body}"
         );
 
@@ -3475,7 +4743,10 @@ async fn direct_querier_http_1ns_timeout_matches_go_per_engine() {
         );
         let storage_body: serde_json::Value = serde_json::from_str(&storage_resp.text()).unwrap();
         assert_eq!(storage_body["status"], "error", "{engine}: {storage_body}");
-        assert_eq!(storage_body["errorType"], "internal", "{engine}: {storage_body}");
+        assert_eq!(
+            storage_body["errorType"], "internal",
+            "{engine}: {storage_body}"
+        );
         assert!(
             storage_body["error"]
                 .as_str()

@@ -724,7 +724,10 @@ fn test_store_gateway_stream_reader_start_buffering_is_idempotent() {
     impl StoreGatewayStreamClient for SingleThreadCheckingClient {
         fn recv(&mut self) -> Result<Option<SeriesResponse>, StreamError> {
             let prev = self.in_flight.fetch_add(1, Ordering::SeqCst);
-            assert_eq!(prev, 0, "concurrent recv detected from duplicate reader thread");
+            assert_eq!(
+                prev, 0,
+                "concurrent recv detected from duplicate reader thread"
+            );
             self.seen_threads
                 .lock()
                 .unwrap()
@@ -900,10 +903,7 @@ fn test_store_gateway_stream_reader_streams_many_batches_without_polling_stalls(
 
     let start = Instant::now();
     reader.start_buffering();
-    assert_eq!(
-        reader.estimate_chunk_count(),
-        BATCHES * CHUNKS_PER_SERIES
-    );
+    assert_eq!(reader.estimate_chunk_count(), BATCHES * CHUNKS_PER_SERIES);
     for idx in 0..BATCHES {
         let chunks = reader.get_chunks(idx as u64).unwrap();
         assert_eq!(chunks.len(), CHUNKS_PER_SERIES);
@@ -981,9 +981,15 @@ fn test_store_gateway_stream_reader_get_chunks_unblocks_on_cancellation_with_a_s
     assert!(!handle.is_finished());
     ctx.cancel_with("context deadline exceeded");
     assert!(wait_until(Duration::from_secs(2), || handle.is_finished()));
-    let err = handle.join().unwrap().expect_err("cancelled read must fail");
+    let err = handle
+        .join()
+        .unwrap()
+        .expect_err("cancelled read must fail");
     assert!(err.is_canceled(), "{err}");
-    assert!(err.to_string().contains("context deadline exceeded"), "{err}");
+    assert!(
+        err.to_string().contains("context deadline exceeded"),
+        "{err}"
+    );
 }
 
 fn chunks_message(first_series: u64, count: u64) -> SeriesResponse {
@@ -1015,7 +1021,10 @@ fn test_store_gateway_stream_reader_abort_releases_message_charge_and_rejects_re
     assert_eq!(3, reader.estimate_chunk_count());
 
     reader.get_chunks(0).unwrap();
-    assert_eq!(message_bytes, tracker.current_estimated_memory_consumption_bytes());
+    assert_eq!(
+        message_bytes,
+        tracker.current_estimated_memory_consumption_bytes()
+    );
 
     reader.abort();
     assert_eq!(0, tracker.current_estimated_memory_consumption_bytes());
@@ -1040,7 +1049,10 @@ fn test_store_gateway_stream_reader_drop_releases_message_charge() {
     );
     reader.start_buffering();
     reader.get_chunks(0).unwrap();
-    assert_eq!(message_bytes, tracker.current_estimated_memory_consumption_bytes());
+    assert_eq!(
+        message_bytes,
+        tracker.current_estimated_memory_consumption_bytes()
+    );
 
     drop(reader);
     assert_eq!(0, tracker.current_estimated_memory_consumption_bytes());
@@ -1063,7 +1075,10 @@ fn test_store_gateway_stream_reader_next_message_replaces_previous_charge() {
     reader.start_buffering();
     reader.get_chunks(0).unwrap();
     reader.get_chunks(1).unwrap();
-    assert_eq!(second_bytes, tracker.current_estimated_memory_consumption_bytes());
+    assert_eq!(
+        second_bytes,
+        tracker.current_estimated_memory_consumption_bytes()
+    );
 
     reader.free_buffer();
     assert_eq!(0, tracker.current_estimated_memory_consumption_bytes());
@@ -1118,11 +1133,17 @@ fn test_store_gateway_stream_reader_concurrent_get_chunks_never_drops_an_unread_
             .into_iter()
             .map(|handle| handle.join().unwrap())
             .collect();
-        let delivered: Vec<_> = results.iter().filter_map(|result| result.as_ref().ok()).collect();
+        let delivered: Vec<_> = results
+            .iter()
+            .filter_map(|result| result.as_ref().ok())
+            .collect();
         assert_eq!(1, delivered.len(), "round {round}: {results:?}");
         assert_eq!(
             vec![1000],
-            delivered[0].iter().map(|chunk| chunk.min_time).collect::<Vec<_>>(),
+            delivered[0]
+                .iter()
+                .map(|chunk| chunk.min_time)
+                .collect::<Vec<_>>(),
             "round {round}: series 0 must be delivered exactly once: {results:?}"
         );
         assert!(
@@ -1154,5 +1175,9 @@ fn test_store_gateway_stream_reader_get_chunks_moves_the_received_chunks() {
     assert_eq!(2, reader.estimate_chunk_count());
     let received = reader.get_chunks(0).unwrap();
     assert_eq!(2, received.len());
-    assert_eq!(ptr, received.as_ptr(), "get_chunks must hand out the received buffer without cloning it");
+    assert_eq!(
+        ptr,
+        received.as_ptr(),
+        "get_chunks must hand out the received buffer without cloning it"
+    );
 }

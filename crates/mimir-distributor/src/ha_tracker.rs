@@ -768,7 +768,9 @@ impl DefaultHaTracker {
     /// Lists every key and reads its value. Any list or get failure fails the whole snapshot, so
     /// an incomplete snapshot can never be mistaken for absent keys. Returns the keys present
     /// (including ones whose value has an unexpected type) and the decoded entries.
-    async fn snapshot_kv(&self) -> Result<(HashSet<String>, Vec<(String, ReplicaDesc)>), HaTrackerError> {
+    async fn snapshot_kv(
+        &self,
+    ) -> Result<(HashSet<String>, Vec<(String, ReplicaDesc)>), HaTrackerError> {
         let keys = self.client.list("").await?;
         let mut present = HashSet::with_capacity(keys.len());
         let mut entries = Vec::with_capacity(keys.len());

@@ -48,7 +48,10 @@ fn grpc(channel: Channel, max_recv: usize) -> Grpc<Channel> {
 /// status from etcd (for example a TLS 1.3 post-handshake `certificate_required` alert).
 fn is_transport_error(s: &Status) -> bool {
     std::error::Error::source(s).is_some()
-        && matches!(s.code(), Code::Unknown | Code::Cancelled | Code::Unavailable)
+        && matches!(
+            s.code(),
+            Code::Unknown | Code::Cancelled | Code::Unavailable
+        )
 }
 
 pub(super) fn stale_token(s: &Status) -> bool {
@@ -159,8 +162,11 @@ impl Rpc {
         req: &AuthenticateRequest,
         dispatched: &mut u32,
     ) -> Result<AuthenticateResponse, Box<Status>> {
-        let deadline_exceeded =
-            || Box::new(Status::deadline_exceeded("etcd authenticate: context deadline exceeded"));
+        let deadline_exceeded = || {
+            Box::new(Status::deadline_exceeded(
+                "etcd authenticate: context deadline exceeded",
+            ))
+        };
         let deadline = tokio::time::Instant::now()
             + self
                 .dial
@@ -315,8 +321,7 @@ impl Rpc {
                 let idx = (first + offset) % self.peers.len();
                 let peer = &self.peers[idx];
                 let timeout = self.request_timeout();
-                let (generation, chan) = match tokio::time::timeout(timeout, peer.channel()).await
-                {
+                let (generation, chan) = match tokio::time::timeout(timeout, peer.channel()).await {
                     Ok(Ok(ch)) => ch,
                     Ok(Err(e)) => {
                         tracing::warn!(path, err = %e, "etcd connection failed");

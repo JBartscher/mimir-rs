@@ -23,7 +23,10 @@ const OBJECT_STORE_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `runSanityCheck`.
 pub async fn run_sanity_check(cfg: &MimirConfig, logger: &dyn Logger) -> Result<(), String> {
-    logger.log(LogLevel::Info, &[("msg", "Checking directories read/write access")]);
+    logger.log(
+        LogLevel::Info,
+        &[("msg", "Checking directories read/write access")],
+    );
     if let Err(err) = check_directories_read_write_access(cfg, dir_exists, is_dir_read_writable) {
         logger.log(
             LogLevel::Error,
@@ -41,7 +44,10 @@ pub async fn run_sanity_check(cfg: &MimirConfig, logger: &dyn Logger) -> Result<
         logger.log(
             LogLevel::Error,
             &[
-                ("msg", "Unable to successfully connect to configured object storage"),
+                (
+                    "msg",
+                    "Unable to successfully connect to configured object storage",
+                ),
                 ("err", &err),
             ],
         );
@@ -67,7 +73,9 @@ pub fn dir_exists(dir: &Path) -> Result<bool, String> {
 pub fn is_dir_read_writable(dir: &Path) -> Result<(), String> {
     let f = dir.join(".check");
     std::fs::write(&f, b"").map_err(|e| go_path_error("open", &f, &e))?;
-    let res = std::fs::read(&f).map(|_| ()).map_err(|e| go_path_error("open", &f, &e));
+    let res = std::fs::read(&f)
+        .map(|_| ())
+        .map_err(|e| go_path_error("open", &f, &e));
     let _ = std::fs::remove_file(&f);
     res
 }
@@ -132,20 +140,44 @@ pub fn check_directories_read_write_access(
         }
     }
     if cfg.is_compactor_enabled() {
-        let data_dir = extra_dir(cfg, "compactor", "data_dir", "compactor.data-dir", "./data-compactor/");
-        if let Err(e) = check_dir_read_write_access(&data_dir, &dir_exists_fn, &is_dir_read_writable_fn) {
+        let data_dir = extra_dir(
+            cfg,
+            "compactor",
+            "data_dir",
+            "compactor.data-dir",
+            "./data-compactor/",
+        );
+        if let Err(e) =
+            check_dir_read_write_access(&data_dir, &dir_exists_fn, &is_dir_read_writable_fn)
+        {
             errs.push(format!("compactor: {e}"));
         }
     }
     if cfg.is_ruler_enabled() {
-        let rule_path = extra_dir(cfg, "ruler", "rule_path", "ruler.rule-path", "./data-ruler/");
-        if let Err(e) = check_dir_read_write_access(&rule_path, &dir_exists_fn, &is_dir_read_writable_fn) {
+        let rule_path = extra_dir(
+            cfg,
+            "ruler",
+            "rule_path",
+            "ruler.rule-path",
+            "./data-ruler/",
+        );
+        if let Err(e) =
+            check_dir_read_write_access(&rule_path, &dir_exists_fn, &is_dir_read_writable_fn)
+        {
             errs.push(format!("ruler: {e}"));
         }
     }
     if is_alertmanager_enabled(cfg) {
-        let data_dir = extra_dir(cfg, "alertmanager", "data_dir", "alertmanager.storage.path", "./data-alertmanager/");
-        if let Err(e) = check_dir_read_write_access(&data_dir, &dir_exists_fn, &is_dir_read_writable_fn) {
+        let data_dir = extra_dir(
+            cfg,
+            "alertmanager",
+            "data_dir",
+            "alertmanager.storage.path",
+            "./data-alertmanager/",
+        );
+        if let Err(e) =
+            check_dir_read_write_access(&data_dir, &dir_exists_fn, &is_dir_read_writable_fn)
+        {
             errs.push(format!("alertmanager: {e}"));
         }
     }
@@ -222,7 +254,10 @@ async fn check_object_stores_config_with_retries(
                     logger.log(
                         LogLevel::Warn,
                         &[
-                            ("msg", "Unable to successfully connect to configured object storage"),
+                            (
+                                "msg",
+                                "Unable to successfully connect to configured object storage",
+                            ),
                             ("err", &err),
                         ],
                     );
@@ -244,16 +279,19 @@ fn extra_bucket_config(cfg: &MimirConfig, section: &str) -> Result<BucketConfig,
     let Some(map) = val.as_mapping() else {
         return Ok(b);
     };
-    let has_backend = map.iter().any(|(k, v)| {
-        k.as_str() == Some("backend") && !v.is_null() && v.as_str() != Some("")
-    });
+    let has_backend = map
+        .iter()
+        .any(|(k, v)| k.as_str() == Some("backend") && !v.is_null() && v.as_str() != Some(""));
     if !has_backend {
         return Ok(b);
     }
     let mut filtered = serde_yaml::Mapping::new();
     for (k, v) in map {
         if let Some(ks) = k.as_str() {
-            if matches!(ks, "backend" | "storage_prefix" | "s3" | "gcs" | "azure" | "swift" | "filesystem") {
+            if matches!(
+                ks,
+                "backend" | "storage_prefix" | "s3" | "gcs" | "azure" | "swift" | "filesystem"
+            ) {
                 filtered.insert(k.clone(), v.clone());
             }
         }
@@ -303,7 +341,10 @@ pub async fn check_object_stores_config(cfg: &MimirConfig) -> Result<(), String>
 /// `checkBlocksStorageConfig`.
 async fn check_blocks_storage_config(cfg: &MimirConfig) -> Result<(), String> {
     let bucket_cfg = &cfg.blocks_storage.bucket;
-    if !cfg.compartments.enabled || !bucket_cfg.bucket_name().ends_with(READ_COMPARTMENT_ID_PLACEHOLDER)
+    if !cfg.compartments.enabled
+        || !bucket_cfg
+            .bucket_name()
+            .ends_with(READ_COMPARTMENT_ID_PLACEHOLDER)
     {
         return check_object_store_config(bucket_cfg).await;
     }
@@ -322,16 +363,34 @@ fn read_compartment_config(cfg: &BucketConfig, read_compartment_id: i64) -> Buck
     let id = read_compartment_id.to_string();
     let b = &mut cfg.backend_cfg;
     match b.backend.as_str() {
-        "s3" => b.s3.bucket_name = b.s3.bucket_name.replace(READ_COMPARTMENT_ID_PLACEHOLDER, &id),
-        "gcs" => b.gcs.bucket_name = b.gcs.bucket_name.replace(READ_COMPARTMENT_ID_PLACEHOLDER, &id),
+        "s3" => {
+            b.s3.bucket_name =
+                b.s3.bucket_name
+                    .replace(READ_COMPARTMENT_ID_PLACEHOLDER, &id)
+        }
+        "gcs" => {
+            b.gcs.bucket_name = b
+                .gcs
+                .bucket_name
+                .replace(READ_COMPARTMENT_ID_PLACEHOLDER, &id)
+        }
         "azure" => {
-            b.azure.container_name = b.azure.container_name.replace(READ_COMPARTMENT_ID_PLACEHOLDER, &id)
+            b.azure.container_name = b
+                .azure
+                .container_name
+                .replace(READ_COMPARTMENT_ID_PLACEHOLDER, &id)
         }
         "swift" => {
-            b.swift.container_name = b.swift.container_name.replace(READ_COMPARTMENT_ID_PLACEHOLDER, &id)
+            b.swift.container_name = b
+                .swift
+                .container_name
+                .replace(READ_COMPARTMENT_ID_PLACEHOLDER, &id)
         }
         "filesystem" => {
-            b.filesystem.dir = b.filesystem.dir.replace(READ_COMPARTMENT_ID_PLACEHOLDER, &id)
+            b.filesystem.dir = b
+                .filesystem
+                .dir
+                .replace(READ_COMPARTMENT_ID_PLACEHOLDER, &id)
         }
         _ => {}
     }
@@ -479,7 +538,10 @@ mod tests {
         let mut cfg = BucketConfig::default();
         cfg.backend_cfg.backend = "s3".to_string();
         cfg.backend_cfg.s3.bucket_name = "blocks-<read-compartment-id>".to_string();
-        assert_eq!(read_compartment_config(&cfg, 3).backend_cfg.s3.bucket_name, "blocks-3");
+        assert_eq!(
+            read_compartment_config(&cfg, 3).backend_cfg.s3.bucket_name,
+            "blocks-3"
+        );
     }
 
     #[tokio::test]
@@ -523,12 +585,20 @@ mod tests {
     fn extra_bucket_config_reads_cli_only_and_common_storage() {
         let parse = |a: &[&str]| {
             let args: Vec<String> = a.iter().map(|s| s.to_string()).collect();
-            mimir_config::parse_cli_and_load_config("mimir", &args).unwrap().config
+            mimir_config::parse_cli_and_load_config("mimir", &args)
+                .unwrap()
+                .config
         };
-        let cfg = parse(&["-ruler-storage.backend=s3", "-ruler-storage.s3.bucket-name=ruler-bucket"]);
+        let cfg = parse(&[
+            "-ruler-storage.backend=s3",
+            "-ruler-storage.s3.bucket-name=ruler-bucket",
+        ]);
         let b = extra_bucket_config(&cfg, "ruler_storage").unwrap();
         assert_eq!(b.backend_cfg.backend, "s3");
-        let cfg = parse(&["-common.storage.backend=s3", "-ruler-storage.s3.bucket-name=ruler-bucket"]);
+        let cfg = parse(&[
+            "-common.storage.backend=s3",
+            "-ruler-storage.s3.bucket-name=ruler-bucket",
+        ]);
         let b = extra_bucket_config(&cfg, "ruler_storage").unwrap();
         assert_eq!(b.backend_cfg.backend, "s3");
         let b = extra_bucket_config(&MimirConfig::default(), "ruler_storage").unwrap();

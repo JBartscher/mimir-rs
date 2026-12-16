@@ -180,7 +180,11 @@ async fn wait_ready_and_scrape(proc: &mut Proc, http: u16) -> String {
                 break;
             }
         }
-        assert!(Instant::now() < deadline, "{} not ready within 60s", proc.name);
+        assert!(
+            Instant::now() < deadline,
+            "{} not ready within 60s",
+            proc.name
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     client
@@ -214,7 +218,11 @@ fn corrupted_tenant_tsdbs_are_repaired_at_startup_like_go() {
         let (http, grpc) = (free_port(), free_port());
         let cfg = root.path().join("mimir.yaml");
         write_yaml(&cfg, http, grpc, &tsdb_dir, &bucket_dir);
-        let proc_name = if name == "go" { "go-mimir" } else { "rust-mimir" };
+        let proc_name = if name == "go" {
+            "go-mimir"
+        } else {
+            "rust-mimir"
+        };
         let mut proc = Proc::spawn(proc_name, &bin, &cfg, root.path());
         let text = mimir_common::block_on_for_tests(wait_ready_and_scrape(&mut proc, http));
         drop(proc);
@@ -243,6 +251,12 @@ fn corrupted_tenant_tsdbs_are_repaired_at_startup_like_go() {
         scrape(go_text, "cortex_ingester_tsdb_mmap_chunk_corruptions_total")[""],
         1.0
     );
-    assert_eq!(scrape(go_text, "cortex_ingester_tsdb_wal_corruptions_total")[""], 1.0);
-    assert_eq!(go_files, rust_files, "chunks_head files left after repair differ");
+    assert_eq!(
+        scrape(go_text, "cortex_ingester_tsdb_wal_corruptions_total")[""],
+        1.0
+    );
+    assert_eq!(
+        go_files, rust_files,
+        "chunks_head files left after repair differ"
+    );
 }

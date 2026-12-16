@@ -469,7 +469,11 @@ fn ask_for_confirmation_stdin(message: &str) -> Result<()> {
 }
 
 fn format_partition_ids(ids: &[i32]) -> String {
-    let inner = ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(" ");
+    let inner = ids
+        .iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
     format!("[{inner}]")
 }
 
@@ -502,7 +506,9 @@ pub fn run(ctx: &crate::kingpin::Context, _env: &EnvVarNames) -> Result<()> {
             let key = ring_key.clone();
             let ids = partition_ids.clone();
             with_memberlist(join_members, cluster_label, bind_port, move |kv| {
-                Box::pin(async move { add_partitions(&kv, &key, &ids, state, derived_tokens).await })
+                Box::pin(
+                    async move { add_partitions(&kv, &key, &ids, state, derived_tokens).await },
+                )
             })?;
             eprintln!(
                 "Successfully added partition(s) {} with state '{}' to the ring.",
@@ -524,8 +530,10 @@ pub fn run(ctx: &crate::kingpin::Context, _env: &EnvVarNames) -> Result<()> {
             with_memberlist(join_members, cluster_label, bind_port, move |kv| {
                 Box::pin(async move { remove_partitions(&kv, &key, &ids).await })
             })?;
-            eprintln!("Successfully removed partition(s) {} from the ring.",
-                format_partition_ids(&partition_ids));
+            eprintln!(
+                "Successfully removed partition(s) {} from the ring.",
+                format_partition_ids(&partition_ids)
+            );
             Ok(())
         }
         "add-owner" => {
@@ -551,8 +559,10 @@ pub fn run(ctx: &crate::kingpin::Context, _env: &EnvVarNames) -> Result<()> {
                     add_owners(&kv, &key, &ids, OwnerState::OwnerActive, partition_id).await
                 })
             })?;
-            eprintln!("Successfully added owner(s) {} to partition {partition_id}.",
-                format_owner_ids(&owner_ids));
+            eprintln!(
+                "Successfully added owner(s) {} to partition {partition_id}.",
+                format_owner_ids(&owner_ids)
+            );
             Ok(())
         }
         "remove-owner" => {
@@ -567,8 +577,10 @@ pub fn run(ctx: &crate::kingpin::Context, _env: &EnvVarNames) -> Result<()> {
             with_memberlist(join_members, cluster_label, bind_port, move |kv| {
                 Box::pin(async move { remove_owners(&kv, &key, &ids).await })
             })?;
-            eprintln!("Successfully removed owner(s) {} from the ring.",
-                format_owner_ids(&owner_ids));
+            eprintln!(
+                "Successfully removed owner(s) {} from the ring.",
+                format_owner_ids(&owner_ids)
+            );
             Ok(())
         }
         "remove-all-owners-and-partitions" => {
@@ -596,7 +608,9 @@ fn with_memberlist<T, F>(
 ) -> Result<T>
 where
     T: Send + 'static,
-    F: FnOnce(PartitionRingKv) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + Send>>
+    F: FnOnce(
+            PartitionRingKv,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + Send>>
         + Send
         + 'static,
 {
@@ -714,9 +728,21 @@ mod partition_state_name_tests {
 
     #[test]
     fn partition_state_clean_name_is_title_case() {
-        assert_eq!(partition_state_name(PartitionState::PartitionPending), "Pending");
-        assert_eq!(partition_state_name(PartitionState::PartitionActive), "Active");
-        assert_eq!(partition_state_name(PartitionState::PartitionInactive), "Inactive");
-        assert_eq!(partition_state_name(PartitionState::PartitionUnknown), "Unknown");
+        assert_eq!(
+            partition_state_name(PartitionState::PartitionPending),
+            "Pending"
+        );
+        assert_eq!(
+            partition_state_name(PartitionState::PartitionActive),
+            "Active"
+        );
+        assert_eq!(
+            partition_state_name(PartitionState::PartitionInactive),
+            "Inactive"
+        );
+        assert_eq!(
+            partition_state_name(PartitionState::PartitionUnknown),
+            "Unknown"
+        );
     }
 }

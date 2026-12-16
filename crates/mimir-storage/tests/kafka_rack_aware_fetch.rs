@@ -81,7 +81,10 @@ impl Cluster {
             listeners.push(TcpListener::bind("127.0.0.1:0").await.unwrap());
         }
         let c = Arc::new(Self {
-            ports: listeners.iter().map(|l| l.local_addr().unwrap().port()).collect(),
+            ports: listeners
+                .iter()
+                .map(|l| l.local_addr().unwrap().port())
+                .collect(),
             fetches: Mutex::new(Vec::new()),
             hwm: AtomicI64::new(NUM_RECORDS),
         });
@@ -142,14 +145,23 @@ impl Cluster {
                 }
                 ApiKey::Metadata => {
                     let _ = MetadataRequest::decode(&mut buf, ver);
-                    encode(MetadataResponse::header_version(ver), ver, corr, &self.metadata())
+                    encode(
+                        MetadataResponse::header_version(ver),
+                        ver,
+                        corr,
+                        &self.metadata(),
+                    )
                 }
                 ApiKey::ListOffsets => {
                     let req = ListOffsetsRequest::decode(&mut buf, ver).unwrap();
                     let ts = req.topics[0].partitions[0].timestamp;
                     let mut p = ListOffsetsPartitionResponse::default();
                     p.partition_index = 0;
-                    p.offset = if ts == -2 { 0 } else { self.hwm.load(Ordering::SeqCst) };
+                    p.offset = if ts == -2 {
+                        0
+                    } else {
+                        self.hwm.load(Ordering::SeqCst)
+                    };
                     p.timestamp = -1;
                     let mut t = ListOffsetsTopicResponse::default();
                     t.name = TopicName(StrBytes::from_static_str(TOPIC));
@@ -312,7 +324,10 @@ async fn client_path_sends_rack_and_follows_preferred_read_replica() {
 
     let seen = cluster.fetches.lock().clone();
     assert!(seen.iter().all(|f| f.rack == "zone-a"), "{seen:?}");
-    assert!(seen.iter().all(|f| f.current_leader_epoch == LEADER_EPOCH), "{seen:?}");
+    assert!(
+        seen.iter().all(|f| f.current_leader_epoch == LEADER_EPOCH),
+        "{seen:?}"
+    );
     // The first fetch goes to the leader, which redirects; everything after is served by the
     // zone-a replica (broker 0).
     assert_eq!(seen[0].broker, LEADER, "{seen:?}");
@@ -326,8 +341,13 @@ async fn client_path_sends_rack_and_follows_preferred_read_replica() {
 async fn client_path_without_rack_reads_from_leader() {
     let cluster = Cluster::start().await;
     let client = Arc::new(KafkaClient::from_config(&kafka_cfg(&cluster, "")).unwrap());
-    let consumer =
-        ClientPartitionConsumer::new(Arc::clone(&client), TOPIC, 0, -2, Duration::from_millis(100));
+    let consumer = ClientPartitionConsumer::new(
+        Arc::clone(&client),
+        TOPIC,
+        0,
+        -2,
+        Duration::from_millis(100),
+    );
     consumer.start().await;
     let f = consumer
         .poll_fetches_until(tokio::time::sleep(Duration::from_secs(10)))
@@ -336,7 +356,10 @@ async fn client_path_without_rack_reads_from_leader() {
     assert_eq!(f.records.len() as i64, NUM_RECORDS);
     consumer.stop().await;
     let seen = cluster.fetches.lock().clone();
-    assert!(seen.iter().all(|f| f.broker == LEADER && f.rack.is_empty()), "{seen:?}");
+    assert!(
+        seen.iter().all(|f| f.broker == LEADER && f.rack.is_empty()),
+        "{seen:?}"
+    );
 }
 
 /// `fetch_concurrency_max > 0`: ConcurrentFetchers never sends the rack and always fetches
@@ -378,7 +401,10 @@ async fn concurrent_fetchers_ignore_rack_and_read_from_leader() {
     f.start().await;
     let mut got = Vec::new();
     while (got.len() as i64) < NUM_RECORDS {
-        let r = f.poll_fetches(Duration::from_secs(10)).await.expect("records within 10s");
+        let r = f
+            .poll_fetches(Duration::from_secs(10))
+            .await
+            .expect("records within 10s");
         assert!(r.err.is_none(), "{:?}", r.err);
         got.extend(r.records.iter().map(|r| r.offset));
     }
@@ -389,10 +415,14 @@ async fn concurrent_fetchers_ignore_rack_and_read_from_leader() {
     let mut by: BTreeMap<(i32, i16, String, i32), usize> = BTreeMap::new();
     for s in &seen {
         assert_eq!(s.topic_id, TOPIC_ID);
-        *by.entry((s.broker, s.version, s.rack.clone(), s.current_leader_epoch)).or_default() += 1;
+        *by.entry((s.broker, s.version, s.rack.clone(), s.current_leader_epoch))
+            .or_default() += 1;
     }
     assert_eq!(by.len(), 1, "{by:?}");
-    assert!(by.contains_key(&(LEADER, 13, String::new(), LEADER_EPOCH)), "{by:?}");
+    assert!(
+        by.contains_key(&(LEADER, 13, String::new(), LEADER_EPOCH)),
+        "{by:?}"
+    );
 }
 
 /// kgo `broker.loadConnection`: Fetch requests use their own connection, so a long-polling
@@ -405,8 +435,15 @@ async fn long_poll_fetch_does_not_block_other_requests() {
     let c = Arc::clone(&client);
     let fetch = tokio::spawn(async move {
         // Beyond the HWM: the broker holds the request for max_wait.
-        c.fetch(TOPIC, 0, NUM_RECORDS, Duration::from_millis(1500), 1, 1 << 20)
-            .await
+        c.fetch(
+            TOPIC,
+            0,
+            NUM_RECORDS,
+            Duration::from_millis(1500),
+            1,
+            1 << 20,
+        )
+        .await
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
     let start = std::time::Instant::now();

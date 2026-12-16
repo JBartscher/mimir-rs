@@ -116,7 +116,8 @@ pub type MergedBatchConsumer = ArcConsumer;
 pub type ArcConsumer = std::sync::Arc<
     dyn Fn(
             Vec<FetchedRecord>,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
         + Send
         + Sync,
 >;
@@ -385,7 +386,9 @@ impl HeapMerger {
             }
         }
         if let Some(start) = batch_start.take() {
-            metrics.batch_flush_latency.observe(start.elapsed().as_secs_f64());
+            metrics
+                .batch_flush_latency
+                .observe(start.elapsed().as_secs_f64());
         }
         for ack in acks {
             let _ = ack.send(res.clone());
@@ -493,7 +496,10 @@ mod tests {
             .iter()
             .map(|m| (m.record.timestamp_ms, m.kafka_cluster_id, m.record.offset))
             .collect();
-        assert_eq!(keys, vec![(100, 0, 1), (100, 1, 1), (200, 1, 0), (300, 0, 0)]);
+        assert_eq!(
+            keys,
+            vec![(100, 0, 1), (100, 1, 1), (200, 1, 0), (300, 0, 0)]
+        );
     }
 
     #[tokio::test]

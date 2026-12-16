@@ -64,14 +64,18 @@ impl StoreGateway for BigLabelValues {
         &self,
         _request: Request<SearchLabelNamesRequest>,
     ) -> Result<Response<Self::SearchLabelNamesStream>, Status> {
-        Err(Status::unimplemented("method SearchLabelNames not implemented"))
+        Err(Status::unimplemented(
+            "method SearchLabelNames not implemented",
+        ))
     }
 
     async fn search_label_values(
         &self,
         _request: Request<SearchLabelValuesRequest>,
     ) -> Result<Response<Self::SearchLabelValuesStream>, Status> {
-        Err(Status::unimplemented("method SearchLabelValues not implemented"))
+        Err(Status::unimplemented(
+            "method SearchLabelValues not implemented",
+        ))
     }
 }
 
@@ -152,7 +156,10 @@ async fn store_gateway_client_uses_configured_compression_and_receive_limit() {
         );
         let client = factory.from_instance(&instance(&addr)).unwrap();
         let resp = client
-            .label_values(LabelValuesRequest::default(), StoreGatewayRequestContext::default())
+            .label_values(
+                LabelValuesRequest::default(),
+                StoreGatewayRequestContext::default(),
+            )
             .await
             .unwrap_or_else(|e| panic!("{compression:?}: {e:?}"));
         assert_eq!(resp.values[0].len(), 6 * MIB / 10 * 10, "{compression:?}");
@@ -167,7 +174,10 @@ async fn store_gateway_client_uses_configured_compression_and_receive_limit() {
         if compression.is_empty() {
             assert!(transferred > (6 * MIB) as f64, "{transferred}");
         } else {
-            assert!(transferred < MIB as f64, "{compression:?}: wire bytes {transferred}");
+            assert!(
+                transferred < MIB as f64,
+                "{compression:?}: wire bytes {transferred}"
+            );
         }
 
         let small = new_store_gateway_client_factory(
@@ -182,10 +192,17 @@ async fn store_gateway_client_uses_configured_compression_and_receive_limit() {
         let err = small
             .from_instance(&instance(&addr))
             .unwrap()
-            .label_values(LabelValuesRequest::default(), StoreGatewayRequestContext::default())
+            .label_values(
+                LabelValuesRequest::default(),
+                StoreGatewayRequestContext::default(),
+            )
             .await
             .expect_err("response above max_recv_msg_size");
-        assert_eq!(err.code(), tonic::Code::ResourceExhausted, "{compression:?}: {err:?}");
+        assert_eq!(
+            err.code(),
+            tonic::Code::ResourceExhausted,
+            "{compression:?}: {err:?}"
+        );
         assert!(
             err.message().contains("larger than max"),
             "{compression:?}: {}",

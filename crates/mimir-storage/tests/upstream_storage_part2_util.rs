@@ -27,10 +27,7 @@ fn write_secret_to_file<T: Serialize>(dir: &tempfile::TempDir, secret: &T) -> St
     path.to_string_lossy().into_owned()
 }
 
-async fn serve_secret_from_socket<T: Serialize>(
-    dir: &tempfile::TempDir,
-    secret: &T,
-) -> String {
+async fn serve_secret_from_socket<T: Serialize>(dir: &tempfile::TempDir, secret: &T) -> String {
     let json = serde_json::to_vec(secret).unwrap();
     let sock_path = dir.path().join("secret.sock");
     let listener = UnixListener::bind(&sock_path).unwrap();
@@ -575,7 +572,11 @@ async fn test_create_topics_single_seed_connection_refused_fails_fast() {
     let cfg = create_test_kafka_config(&addr, "topic-a");
     let start = std::time::Instant::now();
     let err = create_topics(&cfg, &["topic-a"]).await.unwrap_err();
-    assert!(start.elapsed() < Duration::from_secs(2), "took {:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "took {:?}",
+        start.elapsed()
+    );
     assert_eq!(
         err,
         format!("failed to create topics [topic-a]: unable to dial: dial tcp {addr}: connect: connection refused")
@@ -588,8 +589,17 @@ async fn test_create_topics_nxdomain_fails_fast() {
     let cfg = create_test_kafka_config("kafka.invalid:9092", "topic-a");
     let start = std::time::Instant::now();
     let err = create_topics(&cfg, &["topic-a"]).await.unwrap_err();
-    assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
-    assert!(err.starts_with("failed to create topics [topic-a]: unable to dial: dial tcp: lookup kafka.invalid"), "{err}");
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        start.elapsed()
+    );
+    assert!(
+        err.starts_with(
+            "failed to create topics [topic-a]: unable to dial: dial tcp: lookup kafka.invalid"
+        ),
+        "{err}"
+    );
 }
 
 /// kgo handleAdminReq: a NOT_CONTROLLER answer forgets the controller and retries.
@@ -650,6 +660,10 @@ async fn test_create_topics_recovers_when_unresponsive_broker_comes_back() {
     let start = std::time::Instant::now();
     create_topics(&cfg, &["topic-a"]).await.unwrap();
     // The first connection's ApiVersions waited for the 10s request timeout overhead.
-    assert!(start.elapsed() >= Duration::from_secs(10), "took {:?}", start.elapsed());
+    assert!(
+        start.elapsed() >= Duration::from_secs(10),
+        "took {:?}",
+        start.elapsed()
+    );
     cluster.close();
 }

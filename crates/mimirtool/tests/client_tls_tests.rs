@@ -44,14 +44,18 @@ fn config(server: &TlsServer) -> Config {
 #[test]
 fn private_ca_and_mtls_client_initializes_and_sends_requests() {
     let server = start_server();
-    let client = MimirClient::new(config(&server)).expect("valid CA and client certificate must initialize");
+    let client =
+        MimirClient::new(config(&server)).expect("valid CA and client certificate must initialize");
     let response = client
         .do_request(reqwest::Method::GET, "/prometheus/config/v1/rules", None)
         .unwrap();
     assert!(response.status().is_success());
     let seen = server.requests();
     assert_eq!(1, seen.len());
-    assert!(seen[0].client_cert, "server did not receive the client certificate");
+    assert!(
+        seen[0].client_cert,
+        "server did not receive the client certificate"
+    );
 }
 
 #[test]
@@ -93,7 +97,10 @@ fn sigv4_signed_requests_keep_the_configured_tls_transport() {
         .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
         .map(|(_, value)| value.clone())
         .unwrap();
-    assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=test-access-key/"), "{auth}");
+    assert!(
+        auth.starts_with("AWS4-HMAC-SHA256 Credential=test-access-key/"),
+        "{auth}"
+    );
 }
 
 #[test]
@@ -131,7 +138,10 @@ fn missing_ca_path_is_rejected() {
     let server = start_server();
     let mut cfg = config(&server);
     cfg.tls.ca_path = "/nonexistent/ca.crt".to_string();
-    assert_eq!("Mimir client initialization unsuccessful", MimirClient::new(cfg).unwrap_err());
+    assert_eq!(
+        "Mimir client initialization unsuccessful",
+        MimirClient::new(cfg).unwrap_err()
+    );
 }
 
 #[test]

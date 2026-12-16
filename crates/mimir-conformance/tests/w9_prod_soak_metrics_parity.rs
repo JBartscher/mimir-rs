@@ -28,7 +28,9 @@ use mimir_proto::cortexpb;
 use mimir_proto::ingesterpb;
 use mimir_proto::ingesterpb::ingester_client::IngesterClient;
 use mimir_proto::prost;
-use mimir_proto::prost::encoding::{decode_key, decode_varint, skip_field, DecodeContext, WireType};
+use mimir_proto::prost::encoding::{
+    decode_key, decode_varint, skip_field, DecodeContext, WireType,
+};
 use tokio_stream::StreamExt;
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
@@ -89,8 +91,12 @@ fn decode_label_pair(mut buf: &[u8]) -> (String, String) {
     while buf.has_remaining() {
         let (tag, wt) = decode_key(&mut buf).unwrap();
         match (tag, wt) {
-            (1, WireType::LengthDelimited) => n = String::from_utf8_lossy(read_len_slice(&mut buf)).into_owned(),
-            (2, WireType::LengthDelimited) => v = String::from_utf8_lossy(read_len_slice(&mut buf)).into_owned(),
+            (1, WireType::LengthDelimited) => {
+                n = String::from_utf8_lossy(read_len_slice(&mut buf)).into_owned()
+            }
+            (2, WireType::LengthDelimited) => {
+                v = String::from_utf8_lossy(read_len_slice(&mut buf)).into_owned()
+            }
             _ => skip_field(wt, tag, &mut buf, DecodeContext::default()).unwrap(),
         }
     }
@@ -124,26 +130,38 @@ fn decode_histogram(mut buf: &[u8]) -> PromHistogram {
                 let _ = read_len_slice(&mut buf);
                 h.classic_buckets += 1;
             }
-            (5, WireType::Varint) => h.schema = Some(unzigzag32(decode_varint(&mut buf).unwrap() as u32)),
+            (5, WireType::Varint) => {
+                h.schema = Some(unzigzag32(decode_varint(&mut buf).unwrap() as u32))
+            }
             (6, WireType::SixtyFourBit) => {
                 h.zero_threshold = Some(f64::from_le_bytes(buf[..8].try_into().unwrap()));
                 buf.advance(8);
             }
             (7, WireType::Varint) => h.zero_count = Some(decode_varint(&mut buf).unwrap()),
-            (9, WireType::LengthDelimited) => h.negative_span.push(decode_span(read_len_slice(&mut buf))),
-            (10, WireType::Varint) => h.negative_delta.push(unzigzag64(decode_varint(&mut buf).unwrap())),
+            (9, WireType::LengthDelimited) => {
+                h.negative_span.push(decode_span(read_len_slice(&mut buf)))
+            }
+            (10, WireType::Varint) => h
+                .negative_delta
+                .push(unzigzag64(decode_varint(&mut buf).unwrap())),
             (10, WireType::LengthDelimited) => {
                 let mut p = read_len_slice(&mut buf);
                 while p.has_remaining() {
-                    h.negative_delta.push(unzigzag64(decode_varint(&mut p).unwrap()));
+                    h.negative_delta
+                        .push(unzigzag64(decode_varint(&mut p).unwrap()));
                 }
             }
-            (12, WireType::LengthDelimited) => h.positive_span.push(decode_span(read_len_slice(&mut buf))),
-            (13, WireType::Varint) => h.positive_delta.push(unzigzag64(decode_varint(&mut buf).unwrap())),
+            (12, WireType::LengthDelimited) => {
+                h.positive_span.push(decode_span(read_len_slice(&mut buf)))
+            }
+            (13, WireType::Varint) => h
+                .positive_delta
+                .push(unzigzag64(decode_varint(&mut buf).unwrap())),
             (13, WireType::LengthDelimited) => {
                 let mut p = read_len_slice(&mut buf);
                 while p.has_remaining() {
-                    h.positive_delta.push(unzigzag64(decode_varint(&mut p).unwrap()));
+                    h.positive_delta
+                        .push(unzigzag64(decode_varint(&mut p).unwrap()));
                 }
             }
             _ => skip_field(wt, tag, &mut buf, DecodeContext::default()).unwrap(),
@@ -157,8 +175,12 @@ fn decode_metric(mut buf: &[u8]) -> PromMetric {
     while buf.has_remaining() {
         let (tag, wt) = decode_key(&mut buf).unwrap();
         match (tag, wt) {
-            (1, WireType::LengthDelimited) => m.labels.push(decode_label_pair(read_len_slice(&mut buf))),
-            (7, WireType::LengthDelimited) => m.histogram = Some(decode_histogram(read_len_slice(&mut buf))),
+            (1, WireType::LengthDelimited) => {
+                m.labels.push(decode_label_pair(read_len_slice(&mut buf)))
+            }
+            (7, WireType::LengthDelimited) => {
+                m.histogram = Some(decode_histogram(read_len_slice(&mut buf)))
+            }
             _ => skip_field(wt, tag, &mut buf, DecodeContext::default()).unwrap(),
         }
     }
@@ -170,8 +192,12 @@ fn decode_metric_family(mut buf: &[u8]) -> PromMetricFamily {
     while buf.has_remaining() {
         let (tag, wt) = decode_key(&mut buf).unwrap();
         match (tag, wt) {
-            (1, WireType::LengthDelimited) => mf.name = String::from_utf8_lossy(read_len_slice(&mut buf)).into_owned(),
-            (4, WireType::LengthDelimited) => mf.metrics.push(decode_metric(read_len_slice(&mut buf))),
+            (1, WireType::LengthDelimited) => {
+                mf.name = String::from_utf8_lossy(read_len_slice(&mut buf)).into_owned()
+            }
+            (4, WireType::LengthDelimited) => {
+                mf.metrics.push(decode_metric(read_len_slice(&mut buf)))
+            }
             _ => skip_field(wt, tag, &mut buf, DecodeContext::default()).unwrap(),
         }
     }
@@ -348,12 +374,17 @@ limits:
 }
 
 fn proto_hist_summary(families: &[PromMetricFamily], stage: &str) -> String {
-    let Some(mf) = families.iter().find(|f| f.name == "cortex_ingester_queried_series") else {
+    let Some(mf) = families
+        .iter()
+        .find(|f| f.name == "cortex_ingester_queried_series")
+    else {
         return "<no family>".to_string();
     };
-    let Some(m) = mf.metrics.iter().find(|m| {
-        m.labels.iter().any(|(k, v)| k == "stage" && v == stage)
-    }) else {
+    let Some(m) = mf
+        .metrics
+        .iter()
+        .find(|m| m.labels.iter().any(|(k, v)| k == "stage" && v == stage))
+    else {
         return "<no stage>".to_string();
     };
     let h = m.histogram.as_ref().unwrap();
@@ -408,8 +439,14 @@ fn twin_process_queried_series_head_plus_4_blocks_parity() {
                     req.timeseries.push(cortexpb::TimeSeries {
                         labels: vec![lp("__name__", "m_all"), lp("i", &format!("s{i:03}"))],
                         samples: vec![
-                            cortexpb::Sample { value: (bi * 10 + 1) as f64, timestamp_ms: *ts },
-                            cortexpb::Sample { value: (bi * 10 + 2) as f64, timestamp_ms: *ts + 15_000 },
+                            cortexpb::Sample {
+                                value: (bi * 10 + 1) as f64,
+                                timestamp_ms: *ts,
+                            },
+                            cortexpb::Sample {
+                                value: (bi * 10 + 2) as f64,
+                                timestamp_ms: *ts + 15_000,
+                            },
                         ],
                         ..Default::default()
                     });
@@ -417,15 +454,23 @@ fn twin_process_queried_series_head_plus_4_blocks_parity() {
                 if bi == 0 {
                     for i in 0..50 {
                         req.timeseries.push(cortexpb::TimeSeries {
-                            labels: vec![lp("__name__", "m_blk1_only"), lp("i", &format!("b{i:03}"))],
-                            samples: vec![cortexpb::Sample { value: 1.0, timestamp_ms: *ts }],
+                            labels: vec![
+                                lp("__name__", "m_blk1_only"),
+                                lp("i", &format!("b{i:03}")),
+                            ],
+                            samples: vec![cortexpb::Sample {
+                                value: 1.0,
+                                timestamp_ms: *ts,
+                            }],
                             ..Default::default()
                         });
                     }
                 }
                 client.push(with_org("t-soak", req)).await.unwrap();
                 let resp = http
-                    .post(format!("http://127.0.0.1:{hp}/ingester/flush?tenant=t-soak&wait=true"))
+                    .post(format!(
+                        "http://127.0.0.1:{hp}/ingester/flush?tenant=t-soak&wait=true"
+                    ))
                     .send()
                     .await
                     .unwrap();
@@ -440,8 +485,14 @@ fn twin_process_queried_series_head_plus_4_blocks_parity() {
                 req.timeseries.push(cortexpb::TimeSeries {
                     labels: vec![lp("__name__", "m_all"), lp("i", &format!("s{i:03}"))],
                     samples: vec![
-                        cortexpb::Sample { value: 99.0, timestamp_ms: t_head },
-                        cortexpb::Sample { value: 100.0, timestamp_ms: t_head + 15_000 },
+                        cortexpb::Sample {
+                            value: 99.0,
+                            timestamp_ms: t_head,
+                        },
+                        cortexpb::Sample {
+                            value: 100.0,
+                            timestamp_ms: t_head + 15_000,
+                        },
                     ],
                     ..Default::default()
                 });
@@ -449,7 +500,10 @@ fn twin_process_queried_series_head_plus_4_blocks_parity() {
             for i in 0..100 {
                 req.timeseries.push(cortexpb::TimeSeries {
                     labels: vec![lp("__name__", "m_head_only"), lp("i", &format!("h{i:03}"))],
-                    samples: vec![cortexpb::Sample { value: 7.0, timestamp_ms: t_head }],
+                    samples: vec![cortexpb::Sample {
+                        value: 7.0,
+                        timestamp_ms: t_head,
+                    }],
                     ..Default::default()
                 });
             }
@@ -460,46 +514,138 @@ fn twin_process_queried_series_head_plus_4_blocks_parity() {
                 .filter_map(|e| e.ok())
                 .filter(|e| e.file_name().to_str().is_some_and(|n| n.len() == 26))
                 .count();
-            assert_eq!(block_count, 4, "[{}] expected 4 blocks on disk", which.name());
+            assert_eq!(
+                block_count,
+                4,
+                "[{}] expected 4 blocks on disk",
+                which.name()
+            );
 
             let queries: Vec<(&str, i64, i64, Vec<ingesterpb::LabelMatcher>)> = vec![
-                ("q1_lazy_all_4blocks_plus_head", t_b1 - 1000, t_head + 60_000, vec![matcher(ingesterpb::MatchType::RegexMatch, "__name__", "m_all|m_head_only|m_blk1_only")]),
-                ("q2_inline_small", t_b1 - 1000, t_head + 60_000, vec![matcher(ingesterpb::MatchType::Equal, "__name__", "m_blk1_only")]),
-                ("q3_lazy_sharded_1of4", t_b1 - 1000, t_head + 60_000, vec![matcher(ingesterpb::MatchType::Equal, "__name__", "m_all"), matcher(ingesterpb::MatchType::Equal, "__query_shard__", "1_of_4")]),
-                ("q4_empty_nonexistent", t_b1 - 1000, t_head + 60_000, vec![matcher(ingesterpb::MatchType::Equal, "__name__", "does_not_exist")]),
-                ("q5_head_only_window", t_head - 60_000, t_head + 60_000, vec![matcher(ingesterpb::MatchType::Equal, "__name__", "m_all")]),
-                ("q6_gap_between_blocks", t_b2 + 60_000, t_b3 - 60_000, vec![matcher(ingesterpb::MatchType::Equal, "__name__", "m_all")]),
+                (
+                    "q1_lazy_all_4blocks_plus_head",
+                    t_b1 - 1000,
+                    t_head + 60_000,
+                    vec![matcher(
+                        ingesterpb::MatchType::RegexMatch,
+                        "__name__",
+                        "m_all|m_head_only|m_blk1_only",
+                    )],
+                ),
+                (
+                    "q2_inline_small",
+                    t_b1 - 1000,
+                    t_head + 60_000,
+                    vec![matcher(
+                        ingesterpb::MatchType::Equal,
+                        "__name__",
+                        "m_blk1_only",
+                    )],
+                ),
+                (
+                    "q3_lazy_sharded_1of4",
+                    t_b1 - 1000,
+                    t_head + 60_000,
+                    vec![
+                        matcher(ingesterpb::MatchType::Equal, "__name__", "m_all"),
+                        matcher(ingesterpb::MatchType::Equal, "__query_shard__", "1_of_4"),
+                    ],
+                ),
+                (
+                    "q4_empty_nonexistent",
+                    t_b1 - 1000,
+                    t_head + 60_000,
+                    vec![matcher(
+                        ingesterpb::MatchType::Equal,
+                        "__name__",
+                        "does_not_exist",
+                    )],
+                ),
+                (
+                    "q5_head_only_window",
+                    t_head - 60_000,
+                    t_head + 60_000,
+                    vec![matcher(ingesterpb::MatchType::Equal, "__name__", "m_all")],
+                ),
+                (
+                    "q6_gap_between_blocks",
+                    t_b2 + 60_000,
+                    t_b3 - 60_000,
+                    vec![matcher(ingesterpb::MatchType::Equal, "__name__", "m_all")],
+                ),
             ];
 
             let mut map = BTreeMap::new();
             let mut pmap = BTreeMap::new();
             for (qname, qstart, qend, matchers) in queries {
                 let t_before = scrape_text(&http, hp).await;
-                let (s_cnt, c_cnt) = query_stream_counts(&mut client, "t-soak", qstart, qend, matchers).await;
+                let (s_cnt, c_cnt) =
+                    query_stream_counts(&mut client, "t-soak", qstart, qend, matchers).await;
                 let t_after = scrape_text(&http, hp).await;
                 let p_after = scrape_proto(&http, hp).await;
 
                 let mut line = format!("ret_s={s_cnt} ret_c={c_cnt}");
                 let mut pb_stages = String::new();
                 for stage in ["merged_blocks", "single_block_index", "single_block_filter"] {
-                    let dc = metric_value(&t_after, "cortex_ingester_queried_series_count", &[("stage", stage)]).unwrap_or(0.0)
-                        - metric_value(&t_before, "cortex_ingester_queried_series_count", &[("stage", stage)]).unwrap_or(0.0);
-                    let ds = metric_value(&t_after, "cortex_ingester_queried_series_sum", &[("stage", stage)]).unwrap_or(0.0)
-                        - metric_value(&t_before, "cortex_ingester_queried_series_sum", &[("stage", stage)]).unwrap_or(0.0);
+                    let dc = metric_value(
+                        &t_after,
+                        "cortex_ingester_queried_series_count",
+                        &[("stage", stage)],
+                    )
+                    .unwrap_or(0.0)
+                        - metric_value(
+                            &t_before,
+                            "cortex_ingester_queried_series_count",
+                            &[("stage", stage)],
+                        )
+                        .unwrap_or(0.0);
+                    let ds = metric_value(
+                        &t_after,
+                        "cortex_ingester_queried_series_sum",
+                        &[("stage", stage)],
+                    )
+                    .unwrap_or(0.0)
+                        - metric_value(
+                            &t_before,
+                            "cortex_ingester_queried_series_sum",
+                            &[("stage", stage)],
+                        )
+                        .unwrap_or(0.0);
                     line.push_str(&format!(" | {stage}:c={dc}/s={ds}"));
-                    pb_stages.push_str(&format!(" {stage}=({})", proto_hist_summary(&p_after, stage)));
+                    pb_stages.push_str(&format!(
+                        " {stage}=({})",
+                        proto_hist_summary(&p_after, stage)
+                    ));
                 }
-                let sc = metric_value(&t_after, "cortex_ingester_queried_samples_count", &[]).unwrap_or(0.0)
-                    - metric_value(&t_before, "cortex_ingester_queried_samples_count", &[]).unwrap_or(0.0);
-                let ss = metric_value(&t_after, "cortex_ingester_queried_samples_sum", &[]).unwrap_or(0.0)
-                    - metric_value(&t_before, "cortex_ingester_queried_samples_sum", &[]).unwrap_or(0.0);
+                let sc = metric_value(&t_after, "cortex_ingester_queried_samples_count", &[])
+                    .unwrap_or(0.0)
+                    - metric_value(&t_before, "cortex_ingester_queried_samples_count", &[])
+                        .unwrap_or(0.0);
+                let ss = metric_value(&t_after, "cortex_ingester_queried_samples_sum", &[])
+                    .unwrap_or(0.0)
+                    - metric_value(&t_before, "cortex_ingester_queried_samples_sum", &[])
+                        .unwrap_or(0.0);
                 line.push_str(&format!(" | samples:c={sc}/s={ss}"));
 
                 let mut qb = BTreeMap::new();
-                for l in t_after.lines().filter(|l| l.starts_with("cortex_ingester_queried_blocks_total{")) {
+                for l in t_after
+                    .lines()
+                    .filter(|l| l.starts_with("cortex_ingester_queried_blocks_total{"))
+                {
                     if let Some((k, v)) = l.rsplit_once(' ') {
-                        let gen_val = k.split("generation=\"").nth(1).unwrap().split('"').next().unwrap();
-                        let bv = metric_value(&t_before, "cortex_ingester_queried_blocks_total", &[("generation", gen_val)]).unwrap_or(0.0);
+                        let gen_val = k
+                            .split("generation=\"")
+                            .nth(1)
+                            .unwrap()
+                            .split('"')
+                            .next()
+                            .unwrap();
+                        let bv = metric_value(
+                            &t_before,
+                            "cortex_ingester_queried_blocks_total",
+                            &[("generation", gen_val)],
+                        )
+                        .unwrap_or(0.0);
                         let av: f64 = v.parse().unwrap_or(0.0);
                         if av - bv > 0.0 {
                             qb.insert(k.to_string(), av - bv);
@@ -516,8 +662,14 @@ fn twin_process_queried_series_head_plus_4_blocks_parity() {
 
         let go_map = &side_summaries[0].1;
         let rust_map = &side_summaries[1].1;
-        assert_eq!(rust_map, go_map, "text queried_series/samples/blocks parity mismatch");
-        assert_eq!(side_protos[1].1, side_protos[0].1, "protobuf native histogram queried_series parity mismatch");
+        assert_eq!(
+            rust_map, go_map,
+            "text queried_series/samples/blocks parity mismatch"
+        );
+        assert_eq!(
+            side_protos[1].1, side_protos[0].1,
+            "protobuf native histogram queried_series parity mismatch"
+        );
         assert!(rust_map["q1_lazy_all_4blocks_plus_head"].contains("merged_blocks:c=1/s=350"));
         assert!(rust_map["q3_lazy_sharded_1of4"].contains("single_block_index:c=5/s=1000"));
     });
@@ -535,19 +687,19 @@ fn twin_process_tsdb_head_chunks_lifecycle_parity() {
             // Go's HeadCompactionIntervalJitterEnabled (yaml:"-", always true in binaries) picks
             // a uniform random first check in [0, 15m). Retry if that ~1/1800 roll lands mid-Phase-1..3.
             let phases = loop {
-            let hp = free_test_port();
-            let gp = free_test_port();
-            let attempt_tmp = tempfile::tempdir().unwrap();
-            let dir = attempt_tmp.path().join(which.name());
-            std::fs::create_dir_all(dir.join("bucket")).unwrap();
-            let yaml = classic_yaml(hp, gp, &dir, "24h");
-            let mut proc = start_mimir(which, "soak-b", &dir, &yaml, &[]);
-            wait_ready(&http, &mut proc, hp, Duration::from_secs(15)).await;
-            let mut client = connect_grpc(gp).await;
+                let hp = free_test_port();
+                let gp = free_test_port();
+                let attempt_tmp = tempfile::tempdir().unwrap();
+                let dir = attempt_tmp.path().join(which.name());
+                std::fs::create_dir_all(dir.join("bucket")).unwrap();
+                let yaml = classic_yaml(hp, gp, &dir, "24h");
+                let mut proc = start_mimir(which, "soak-b", &dir, &yaml, &[]);
+                wait_ready(&http, &mut proc, hp, Duration::from_secs(15)).await;
+                let mut client = connect_grpc(gp).await;
 
-            let snap = |t: &str| -> String {
-                let g = |n: &str, lbl: &[(&str, &str)]| metric_value(t, n, lbl).unwrap_or(-1.0);
-                format!(
+                let snap = |t: &str| -> String {
+                    let g = |n: &str, lbl: &[(&str, &str)]| metric_value(t, n, lbl).unwrap_or(-1.0);
+                    format!(
                     "chunks={} created={} removed={} mmap_total={} max_mmapped={} mem_series={} blocks={}",
                     g("cortex_ingester_tsdb_head_chunks", &[]),
                     g("cortex_ingester_tsdb_head_chunks_created_total", &[("user", "t-chk")]),
@@ -557,33 +709,12 @@ fn twin_process_tsdb_head_chunks_lifecycle_parity() {
                     g("cortex_ingester_memory_series", &[]),
                     g("cortex_ingester_tsdb_blocks_loaded", &[]),
                 )
-            };
+                };
 
-            let mut phases = BTreeMap::new();
+                let mut phases = BTreeMap::new();
 
-            // Phase 1: 20 series x 5 samples in active head chunks (starting at now - 4*h2)
-            let t0 = now - 4 * h2;
-            let mut req = cortexpb::WriteRequest {
-                source: cortexpb::write_request::SourceEnum::Api as i32,
-                ..Default::default()
-            };
-            for i in 0..20 {
-                req.timeseries.push(cortexpb::TimeSeries {
-                    labels: vec![lp("__name__", "chk_m"), lp("i", &format!("{i}"))],
-                    samples: (0..5)
-                        .map(|k| cortexpb::Sample {
-                            value: k as f64,
-                            timestamp_ms: t0 + k * 1000,
-                        })
-                        .collect(),
-                    ..Default::default()
-                });
-            }
-            client.push(with_org("t-chk", req)).await.unwrap();
-            phases.insert("1_initial_head".into(), snap(&scrape_text(&http, hp).await));
-
-            // Phase 2: advance time past chunk_range (2h) + push 180 samples per series up to now-h2 to force chunk cuts + mmap rollover
-            for batch in 1..=3 {
+                // Phase 1: 20 series x 5 samples in active head chunks (starting at now - 4*h2)
+                let t0 = now - 4 * h2;
                 let mut req = cortexpb::WriteRequest {
                     source: cortexpb::write_request::SourceEnum::Api as i32,
                     ..Default::default()
@@ -591,98 +722,136 @@ fn twin_process_tsdb_head_chunks_lifecycle_parity() {
                 for i in 0..20 {
                     req.timeseries.push(cortexpb::TimeSeries {
                         labels: vec![lp("__name__", "chk_m"), lp("i", &format!("{i}"))],
-                        samples: (0..60)
+                        samples: (0..5)
                             .map(|k| cortexpb::Sample {
-                                value: (batch * 60 + k) as f64,
-                                timestamp_ms: t0 + batch * h2 + k * 1000,
+                                value: k as f64,
+                                timestamp_ms: t0 + k * 1000,
                             })
                             .collect(),
                         ..Default::default()
                     });
                 }
                 client.push(with_org("t-chk", req)).await.unwrap();
-            }
-            phases.insert("2_after_rollover".into(), snap(&scrape_text(&http, hp).await));
+                phases.insert("1_initial_head".into(), snap(&scrape_text(&http, hp).await));
 
-            // Phase 3: OOO samples (creating OOO head chunks + exceeding out_of_order_capacity_max=32)
-            for k in 0..40 {
+                // Phase 2: advance time past chunk_range (2h) + push 180 samples per series up to now-h2 to force chunk cuts + mmap rollover
+                for batch in 1..=3 {
+                    let mut req = cortexpb::WriteRequest {
+                        source: cortexpb::write_request::SourceEnum::Api as i32,
+                        ..Default::default()
+                    };
+                    for i in 0..20 {
+                        req.timeseries.push(cortexpb::TimeSeries {
+                            labels: vec![lp("__name__", "chk_m"), lp("i", &format!("{i}"))],
+                            samples: (0..60)
+                                .map(|k| cortexpb::Sample {
+                                    value: (batch * 60 + k) as f64,
+                                    timestamp_ms: t0 + batch * h2 + k * 1000,
+                                })
+                                .collect(),
+                            ..Default::default()
+                        });
+                    }
+                    client.push(with_org("t-chk", req)).await.unwrap();
+                }
+                phases.insert(
+                    "2_after_rollover".into(),
+                    snap(&scrape_text(&http, hp).await),
+                );
+
+                // Phase 3: OOO samples (creating OOO head chunks + exceeding out_of_order_capacity_max=32)
+                for k in 0..40 {
+                    let mut req = cortexpb::WriteRequest {
+                        source: cortexpb::write_request::SourceEnum::Api as i32,
+                        ..Default::default()
+                    };
+                    for i in 0..10 {
+                        req.timeseries.push(cortexpb::TimeSeries {
+                            labels: vec![lp("__name__", "chk_m"), lp("i", &format!("{i}"))],
+                            samples: vec![cortexpb::Sample {
+                                value: k as f64,
+                                timestamp_ms: t0 + h2 - 300_000 + k * 1000,
+                            }],
+                            ..Default::default()
+                        });
+                    }
+                    client.push(with_org("t-chk", req)).await.unwrap();
+                }
+                let snap3 = snap(&scrape_text(&http, hp).await);
+                if !snap3.ends_with("blocks=0") {
+                    drop(client);
+                    proc.sigterm();
+                    proc.wait_exit(Duration::from_secs(10));
+                    continue;
+                }
+                phases.insert("3_after_ooo".into(), snap3);
+
+                // Phase 4: flush/compact
+                let resp = http
+                    .post(format!(
+                        "http://127.0.0.1:{hp}/ingester/flush?tenant=t-chk&wait=true"
+                    ))
+                    .send()
+                    .await
+                    .unwrap();
+                assert!(resp.status().is_success(), "flush status {}", resp.status());
+                phases.insert("4_after_flush".into(), snap(&scrape_text(&http, hp).await));
+
+                // Phase 5: push new head + OOO, restart process, verify WAL/WBL/chunks_head replay
                 let mut req = cortexpb::WriteRequest {
                     source: cortexpb::write_request::SourceEnum::Api as i32,
                     ..Default::default()
                 };
-                for i in 0..10 {
+                for i in 0..15 {
                     req.timeseries.push(cortexpb::TimeSeries {
-                        labels: vec![lp("__name__", "chk_m"), lp("i", &format!("{i}"))],
-                        samples: vec![cortexpb::Sample {
-                            value: k as f64,
-                            timestamp_ms: t0 + h2 - 300_000 + k * 1000,
-                        }],
+                        labels: vec![lp("__name__", "chk_post"), lp("i", &format!("{i}"))],
+                        samples: vec![
+                            cortexpb::Sample {
+                                value: 1.0,
+                                timestamp_ms: now,
+                            },
+                            cortexpb::Sample {
+                                value: 2.0,
+                                timestamp_ms: now - 60_000,
+                            },
+                        ],
                         ..Default::default()
                     });
                 }
                 client.push(with_org("t-chk", req)).await.unwrap();
-            }
-            let snap3 = snap(&scrape_text(&http, hp).await);
-            if !snap3.ends_with("blocks=0") {
+                phases.insert("5_pre_restart".into(), snap(&scrape_text(&http, hp).await));
+
                 drop(client);
                 proc.sigterm();
                 proc.wait_exit(Duration::from_secs(10));
-                continue;
-            }
-            phases.insert("3_after_ooo".into(), snap3);
+                drop(proc);
 
-            // Phase 4: flush/compact
-            let resp = http
-                .post(format!("http://127.0.0.1:{hp}/ingester/flush?tenant=t-chk&wait=true"))
-                .send()
-                .await
-                .unwrap();
-            assert!(resp.status().is_success(), "flush status {}", resp.status());
-            phases.insert("4_after_flush".into(), snap(&scrape_text(&http, hp).await));
-
-            // Phase 5: push new head + OOO, restart process, verify WAL/WBL/chunks_head replay
-            let mut req = cortexpb::WriteRequest {
-                source: cortexpb::write_request::SourceEnum::Api as i32,
-                ..Default::default()
-            };
-            for i in 0..15 {
-                req.timeseries.push(cortexpb::TimeSeries {
-                    labels: vec![lp("__name__", "chk_post"), lp("i", &format!("{i}"))],
-                    samples: vec![
-                        cortexpb::Sample { value: 1.0, timestamp_ms: now },
-                        cortexpb::Sample { value: 2.0, timestamp_ms: now - 60_000 },
-                    ],
-                    ..Default::default()
-                });
-            }
-            client.push(with_org("t-chk", req)).await.unwrap();
-            phases.insert("5_pre_restart".into(), snap(&scrape_text(&http, hp).await));
-
-            drop(client);
-            proc.sigterm();
-            proc.wait_exit(Duration::from_secs(10));
-            drop(proc);
-
-            let hp2 = free_test_port();
-            let gp2 = free_test_port();
-            let yaml2 = classic_yaml(hp2, gp2, &dir, "24h");
-            let mut proc2 = start_mimir(which, "soak-b-2", &dir, &yaml2, &[]);
-            wait_ready(&http, &mut proc2, hp2, Duration::from_secs(15)).await;
-            phases.insert("6_post_restart".into(), snap(&scrape_text(&http, hp2).await));
-            let mut client2 = connect_grpc(gp2).await;
-            let (qs_s, qs_c) = query_stream_counts(
-                &mut client2,
-                "t-chk",
-                0,
-                now + 60_000,
-                vec![matcher(ingesterpb::MatchType::RegexMatch, "__name__", ".+")],
-            )
-            .await;
-            phases.insert("7_post_restart_query".into(), format!("series={qs_s} chunks={qs_c}"));
-            drop(client2);
-            proc2.sigterm();
-            proc2.wait_exit(Duration::from_secs(10));
-            break phases;
+                let hp2 = free_test_port();
+                let gp2 = free_test_port();
+                let yaml2 = classic_yaml(hp2, gp2, &dir, "24h");
+                let mut proc2 = start_mimir(which, "soak-b-2", &dir, &yaml2, &[]);
+                wait_ready(&http, &mut proc2, hp2, Duration::from_secs(15)).await;
+                phases.insert(
+                    "6_post_restart".into(),
+                    snap(&scrape_text(&http, hp2).await),
+                );
+                let mut client2 = connect_grpc(gp2).await;
+                let (qs_s, qs_c) = query_stream_counts(
+                    &mut client2,
+                    "t-chk",
+                    0,
+                    now + 60_000,
+                    vec![matcher(ingesterpb::MatchType::RegexMatch, "__name__", ".+")],
+                )
+                .await;
+                phases.insert(
+                    "7_post_restart_query".into(),
+                    format!("series={qs_s} chunks={qs_c}"),
+                );
+                drop(client2);
+                proc2.sigterm();
+                proc2.wait_exit(Duration::from_secs(10));
+                break phases;
             };
             side_phases.push((which.name().to_string(), phases));
         }
@@ -720,15 +889,30 @@ fn twin_process_helm_ingest_storage_dashboard_metrics_parity() {
                         timeseries: vec![
                             TimeSeriesJson {
                                 labels: vec![
-                                    LabelJson { name: "__name__".into(), value: "http_reqs".into() },
-                                    LabelJson { name: "job".into(), value: "api".into() },
+                                    LabelJson {
+                                        name: "__name__".into(),
+                                        value: "http_reqs".into(),
+                                    },
+                                    LabelJson {
+                                        name: "job".into(),
+                                        value: "api".into(),
+                                    },
                                 ],
                                 samples: vec![
-                                    SampleJson { timestamp_ms: now, value: 42.0 },
-                                    SampleJson { timestamp_ms: now - 60_000, value: 41.0 },
+                                    SampleJson {
+                                        timestamp_ms: now,
+                                        value: 42.0,
+                                    },
+                                    SampleJson {
+                                        timestamp_ms: now - 60_000,
+                                        value: 41.0,
+                                    },
                                 ],
                                 exemplars: vec![ExemplarJson {
-                                    labels: vec![LabelJson { name: "trace_id".into(), value: "abc".into() }],
+                                    labels: vec![LabelJson {
+                                        name: "trace_id".into(),
+                                        value: "abc".into(),
+                                    }],
                                     value: 1.5,
                                     timestamp_ms: now,
                                 }],
@@ -736,8 +920,14 @@ fn twin_process_helm_ingest_storage_dashboard_metrics_parity() {
                             },
                             TimeSeriesJson {
                                 labels: vec![
-                                    LabelJson { name: "__name__".into(), value: "http_dur".into() },
-                                    LabelJson { name: "job".into(), value: "api".into() },
+                                    LabelJson {
+                                        name: "__name__".into(),
+                                        value: "http_dur".into(),
+                                    },
+                                    LabelJson {
+                                        name: "job".into(),
+                                        value: "api".into(),
+                                    },
                                 ],
                                 histograms: vec![HistogramJson {
                                     timestamp_ms: now,
@@ -746,7 +936,10 @@ fn twin_process_helm_ingest_storage_dashboard_metrics_parity() {
                                     zero_count: 1,
                                     count: 3,
                                     sum: 2.5,
-                                    positive_spans: vec![SpanJson { offset: 0, length: 2 }],
+                                    positive_spans: vec![SpanJson {
+                                        offset: 0,
+                                        length: 2,
+                                    }],
                                     positive_deltas: vec![1, 0],
                                     ..Default::default()
                                 }],
@@ -866,7 +1059,11 @@ limits:
                         start_timestamp_ms: 0,
                         end_timestamp_ms: now + 60_000,
                         matchers: vec![ingesterpb::LabelMatchers {
-                            matchers: vec![matcher(ingesterpb::MatchType::RegexMatch, "__name__", ".+")],
+                            matchers: vec![matcher(
+                                ingesterpb::MatchType::RegexMatch,
+                                "__name__",
+                                ".+",
+                            )],
                         }],
                     },
                 ))
@@ -898,7 +1095,10 @@ limits:
                 .await
                 .unwrap();
             let _ = client
-                .metrics_metadata(with_org("t-c", ingesterpb::MetricsMetadataRequest::default()))
+                .metrics_metadata(with_org(
+                    "t-c",
+                    ingesterpb::MetricsMetadataRequest::default(),
+                ))
                 .await
                 .unwrap();
             let _ = client
@@ -937,10 +1137,7 @@ limits:
                 .into_inner();
             while slv.next().await.is_some() {}
             let mut acs = client
-                .active_series(with_org(
-                    "t-c",
-                    ingesterpb::ActiveSeriesRequest::default(),
-                ))
+                .active_series(with_org("t-c", ingesterpb::ActiveSeriesRequest::default()))
                 .await
                 .unwrap()
                 .into_inner();
@@ -952,7 +1149,9 @@ limits:
 
             // Flush & ship block
             let _ = http
-                .post(format!("http://127.0.0.1:{hp}/ingester/flush?tenant=t-c&wait=true"))
+                .post(format!(
+                    "http://127.0.0.1:{hp}/ingester/flush?tenant=t-c&wait=true"
+                ))
                 .send()
                 .await
                 .unwrap();
@@ -994,7 +1193,11 @@ limits:
             let proto = scrape_proto(&http, hp).await;
             let mut tf = text_families(&text);
             tf.extend(pre_fams);
-            let pf: BTreeSet<String> = proto.into_iter().map(|f| f.name).filter(|n| !n.is_empty()).collect();
+            let pf: BTreeSet<String> = proto
+                .into_iter()
+                .map(|f| f.name)
+                .filter(|n| !n.is_empty())
+                .collect();
             fams_by_impl.push((which.name().to_string(), tf, pf));
         }
 
@@ -1016,7 +1219,9 @@ limits:
 
         let missing_text: Vec<&String> = go_tf
             .difference(rust_tf)
-            .filter(|n| !n.starts_with("go_") && !NON_INGESTER_GO_PACKAGE_GLOBALS.contains(&n.as_str()))
+            .filter(|n| {
+                !n.starts_with("go_") && !NON_INGESTER_GO_PACKAGE_GLOBALS.contains(&n.as_str())
+            })
             .collect();
         let extra_text: Vec<&String> = rust_tf
             .difference(go_tf)
@@ -1024,7 +1229,9 @@ limits:
             .collect();
         let missing_proto: Vec<&String> = go_pf
             .difference(rust_pf)
-            .filter(|n| !n.starts_with("go_") && !NON_INGESTER_GO_PACKAGE_GLOBALS.contains(&n.as_str()))
+            .filter(|n| {
+                !n.starts_with("go_") && !NON_INGESTER_GO_PACKAGE_GLOBALS.contains(&n.as_str())
+            })
             .collect();
 
         assert!(
@@ -1071,8 +1278,14 @@ limits:
             "memberlist_client_cluster_members_count",
             "thanos_objstore_bucket_operations_total",
         ] {
-            assert!(rust_tf.contains(required), "Rust text missing dashboard metric {required}");
-            assert!(rust_pf.contains(required), "Rust proto missing dashboard metric {required}");
+            assert!(
+                rust_tf.contains(required),
+                "Rust text missing dashboard metric {required}"
+            );
+            assert!(
+                rust_pf.contains(required),
+                "Rust proto missing dashboard metric {required}"
+            );
         }
     });
 }

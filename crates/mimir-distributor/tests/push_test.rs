@@ -19,9 +19,8 @@ use mimir_distributor::otel::{
 use mimir_distributor::push::{
     add_error_headers, add_success_headers, handle_http_push, to_http_status, HandlerConfig,
     InflightBytesLimiter, PushFunc, PushLimits, PushMetrics, RetryConfig,
-    RW20_WRITTEN_EXEMPLARS_HEADER, RW20_WRITTEN_HISTOGRAMS_HEADER,
-    RW20_WRITTEN_SAMPLES_HEADER, SKIP_LABEL_COUNT_VALIDATION_HEADER,
-    SKIP_LABEL_NAME_VALIDATION_HEADER,
+    RW20_WRITTEN_EXEMPLARS_HEADER, RW20_WRITTEN_HISTOGRAMS_HEADER, RW20_WRITTEN_SAMPLES_HEADER,
+    SKIP_LABEL_COUNT_VALIDATION_HEADER, SKIP_LABEL_NAME_VALIDATION_HEADER,
 };
 use mimir_proto::compat::LabelAdapter;
 use mimir_proto::cortexpb::{self, ErrorCause};
@@ -1494,7 +1493,6 @@ fn test_otlp_handler_compression_ratio_metric() {
     .expect("compression ratio metric");
     assert_eq!(count, 1);
 }
-
 
 // Go push.go always calls addErrorHeaders, so a 202 dedupe still carries
 // X-DoNotLogError; only the error log line is skipped.

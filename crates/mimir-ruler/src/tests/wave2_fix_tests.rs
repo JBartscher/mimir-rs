@@ -70,7 +70,9 @@ fn find_metric<'a>(
 fn json_decoder_matches_go_model_sample_and_histogram_validation() {
     // 1. Valid histogram: projects to float-only 0.0 with histogram timestamp (no histogram slots).
     let valid = br#"{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"hist_metric","job":"j"},"histogram":[1797333763.098,{"count":"10","sum":"25.5","buckets":[[3,"-0.001","0.001","2"],[0,"0.5","1","5"]]}]}]}}"#;
-    let samples = JsonDecoder.decode(valid).expect("valid JSON histogram vector must decode");
+    let samples = JsonDecoder
+        .decode(valid)
+        .expect("valid JSON histogram vector must decode");
     assert_eq!(samples.len(), 1);
     assert_eq!(samples[0].timestamp_ms, 1_797_333_763_098);
     assert_eq!(samples[0].value, 0.0);
@@ -81,7 +83,9 @@ fn json_decoder_matches_go_model_sample_and_histogram_validation() {
 
     // 2. Both valid "value" and valid "histogram" with distinct timestamps: histogram wins (model/value.go:124-130).
     let both_valid = br#"{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"both"},"value":[10,"99"],"histogram":[20.5,{"count":"1","sum":"2"}]}]}}"#;
-    let both = JsonDecoder.decode(both_valid).expect("valid dual pair must decode");
+    let both = JsonDecoder
+        .decode(both_valid)
+        .expect("valid dual pair must decode");
     assert_eq!(both.len(), 1);
     assert_eq!(both[0].timestamp_ms, 20_500);
     assert_eq!(both[0].value, 0.0);
@@ -316,7 +320,10 @@ async fn recording_and_alerting_rules_display_and_evaluate_canonical_promql() {
         Labels::empty(),
         Labels::empty(),
     );
-    assert_eq!(alert_utf8.query(), r#"{__name__="wt.alert.utf8/日本語"} > 0"#);
+    assert_eq!(
+        alert_utf8.query(),
+        r#"{__name__="wt.alert.utf8/日本語"} > 0"#
+    );
     let _ = alert_utf8.eval(&ctx).await;
 
     let seen = queryable.queries.lock().clone();
@@ -442,7 +449,9 @@ rules:
     ];
     for (token, expected_groups) in cases {
         let qs = format!("group_limit=1&group_next_token={token}");
-        let resp = api.prometheus_rules("tenant-p", &query_map(Some(&qs))).await;
+        let resp = api
+            .prometheus_rules("tenant-p", &query_map(Some(&qs)))
+            .await;
         assert_eq!(resp.status(), axum::http::StatusCode::OK);
         let body: serde_json::Value = serde_json::from_slice(
             &axum::body::to_bytes(resp.into_body(), usize::MAX)
@@ -530,11 +539,7 @@ rules:
                 if let Some(tx) = self.entered_tx.lock().take() {
                     let _ = tx.send(());
                 }
-                match self
-                    .release_rx
-                    .lock()
-                    .recv_timeout(Duration::from_secs(5))
-                {
+                match self.release_rx.lock().recv_timeout(Duration::from_secs(5)) {
                     Ok(()) => {
                         self.received_release
                             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -553,16 +558,22 @@ rules:
         ("full", Vec::<String>::new()),
     ] {
         // Update tenant-slow's rule so each mode executes ensure_tenant on a changed group.
-        let expr = if mode == "partial" { "vector(1)" } else { "vector(2)" };
+        let expr = if mode == "partial" {
+            "vector(1)"
+        } else {
+            "vector(2)"
+        };
         assert_eq!(
             api.create_rule_group(
                 "tenant-slow",
                 "ns",
-                &format!("name: g-slow
+                &format!(
+                    "name: g-slow
 rules:
   - record: r
     expr: {expr}
-"),
+"
+                ),
                 &axum::http::HeaderMap::new(),
             )
             .await
@@ -587,11 +598,10 @@ rules:
         });
 
         // Wait (bounded!) until ensure_tenant("tenant-slow") is entered on the blocking pool.
-        let entered_res = tokio::task::spawn_blocking(move || {
-            entered_rx.recv_timeout(Duration::from_secs(5))
-        })
-        .await
-        .unwrap();
+        let entered_res =
+            tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(5)))
+                .await
+                .unwrap();
 
         // While ensure_tenant("tenant-slow") is blocked, BOTH an independent current-thread task
         // AND get_rules("tenant-other") must succeed promptly. Save results before asserting,
@@ -607,7 +617,7 @@ rules:
             .await
             .ok()
             .and_then(|r| r.ok())
-            == Some(42)
+                == Some(42)
         } else {
             false
         };
@@ -628,8 +638,8 @@ rules:
 
         // Prove ensure_tenant was STILL blocked after both probes completed (F19): if the offload
         // had been removed, the executor could only resume here after ensure_tenant timed out.
-        let still_blocked_after_probes = !sync_task.is_finished()
-            && !received_release.load(std::sync::atomic::Ordering::SeqCst);
+        let still_blocked_after_probes =
+            !sync_task.is_finished() && !received_release.load(std::sync::atomic::Ordering::SeqCst);
 
         // Unconditionally release and join BEFORE asserting!
         let _ = release_tx.send(());
@@ -638,7 +648,10 @@ rules:
             .expect("sync task should finish after release")
             .unwrap();
 
-        assert!(entered_res.is_ok(), "{mode} sync never entered ensure_tenant");
+        assert!(
+            entered_res.is_ok(),
+            "{mode} sync never entered ensure_tenant"
+        );
         assert!(
             still_blocked_after_probes,
             "{mode} ensure_tenant was not still blocked while independent probes ran (F19)"
@@ -885,8 +898,12 @@ rules:
             "cortex_prometheus_notifications_queue_length",
         ] {
             assert!(
-                find_metric(&fams, family, &[("user", "tenant-static"), ("alertmanager", url)])
-                    .is_some(),
+                find_metric(
+                    &fams,
+                    family,
+                    &[("user", "tenant-static"), ("alertmanager", url)]
+                )
+                .is_some(),
                 "missing {family} for user=tenant-static alertmanager={url}"
             );
         }
@@ -939,7 +956,11 @@ rules:
         find_metric(
             &fams,
             "cortex_prometheus_sd_discovered_targets",
-            &[("config", "config-0"), ("name", ""), ("user", "tenant-static")]
+            &[
+                ("config", "config-0"),
+                ("name", ""),
+                ("user", "tenant-static")
+            ]
         )
         .unwrap()
         .get_gauge()
@@ -950,7 +971,11 @@ rules:
         find_metric(
             &fams,
             "cortex_prometheus_sd_discovered_targets",
-            &[("config", "config-1"), ("name", ""), ("user", "tenant-static")]
+            &[
+                ("config", "config-1"),
+                ("name", ""),
+                ("user", "tenant-static")
+            ]
         )
         .unwrap()
         .get_gauge()
@@ -984,7 +1009,11 @@ rules:
     let ts_before = find_metric(
         &fams,
         "cortex_prometheus_sd_last_update_timestamp_seconds",
-        &[("config", "config-0"), ("name", ""), ("user", "tenant-static")],
+        &[
+            ("config", "config-0"),
+            ("name", ""),
+            ("user", "tenant-static"),
+        ],
     )
     .unwrap()
     .get_gauge()
@@ -1013,7 +1042,11 @@ rules:
     let ts_after_rule_reload = find_metric(
         &fams,
         "cortex_prometheus_sd_last_update_timestamp_seconds",
-        &[("config", "config-0"), ("name", ""), ("user", "tenant-static")],
+        &[
+            ("config", "config-0"),
+            ("name", ""),
+            ("user", "tenant-static"),
+        ],
     )
     .unwrap()
     .get_gauge()
@@ -1036,9 +1069,10 @@ rules:
 
     // 3. Replace tenant-static config from 2 URLs -> 1 URL WITHOUT changing rules and drive
     // through production Ruler::sync_rules (Periodic): config-1 and removed URL metrics MUST retire (F8).
-    tenant_urls
-        .lock()
-        .insert("tenant-static".to_string(), "http://127.0.0.1:9093".to_string());
+    tenant_urls.lock().insert(
+        "tenant-static".to_string(),
+        "http://127.0.0.1:9093".to_string(),
+    );
     ruler
         .sync_rules(&[], RuleSyncReason::Periodic, true)
         .await
@@ -1066,7 +1100,11 @@ rules:
         find_metric(
             &fams,
             "cortex_prometheus_sd_discovered_targets",
-            &[("config", "config-1"), ("name", ""), ("user", "tenant-static")]
+            &[
+                ("config", "config-1"),
+                ("name", ""),
+                ("user", "tenant-static")
+            ]
         )
         .is_none(),
         "removed config-1 must be retired from sd_discovered_targets"
@@ -1075,7 +1113,10 @@ rules:
         find_metric(
             &fams,
             "cortex_prometheus_notifications_queue_length",
-            &[("user", "tenant-static"), ("alertmanager", "http://127.0.0.1:9094/api/v2/alerts")]
+            &[
+                ("user", "tenant-static"),
+                ("alertmanager", "http://127.0.0.1:9094/api/v2/alerts")
+            ]
         )
         .is_none(),
         "removed alertmanager URL must be retired from queue_length"
@@ -1084,7 +1125,10 @@ rules:
         find_metric(
             &fams,
             "cortex_prometheus_notifications_queue_length",
-            &[("user", "tenant-static"), ("alertmanager", "http://127.0.0.1:9093/api/v2/alerts")]
+            &[
+                ("user", "tenant-static"),
+                ("alertmanager", "http://127.0.0.1:9093/api/v2/alerts")
+            ]
         )
         .is_some(),
         "surviving alertmanager URL must remain present"
@@ -1218,7 +1262,10 @@ rules:
                 find_metric(
                     &fams,
                     "cortex_prometheus_notifications_queue_length",
-                    &[("user", "tenant-dns"), ("alertmanager", "http://127.0.0.1:19094/api/v2/alerts")]
+                    &[
+                        ("user", "tenant-dns"),
+                        ("alertmanager", "http://127.0.0.1:19094/api/v2/alerts")
+                    ]
                 )
                 .is_none(),
                 "removed DNS target URL must be retired automatically on background refresh"
@@ -1278,7 +1325,9 @@ fn alertmanager_url_parse_errors_redact_credentials_at_source() {
         None,
     )
     .unwrap();
-    let proxy_err = proxy_notifier.ensure_tenant("tenant-proxy-cred").unwrap_err();
+    let proxy_err = proxy_notifier
+        .ensure_tenant("tenant-proxy-cred")
+        .unwrap_err();
     assert!(
         !proxy_err.contains(sentinel_pass) && !proxy_err.contains(sentinel_user),
         "proxy_url error leaked credentials: {proxy_err}"
@@ -1304,7 +1353,8 @@ fn alertmanager_url_parse_errors_redact_credentials_at_source() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn manager_sync_races_never_republish_removed_tenant_cancel_replacement_or_restore_stale_rules() {
+async fn manager_sync_races_never_republish_removed_tenant_cancel_replacement_or_restore_stale_rules(
+) {
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config {
         rule_path: dir.path().join("mapped").to_string_lossy().into_owned(),
@@ -1495,7 +1545,10 @@ async fn manager_sync_races_never_republish_removed_tenant_cancel_replacement_or
     );
     // Subsequent unchanged sync of B must also keep B.
     manager.sync_partial_rule_groups(&groups_v2);
-    assert_eq!(manager.get_rules("tenant-overlap")[0].rules[0].query(), "vector(20)");
+    assert_eq!(
+        manager.get_rules("tenant-overlap")[0].rules[0].query(),
+        "vector(20)"
+    );
 
     // Case 4 (F5-A): Full reconciliation excluding a pending initial load paused in ensure_tenant
     // must fence that load so it never publishes the excluded tenant.
@@ -1523,7 +1576,9 @@ async fn manager_sync_races_never_republish_removed_tenant_cancel_replacement_or
         "full sync missed pending initial load and allowed it to publish (F5)"
     );
     assert!(!real_notifier.has_tenant("tenant-pending-rm"));
-    assert!(!manager.manager_metrics.has_user_registry("tenant-pending-rm"));
+    assert!(!manager
+        .manager_metrics
+        .has_user_registry("tenant-pending-rm"));
 
     // Case 5 (F5-B): Older full sync stalled on tenant-a must NOT delete tenant-b installed by a newer sync.
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
@@ -1658,8 +1713,12 @@ async fn manager_sync_races_never_republish_removed_tenant_cancel_replacement_or
 
     // Case 8 (F11): An out-of-order seq-fenced removal arriving AFTER a replacement ensure with
     // identical config must NOT tear down the replacement notifier.
-    let _ = real_notifier.ensure_tenant_for_seq("tenant-seq-race", 10).unwrap();
-    let _ = real_notifier.ensure_tenant_for_seq("tenant-seq-race", 12).unwrap();
+    let _ = real_notifier
+        .ensure_tenant_for_seq("tenant-seq-race", 10)
+        .unwrap();
+    let _ = real_notifier
+        .ensure_tenant_for_seq("tenant-seq-race", 12)
+        .unwrap();
     // Stale removal from seq 11 arrives late after replacement seq 12 reused the same config.
     real_notifier.remove_tenant_for_seq("tenant-seq-race", 11);
     assert!(
@@ -1723,7 +1782,10 @@ async fn notifier_discovery_delayed_receiver_and_superseded_dns_never_restore_re
             if let Some(tx) = dns_exited_tx.lock().take() {
                 let _ = tx.send(());
             }
-            Ok(vec!["127.0.0.1:19093".to_string(), "127.0.0.1:19094".to_string()])
+            Ok(vec![
+                "127.0.0.1:19093".to_string(),
+                "127.0.0.1:19094".to_string(),
+            ])
         })),
     );
 
@@ -1890,7 +1952,11 @@ async fn notifier_discovery_delayed_receiver_and_superseded_dns_never_restore_re
         find_metric(
             &fams,
             "cortex_prometheus_sd_discovered_targets",
-            &[("config", "config-0"), ("name", ""), ("user", "tenant-stale-dns")]
+            &[
+                ("config", "config-0"),
+                ("name", ""),
+                ("user", "tenant-stale-dns")
+            ]
         )
         .is_none(),
         "stale DNS completion republished sd_discovered_targets after tenant removal (F14)"
@@ -2134,7 +2200,9 @@ rules:
     })));
     let r_sync_a = Arc::clone(&ruler);
     let sync_task_a = tokio::spawn(async move {
-        let _ = r_sync_a.sync_rules(&[], RuleSyncReason::Periodic, true).await;
+        let _ = r_sync_a
+            .sync_rules(&[], RuleSyncReason::Periodic, true)
+            .await;
     });
     entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     sync_task_a.abort();
@@ -2159,7 +2227,9 @@ rules:
         "subcase A mock timed out instead of receiving release"
     );
     assert!(
-        ruler.wait_for_blocking_syncs(Duration::from_millis(100)).await,
+        ruler
+            .wait_for_blocking_syncs(Duration::from_millis(100))
+            .await,
         "blocking sync was still running after within-budget shutdown returned"
     );
     assert!(manager.get_rules("tenant-a").is_empty());
@@ -2200,7 +2270,9 @@ rules:
     })));
     let r_sync_b = Arc::clone(&ruler2);
     let sync_task_b = tokio::spawn(async move {
-        let _ = r_sync_b.sync_rules(&[], RuleSyncReason::Periodic, true).await;
+        let _ = r_sync_b
+            .sync_rules(&[], RuleSyncReason::Periodic, true)
+            .await;
     });
     entered_rx2.recv_timeout(Duration::from_secs(5)).unwrap();
     sync_task_b.abort();
@@ -2351,7 +2423,10 @@ async fn draining_or_cancelled_worker_retires_url_metrics_on_exit_and_never_resu
         find_metric(
             &fams_mid,
             "cortex_prometheus_notifications_queue_length",
-            &[("user", "tenant-drain"), ("alertmanager", "http://127.0.0.1:19999/api/v2/alerts")],
+            &[
+                ("user", "tenant-drain"),
+                ("alertmanager", "http://127.0.0.1:19999/api/v2/alerts")
+            ],
         )
         .is_some(),
         "replacement URL metrics must be published after discovery tick"
@@ -2410,14 +2485,15 @@ async fn draining_or_cancelled_worker_retires_url_metrics_on_exit_and_never_resu
 
     // Verify the surviving replacement URL is untouched.
     let fams = reg.gather();
-    assert!(
-        find_metric(
-            &fams,
-            "cortex_prometheus_notifications_queue_length",
-            &[("user", "tenant-drain"), ("alertmanager", "http://127.0.0.1:19999/api/v2/alerts")]
-        )
-        .is_some()
-    );
+    assert!(find_metric(
+        &fams,
+        "cortex_prometheus_notifications_queue_length",
+        &[
+            ("user", "tenant-drain"),
+            ("alertmanager", "http://127.0.0.1:19999/api/v2/alerts")
+        ]
+    )
+    .is_some());
 
     notifier.shutdown(Duration::from_secs(2)).await;
     srv.abort();
@@ -2463,7 +2539,9 @@ fn test_json_decoder_go_object_and_field_parity() {
         .decode(br#"{"status":123,"data":{"resultType":"vector","result":[]}}"#)
         .is_err());
     assert!(decoder
-        .decode(br#"{"status":"success","errorType":42,"data":{"resultType":"vector","result":[]}}"#)
+        .decode(
+            br#"{"status":"success","errorType":42,"data":{"resultType":"vector","result":[]}}"#
+        )
         .is_err());
     let dup_err = decoder
         .decode(br#"{"status":"success","status":"error","error":"boom","data":{"resultType":"vector","result":[]}}"#)

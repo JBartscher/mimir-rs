@@ -30,18 +30,22 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kafka_protocol::error::{ParseResponseErrorCode, ResponseError};
-use kafka_protocol::messages::fetch_response::NodeEndpoint;
 use kafka_protocol::messages::fetch_request::{FetchPartition, FetchTopic};
+use kafka_protocol::messages::fetch_response::NodeEndpoint;
 use kafka_protocol::messages::{BrokerId, FetchRequest, TopicName};
 use kafka_protocol::protocol::StrBytes;
+use mimir_common::native_histogram::SingleHistogram;
 use tokio::sync::{mpsc, watch, Mutex};
 use tokio::task::JoinHandle;
-use mimir_common::native_histogram::SingleHistogram;
 use tracing::{debug, info, warn};
 
-use super::fetcher::{kafka_fetch_error_from_client, FetchResult, KafkaFetchError, PartitionMetadataRefresher};
+use super::fetcher::{
+    kafka_fetch_error_from_client, FetchResult, KafkaFetchError, PartitionMetadataRefresher,
+};
 use super::kafka_client::{KafkaClient, KAFKA_OFFSET_END, KAFKA_OFFSET_START};
-use super::kgo_retry::{is_retriable_response_error, retry_backoff, DEFAULT_REQUEST_TIMEOUT_OVERHEAD};
+use super::kgo_retry::{
+    is_retriable_response_error, retry_backoff, DEFAULT_REQUEST_TIMEOUT_OVERHEAD,
+};
 
 /// `NewKafkaReaderClient`: `kgo.FetchMaxBytes(fetchMaxBytes)`.
 pub const CLIENT_FETCH_MAX_BYTES: i32 = 100_000_000;
@@ -154,7 +158,9 @@ impl ClientPartitionConsumer {
             unknown_id_fails: 0,
         };
         let start_offset = self.start_offset;
-        tasks.push(tokio::spawn(async move { worker.run(start_offset, tx).await }));
+        tasks.push(tokio::spawn(
+            async move { worker.run(start_offset, tx).await },
+        ));
     }
 
     /// Stops fetching; buffered records are dropped (the client is closed).
@@ -238,14 +244,16 @@ impl Worker {
                 return None;
             }
             let res = match start_offset {
-                KAFKA_OFFSET_START => self
-                    .client
-                    .fetch_partition_start_offset(&self.topic, self.partition_id)
-                    .await,
-                KAFKA_OFFSET_END => self
-                    .client
-                    .list_offset(&self.topic, self.partition_id, KAFKA_OFFSET_END)
-                    .await,
+                KAFKA_OFFSET_START => {
+                    self.client
+                        .fetch_partition_start_offset(&self.topic, self.partition_id)
+                        .await
+                }
+                KAFKA_OFFSET_END => {
+                    self.client
+                        .list_offset(&self.topic, self.partition_id, KAFKA_OFFSET_END)
+                        .await
+                }
                 o => return Some(o.max(0)),
             };
             match res {
@@ -317,8 +325,10 @@ impl Worker {
                         .map(|r| {
                             (r.key.len()
                                 + r.value.len()
-                                + r.headers.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>())
-                                as i64
+                                + r.headers
+                                    .iter()
+                                    .map(|(k, v)| k.len() + v.len())
+                                    .sum::<usize>()) as i64
                         })
                         .sum();
                     self.buffered_records.store(records, Ordering::SeqCst);
@@ -336,7 +346,9 @@ impl Worker {
     /// (`migrateCursorTo`), or back from a preferred replica after
     /// `RecheckPreferredReplicaInterval`. Returns `false` if the leader is unknown.
     fn update_source(&mut self, cursor: &mut Cursor) -> bool {
-        let (leader, epoch) = self.client.cached_partition_leader(&self.topic, self.partition_id);
+        let (leader, epoch) = self
+            .client
+            .cached_partition_leader(&self.topic, self.partition_id);
         if leader < 0 {
             return false;
         }
@@ -658,11 +670,9 @@ impl Worker {
                 let start_fut = self
                     .client
                     .fetch_partition_start_offset(&self.topic, self.partition_id);
-                let end_fut = self.client.list_offset(
-                    &self.topic,
-                    self.partition_id,
-                    KAFKA_OFFSET_END,
-                );
+                let end_fut =
+                    self.client
+                        .list_offset(&self.topic, self.partition_id, KAFKA_OFFSET_END);
                 let by_time_fut =
                     self.client
                         .list_offset_with_timestamp(&self.topic, self.partition_id, ts);
@@ -856,7 +866,12 @@ mod tests {
                                 r.brokers = vec![b];
                                 r.controller_id = BrokerId(0);
                                 r.topics = vec![t];
-                                encode_msg(MetadataResponse::header_version(ver), ver, hdr.correlation_id, &r)
+                                encode_msg(
+                                    MetadataResponse::header_version(ver),
+                                    ver,
+                                    hdr.correlation_id,
+                                    &r,
+                                )
                             }
                             ApiKey::Fetch => {
                                 let _ = FetchRequest::decode(&mut buf, ver).unwrap();
@@ -876,7 +891,12 @@ mod tests {
                                 ft.partitions = vec![pd];
                                 let mut r = FetchResponse::default();
                                 r.responses = vec![ft];
-                                encode_msg(FetchResponse::header_version(ver), ver, hdr.correlation_id, &r)
+                                encode_msg(
+                                    FetchResponse::header_version(ver),
+                                    ver,
+                                    hdr.correlation_id,
+                                    &r,
+                                )
                             }
                             _ => unreachable!(),
                         };
@@ -927,7 +947,9 @@ mod tests {
         let mfs = reg.gather();
         let wait_hist = mfs
             .iter()
-            .find(|mf| mf.get_name() == "cortex_ingest_storage_reader_records_batch_wait_duration_seconds")
+            .find(|mf| {
+                mf.get_name() == "cortex_ingest_storage_reader_records_batch_wait_duration_seconds"
+            })
             .expect("fetch_wait_duration metric must be registered");
         assert!(
             wait_hist.get_metric()[0].get_histogram().get_sample_count() >= 1,
@@ -939,7 +961,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn w24_b02_kip951_current_leader_requires_strictly_greater_epoch_and_uses_node_endpoints() {
+    async fn w24_b02_kip951_current_leader_requires_strictly_greater_epoch_and_uses_node_endpoints()
+    {
         let l0 = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr0 = l0.local_addr().unwrap();
         let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1016,7 +1039,12 @@ mod tests {
                                 r.brokers = vec![b0];
                                 r.controller_id = BrokerId(0);
                                 r.topics = vec![t];
-                                encode_msg(MetadataResponse::header_version(ver), ver, hdr.correlation_id, &r)
+                                encode_msg(
+                                    MetadataResponse::header_version(ver),
+                                    ver,
+                                    hdr.correlation_id,
+                                    &r,
+                                )
                             }
                             ApiKey::Fetch => {
                                 let _ = FetchRequest::decode(&mut buf, ver).unwrap();
@@ -1040,7 +1068,12 @@ mod tests {
                                 let mut r = FetchResponse::default();
                                 r.responses = vec![ft];
                                 r.node_endpoints = vec![ep1];
-                                encode_msg(FetchResponse::header_version(ver), ver, hdr.correlation_id, &r)
+                                encode_msg(
+                                    FetchResponse::header_version(ver),
+                                    ver,
+                                    hdr.correlation_id,
+                                    &r,
+                                )
                             }
                             _ => unreachable!(),
                         };
@@ -1105,7 +1138,12 @@ mod tests {
                                 ft.partitions = vec![pd];
                                 let mut r = FetchResponse::default();
                                 r.responses = vec![ft];
-                                encode_msg(FetchResponse::header_version(ver), ver, hdr.correlation_id, &r)
+                                encode_msg(
+                                    FetchResponse::header_version(ver),
+                                    ver,
+                                    hdr.correlation_id,
+                                    &r,
+                                )
                             }
                             _ => unreachable!(),
                         };
@@ -1222,7 +1260,12 @@ mod tests {
                                 let mut r = MetadataResponse::default();
                                 r.brokers = vec![b];
                                 r.topics = vec![t];
-                                encode_msg(MetadataResponse::header_version(ver), ver, hdr.correlation_id, &r)
+                                encode_msg(
+                                    MetadataResponse::header_version(ver),
+                                    ver,
+                                    hdr.correlation_id,
+                                    &r,
+                                )
                             }
                             ApiKey::Fetch => {
                                 let call_idx = fc.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1240,7 +1283,12 @@ mod tests {
                                 ft.partitions = vec![pd];
                                 let mut r = FetchResponse::default();
                                 r.responses = vec![ft];
-                                encode_msg(FetchResponse::header_version(ver), ver, hdr.correlation_id, &r)
+                                encode_msg(
+                                    FetchResponse::header_version(ver),
+                                    ver,
+                                    hdr.correlation_id,
+                                    &r,
+                                )
                             }
                             _ => unreachable!(),
                         };
@@ -1272,7 +1320,10 @@ mod tests {
             .poll_fetches_until(tokio::time::sleep(Duration::from_secs(15)))
             .await
             .expect("expected surfaced UnknownTopicId after >5 consecutive failures");
-        assert!(f.err.is_some(), "expected fetch error on 6th UnknownTopicId");
+        assert!(
+            f.err.is_some(),
+            "expected fetch error on 6th UnknownTopicId"
+        );
         assert!(
             fetch_calls.load(Ordering::SeqCst) >= 6,
             "expected at least 6 fetch calls (5 stripped + 1 surfaced), got {}",

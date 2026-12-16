@@ -67,7 +67,10 @@ pub enum ServerSideEncryption {
     /// `encrypt.NewSSE()`.
     S3,
     /// `encrypt.NewSSEKMS(key, context)`; `context` is the serialized JSON (None = no context).
-    Kms { key_id: String, context: Option<Vec<u8>> },
+    Kms {
+        key_id: String,
+        context: Option<Vec<u8>>,
+    },
     /// `encrypt.NewSSEC(key)`: 256-bit (32-byte) customer-provided AES256 key.
     C([u8; 32]),
 }
@@ -98,8 +101,8 @@ impl ServerSideEncryption {
     /// `ServerSide.Marshal`.
     pub fn marshal(&self, h: &mut HeaderMap) -> Result<(), String> {
         let set = |h: &mut HeaderMap, k: &'static str, v: &str| -> Result<(), String> {
-            let val = HeaderValue::from_str(v)
-                .map_err(|e| format!("invalid SSE header {k}: {e}"))?;
+            let val =
+                HeaderValue::from_str(v).map_err(|e| format!("invalid SSE header {k}: {e}"))?;
             h.insert(HeaderName::from_static(k), val);
             Ok(())
         };
@@ -120,7 +123,11 @@ impl ServerSideEncryption {
             }
             ServerSideEncryption::C(key) => {
                 let key_md5 = Md5::digest(key);
-                set(h, "x-amz-server-side-encryption-customer-algorithm", "AES256")?;
+                set(
+                    h,
+                    "x-amz-server-side-encryption-customer-algorithm",
+                    "AES256",
+                )?;
                 set(
                     h,
                     "x-amz-server-side-encryption-customer-key",
@@ -176,7 +183,9 @@ fn go_json_marshal_map(m: &BTreeMap<String, String>) -> Vec<u8> {
 
 /// Mimir `parseKMSEncryptionContext` (`json.Unmarshal` into `map[string]string`; `null` and
 /// `""` yield a nil map).
-pub fn parse_kms_encryption_context(data: &str) -> Result<Option<BTreeMap<String, String>>, String> {
+pub fn parse_kms_encryption_context(
+    data: &str,
+) -> Result<Option<BTreeMap<String, String>>, String> {
     if data.is_empty() {
         return Ok(None);
     }
@@ -194,7 +203,8 @@ pub fn build_thanos_sse(cfg: &S3SSEConfig) -> Result<Option<ServerSideEncryption
                 HeaderValue::from_str(&cfg.kms_key_id)
                     .map_err(|e| format!("invalid kms_key_id header value: {e}"))?;
             }
-            let ctx = parse_kms_encryption_context(&cfg.kms_encryption_context)?.unwrap_or_default();
+            let ctx =
+                parse_kms_encryption_context(&cfg.kms_encryption_context)?.unwrap_or_default();
             Ok(Some(ServerSideEncryption::Kms {
                 key_id: cfg.kms_key_id.clone(),
                 context: Some(go_json_marshal_map(&ctx)),
@@ -236,7 +246,9 @@ fn thanos_validate(cfg: &S3Config) -> Result<(), String> {
         return Err("no s3 endpoint in config file".to_string());
     }
     if cfg.native_aws_auth_enabled && !cfg.access_key_id.is_empty() {
-        return Err("aws_sdk_auth and access_key are mutually exclusive configurations".to_string());
+        return Err(
+            "aws_sdk_auth and access_key are mutually exclusive configurations".to_string(),
+        );
     }
     if cfg.access_key_id.is_empty() && !cfg.secret_access_key.is_empty() {
         return Err("no s3 access_key specified while secret_key is present in config file; either both should be present in config or envvars/IAM should be used.".to_string());
@@ -260,7 +272,10 @@ pub struct S3BucketError {
 
 impl S3BucketError {
     fn new(inner: S3Error) -> Self {
-        Self { context: None, inner }
+        Self {
+            context: None,
+            inner,
+        }
     }
     fn wrap(context: &'static str, inner: S3Error) -> Self {
         Self {
@@ -278,8 +293,10 @@ impl S3BucketError {
     }
     /// thanos `IsConditionNotMetErr`.
     pub fn is_condition_not_met(&self) -> bool {
-        matches!(self.inner.code(), "PreconditionFailed" | "ConditionalRequestConflict")
-            || matches!(&self.inner, S3Error::Response(r) if r.status_code == 412)
+        matches!(
+            self.inner.code(),
+            "PreconditionFailed" | "ConditionalRequestConflict"
+        ) || matches!(&self.inner, S3Error::Response(r) if r.status_code == 412)
     }
     /// The S3 error code (empty for transport errors).
     pub fn code(&self) -> &str {
@@ -326,7 +343,9 @@ impl UploadSource {
     }
     fn section(&self, offset: u64, len: u64) -> Body {
         match self {
-            UploadSource::Bytes(b) => Body::Bytes(b.slice(offset as usize..(offset + len) as usize)),
+            UploadSource::Bytes(b) => {
+                Body::Bytes(b.slice(offset as usize..(offset + len) as usize))
+            }
             UploadSource::File { path, .. } => Body::File {
                 path: path.clone(),
                 offset,
@@ -357,7 +376,10 @@ impl std::fmt::Debug for S3Bucket {
 }
 
 /// minio-go `OptimalPartInfo(objectSize, configuredPartSize)` for a known size.
-fn optimal_part_info(object_size: u64, configured_part_size: u64) -> Result<(u64, u64, u64), S3Error> {
+fn optimal_part_info(
+    object_size: u64,
+    configured_part_size: u64,
+) -> Result<(u64, u64, u64), S3Error> {
     if object_size > MAX_OBJECT_SIZE {
         return Err(err_entity_too_large(object_size, MAX_OBJECT_SIZE));
     }
@@ -454,7 +476,10 @@ fn marshal_copy_source_ssec(sse: &ServerSideEncryption, h: &mut HeaderMap) -> Re
     sse.marshal(&mut plain).map_err(S3Error::Other)?;
     for (k, v) in plain {
         let Some(k) = k else { continue };
-        if let Some(rest) = k.as_str().strip_prefix("x-amz-server-side-encryption-customer-") {
+        if let Some(rest) = k
+            .as_str()
+            .strip_prefix("x-amz-server-side-encryption-customer-")
+        {
             let name = HeaderName::from_bytes(
                 format!("x-amz-copy-source-server-side-encryption-customer-{rest}").as_bytes(),
             )
@@ -469,7 +494,9 @@ fn marshal_copy_source_ssec(sse: &ServerSideEncryption, h: &mut HeaderMap) -> Re
 /// `<Tagging>` document with a `<TagSet>` is an error: a truncated body must not become "no tags".
 fn render_tagging(body: &[u8]) -> Result<String, S3Error> {
     use quick_xml::events::Event;
-    let bad = |e: &dyn std::fmt::Display| S3Error::Other(format!("invalid GetObjectTagging response: {e}"));
+    let bad = |e: &dyn std::fmt::Display| {
+        S3Error::Other(format!("invalid GetObjectTagging response: {e}"))
+    };
     let mut reader = quick_xml::Reader::from_reader(body);
     reader.config_mut().check_end_names = true;
     let mut buf = Vec::new();
@@ -559,7 +586,12 @@ fn render_tagging(body: &[u8]) -> Result<String, S3Error> {
             }
             Ok(Event::Text(t)) => {
                 let text = t.unescape().map_err(|e| bad(&e))?;
-                match stack.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                match stack
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice()
+                {
                     ["Tagging", "TagSet", "Tag", "Key"] => key.push_str(&text),
                     ["Tagging", "TagSet", "Tag", "Value"] => value.push_str(&text),
                     _ => {}
@@ -567,14 +599,23 @@ fn render_tagging(body: &[u8]) -> Result<String, S3Error> {
             }
             Ok(Event::CData(c)) => {
                 let text = std::str::from_utf8(&c).map_err(|e| bad(&e))?;
-                match stack.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                match stack
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice()
+                {
                     ["Tagging", "TagSet", "Tag", "Key"] => key.push_str(text),
                     ["Tagging", "TagSet", "Tag", "Value"] => value.push_str(text),
                     _ => {}
                 }
             }
             Ok(Event::End(e)) => {
-                let is_tag = stack.iter().map(String::as_str).collect::<Vec<_>>().as_slice()
+                let is_tag = stack
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice()
                     == ["Tagging", "TagSet", "Tag"];
                 if is_tag && e.local_name().as_ref() == b"Tag" {
                     if !seen_key || !seen_value {
@@ -723,7 +764,11 @@ fn parse_list_page(body: &[u8]) -> Result<ListPage, S3Error> {
         }
         buf.clear();
     }
-    if path.is_empty() && page.keys.is_empty() && page.prefixes.is_empty() && body.iter().all(|b| b.is_ascii_whitespace()) {
+    if path.is_empty()
+        && page.keys.is_empty()
+        && page.prefixes.is_empty()
+        && body.iter().all(|b| b.is_ascii_whitespace())
+    {
         return Err(S3Error::Other("EOF".to_string()));
     }
     if page.encoding_type == "url" {
@@ -749,7 +794,11 @@ fn check_valid_bucket_name(name: &str) -> Result<(), String> {
         return Err("Bucket name cannot be longer than 63 characters".into());
     }
     let parts: Vec<&str> = name.split('.').collect();
-    if parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
+    if parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    {
         return Err("Bucket name cannot be an ip address".into());
     }
     if name.contains("..") || name.contains(".-") || name.contains("-.") {
@@ -770,7 +819,9 @@ fn check_valid_object_name(name: &str) -> Result<(), S3Error> {
         return Err(S3Error::Other("Object name cannot be empty".into()));
     }
     if name.len() > 1024 {
-        return Err(S3Error::Other("Object name cannot be longer than 1024 characters".into()));
+        return Err(S3Error::Other(
+            "Object name cannot be longer than 1024 characters".into(),
+        ));
     }
     Ok(())
 }
@@ -795,7 +846,10 @@ impl PutOptions {
                 .map_err(|e| S3Error::Other(format!("invalid content_type header: {e}")))?;
             h.insert("content-type", val);
         } else {
-            h.insert("content-type", HeaderValue::from_static("application/octet-stream"));
+            h.insert(
+                "content-type",
+                HeaderValue::from_static("application/octet-stream"),
+            );
         }
         if let Some(sse) = &self.sse {
             sse.marshal(&mut h).map_err(S3Error::Other)?;
@@ -806,7 +860,11 @@ impl PutOptions {
             h.insert("x-amz-storage-class", val);
         }
         if let Some(etag) = &self.if_match {
-            let rendered = if etag == "*" { etag.clone() } else { format!("\"{etag}\"") };
+            let rendered = if etag == "*" {
+                etag.clone()
+            } else {
+                format!("\"{etag}\"")
+            };
             let val = HeaderValue::from_str(&rendered)
                 .map_err(|e| S3Error::Other(format!("invalid if_match header: {e}")))?;
             h.insert("if-match", val);
@@ -833,12 +891,15 @@ impl S3Bucket {
         component: &str,
         env_map: std::collections::HashMap<String, String>,
     ) -> Result<Self, String> {
-        let env: credentials::Env =
-            Arc::new(move |k| env_map.get(k).cloned().unwrap_or_default());
+        let env: credentials::Env = Arc::new(move |k| env_map.get(k).cloned().unwrap_or_default());
         Self::new_with_env(cfg, component, env)
     }
 
-    fn new_with_env(cfg: &S3Config, component: &str, env: credentials::Env) -> Result<Self, String> {
+    fn new_with_env(
+        cfg: &S3Config,
+        component: &str,
+        env: credentials::Env,
+    ) -> Result<Self, String> {
         // Mimir newS3Config: SSE first.
         let sse = build_thanos_sse(&cfg.sse)?;
         thanos_validate(cfg)?;
@@ -986,14 +1047,20 @@ impl S3Bucket {
         if s3utils::is_google_endpoint(&self.client.endpoint.hostname) {
             return self.put_object_single(name, source, size, opts).await;
         }
-        let part_size = if opts.part_size == 0 { MIN_PART_SIZE } else { opts.part_size };
+        let part_size = if opts.part_size == 0 {
+            MIN_PART_SIZE
+        } else {
+            opts.part_size
+        };
         if size <= part_size {
             return self.put_object_single(name, source, size, opts).await;
         }
         if opts.send_content_md5 {
-            self.put_object_multipart_sequential(name, source, size, opts).await
+            self.put_object_multipart_sequential(name, source, size, opts)
+                .await
         } else {
-            self.put_object_multipart_parallel(name, source, size, opts).await
+            self.put_object_multipart_parallel(name, source, size, opts)
+                .await
         }
     }
 
@@ -1027,7 +1094,11 @@ impl S3Bucket {
     }
 
     /// `initiateMultipartUpload`.
-    async fn initiate_multipart_upload(&self, name: &str, opts: &PutOptions) -> Result<String, S3Error> {
+    async fn initiate_multipart_upload(
+        &self,
+        name: &str,
+        opts: &PutOptions,
+    ) -> Result<String, S3Error> {
         self.initiate_multipart_upload_with_headers(name, opts, HeaderMap::new())
             .await
     }
@@ -1138,7 +1209,10 @@ impl S3Bucket {
         match client::xml_root_children(&resp.body) {
             None => Err(S3Error::Other("EOF".to_string())),
             Some((_, fields)) => {
-                let bucket = fields.iter().find(|(k, _)| k == "Bucket").map(|(_, v)| v.as_str());
+                let bucket = fields
+                    .iter()
+                    .find(|(k, _)| k == "Bucket")
+                    .map(|(_, v)| v.as_str());
                 if bucket.unwrap_or("").is_empty() {
                     // Decode the body as an <Error> document (minio-go ErrorResponse).
                     return Err(match client::xml_root_children(&resp.body) {
@@ -1304,7 +1378,12 @@ impl S3Bucket {
     }
 
     /// thanos `getRange` (`length == -1` reads to the end).
-    pub async fn get_range(&self, name: &str, off: i64, length: i64) -> Result<Bytes, S3BucketError> {
+    pub async fn get_range(
+        &self,
+        name: &str,
+        off: i64,
+        length: i64,
+    ) -> Result<Bytes, S3BucketError> {
         if off < 0 || length < -1 {
             return Err(S3BucketError::new(err_invalid_argument(format!(
                 "Invalid range specified: off={off} length={length}"
@@ -1323,12 +1402,14 @@ impl S3Bucket {
                 .checked_add(length - 1)
                 .ok_or_else(|| S3BucketError::new(err_invalid_argument("range end overflow")))?;
             let range = range_header(off, end).map_err(S3BucketError::new)?;
-            let val = HeaderValue::from_str(&range)
-                .map_err(|e| S3BucketError::new(S3Error::Other(format!("invalid range header: {e}"))))?;
+            let val = HeaderValue::from_str(&range).map_err(|e| {
+                S3BucketError::new(S3Error::Other(format!("invalid range header: {e}")))
+            })?;
             headers.insert("range", val);
         } else if off > 0 {
-            let val = HeaderValue::from_str(&format!("bytes={off}-"))
-                .map_err(|e| S3BucketError::new(S3Error::Other(format!("invalid range header: {e}"))))?;
+            let val = HeaderValue::from_str(&format!("bytes={off}-")).map_err(|e| {
+                S3BucketError::new(S3Error::Other(format!("invalid range header: {e}")))
+            })?;
             headers.insert("range", val);
         }
         if let Some(s @ ServerSideEncryption::C(_)) = &self.default_sse {
@@ -1353,7 +1434,8 @@ impl S3Bucket {
     pub async fn get_stream(
         &self,
         name: &str,
-    ) -> Result<futures::stream::BoxStream<'static, Result<Bytes, S3BucketError>>, S3BucketError> {
+    ) -> Result<futures::stream::BoxStream<'static, Result<Bytes, S3BucketError>>, S3BucketError>
+    {
         use futures::StreamExt as _;
         self.bucket_check().map_err(S3BucketError::new)?;
         check_valid_object_name(name).map_err(S3BucketError::new)?;
@@ -1380,7 +1462,9 @@ impl S3Bucket {
 
     /// minio-go `StatObject`.
     async fn stat_object(&self, name: &str) -> Result<S3ObjectInfo, S3Error> {
-        self.stat_object_version(name, "").await.map(|head| head.info)
+        self.stat_object_version(name, "")
+            .await
+            .map(|head| head.info)
     }
 
     /// minio-go `StatObject` with `StatObjectOptions.VersionID`; also returns what a multipart
@@ -1432,7 +1516,8 @@ impl S3Bucket {
         let mut meta = RequestMetadata::new(&self.name, name);
         meta.query = vec![("tagging".into(), String::new())];
         if !version_id.is_empty() {
-            meta.query.push(("versionId".into(), version_id.to_string()));
+            meta.query
+                .push(("versionId".into(), version_id.to_string()));
         }
         meta.content_sha256_hex = signer::EMPTY_SHA256_HEX.to_string();
         let resp = match self.client.execute_method("GET", meta).await {
@@ -1456,8 +1541,14 @@ impl S3Bucket {
         dst_name: &str,
         source_version_id: &str,
     ) -> Result<(), S3BucketError> {
-        self.server_side_copy_with_limit(name, dst, dst_name, source_version_id, MAX_SINGLE_COPY_SIZE)
-            .await
+        self.server_side_copy_with_limit(
+            name,
+            dst,
+            dst_name,
+            source_version_id,
+            MAX_SINGLE_COPY_SIZE,
+        )
+        .await
     }
 
     /// [`Self::server_side_copy`] with a configurable single-copy size limit (also the multipart
@@ -1553,9 +1644,11 @@ impl S3Bucket {
         src_sse: Option<&ServerSideEncryption>,
     ) -> Result<(), S3Error> {
         let mut meta = RequestMetadata::new(&self.name, name);
-        meta.custom_header.insert("x-amz-copy-source", copy_source_header(source)?);
+        meta.custom_header
+            .insert("x-amz-copy-source", copy_source_header(source)?);
         if let Some(sse) = &self.default_sse {
-            sse.marshal(&mut meta.custom_header).map_err(S3Error::Other)?;
+            sse.marshal(&mut meta.custom_header)
+                .map_err(S3Error::Other)?;
         }
         if let Some(sse) = src_sse {
             marshal_copy_source_ssec(sse, &mut meta.custom_header)?;
@@ -1626,7 +1719,8 @@ impl S3Bucket {
                 start += length;
                 number += 1;
             }
-            self.complete_multipart_upload(name, &upload_id, &parts, &opts).await
+            self.complete_multipart_upload(name, &upload_id, &parts, &opts)
+                .await
         }
         .await;
         abort_guard.disarm();
@@ -1653,7 +1747,8 @@ impl S3Bucket {
             ("partNumber".into(), part_number.to_string()),
             ("uploadId".into(), upload_id.to_string()),
         ];
-        meta.custom_header.insert("x-amz-copy-source", copy_source_header(copy.source)?);
+        meta.custom_header
+            .insert("x-amz-copy-source", copy_source_header(copy.source)?);
         if !copy.etag.is_empty() {
             meta.custom_header.insert(
                 "x-amz-copy-source-if-match",
@@ -1765,7 +1860,8 @@ impl S3Bucket {
                     ("delimiter".into(), delimiter.into()),
                 ];
                 if !token.is_empty() {
-                    meta.query.push(("continuation-token".into(), token.clone()));
+                    meta.query
+                        .push(("continuation-token".into(), token.clone()));
                 }
                 meta.query.push(("fetch-owner".into(), "true".into()));
             }
@@ -1779,11 +1875,13 @@ impl S3Bucket {
             }
             let page = parse_list_page(&resp.body).map_err(S3BucketError::new)?;
             if !use_v1 && page.is_truncated && page.next_continuation_token.is_empty() {
-                return Err(S3BucketError::new(S3Error::Response(Box::new(client::ErrorResponse {
-                    code: "NotImplemented".into(),
-                    message: "Truncated response should have continuation token set".into(),
-                    ..Default::default()
-                }))));
+                return Err(S3BucketError::new(S3Error::Response(Box::new(
+                    client::ErrorResponse {
+                        code: "NotImplemented".into(),
+                        message: "Truncated response should have continuation token set".into(),
+                        ..Default::default()
+                    },
+                ))));
             }
             let v1_last_entry = if use_v1 {
                 page.keys
@@ -1822,11 +1920,13 @@ impl S3Bucket {
                     v1_last_entry.unwrap_or_default()
                 };
                 if page.is_truncated && (next_marker.is_empty() || next_marker == marker) {
-                    return Err(S3BucketError::new(S3Error::Response(Box::new(client::ErrorResponse {
-                        code: "NotImplemented".into(),
-                        message: "Truncated V1 list response did not advance marker".into(),
-                        ..Default::default()
-                    }))));
+                    return Err(S3BucketError::new(S3Error::Response(Box::new(
+                        client::ErrorResponse {
+                            code: "NotImplemented".into(),
+                            message: "Truncated V1 list response did not advance marker".into(),
+                            ..Default::default()
+                        },
+                    ))));
                 }
                 marker = next_marker;
             } else {
@@ -1834,11 +1934,15 @@ impl S3Bucket {
                     && (page.next_continuation_token.is_empty()
                         || page.next_continuation_token == token)
                 {
-                    return Err(S3BucketError::new(S3Error::Response(Box::new(client::ErrorResponse {
-                        code: "NotImplemented".into(),
-                        message: "Truncated V2 list response did not advance continuation token".into(),
-                        ..Default::default()
-                    }))));
+                    return Err(S3BucketError::new(S3Error::Response(Box::new(
+                        client::ErrorResponse {
+                            code: "NotImplemented".into(),
+                            message:
+                                "Truncated V2 list response did not advance continuation token"
+                                    .into(),
+                            ..Default::default()
+                        },
+                    ))));
                 }
                 token = page.next_continuation_token;
             }
@@ -1852,12 +1956,23 @@ impl S3Bucket {
 /// minio-go `IsS3ExpressBucket`.
 fn is_s3_express_bucket(name: &str) -> bool {
     static PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]--[a-z0-9]{3,7}-az[1-6]--x-s3$").expect("constant regex")
+        regex::Regex::new(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]--[a-z0-9]{3,7}-az[1-6]--x-s3$")
+            .expect("constant regex")
     });
-    if name.len() > 63 || !PATTERN.is_match(name) { return false; }
-    let Some((base, _)) = name.rsplit_once("--").and_then(|(s, _)| s.rsplit_once("--")) else { return false; };
+    if name.len() > 63 || !PATTERN.is_match(name) {
+        return false;
+    }
+    let Some((base, _)) = name
+        .rsplit_once("--")
+        .and_then(|(s, _)| s.rsplit_once("--"))
+    else {
+        return false;
+    };
     !["..", "--", ".-", "-."].iter().any(|s| base.contains(s))
-        && !(base.split('.').count() == 4 && base.split('.').all(|s| s.bytes().all(|b| b.is_ascii_digit())))
+        && !(base.split('.').count() == 4
+            && base
+                .split('.')
+                .all(|s| s.bytes().all(|b| b.is_ascii_digit())))
 }
 
 /// `GetObjectOptions.SetRange`.
@@ -1876,8 +1991,9 @@ fn range_header(start: i64, end: i64) -> Result<String, S3Error> {
 }
 
 fn response_error(resp: &client::Response, bucket: &str, object: &str) -> S3Error {
-    let mut e = client::http_resp_to_error_response(resp.status, &resp.headers, &resp.body, bucket, object)
-        .unwrap_or_default();
+    let mut e =
+        client::http_resp_to_error_response(resp.status, &resp.headers, &resp.body, bucket, object)
+            .unwrap_or_default();
     if e.code.is_empty() && e.message.is_empty() {
         // A 2xx answer that is not the expected one (e.g. 200 instead of 204 on delete):
         // minio-go's xml decode fails with EOF and falls back to the status text.
@@ -1892,7 +2008,11 @@ fn response_error(resp: &client::Response, bucket: &str, object: &str) -> S3Erro
 }
 
 /// minio-go `ToObjectInfo` (size, mtime, ETag).
-fn to_object_info(resp: &client::Response, bucket: &str, object: &str) -> Result<S3ObjectInfo, S3Error> {
+fn to_object_info(
+    resp: &client::Response,
+    bucket: &str,
+    object: &str,
+) -> Result<S3ObjectInfo, S3Error> {
     let internal = |message: String| {
         S3Error::Response(Box::new(client::ErrorResponse {
             code: "InternalError".into(),
@@ -1907,22 +2027,31 @@ fn to_object_info(resp: &client::Response, bucket: &str, object: &str) -> Result
     };
     let size = match resp.header("content-length") {
         "" => -1,
-        s => s.parse::<i64>().map_err(|e| {
-            internal(format!("Content-Length is not an integer, failed with {e}"))
-        })?,
+        s => s
+            .parse::<i64>()
+            .map_err(|e| internal(format!("Content-Length is not an integer, failed with {e}")))?,
     };
     let lm = resp.header("last-modified");
     let mut mtime = DateTime::parse_from_rfc2822(lm)
         .map(|d| d.with_timezone(&Utc))
         .or_else(|_| {
-            chrono::NaiveDateTime::parse_from_str(lm, "%a, %d %b %Y %H:%M:%S GMT").map(|n| n.and_utc())
+            chrono::NaiveDateTime::parse_from_str(lm, "%a, %d %b %Y %H:%M:%S GMT")
+                .map(|n| n.and_utc())
         })
-        .map_err(|e| internal(format!("Last-Modified time format is invalid, failed with {e}")))?;
+        .map_err(|e| {
+            internal(format!(
+                "Last-Modified time format is invalid, failed with {e}"
+            ))
+        })?;
     let src = resp.header("x-minio-source-mtime");
     if !src.is_empty() {
         mtime = DateTime::parse_from_rfc3339(src)
             .map(|d| d.with_timezone(&Utc))
-            .map_err(|e| internal(format!("X-Minio-Source-Mtime is not in supported format: {e}")))?;
+            .map_err(|e| {
+                internal(format!(
+                    "X-Minio-Source-Mtime is not in supported format: {e}"
+                ))
+            })?;
     }
     Ok(S3ObjectInfo {
         size,

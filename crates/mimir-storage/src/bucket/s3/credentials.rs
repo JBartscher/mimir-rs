@@ -186,7 +186,10 @@ impl Ini {
                 // ini.v1: inline comments start at the first '#' / ';' (IgnoreInlineComment=false).
                 value = value[..i].trim_end().to_string();
             }
-            sections.entry(current.clone()).or_default().insert(key, value);
+            sections
+                .entry(current.clone())
+                .or_default()
+                .insert(key, value);
         }
         Self { sections }
     }
@@ -267,9 +270,9 @@ pub fn split_credential_process_args(command: &str) -> Result<Vec<String>, Strin
                     quote = Some(Quote::Double);
                     in_token = true;
                 } else if c == '\\' {
-                    let next = chars
-                        .next()
-                        .ok_or_else(|| "trailing backslash in credential process command".to_string())?;
+                    let next = chars.next().ok_or_else(|| {
+                        "trailing backslash in credential process command".to_string()
+                    })?;
                     cur.push(next);
                     in_token = true;
                 } else {
@@ -322,9 +325,11 @@ async fn run_credential_process(command: &str) -> Result<Value, String> {
 /// Go `encoding/json` field lookup (exact match first, then case-insensitive).
 fn json_field(v: &serde_json::Value, name: &str) -> Option<String> {
     let obj = v.as_object()?;
-    let found = obj
-        .get(name)
-        .or_else(|| obj.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v))?;
+    let found = obj.get(name).or_else(|| {
+        obj.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v)
+    })?;
     found.as_str().map(str::to_string)
 }
 
@@ -489,7 +494,10 @@ const DEFAULT_STS_ROLE_ENDPOINT: &str = "https://sts.amazonaws.com";
 const DEFAULT_IAM_SECURITY_CREDS_PATH: &str = "/latest/meta-data/iam/security-credentials/";
 
 /// `getCredentials` (EC2 IMDS, IMDSv2 token with 1s timeout and v1 fallback on timeout).
-async fn get_imds_credentials(client: &reqwest::Client, endpoint: &str) -> Result<RoleCreds, String> {
+async fn get_imds_credentials(
+    client: &reqwest::Client,
+    endpoint: &str,
+) -> Result<RoleCreds, String> {
     let endpoint = if endpoint.is_empty() {
         DEFAULT_IAM_ROLE_ENDPOINT
     } else {
@@ -528,7 +536,11 @@ async fn get_imds_credentials(client: &reqwest::Client, endpoint: &str) -> Resul
         return Err("No IAM roles attached to this EC2 service".to_string());
     };
     let mut u = base;
-    u.set_path(&format!("{}{}", DEFAULT_IAM_SECURITY_CREDS_PATH.trim_end_matches('/'), format_args!("/{role}")));
+    u.set_path(&format!(
+        "{}{}",
+        DEFAULT_IAM_SECURITY_CREDS_PATH.trim_end_matches('/'),
+        format_args!("/{role}")
+    ));
     let body = imds_get_text(client, u, &token).await?;
     let creds = parse_role_creds(body.as_bytes())?;
     if creds.code != "Success" {
@@ -613,10 +625,7 @@ async fn validate_aws_sdk_container_full_uri(uri: &str) -> Result<(), String> {
             parsed.scheme()
         ));
     }
-    let host = parsed
-        .host_str()
-        .unwrap_or("")
-        .trim_matches(['[', ']']);
+    let host = parsed.host_str().unwrap_or("").trim_matches(['[', ']']);
     if host.is_empty() {
         return Err("unable to parse host from local HTTP cred provider URL".to_string());
     }
@@ -730,7 +739,9 @@ async fn get_imds_credentials_aws_sdk(
         .map_err(|e| e.to_string())?;
 
     for attempt in 0..2 {
-        let token = imds_fetch_token_aws_sdk(client, endpoint, v1_fallback_disabled, token_disabled).await?;
+        let token =
+            imds_fetch_token_aws_sdk(client, endpoint, v1_fallback_disabled, token_disabled)
+                .await?;
         let list = match imds_get_text_with_status(client, base.clone(), &token).await {
             Ok(v) => v,
             Err((Some(reqwest::StatusCode::UNAUTHORIZED), msg)) => {
@@ -775,14 +786,22 @@ async fn get_imds_credentials_aws_sdk(
 /// `isLoopback`.
 async fn is_loopback(uri: &str) -> Result<bool, String> {
     let u = reqwest::Url::parse(uri).map_err(|e| e.to_string())?;
-    let host = u.host_str().unwrap_or("").trim_matches(['[', ']']).to_string();
+    let host = u
+        .host_str()
+        .unwrap_or("")
+        .trim_matches(['[', ']'])
+        .to_string();
     if host.is_empty() {
         return Err(format!("can't parse host from uri: {uri}"));
     }
-    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host(if host.contains(':') { format!("[{host}]:0") } else { format!("{host}:0") })
-        .await
-        .map_err(|e| e.to_string())?
-        .collect();
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host(if host.contains(':') {
+        format!("[{host}]:0")
+    } else {
+        format!("{host}:0")
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .collect();
     Ok(addrs.iter().all(|a| a.ip().is_loopback()))
 }
 
@@ -797,8 +816,10 @@ async fn sts_web_identity(
     if endpoint.is_empty() {
         return Err("STS endpoint unknown".to_string());
     }
-    let token = std::fs::read_to_string(token_file).map_err(|e| format!("open {token_file}: {e}"))?;
-    let mut form: Vec<(String, String)> = vec![("Action".into(), "AssumeRoleWithWebIdentity".into())];
+    let token =
+        std::fs::read_to_string(token_file).map_err(|e| format!("open {token_file}: {e}"))?;
+    let mut form: Vec<(String, String)> =
+        vec![("Action".into(), "AssumeRoleWithWebIdentity".into())];
     if !role_arn.is_empty() {
         form.push(("RoleArn".into(), role_arn.into()));
         let session = if role_session_name.is_empty() {
@@ -817,7 +838,13 @@ async fn sts_web_identity(
     form.sort_by(|a, b| a.0.cmp(&b.0));
     let body = form
         .iter()
-        .map(|(k, v)| format!("{}={}", super::signer::go_query_escape(k), super::signer::go_query_escape(v)))
+        .map(|(k, v)| {
+            format!(
+                "{}={}",
+                super::signer::go_query_escape(k),
+                super::signer::go_query_escape(v)
+            )
+        })
         .collect::<Vec<_>>()
         .join("&");
     let mut last_err = String::new();
@@ -949,8 +976,14 @@ impl Provider for Iam {
                     DEFAULT_STS_ROLE_ENDPOINT.to_string()
                 };
             }
-            let v = sts_web_identity(&self.client, &endpoint, &role_arn, &role_session_name, &identity_file)
-                .await?;
+            let v = sts_web_identity(
+                &self.client,
+                &endpoint,
+                &role_arn,
+                &role_session_name,
+                &identity_file,
+            )
+            .await?;
             if let Some(e) = v.expiration {
                 self.expiry.set_expiration(e);
             }
@@ -1110,7 +1143,14 @@ impl AwsSdkAuth {
         name: &str,
         profile: &HashMap<String, String>,
     ) -> Result<Option<Value>, String> {
-        let unsupported = ["source_profile", "credential_source", "sso_session", "sso_start_url", "sso_account_id", "sso_role_name"];
+        let unsupported = [
+            "source_profile",
+            "credential_source",
+            "sso_session",
+            "sso_start_url",
+            "sso_account_id",
+            "sso_role_name",
+        ];
         for k in unsupported {
             if profile.contains_key(k) {
                 return Err(format!(
@@ -1153,7 +1193,10 @@ impl AwsSdkAuth {
         Ok(None)
     }
 
-    fn imds_options(&self, profile: Option<&HashMap<String, String>>) -> Result<(String, bool), String> {
+    fn imds_options(
+        &self,
+        profile: Option<&HashMap<String, String>>,
+    ) -> Result<(String, bool), String> {
         let env = &self.env;
         let v1_disabled_env = env("AWS_EC2_METADATA_V1_DISABLED");
         let v1_fallback_disabled = if !v1_disabled_env.is_empty() {
@@ -1200,7 +1243,10 @@ impl AwsSdkAuth {
         Ok((resolved_endpoint, v1_fallback_disabled))
     }
 
-    async fn container_or_imds(&self, profile: Option<&HashMap<String, String>>) -> Result<Value, String> {
+    async fn container_or_imds(
+        &self,
+        profile: Option<&HashMap<String, String>>,
+    ) -> Result<Value, String> {
         let env = &self.env;
         let relative = env("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI");
         let full = env("AWS_CONTAINER_CREDENTIALS_FULL_URI");
@@ -1214,13 +1260,17 @@ impl AwsSdkAuth {
             let mut token = env("AWS_CONTAINER_AUTHORIZATION_TOKEN");
             let token_file = env("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE");
             if !token_file.is_empty() {
-                token = std::fs::read_to_string(&token_file)
-                    .map_err(|e| format!("failed to read authorization token from {token_file}: {e}"))?;
+                token = std::fs::read_to_string(&token_file).map_err(|e| {
+                    format!("failed to read authorization token from {token_file}: {e}")
+                })?;
             }
             get_ecs_task_credentials(&self.client, &endpoint, token.trim()).await?
         } else {
             if env("AWS_EC2_METADATA_DISABLED").eq_ignore_ascii_case("true") {
-                return Err("failed to refresh cached credentials, no EC2 IMDS role found, access disabled".to_string());
+                return Err(
+                    "failed to refresh cached credentials, no EC2 IMDS role found, access disabled"
+                        .to_string(),
+                );
             }
             let (endpoint, v1_fallback_disabled) = self.imds_options(profile)?;
             get_imds_credentials_aws_sdk(
@@ -1510,7 +1560,11 @@ mod tests {
         assert!(p.is_expired());
         let v = p.retrieve().await.unwrap();
         assert_eq!(
-            (v.access_key_id.as_str(), v.secret_access_key.as_str(), v.session_token.as_str()),
+            (
+                v.access_key_id.as_str(),
+                v.secret_access_key.as_str(),
+                v.session_token.as_str()
+            ),
             ("access", "secret", "token")
         );
         assert!(!p.is_expired());
@@ -1519,7 +1573,10 @@ mod tests {
             retrieved: false,
         };
         let v = p.retrieve().await.unwrap();
-        assert_eq!((v.access_key_id.as_str(), v.secret_access_key.as_str()), ("access", "secret"));
+        assert_eq!(
+            (v.access_key_id.as_str(), v.secret_access_key.as_str()),
+            ("access", "secret")
+        );
         assert_eq!(v.signer_type, SignerType::V4);
     }
 
@@ -1541,19 +1598,29 @@ mod tests {
         };
         let v = p.retrieve().await.unwrap();
         assert_eq!(
-            (v.access_key_id.as_str(), v.secret_access_key.as_str(), v.session_token.as_str()),
+            (
+                v.access_key_id.as_str(),
+                v.secret_access_key.as_str(),
+                v.session_token.as_str()
+            ),
             ("accessKey", "secret", "token")
         );
         assert!(!p.is_expired());
         let mut p = FileAwsCredentials {
-            env: env_of(&[("AWS_SHARED_CREDENTIALS_FILE", &file), ("AWS_PROFILE", "no_token")]),
+            env: env_of(&[
+                ("AWS_SHARED_CREDENTIALS_FILE", &file),
+                ("AWS_PROFILE", "no_token"),
+            ]),
             expiry: Expiry::default(),
             retrieved: false,
         };
         let v = p.retrieve().await.unwrap();
         assert_eq!(v.session_token, "");
         let mut p = FileAwsCredentials {
-            env: env_of(&[("AWS_SHARED_CREDENTIALS_FILE", &file), ("AWS_PROFILE", "nope")]),
+            env: env_of(&[
+                ("AWS_SHARED_CREDENTIALS_FILE", &file),
+                ("AWS_PROFILE", "nope"),
+            ]),
             expiry: Expiry::default(),
             retrieved: false,
         };
@@ -1594,7 +1661,10 @@ mod tests {
 
     /// Fake credential endpoints (ECS / EKS Pod Identity / STS / IMDS) on 127.0.0.1.
     async fn fake_endpoint(
-        handler: impl Fn(&str, &str, &HashMap<String, String>, &str) -> (u16, String) + Send + Sync + 'static,
+        handler: impl Fn(&str, &str, &HashMap<String, String>, &str) -> (u16, String)
+            + Send
+            + Sync
+            + 'static,
     ) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1604,7 +1674,9 @@ mod tests {
         let handler = Arc::new(handler);
         tokio::spawn(async move {
             loop {
-                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
                 let handler = Arc::clone(&handler);
                 let log = Arc::clone(&log2);
                 tokio::spawn(async move {
@@ -1616,7 +1688,9 @@ mod tests {
                             Ok(n) => n,
                         };
                         buf.extend_from_slice(&chunk[..n]);
-                        let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                        let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            continue;
+                        };
                         let head = String::from_utf8_lossy(&buf[..end]).into_owned();
                         let mut lines = head.lines();
                         let first = lines.next().unwrap_or("").to_string();
@@ -1624,11 +1698,15 @@ mod tests {
                             .filter_map(|l| l.split_once(':'))
                             .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
                             .collect();
-                        let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+                        let len: usize = headers
+                            .get("content-length")
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0);
                         if buf.len() < end + 4 + len {
                             continue;
                         }
-                        let body = String::from_utf8_lossy(&buf[end + 4..end + 4 + len]).into_owned();
+                        let body =
+                            String::from_utf8_lossy(&buf[end + 4..end + 4 + len]).into_owned();
                         buf.drain(..end + 4 + len);
                         let mut parts = first.split_whitespace();
                         let method = parts.next().unwrap_or("").to_string();
@@ -1663,17 +1741,30 @@ mod tests {
             &cfg(),
             env_of(&[
                 ("HOME", dir.path().to_str().unwrap()),
-                ("AWS_CONTAINER_CREDENTIALS_FULL_URI", &format!("{base}/v1/credentials")),
-                ("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", tok.to_str().unwrap()),
+                (
+                    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                    &format!("{base}/v1/credentials"),
+                ),
+                (
+                    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+                    tok.to_str().unwrap(),
+                ),
             ]),
         );
         let v = creds.get().await.unwrap();
         assert_eq!(
-            (v.access_key_id.as_str(), v.secret_access_key.as_str(), v.session_token.as_str()),
+            (
+                v.access_key_id.as_str(),
+                v.secret_access_key.as_str(),
+                v.session_token.as_str()
+            ),
             ("ecs-ak", "ecs-sk", "ecs-tok")
         );
         let log = log.lock().unwrap().clone();
-        assert_eq!(log, vec!["GET /v1/credentials auth=pod-identity-token ".to_string()]);
+        assert_eq!(
+            log,
+            vec!["GET /v1/credentials auth=pod-identity-token ".to_string()]
+        );
         // Cached until 80% of the lifetime elapsed.
         creds.get().await.unwrap();
     }
@@ -1686,7 +1777,10 @@ mod tests {
         c.sts_endpoint = format!("{base}/override");
         let creds = new_credentials(
             &c,
-            env_of(&[("HOME", "/nonexistent"), ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/v2/creds")]),
+            env_of(&[
+                ("HOME", "/nonexistent"),
+                ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/v2/creds"),
+            ]),
         );
         assert_eq!(creds.get().await.unwrap().access_key_id, "ecs-ak");
         assert_eq!(log.lock().unwrap()[0], "GET /override auth= ");
@@ -1717,7 +1811,10 @@ mod tests {
             ]),
         );
         let v = creds.get().await.unwrap();
-        assert_eq!((v.access_key_id.as_str(), v.session_token.as_str()), ("sts-ak", "sts-tok"));
+        assert_eq!(
+            (v.access_key_id.as_str(), v.session_token.as_str()),
+            ("sts-ak", "sts-tok")
+        );
         assert_eq!(log.lock().unwrap().len(), 1);
     }
 
@@ -1752,10 +1849,16 @@ mod tests {
         c.secret_key = "cfg-sk".into();
         let creds = new_credentials(
             &c,
-            env_of(&[("AWS_SESSION_TOKEN", "ambient"), ("AWS_ACCESS_KEY_ID", "env")]),
+            env_of(&[
+                ("AWS_SESSION_TOKEN", "ambient"),
+                ("AWS_ACCESS_KEY_ID", "env"),
+            ]),
         );
         let v = creds.get().await.unwrap();
-        assert_eq!((v.access_key_id.as_str(), v.session_token.as_str()), ("cfg-ak", ""));
+        assert_eq!(
+            (v.access_key_id.as_str(), v.session_token.as_str()),
+            ("cfg-ak", "")
+        );
     }
 
     // AWS SDK auth: env keys, explicit profile, unsupported profile features.
@@ -1777,7 +1880,11 @@ mod tests {
         let mut c = cfg();
         c.aws_sdk_auth = true;
         let get = |env: Env| {
-            let c = CredentialsConfig { aws_sdk_auth: true, region: "eu-west-1".into(), ..cfg() };
+            let c = CredentialsConfig {
+                aws_sdk_auth: true,
+                region: "eu-west-1".into(),
+                ..cfg()
+            };
             async move {
                 let mut p = AwsSdkAuth {
                     env,
@@ -1793,15 +1900,25 @@ mod tests {
         };
         let v = get(env_of(&[("HOME", &home)])).await.unwrap();
         assert_eq!(v.access_key_id, "def-ak");
-        let v = get(env_of(&[("HOME", &home), ("AWS_ACCESS_KEY_ID", "e"), ("AWS_SECRET_ACCESS_KEY", "s")]))
-            .await
-            .unwrap();
+        let v = get(env_of(&[
+            ("HOME", &home),
+            ("AWS_ACCESS_KEY_ID", "e"),
+            ("AWS_SECRET_ACCESS_KEY", "s"),
+        ]))
+        .await
+        .unwrap();
         assert_eq!(v.access_key_id, "e");
-        let v = get(env_of(&[("HOME", &home), ("AWS_PROFILE", "p1"), ("AWS_ACCESS_KEY_ID", "e")]))
-            .await
-            .unwrap();
+        let v = get(env_of(&[
+            ("HOME", &home),
+            ("AWS_PROFILE", "p1"),
+            ("AWS_ACCESS_KEY_ID", "e"),
+        ]))
+        .await
+        .unwrap();
         assert_eq!(v.access_key_id, "p1-ak");
-        let e = get(env_of(&[("HOME", &home), ("AWS_PROFILE", "sso")])).await.unwrap_err();
+        let e = get(env_of(&[("HOME", &home), ("AWS_PROFILE", "sso")]))
+            .await
+            .unwrap_err();
         assert!(e.contains("not supported by mimir-rs"), "{e}");
         let _ = c;
     }
@@ -1821,7 +1938,10 @@ mod tests {
         let exp_1h = now + chrono::Duration::hours(1);
         let refresh = aws_sdk_refresh_at(exp_1h, now);
         let diff = (exp_1h - refresh).num_seconds();
-        assert!((299..=301).contains(&diff), "expected ~300s window, got {diff}");
+        assert!(
+            (299..=301).contains(&diff),
+            "expected ~300s window, got {diff}"
+        );
 
         // Pod Identity returning a 4-minute TTL (< 5m) -> 80% window, NOT immediately expired,
         // and token file trailing newline is trimmed.
@@ -1834,11 +1954,20 @@ mod tests {
         let tok = dir.path().join("pod-tok");
         std::fs::write(&tok, "pod-token-with-nl\n").unwrap();
         let creds = new_credentials(
-            &CredentialsConfig { aws_sdk_auth: true, ..cfg() },
+            &CredentialsConfig {
+                aws_sdk_auth: true,
+                ..cfg()
+            },
             env_of(&[
                 ("HOME", "/nonexistent"),
-                ("AWS_CONTAINER_CREDENTIALS_FULL_URI", &format!("{base}/creds")),
-                ("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", tok.to_str().unwrap()),
+                (
+                    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                    &format!("{base}/creds"),
+                ),
+                (
+                    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+                    tok.to_str().unwrap(),
+                ),
             ]),
         );
         let v = creds.get().await.unwrap();
@@ -1875,8 +2004,14 @@ mod tests {
             &cfg(),
             env_of(&[
                 ("HOME", "/nonexistent"),
-                ("AWS_CONTAINER_CREDENTIALS_FULL_URI", &format!("{base}/creds")),
-                ("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", tok.to_str().unwrap()),
+                (
+                    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                    &format!("{base}/creds"),
+                ),
+                (
+                    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+                    tok.to_str().unwrap(),
+                ),
             ]),
         );
         let v = creds.get().await.unwrap();
@@ -1889,11 +2024,15 @@ mod tests {
 
     #[test]
     fn ini_parsing() {
-        let ini = Ini::parse("; c\n[default]\na = 1 ; inline\nb=\"quoted ; x\"\n[profile x]\nc: 3\n");
+        let ini =
+            Ini::parse("; c\n[default]\na = 1 ; inline\nb=\"quoted ; x\"\n[profile x]\nc: 3\n");
         let d = ini.section("default").unwrap();
         assert_eq!(d.get("a").unwrap(), "1");
         assert_eq!(d.get("b").unwrap(), "quoted ; x");
         assert_eq!(ini.section("profile x").unwrap().get("c").unwrap(), "3");
-        assert_eq!(ini.section("nope").unwrap_err(), "section \"nope\" does not exist");
+        assert_eq!(
+            ini.section("nope").unwrap_err(),
+            "section \"nope\" does not exist"
+        );
     }
 }

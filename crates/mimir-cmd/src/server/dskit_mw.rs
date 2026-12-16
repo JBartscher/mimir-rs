@@ -11,12 +11,6 @@
 //! - github.com/grafana/dskit/middleware/response.go
 //! - github.com/grafana/dskit/middleware/route_injector.go
 
-use std::collections::{HashMap, HashSet};
-use std::future::Future;
-use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 use axum::extract::Request;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -28,6 +22,12 @@ use mimir_proto::grpcutilpb::{
 use parking_lot::Mutex;
 use prometheus::{HistogramVec, IntCounter, IntCounterVec, Opts, Registry};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tonic::metadata::MetadataMap;
 use tonic::{Code, Status};
 
@@ -174,7 +174,10 @@ impl ClusterUnaryServerInterceptor {
         let log_warn = |extra: &[(&str, &str)]| {
             let mut kvs: Vec<(&str, LogValue<'_>)> = vec![
                 ("method", LogValue::from(method)),
-                ("cluster_validation_labels", LogValue::from(expected.as_str())),
+                (
+                    "cluster_validation_labels",
+                    LogValue::from(expected.as_str()),
+                ),
                 ("soft_validation", LogValue::Bool(self.soft_validation)),
             ];
             if let Some(t) = tenant {
@@ -198,7 +201,10 @@ impl ClusterUnaryServerInterceptor {
                 .with_label_values(&["grpc", method, first, ""])
                 .inc();
             log_warn(&[
-                ("msg", "detected error during cluster validation label extraction"),
+                (
+                    "msg",
+                    "detected error during cluster validation label extraction",
+                ),
                 ("err", &err_msg),
             ]);
             if self.soft_validation {
@@ -255,10 +261,7 @@ pub struct ClusterValidationRoundTripper {
 }
 
 impl ClusterValidationRoundTripper {
-    pub fn new(
-        cluster: impl Into<String>,
-        reporter: InvalidClusterValidationReporter,
-    ) -> Self {
+    pub fn new(cluster: impl Into<String>, reporter: InvalidClusterValidationReporter) -> Self {
         let cluster = cluster.into();
         assert!(!cluster.is_empty(), "no cluster label provided");
         Self {
@@ -538,8 +541,10 @@ impl HttpConnectionTtlMiddleware {
             return resp;
         }
         if self.inner.remove_expired_connection(remote_addr) {
-            resp.headers_mut()
-                .insert(header::CONNECTION, header::HeaderValue::from_static("close"));
+            resp.headers_mut().insert(
+                header::CONNECTION,
+                header::HeaderValue::from_static("close"),
+            );
         }
         resp
     }
@@ -632,7 +637,9 @@ pub fn observe_throughput_from_response(
             .get("Server-Timing")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        if let Ok(volume) = extract_value_from_multi_value_header(server_timing, throughput_unit, "val") {
+        if let Ok(volume) =
+            extract_value_from_multi_value_header(server_timing, throughput_unit, "val")
+        {
             let secs = elapsed.as_secs_f64();
             if secs > 0.0 {
                 request_throughput
@@ -830,7 +837,9 @@ impl LogMiddleware {
         write_err: Option<&str>,
     ) {
         let dur = GoDuration(elapsed.as_nanos() as i64).to_string();
-        let hdrs = self.log_request_headers.then(|| self.dump_headers(req_headers));
+        let hdrs = self
+            .log_request_headers
+            .then(|| self.dump_headers(req_headers));
         let source_ips = self
             .source_ips
             .as_ref()
@@ -845,7 +854,9 @@ impl LogMiddleware {
                     LogLevel::Debug
                 };
                 let msg = match hdrs {
-                    Some(ref h) => format!("{method} {uri} {dur}, request cancelled: {err} ws: {ws}; {h}"),
+                    Some(ref h) => {
+                        format!("{method} {uri} {dur}, request cancelled: {err} ws: {ws}; {h}")
+                    }
                     None => format!("{method} {uri} {dur}, request cancelled: {err} ws: {ws}"),
                 };
                 (lvl, msg)
@@ -872,7 +883,9 @@ impl LogMiddleware {
         } else {
             let b = String::from_utf8_lossy(response_body);
             let msg = match hdrs {
-                Some(ref h) => format!("{method} {uri} ({status_code}) {dur} Response: {b} ws: {ws}; {h}"),
+                Some(ref h) => {
+                    format!("{method} {uri} ({status_code}) {dur} Response: {b} ws: {ws}; {h}")
+                }
                 None => format!("{method} {uri} ({status_code}) {dur} Response: {b}"),
             };
             (LogLevel::Warn, msg)

@@ -667,9 +667,9 @@ impl Dispatcher {
             group.alerts.remove(&fp);
             group.acknowledged_resolved.insert(fp, key);
         }
-        group
-            .acknowledged_resolved
-            .retain(|_, (_, ends_at)| *ends_at > now - chrono::Duration::seconds(ACKNOWLEDGED_RESOLVED_RETENTION_SECS));
+        group.acknowledged_resolved.retain(|_, (_, ends_at)| {
+            *ends_at > now - chrono::Duration::seconds(ACKNOWLEDGED_RESOLVED_RETENTION_SECS)
+        });
         if group.alerts.is_empty() {
             groups.remove(&storage_key);
             self.group_mutes.write().remove(&storage_key);
@@ -719,9 +719,9 @@ impl Dispatcher {
                 removed.push(fp);
             }
         }
-        group
-            .acknowledged_resolved
-            .retain(|_, (_, ends_at)| *ends_at > now - chrono::Duration::seconds(ACKNOWLEDGED_RESOLVED_RETENTION_SECS));
+        group.acknowledged_resolved.retain(|_, (_, ends_at)| {
+            *ends_at > now - chrono::Duration::seconds(ACKNOWLEDGED_RESOLVED_RETENTION_SECS)
+        });
         if group.alerts.is_empty() {
             groups.remove(storage_key);
             self.group_mutes.write().remove(storage_key);
@@ -732,7 +732,9 @@ impl Dispatcher {
         let mut groups = self.groups.write();
         let before = groups.len();
         groups.retain(|_, g| g.alerts.values().any(|a| !a.resolved_at(now)));
-        self.group_mutes.write().retain(|k, _| groups.contains_key(k));
+        self.group_mutes
+            .write()
+            .retain(|k, _| groups.contains_key(k));
         before - groups.len()
     }
     pub fn group_count(&self) -> usize {
@@ -1241,9 +1243,7 @@ impl DispatchWorker {
     /// Wait for the next store update. A closed channel never resolves.
     async fn next_update(&self) -> AlertUpdate {
         match self.updates.lock().await.recv().await {
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                std::future::pending().await
-            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => std::future::pending().await,
             other => other,
         }
     }
@@ -1385,8 +1385,7 @@ impl DispatchWorker {
                 return Err(canceled(attempts, last_err));
             }
             let started = std::time::Instant::now();
-            let attempt =
-                tokio::time::timeout_at(deadline, integration.notify(ctx, alerts)).await;
+            let attempt = tokio::time::timeout_at(deadline, integration.notify(ctx, alerts)).await;
             attempts += 1;
             if let Some(m) = metrics {
                 m.notification_latency_seconds
@@ -1453,9 +1452,9 @@ impl DispatchWorker {
         let snapshot = group.alerts.clone();
         let succeeded = self.flush_group(&group, now, deadline).await;
         if succeeded {
-            let removed = self
-                .dispatcher
-                .acknowledge_delivered_snapshot(&group.storage_key, &snapshot, now);
+            let removed =
+                self.dispatcher
+                    .acknowledge_delivered_snapshot(&group.storage_key, &snapshot, now);
             self.marker.delete(&removed);
         }
         succeeded
@@ -1521,7 +1520,8 @@ impl DispatchWorker {
             .map(|(_, names)| names)
             .unwrap_or_default();
         let muted = !muted_by.is_empty();
-        self.dispatcher.set_group_muted(&group.storage_key, muted_by);
+        self.dispatcher
+            .set_group_muted(&group.storage_key, muted_by);
         if muted {
             if let Some(m) = notify_metrics {
                 m.suppressed(SUPPRESSED_REASON_MUTE_TIME_INTERVAL, after_inhibit.len());
@@ -1768,38 +1768,46 @@ impl DispatchWorker {
             let ctx = &ctx;
             let group_key = &group.group_key;
             let repeat_interval = route.opts.repeat_interval;
-            let results = futures::future::join_all(pending.into_iter().map(
-                |(integration, receiver, reason, int_notifications, int_firing, int_resolved)| async move {
-                    let mut ctx = ctx.clone();
-                    ctx.notification_reason = reason.into();
-                    let ctx = &ctx;
-                    let deliveries = if integration.send_resolved {
-                        int_notifications
-                    } else {
-                        int_notifications
-                            .into_iter()
-                            .filter(|a| !a.resolved_at(now))
-                            .collect::<Vec<_>>()
-                    };
-                    let result = self
-                        .notify_with_retry(integration, ctx, &deliveries, deadline)
-                        .await;
-                    if result.is_ok() {
-                        let logged_at = (self.clock)();
-                        let _ = self.notification_log.read().log_at(
-                            receiver,
-                            group_key.clone(),
-                            int_firing,
-                            int_resolved,
-                            None,
-                            repeat_interval.saturating_mul(2),
-                            logged_at,
-                        );
-                    }
-                    result
-                },
-            ))
-            .await;
+            let results =
+                futures::future::join_all(pending.into_iter().map(
+                    |(
+                        integration,
+                        receiver,
+                        reason,
+                        int_notifications,
+                        int_firing,
+                        int_resolved,
+                    )| async move {
+                        let mut ctx = ctx.clone();
+                        ctx.notification_reason = reason.into();
+                        let ctx = &ctx;
+                        let deliveries = if integration.send_resolved {
+                            int_notifications
+                        } else {
+                            int_notifications
+                                .into_iter()
+                                .filter(|a| !a.resolved_at(now))
+                                .collect::<Vec<_>>()
+                        };
+                        let result = self
+                            .notify_with_retry(integration, ctx, &deliveries, deadline)
+                            .await;
+                        if result.is_ok() {
+                            let logged_at = (self.clock)();
+                            let _ = self.notification_log.read().log_at(
+                                receiver,
+                                group_key.clone(),
+                                int_firing,
+                                int_resolved,
+                                None,
+                                repeat_interval.saturating_mul(2),
+                                logged_at,
+                            );
+                        }
+                        result
+                    },
+                ))
+                .await;
             return results.iter().all(|r| r.is_ok());
         }
         let (firing, resolved) = crate::notify::resolved_alerts(&notifications, now);
@@ -2051,9 +2059,12 @@ mod tests {
         let mut root = fast_root("r");
         root.group_by = vec!["alertname".into()];
         let mut active_child = fast_root("r");
-        active_child.matchers = Matchers(vec![
-            LabelMatcher::new(MatchType::Equal, "kind", "inactive").unwrap()
-        ]);
+        active_child.matchers = Matchers(vec![LabelMatcher::new(
+            MatchType::Equal,
+            "kind",
+            "inactive",
+        )
+        .unwrap()]);
         active_child.active_time_intervals = vec!["business".into()];
         let mut mute_child = fast_root("r");
         mute_child.matchers = Matchers(vec![
@@ -2075,7 +2086,9 @@ mod tests {
         let (notifier, calls) = scripted(0, None);
         let integrations = BTreeMap::from([(
             "r".to_string(),
-            vec![crate::notify::Integration::new("webhook", 0, "r", true, notifier)],
+            vec![crate::notify::Integration::new(
+                "webhook", 0, "r", true, notifier,
+            )],
         )]);
         let silences = Arc::new(crate::silence::Silences::new(Duration::from_secs(3600)));
         let intervener = Intervener::new(intervals);
@@ -2104,13 +2117,20 @@ mod tests {
         dispatcher.process(vec![a_inactive.clone(), a_muted.clone()]);
         let outside = Utc.with_ymd_and_hms(2024, 1, 2, 8, 0, 0).unwrap();
         let due = dispatcher.due_groups(outside);
-        assert_eq!(due.len(), 2, "muted/inactive groups must enter flush pipeline");
+        assert_eq!(
+            due.len(),
+            2,
+            "muted/inactive groups must enter flush pipeline"
+        );
 
         let deadline = tokio::time::Instant::now() + MIN_FLUSH_TIMEOUT;
         for g in due {
             assert!(worker.dispatch_group(g, outside, deadline).await);
         }
-        assert!(calls.lock().is_empty(), "muted/inactive groups must not notify");
+        assert!(
+            calls.lock().is_empty(),
+            "muted/inactive groups must not notify"
+        );
 
         assert_eq!(
             metrics
@@ -2132,8 +2152,8 @@ mod tests {
         assert_eq!(unprocessed_cnt, 0);
         assert_eq!(active_cnt, 2);
 
-        let cfg = crate::config::Config::load("route:\n  receiver: r\nreceivers:\n- name: r\n")
-            .unwrap();
+        let cfg =
+            crate::config::Config::load("route:\n  receiver: r\nreceivers:\n- name: r\n").unwrap();
         let engine = AlertmanagerEngine::new(
             alerts,
             silences,
@@ -2159,7 +2179,10 @@ mod tests {
             .alert_groups(AlertQuery::from_groups_query(Some("muted=false")))
             .await
             .unwrap();
-        assert!(unmuted_groups.is_empty(), "?muted=false must exclude muted groups");
+        assert!(
+            unmuted_groups.is_empty(),
+            "?muted=false must exclude muted groups"
+        );
 
         let inside = Utc.with_ymd_and_hms(2024, 1, 2, 12, 0, 0).unwrap();
         let due_inside = dispatcher.due_groups(inside);
@@ -2175,7 +2198,10 @@ mod tests {
             .unwrap();
         let active_group = reopened_all
             .iter()
-            .find(|g| g.alerts[0].labels.get("alertname").map(String::as_str) == Some("InactiveWindowAlert"))
+            .find(|g| {
+                g.alerts[0].labels.get("alertname").map(String::as_str)
+                    == Some("InactiveWindowAlert")
+            })
             .expect("reopened group present");
         assert_eq!(active_group.alerts[0].status.state, "active");
         assert!(active_group.alerts[0].status.muted_by.is_empty());
@@ -2185,7 +2211,10 @@ mod tests {
             .unwrap();
         assert_eq!(reopened_unmuted.len(), 1);
         assert_eq!(
-            reopened_unmuted[0].alerts[0].labels.get("alertname").map(String::as_str),
+            reopened_unmuted[0].alerts[0]
+                .labels
+                .get("alertname")
+                .map(String::as_str),
             Some("InactiveWindowAlert")
         );
 
@@ -2254,7 +2283,10 @@ mod tests {
         let inh_alerts = Arc::new(crate::provider::mem::MemAlerts::new());
         inh_alerts.put(vec![tgt_alert.clone()]).await.unwrap();
         let inh_intervener = Intervener::new(inh_intervals);
-        let inh_disp = Arc::new(Dispatcher::new(Route::new(&inh_root), inh_intervener.clone()));
+        let inh_disp = Arc::new(Dispatcher::new(
+            Route::new(&inh_root),
+            inh_intervener.clone(),
+        ));
         let inh_marker = Arc::new(crate::inhibit::Marker::new());
         let inh_metrics = Arc::new(TenantMetrics::new());
         let (inh_notifier, inh_calls) = scripted(0, None);
@@ -2264,7 +2296,13 @@ mod tests {
                 inh_alerts,
                 BTreeMap::from([(
                     "r".to_string(),
-                    vec![crate::notify::Integration::new("webhook", 0, "r", true, inh_notifier)],
+                    vec![crate::notify::Integration::new(
+                        "webhook",
+                        0,
+                        "r",
+                        true,
+                        inh_notifier,
+                    )],
                 )]),
                 crate::template::Template::new("test").unwrap(),
                 "http://localhost:9093".into(),
@@ -2319,8 +2357,14 @@ mod tests {
             ..Default::default()
         };
         inh_worker.inhibitor.process_alert(src_resolved);
-        let g2 = inh_disp.due_groups(t0 + chrono::Duration::seconds(10)).remove(0);
-        assert!(inh_worker.dispatch_group(g2, t0 + chrono::Duration::seconds(10), deadline).await);
+        let g2 = inh_disp
+            .due_groups(t0 + chrono::Duration::seconds(10))
+            .remove(0);
+        assert!(
+            inh_worker
+                .dispatch_group(g2, t0 + chrono::Duration::seconds(10), deadline)
+                .await
+        );
         assert!(inh_calls.lock().is_empty());
         assert_eq!(
             inh_metrics
@@ -2369,8 +2413,18 @@ mod tests {
         let dispatcher2 = Dispatcher::new(Route::new(&root), Default::default());
         dispatcher2.process(vec![
             mk(&[("grp", "g"), ("alertname", "NoJob")]),
-            mk(&[("grp", "g"), ("alertname", "Z"), ("job", "a"), ("instance", "2")]),
-            mk(&[("grp", "g"), ("alertname", "A"), ("job", "a"), ("instance", "1")]),
+            mk(&[
+                ("grp", "g"),
+                ("alertname", "Z"),
+                ("job", "a"),
+                ("instance", "2"),
+            ]),
+            mk(&[
+                ("grp", "g"),
+                ("alertname", "A"),
+                ("job", "a"),
+                ("instance", "1"),
+            ]),
             mk(&[("grp", "g"), ("alertname", "B"), ("job", "b")]),
         ]);
         let groups2 = dispatcher2.groups();
@@ -2384,9 +2438,26 @@ mod tests {
         // Tied job/instance: Go LabelSet.Before sorts shorter label set first, then missing key < present key (F40).
         let dispatcher3 = Dispatcher::new(Route::new(&root), Default::default());
         dispatcher3.process(vec![
-            mk(&[("grp", "g"), ("job", "j"), ("instance", "i"), ("a", "1"), ("alertname", "Extra")]),
-            mk(&[("grp", "g"), ("job", "j"), ("instance", "i"), ("b", "1"), ("alertname", "KeyB")]),
-            mk(&[("grp", "g"), ("job", "j"), ("instance", "i"), ("alertname", "Short")]),
+            mk(&[
+                ("grp", "g"),
+                ("job", "j"),
+                ("instance", "i"),
+                ("a", "1"),
+                ("alertname", "Extra"),
+            ]),
+            mk(&[
+                ("grp", "g"),
+                ("job", "j"),
+                ("instance", "i"),
+                ("b", "1"),
+                ("alertname", "KeyB"),
+            ]),
+            mk(&[
+                ("grp", "g"),
+                ("job", "j"),
+                ("instance", "i"),
+                ("alertname", "Short"),
+            ]),
         ]);
         let groups3 = dispatcher3.groups();
         let names3: Vec<&str> = groups3[0]
@@ -2448,9 +2519,26 @@ mod tests {
             ..Default::default()
         };
         let batch = vec![
-            mk(&[("grp", "g"), ("job", "j"), ("instance", "i"), ("a", "1"), ("alertname", "Extra")]),
-            mk(&[("grp", "g"), ("job", "j"), ("instance", "i"), ("b", "1"), ("alertname", "KeyB")]),
-            mk(&[("grp", "g"), ("job", "j"), ("instance", "i"), ("alertname", "Short")]),
+            mk(&[
+                ("grp", "g"),
+                ("job", "j"),
+                ("instance", "i"),
+                ("a", "1"),
+                ("alertname", "Extra"),
+            ]),
+            mk(&[
+                ("grp", "g"),
+                ("job", "j"),
+                ("instance", "i"),
+                ("b", "1"),
+                ("alertname", "KeyB"),
+            ]),
+            mk(&[
+                ("grp", "g"),
+                ("job", "j"),
+                ("instance", "i"),
+                ("alertname", "Short"),
+            ]),
         ];
         let alerts = Arc::new(crate::provider::mem::MemAlerts::new());
         alerts.put(batch.clone()).await.unwrap();
@@ -2466,7 +2554,9 @@ mod tests {
             alerts,
             BTreeMap::from([(
                 "wh".to_string(),
-                vec![crate::notify::Integration::new("webhook", 0, "wh", true, wh)],
+                vec![crate::notify::Integration::new(
+                    "webhook", 0, "wh", true, wh,
+                )],
             )]),
             crate::template::Template::new("test").unwrap(),
             "http://localhost:9093".into(),
@@ -2535,7 +2625,9 @@ mod tests {
                     .iter()
                     .map(|a| a.labels.get("alertname").cloned().unwrap_or_default())
                     .collect();
-                self.events.lock().push((self.replica, status.into(), names));
+                self.events
+                    .lock()
+                    .push((self.replica, status.into(), names));
                 Ok(false)
             }
         }
@@ -2644,16 +2736,22 @@ mod tests {
             integration: "webhook".into(),
             idx: 0,
         };
-        let mk_alert = |name: &str, starts: DateTime<Utc>, ends: DateTime<Utc>, upd: DateTime<Utc>| Alert {
-            labels: l(&[("grp", "g1"), ("alertname", name)]),
-            starts_at: starts,
-            ends_at: ends,
-            updated_at: upd,
-            ..Default::default()
-        };
+        let mk_alert =
+            |name: &str, starts: DateTime<Utc>, ends: DateTime<Utc>, upd: DateTime<Utc>| Alert {
+                labels: l(&[("grp", "g1"), ("alertname", name)]),
+                starts_at: starts,
+                ends_at: ends,
+                updated_at: upd,
+                ..Default::default()
+            };
 
         // 1. Deterministic stale-firing suppression at the wait/dedup boundary (F18/F41):
-        let a_firing = mk_alert("A", base_time, base_time + chrono::Duration::hours(1), base_time);
+        let a_firing = mk_alert(
+            "A",
+            base_time,
+            base_time + chrono::Duration::hours(1),
+            base_time,
+        );
         disp0.process(vec![a_firing.clone()]);
         disp1.process(vec![a_firing.clone()]);
         let g0 = disp0.groups().remove(0);
@@ -2802,7 +2900,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            nflog1.read().query(&recv_key, &mix_key).unwrap().firing_alerts,
+            nflog1
+                .read()
+                .query(&recv_key, &mix_key)
+                .unwrap()
+                .firing_alerts,
             vec![b_hash]
         );
         wait_release.notify_one();
@@ -2858,7 +2960,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wait_stage_preserves_undelivered_firing_on_primary_failure_and_refreshes_refire_payload() {
+    async fn wait_stage_preserves_undelivered_firing_on_primary_failure_and_refreshes_refire_payload(
+    ) {
         // F10 & F11: dedicated WaitStage tests covering:
         // 1. Primary FAILED to deliver to integration 1 (delivered only to integration 0),
         //    alert resolves locally during WaitStage -> backup suppresses integration 0 (in nflog)
@@ -2867,10 +2970,15 @@ mod tests {
         //    startsAt and annotations, NOT the old pre-wait snapshot (F10).
         struct FixedPeer(usize);
         impl ClusterPeer for FixedPeer {
-            fn position(&self) -> usize { self.0 }
-            fn ready(&self) -> bool { true }
+            fn position(&self) -> usize {
+                self.0
+            }
+            fn ready(&self) -> bool {
+                true
+            }
         }
-        type DeliveryLog = Arc<parking_lot::Mutex<Vec<(usize, Vec<(String, DateTime<Utc>, String)>)>>>;
+        type DeliveryLog =
+            Arc<parking_lot::Mutex<Vec<(usize, Vec<(String, DateTime<Utc>, String)>)>>>;
         struct PayloadNotifier {
             log: DeliveryLog,
             idx: usize,
@@ -2929,14 +3037,20 @@ mod tests {
                             0,
                             "r",
                             true,
-                            Arc::new(PayloadNotifier { log: Arc::clone(&log), idx: 0 }),
+                            Arc::new(PayloadNotifier {
+                                log: Arc::clone(&log),
+                                idx: 0,
+                            }),
                         ),
                         crate::notify::Integration::new(
                             "webhook",
                             1,
                             "r",
                             true,
-                            Arc::new(PayloadNotifier { log: Arc::clone(&log), idx: 1 }),
+                            Arc::new(PayloadNotifier {
+                                log: Arc::clone(&log),
+                                idx: 1,
+                            }),
                         ),
                     ],
                 )]),
@@ -3095,7 +3209,10 @@ mod tests {
             assert_eq!(items.len(), 1);
             assert_eq!(items[0].0, "Flap");
             assert_eq!(items[0].1, t_new, "must deliver new incident startsAt");
-            assert_eq!(items[0].2, "new-incident", "must deliver new incident annotations");
+            assert_eq!(
+                items[0].2, "new-incident",
+                "must deliver new incident annotations"
+            );
         }
     }
 
@@ -3127,7 +3244,9 @@ mod tests {
 
         let t0 = Utc::now() + chrono::Duration::seconds(1);
         let clock_val = Arc::new(parking_lot::Mutex::new(t0));
-        let clock_steps = Arc::new(parking_lot::Mutex::new(std::collections::VecDeque::<DateTime<Utc>>::new()));
+        let clock_steps = Arc::new(parking_lot::Mutex::new(std::collections::VecDeque::<
+            DateTime<Utc>,
+        >::new()));
         let clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync> = {
             let c = Arc::clone(&clock_val);
             let steps = Arc::clone(&clock_steps);
@@ -3164,7 +3283,10 @@ mod tests {
             async fn get(&self, fp: Fingerprint) -> Result<Option<Alert>, crate::provider::Error> {
                 self.inner.get(fp).await
             }
-            async fn gc(&self, retention: Duration) -> Result<crate::provider::GcResult, crate::provider::Error> {
+            async fn gc(
+                &self,
+                retention: Duration,
+            ) -> Result<crate::provider::GcResult, crate::provider::Error> {
                 self.inner.gc(retention).await
             }
             fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Vec<Alert>> {
@@ -3196,9 +3318,7 @@ mod tests {
                 BTreeMap::from([(
                     "r".to_string(),
                     vec![crate::notify::Integration::new(
-                        "webhook",
-                        0,
-                        "r",
+                        "webhook", 0, "r",
                         false, // send_resolved = false so we can also verify skipped-resolved nflog time
                         notifier,
                     )],
@@ -3234,11 +3354,20 @@ mod tests {
 
         // Next flush must be measured from flush start on the monotonic
         // clock; the wall values passed to due_groups must not matter.
-        assert!(dispatcher.due_groups(t0 + chrono::Duration::seconds(60)).is_empty());
+        assert!(dispatcher
+            .due_groups(t0 + chrono::Duration::seconds(60))
+            .is_empty());
         *monotonic_val.lock() += Duration::from_secs(59);
-        assert!(dispatcher.due_groups(t_flush1 + chrono::Duration::seconds(59)).is_empty());
+        assert!(dispatcher
+            .due_groups(t_flush1 + chrono::Duration::seconds(59))
+            .is_empty());
         *monotonic_val.lock() += Duration::from_secs(1);
-        assert_eq!(dispatcher.due_groups(t_flush1 + chrono::Duration::seconds(60)).len(), 1);
+        assert_eq!(
+            dispatcher
+                .due_groups(t_flush1 + chrono::Duration::seconds(60))
+                .len(),
+            1
+        );
 
         // nflog timestamp must record actual completion time (t_flush1 + 45s = t0 + 70s).
         let recv = crate::nflog::Receiver {
@@ -3248,7 +3377,10 @@ mod tests {
         };
         let entry = nflog.read().query(&recv, &group_key).unwrap();
         let logged_ts = entry.timestamp.as_ref().unwrap().seconds;
-        assert_eq!(logged_ts, (t_flush1 + chrono::Duration::seconds(45)).timestamp());
+        assert_eq!(
+            logged_ts,
+            (t_flush1 + chrono::Duration::seconds(45)).timestamp()
+        );
 
         // Failed flush driven through tick() + spawned worker at t1 = t_flush1 + 60s taking 45s
         // also schedules next flush at t1 + 60s (NOT t1 + 105s).
@@ -3266,9 +3398,16 @@ mod tests {
         worker.tick().await;
         worker.drain_in_flight(false).await;
         *monotonic_val.lock() += Duration::from_secs(59);
-        assert!(dispatcher.due_groups(t1 + chrono::Duration::seconds(59)).is_empty());
+        assert!(dispatcher
+            .due_groups(t1 + chrono::Duration::seconds(59))
+            .is_empty());
         *monotonic_val.lock() += Duration::from_secs(1);
-        assert_eq!(dispatcher.due_groups(t1 + chrono::Duration::seconds(60)).len(), 1);
+        assert_eq!(
+            dispatcher
+                .due_groups(t1 + chrono::Duration::seconds(60))
+                .len(),
+            1
+        );
 
         // Skipped resolved-send path (send_resolved = false, all resolved) driven through tick()
         // must log the post-flush completion clock reading (t2 + 7s), NOT flush start (t2).
@@ -3328,7 +3467,12 @@ mod tests {
                     self.idx,
                     alerts
                         .iter()
-                        .map(|a| (a.labels.get("alertname").cloned().unwrap_or_default(), a.starts_at))
+                        .map(|a| {
+                            (
+                                a.labels.get("alertname").cloned().unwrap_or_default(),
+                                a.starts_at,
+                            )
+                        })
                         .collect(),
                 ));
                 Ok(false)
@@ -4029,14 +4173,10 @@ mod tests {
         );
         assert!(d.due_groups_at(wall0, base).is_empty());
         assert_eq!(
-            d.due_groups_at(wall0, base + Duration::from_secs(1))
-                .len(),
+            d.due_groups_at(wall0, base + Duration::from_secs(1)).len(),
             1
         );
-        assert!(d.repeat_due(
-            &d.groups()[0].group_key,
-            wall0 + chrono::Duration::hours(5)
-        ));
+        assert!(d.repeat_due(&d.groups()[0].group_key, wall0 + chrono::Duration::hours(5)));
     }
 
     struct TestNotifier {
@@ -4150,7 +4290,10 @@ mod tests {
             )
         };
         assert_eq!(reason(true, &[1], &[], 60), None);
-        assert_eq!(reason(true, &[1], &[], 3601), Some("repeat interval elapsed"));
+        assert_eq!(
+            reason(true, &[1], &[], 3601),
+            Some("repeat interval elapsed")
+        );
         assert_eq!(reason(true, &[1, 2], &[], 60), Some("new alerts added"));
         assert_eq!(reason(true, &[1], &[2], 60), Some("some alerts resolved"));
         assert_eq!(reason(false, &[1], &[2], 60), None);
@@ -4288,7 +4431,10 @@ mod tests {
     fn scripted(
         failures: usize,
         stall: Option<Arc<tokio::sync::Notify>>,
-    ) -> (Arc<ScriptedNotifier>, Arc<parking_lot::Mutex<Vec<tokio::time::Instant>>>) {
+    ) -> (
+        Arc<ScriptedNotifier>,
+        Arc<parking_lot::Mutex<Vec<tokio::time::Instant>>>,
+    ) {
         let calls = Arc::new(parking_lot::Mutex::new(Vec::new()));
         (
             Arc::new(ScriptedNotifier {
@@ -4345,13 +4491,19 @@ mod tests {
         let (notifier, calls) = scripted(2, None);
         let integrations = BTreeMap::from([(
             "r".to_string(),
-            vec![crate::notify::Integration::new("test", 0, "r", true, notifier)],
+            vec![crate::notify::Integration::new(
+                "test", 0, "r", true, notifier,
+            )],
         )]);
         let silences = Arc::new(crate::silence::Silences::new(Duration::from_secs(3600)));
         let (worker, dispatcher) = build_worker(fast_root("r"), integrations, silences, alerts);
         worker.run_once().await;
         let attempts = calls.lock().clone();
-        assert_eq!(attempts.len(), 3, "transient errors must be retried inside one flush");
+        assert_eq!(
+            attempts.len(),
+            3,
+            "transient errors must be retried inside one flush"
+        );
         let first = attempts[1] - attempts[0];
         let second = attempts[2] - attempts[1];
         assert!(
@@ -4365,7 +4517,11 @@ mod tests {
         assert!(attempts[2] - attempts[0] < MIN_FLUSH_TIMEOUT);
         assert!(dispatcher.groups()[0].alerts.len() == 1);
         worker.run_once().await;
-        assert_eq!(calls.lock().len(), 3, "successful flush must be logged to nflog");
+        assert_eq!(
+            calls.lock().len(),
+            3,
+            "successful flush must be logged to nflog"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -4375,14 +4531,18 @@ mod tests {
         let (notifier, calls) = scripted(usize::MAX, None);
         let integrations = BTreeMap::from([(
             "r".to_string(),
-            vec![crate::notify::Integration::new("test", 0, "r", true, notifier)],
+            vec![crate::notify::Integration::new(
+                "test", 0, "r", true, notifier,
+            )],
         )]);
         let silences = Arc::new(crate::silence::Silences::new(Duration::from_secs(3600)));
         let (worker, _) = build_worker(fast_root("r"), integrations, silences, alerts);
         let started = tokio::time::Instant::now();
         worker.run_once().await;
         let elapsed = started.elapsed();
-        assert!(elapsed >= MIN_FLUSH_TIMEOUT && elapsed < MIN_FLUSH_TIMEOUT + Duration::from_secs(1));
+        assert!(
+            elapsed >= MIN_FLUSH_TIMEOUT && elapsed < MIN_FLUSH_TIMEOUT + Duration::from_secs(1)
+        );
         let n = calls.lock().len();
         assert!((5..=12).contains(&n), "{n} attempts");
     }
@@ -4406,9 +4566,12 @@ mod tests {
         let mut root = fast_root("fast");
         let mut slow_route = ConfigRoute::default();
         slow_route.receiver = "slow".into();
-        slow_route.matchers = Matchers(vec![
-            LabelMatcher::new(MatchType::Equal, "alertname", "Slow").unwrap()
-        ]);
+        slow_route.matchers = Matchers(vec![LabelMatcher::new(
+            MatchType::Equal,
+            "alertname",
+            "Slow",
+        )
+        .unwrap()]);
         slow_route.group_interval = Some(Duration::from_secs(60));
         root.routes = vec![slow_route];
         let stall = Arc::new(tokio::sync::Notify::new());
@@ -4417,22 +4580,32 @@ mod tests {
         let integrations = BTreeMap::from([
             (
                 "slow".to_string(),
-                vec![crate::notify::Integration::new("test", 0, "slow", true, slow)],
+                vec![crate::notify::Integration::new(
+                    "test", 0, "slow", true, slow,
+                )],
             ),
             (
                 "fast".to_string(),
-                vec![crate::notify::Integration::new("test", 0, "fast", true, fast)],
+                vec![crate::notify::Integration::new(
+                    "test", 0, "fast", true, fast,
+                )],
             ),
         ]);
         let silences = Arc::new(crate::silence::Silences::new(Duration::from_secs(3600)));
         let (worker, _) = build_worker(root, integrations, silences, alerts.clone());
         worker.start_on(&tokio::runtime::Handle::current());
 
-        alerts.put(vec![alert("Slow"), alert("Fast1")]).await.unwrap();
+        alerts
+            .put(vec![alert("Slow"), alert("Fast1")])
+            .await
+            .unwrap();
         let wait_for = |calls: Arc<parking_lot::Mutex<Vec<tokio::time::Instant>>>, n: usize| async move {
             let deadline = std::time::Instant::now() + Duration::from_secs(3);
             while calls.lock().len() < n {
-                assert!(std::time::Instant::now() < deadline, "timed out waiting for {n} calls");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for {n} calls"
+                );
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };
@@ -4441,7 +4614,11 @@ mod tests {
         alerts.put(vec![alert("Fast2")]).await.unwrap();
         wait_for(fast_calls.clone(), 2).await;
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(slow_calls.lock().len(), 1, "in-flight group must not run twice");
+        assert_eq!(
+            slow_calls.lock().len(),
+            1,
+            "in-flight group must not run twice"
+        );
         assert_eq!(worker.in_flight_groups(), 1);
 
         let stopping = std::time::Instant::now();
@@ -4452,7 +4629,10 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(stopping.elapsed() < Duration::from_secs(1), "stalled flush was not cancelled");
+        assert!(
+            stopping.elapsed() < Duration::from_secs(1),
+            "stalled flush was not cancelled"
+        );
         assert!(!worker.is_running());
         assert_eq!(worker.in_flight_groups(), 0);
         stall.notify_waiters();
@@ -4479,7 +4659,9 @@ mod tests {
         let (notifier, calls) = scripted(0, None);
         let integrations = BTreeMap::from([(
             "r".to_string(),
-            vec![crate::notify::Integration::new("test", 0, "r", true, notifier)],
+            vec![crate::notify::Integration::new(
+                "test", 0, "r", true, notifier,
+            )],
         )]);
         let silences = Arc::new(crate::silence::Silences::new(Duration::from_secs(3600)));
         let (worker, dispatcher) =
@@ -4491,7 +4673,11 @@ mod tests {
         resolve_concurrently(&alerts, &dispatcher, &firing).await;
         let deadline = tokio::time::Instant::now() + MIN_FLUSH_TIMEOUT;
         assert!(worker.dispatch_group(stale, Utc::now(), deadline).await);
-        assert_eq!(calls.lock().len(), 1, "unchanged firing set must be deduplicated");
+        assert_eq!(
+            calls.lock().len(),
+            1,
+            "unchanged firing set must be deduplicated"
+        );
         assert_eq!(
             dispatcher.alert_count(),
             1,
@@ -4499,7 +4685,11 @@ mod tests {
         );
 
         worker.run_once().await;
-        assert_eq!(calls.lock().len(), 2, "resolved notification was never sent");
+        assert_eq!(
+            calls.lock().len(),
+            2,
+            "resolved notification was never sent"
+        );
         assert_eq!(dispatcher.group_count(), 0);
     }
 
@@ -4533,7 +4723,9 @@ mod tests {
                     .unwrap();
                 BTreeMap::from([(
                     "r".to_string(),
-                    vec![crate::notify::Integration::new("test", 0, "r", true, notifier)],
+                    vec![crate::notify::Integration::new(
+                        "test", 0, "r", true, notifier,
+                    )],
                 )])
             } else {
                 BTreeMap::from([("r".to_string(), Vec::new())])
@@ -4546,7 +4738,10 @@ mod tests {
             let stale = dispatcher.groups().remove(0);
             resolve_concurrently(&alerts, &dispatcher, &firing).await;
             let deadline = tokio::time::Instant::now() + MIN_FLUSH_TIMEOUT;
-            assert!(worker.dispatch_group(stale, Utc::now(), deadline).await, "{case}");
+            assert!(
+                worker.dispatch_group(stale, Utc::now(), deadline).await,
+                "{case}"
+            );
             assert_eq!(
                 dispatcher.alert_count(),
                 1,
@@ -4688,11 +4883,20 @@ mod tests {
     async fn resolved_alert_is_not_resent_with_later_group_notifications() {
         let alerts = Arc::new(crate::provider::mem::MemAlerts::new());
         let a = alert("A");
-        alerts.put(vec![alert("Watchdog"), a.clone()]).await.unwrap();
+        alerts
+            .put(vec![alert("Watchdog"), a.clone()])
+            .await
+            .unwrap();
         let notifier = Arc::new(RecordingNotifier::default());
         let integrations = BTreeMap::from([(
             "r".to_string(),
-            vec![crate::notify::Integration::new("test", 0, "r", true, notifier.clone())],
+            vec![crate::notify::Integration::new(
+                "test",
+                0,
+                "r",
+                true,
+                notifier.clone(),
+            )],
         )]);
         let silences = Arc::new(crate::silence::Silences::new(Duration::from_secs(3600)));
         let (worker, dispatcher) = build_worker(job_root(), integrations, silences, alerts.clone());
@@ -4801,7 +5005,11 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert_eq!(dispatcher.alert_count(), 1);
-        assert_eq!(tokio::time::Instant::now(), started, "woken by the event, not a tick");
+        assert_eq!(
+            tokio::time::Instant::now(),
+            started,
+            "woken by the event, not a tick"
+        );
         assert_eq!(alerts.lists(), 1, "delivered without re-listing the store");
         worker.stop();
         while worker.is_running() {
@@ -4844,7 +5052,8 @@ mod tests {
     #[tokio::test]
     async fn resolved_source_alert_reaches_inhibitor() {
         use crate::config::{InhibitRule, LabelMatcher, MatchType, Matchers};
-        let m = |k: &str, v: &str| Matchers(vec![LabelMatcher::new(MatchType::Equal, k, v).unwrap()]);
+        let m =
+            |k: &str, v: &str| Matchers(vec![LabelMatcher::new(MatchType::Equal, k, v).unwrap()]);
         let inhibitor = Arc::new(crate::inhibit::Inhibitor::new(&[InhibitRule {
             source_matchers: m("severity", "critical"),
             target_matchers: m("severity", "warning"),

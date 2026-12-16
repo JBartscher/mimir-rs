@@ -85,7 +85,12 @@ impl Document {
         n.kind == Kind::Scalar
             && (short_tag(&n.tag) == STR_TAG
                 || ((n.tag.is_empty() || n.tag == "!")
-                    && n.style & (SINGLE_QUOTED_STYLE | DOUBLE_QUOTED_STYLE | LITERAL_STYLE | FOLDED_STYLE) != 0))
+                    && n.style
+                        & (SINGLE_QUOTED_STYLE
+                            | DOUBLE_QUOTED_STYLE
+                            | LITERAL_STYLE
+                            | FOLDED_STYLE)
+                        != 0))
     }
 
     /// `Node.ShortTag`.
@@ -133,7 +138,9 @@ impl Drop for Parser {
         // deleted/freed exactly once here.
         unsafe {
             unsafe_sys::yaml_parser_delete(self.raw);
-            drop(Box::from_raw(self.raw as *mut std::mem::MaybeUninit<unsafe_sys::yaml_parser_t>));
+            drop(Box::from_raw(
+                self.raw as *mut std::mem::MaybeUninit<unsafe_sys::yaml_parser_t>,
+            ));
         }
     }
 }
@@ -143,18 +150,24 @@ unsafe fn c_str(p: *const u8) -> String {
         return String::new();
     }
     // SAFETY: libyaml strings are NUL-terminated.
-    unsafe { String::from_utf8_lossy(std::ffi::CStr::from_ptr(p as *const std::ffi::c_char).to_bytes()).into_owned() }
+    unsafe {
+        String::from_utf8_lossy(std::ffi::CStr::from_ptr(p as *const std::ffi::c_char).to_bytes())
+            .into_owned()
+    }
 }
 
 impl Parser {
     fn new(input: &[u8]) -> Result<Self, String> {
         let input = input.to_vec();
-        let raw = Box::into_raw(Box::new(std::mem::MaybeUninit::<unsafe_sys::yaml_parser_t>::uninit()))
-            as *mut unsafe_sys::yaml_parser_t;
+        let raw = Box::into_raw(Box::new(
+            std::mem::MaybeUninit::<unsafe_sys::yaml_parser_t>::uninit(),
+        )) as *mut unsafe_sys::yaml_parser_t;
         // SAFETY: `raw` points to writable memory for a parser; `input` outlives the parser.
         unsafe {
             if unsafe_sys::yaml_parser_initialize(raw).fail {
-                drop(Box::from_raw(raw as *mut std::mem::MaybeUninit<unsafe_sys::yaml_parser_t>));
+                drop(Box::from_raw(
+                    raw as *mut std::mem::MaybeUninit<unsafe_sys::yaml_parser_t>,
+                ));
                 return Err("failed to initialize YAML parser".to_string());
             }
             unsafe_sys::yaml_parser_set_input_string(raw, input.as_ptr(), input.len() as _);
@@ -174,7 +187,12 @@ impl Parser {
         // SAFETY: reading the public error prefix of an initialized parser.
         let (error, problem, problem_line, context_line) = unsafe {
             let p = &*self.raw;
-            (p.error, c_str(p.problem as *const u8), p.problem_mark.line as usize, p.context_mark.line as usize)
+            (
+                p.error,
+                c_str(p.problem as *const u8),
+                p.problem_mark.line as usize,
+                p.context_mark.line as usize,
+            )
         };
         let scanner = error == unsafe_sys::YAML_SCANNER_ERROR;
         let mut line = 0;
@@ -183,7 +201,11 @@ impl Parser {
         } else if problem_line != 0 {
             line = problem_line + usize::from(scanner);
         }
-        let where_ = if line != 0 { format!("line {line}: ") } else { String::new() };
+        let where_ = if line != 0 {
+            format!("line {line}: ")
+        } else {
+            String::new()
+        };
         let msg = if problem.is_empty() {
             "unknown problem parsing YAML content".to_string()
         } else {
@@ -271,7 +293,9 @@ impl Parser {
             .take()
             .ok_or_else(|| "yaml: internal error: no event".to_string())?;
         if ev.typ == unsafe_sys::YAML_STREAM_END_EVENT && typ != unsafe_sys::YAML_STREAM_END_EVENT {
-            return Err("yaml: attempted to go past the end of stream; corrupted value?".to_string());
+            return Err(
+                "yaml: attempted to go past the end of stream; corrupted value?".to_string(),
+            );
         }
         if ev.typ != typ {
             return Err(format!("yaml: expected {typ:?} event but got {:?}", ev.typ));
@@ -280,7 +304,15 @@ impl Parser {
     }
 
     /// `parser.node`.
-    fn node(&mut self, kind: Kind, default_tag: &str, tag: &str, value: String, line: usize, column: usize) -> usize {
+    fn node(
+        &mut self,
+        kind: Kind,
+        default_tag: &str,
+        tag: &str,
+        value: String,
+        line: usize,
+        column: usize,
+    ) -> usize {
         let mut style = 0;
         let tag = if !tag.is_empty() && tag != "!" {
             style = TAGGED_STYLE;
@@ -292,7 +324,16 @@ impl Parser {
         } else {
             tag.to_string()
         };
-        self.nodes.push(Node { kind, style, tag, value, line, column, content: Vec::new(), alias: None });
+        self.nodes.push(Node {
+            kind,
+            style,
+            tag,
+            value,
+            line,
+            column,
+            content: Vec::new(),
+            alias: None,
+        });
         self.nodes.len() - 1
     }
 
@@ -310,7 +351,9 @@ impl Parser {
             unsafe_sys::YAML_SEQUENCE_START_EVENT => self.sequence().map(Some),
             unsafe_sys::YAML_DOCUMENT_START_EVENT => self.document().map(Some),
             unsafe_sys::YAML_STREAM_END_EVENT => Ok(None),
-            other => Err(format!("yaml: internal error: attempted to parse unknown event: {other:?}")),
+            other => Err(format!(
+                "yaml: internal error: attempted to parse unknown event: {other:?}"
+            )),
         }
     }
 
@@ -324,14 +367,19 @@ impl Parser {
         self.depth += 1;
         let res = self.parse();
         self.depth -= 1;
-        let child = res?
-            .ok_or_else(|| "yaml: attempted to go past the end of stream; corrupted value?".to_string())?;
+        let child = res?.ok_or_else(|| {
+            "yaml: attempted to go past the end of stream; corrupted value?".to_string()
+        })?;
         self.nodes[parent].content.push(child);
         Ok(child)
     }
 
     fn document(&mut self) -> Result<usize, String> {
-        let (line, column) = self.event.as_ref().map(|e| (e.line, e.column)).unwrap_or((0, 0));
+        let (line, column) = self
+            .event
+            .as_ref()
+            .map(|e| (e.line, e.column))
+            .unwrap_or((0, 0));
         let n = self.node(Kind::Document, "", "", String::new(), line, column);
         self.expect(unsafe_sys::YAML_DOCUMENT_START_EVENT)?;
         self.parse_child(n)?;
@@ -364,11 +412,22 @@ impl Parser {
             _ => 0,
         };
         let default_tag = if node_style == 0 {
-            if ev.value == "<<" { MERGE_TAG } else { "" }
+            if ev.value == "<<" {
+                MERGE_TAG
+            } else {
+                ""
+            }
         } else {
             STR_TAG
         };
-        let n = self.node(Kind::Scalar, default_tag, &ev.tag, ev.value, ev.line, ev.column);
+        let n = self.node(
+            Kind::Scalar,
+            default_tag,
+            &ev.tag,
+            ev.value,
+            ev.line,
+            ev.column,
+        );
         self.nodes[n].style |= node_style;
         self.anchor(n, ev.anchor);
         Ok(n)
@@ -376,7 +435,14 @@ impl Parser {
 
     fn sequence(&mut self) -> Result<usize, String> {
         let ev = self.expect(unsafe_sys::YAML_SEQUENCE_START_EVENT)?;
-        let n = self.node(Kind::Sequence, SEQ_TAG, &ev.tag, String::new(), ev.line, ev.column);
+        let n = self.node(
+            Kind::Sequence,
+            SEQ_TAG,
+            &ev.tag,
+            String::new(),
+            ev.line,
+            ev.column,
+        );
         self.anchor(n, ev.anchor);
         while self.peek()? != unsafe_sys::YAML_SEQUENCE_END_EVENT {
             self.parse_child(n)?;
@@ -387,7 +453,14 @@ impl Parser {
 
     fn mapping(&mut self) -> Result<usize, String> {
         let ev = self.expect(unsafe_sys::YAML_MAPPING_START_EVENT)?;
-        let n = self.node(Kind::Mapping, MAP_TAG, &ev.tag, String::new(), ev.line, ev.column);
+        let n = self.node(
+            Kind::Mapping,
+            MAP_TAG,
+            &ev.tag,
+            String::new(),
+            ev.line,
+            ev.column,
+        );
         self.anchor(n, ev.anchor);
         while self.peek()? != unsafe_sys::YAML_MAPPING_END_EVENT {
             self.parse_child(n)?;
@@ -423,8 +496,8 @@ fn validate_go_yaml_v3_double_quoted_escapes(raw: &[u8], start_line: usize) -> R
             break;
         };
         match next {
-            b'0' | b'a' | b'b' | b't' | b'\t' | b'n' | b'v' | b'f' | b'r' | b'e'
-            | b' ' | b'"' | b'\'' | b'\\' | b'N' | b'_' | b'L' | b'P' => {
+            b'0' | b'a' | b'b' | b't' | b'\t' | b'n' | b'v' | b'f' | b'r' | b'e' | b' ' | b'"'
+            | b'\'' | b'\\' | b'N' | b'_' | b'L' | b'P' => {
                 i += 2;
             }
             b'x' => i += 4,
@@ -436,7 +509,11 @@ fn validate_go_yaml_v3_double_quoted_escapes(raw: &[u8], start_line: usize) -> R
             }
             b'\r' => {
                 line += 1;
-                i += if body.get(i + 2) == Some(&b'\n') { 3 } else { 2 };
+                i += if body.get(i + 2) == Some(&b'\n') {
+                    3
+                } else {
+                    2
+                };
             }
             _ => {
                 return Err(format!("yaml: line {line}: found unknown escape character"));
@@ -501,7 +578,10 @@ fn parse_go_float(s: &str) -> Option<f64> {
     if matches!(unsigned, "inf" | "infinity" | "nan") {
         return s.parse().ok();
     }
-    if !s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E')) {
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'))
+    {
         return None;
     }
     // Go strconv.ParseFloat returns ErrRange on overflow (e.g. 1e400 -> +Inf), so yaml.v3 keeps it as !!str.
@@ -565,7 +645,9 @@ fn is_timestamp(s: &str) -> bool {
     };
     let mut parts = date.split('-');
     let ok_num = |p: Option<&str>, max: u32| {
-        p.is_some_and(|p| !p.is_empty() && p.len() <= 2 && p.parse::<u32>().is_ok_and(|v| (1..=max).contains(&v)))
+        p.is_some_and(|p| {
+            !p.is_empty() && p.len() <= 2 && p.parse::<u32>().is_ok_and(|v| (1..=max).contains(&v))
+        })
     };
     if !ok_num(parts.next(), 12) || !ok_num(parts.next(), 31) || parts.next().is_some() {
         return false;
@@ -574,7 +656,12 @@ fn is_timestamp(s: &str) -> bool {
         None => true,
         Some(t) => {
             let t = t.trim_end_matches('Z');
-            let hms: Vec<&str> = t.split(['+', '-']).next().unwrap_or("").split(':').collect();
+            let hms: Vec<&str> = t
+                .split(['+', '-'])
+                .next()
+                .unwrap_or("")
+                .split(':')
+                .collect();
             hms.len() == 3 && hms.iter().all(|x| !x.is_empty())
         }
     }
@@ -586,7 +673,10 @@ fn resolve(tag: &str, input: &str) -> Result<(String, Resolved), String> {
     if tag == BINARY_TAG {
         return Ok((tag, Resolved::Str(decode_binary_text(input)?)));
     }
-    if !matches!(tag.as_str(), "" | STR_TAG | BOOL_TAG | INT_TAG | FLOAT_TAG | NULL_TAG | TIMESTAMP_TAG) {
+    if !matches!(
+        tag.as_str(),
+        "" | STR_TAG | BOOL_TAG | INT_TAG | FLOAT_TAG | NULL_TAG | TIMESTAMP_TAG
+    ) {
         return Ok((tag, Resolved::Str(input.to_string())));
     }
     let (rtag, out) = resolve_untyped(&tag, input);
@@ -622,7 +712,9 @@ fn resolve_untyped(tag: &str, input: &str) -> (String, Resolved) {
             ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" => {
                 return (FLOAT_TAG.into(), Resolved::Float(f64::INFINITY))
             }
-            "-.inf" | "-.Inf" | "-.INF" => return (FLOAT_TAG.into(), Resolved::Float(f64::NEG_INFINITY)),
+            "-.inf" | "-.Inf" | "-.INF" => {
+                return (FLOAT_TAG.into(), Resolved::Float(f64::NEG_INFINITY))
+            }
             "<<" => return (MERGE_TAG.into(), Resolved::Merge),
             _ => {}
         }
@@ -651,9 +743,17 @@ fn resolve_untyped(tag: &str, input: &str) -> (String, Resolved) {
                         return (FLOAT_TAG.into(), Resolved::Float(f));
                     }
                 }
-                for (prefix, radix, neg) in [("0b", 2, false), ("-0b", 2, true), ("0o", 8, false), ("-0o", 8, true)] {
+                for (prefix, radix, neg) in [
+                    ("0b", 2, false),
+                    ("-0b", 2, true),
+                    ("0o", 8, false),
+                    ("-0o", 8, true),
+                ] {
                     if let Some(d) = plain.strip_prefix(prefix) {
-                        if let Ok(v) = i64::from_str_radix(&format!("{}{d}", if neg { "-" } else { "" }), radix) {
+                        if let Ok(v) = i64::from_str_radix(
+                            &format!("{}{d}", if neg { "-" } else { "" }),
+                            radix,
+                        ) {
                             return (INT_TAG.into(), Resolved::Int(v));
                         }
                         if !neg {
@@ -780,8 +880,15 @@ fn load_types() -> Result<Types, String> {
             runtime_config_values: 0,
         };
         t.string = t.add(plain("string", "string"));
-        t.string_slice = t.add(TypeInfo { elem: Some(t.string), ..plain("[]string", "slice") });
-        t.string_map = t.add(TypeInfo { key: Some(t.string), elem: Some(t.string), ..plain("map[string]string", "map") });
+        t.string_slice = t.add(TypeInfo {
+            elem: Some(t.string),
+            ..plain("[]string", "slice")
+        });
+        t.string_map = t.add(TypeInfo {
+            key: Some(t.string),
+            elem: Some(t.string),
+            ..plain("map[string]string", "map")
+        });
         t.iface = t.add(plain("interface {}", "interface"));
         t.config_plain = t.add(plain("config.plain", "string"));
         t.storage_backend = t.find("bucket.StorageBackendConfig")?;
@@ -794,53 +901,110 @@ fn load_types() -> Result<Types, String> {
             unmarshaler: Some("specific-locations-storage".into()),
             ..plain("mimir.specificLocationsUnmarshaler", "map")
         });
-        let spec_storage_ptr = t.add(TypeInfo { elem: Some(spec_storage), ..plain("*mimir.specificLocationsUnmarshaler", "ptr") });
+        let spec_storage_ptr = t.add(TypeInfo {
+            elem: Some(spec_storage),
+            ..plain("*mimir.specificLocationsUnmarshaler", "ptr")
+        });
         let spec_cv = t.add(TypeInfo {
             unmarshaler: Some("specific-locations-cluster-validation".into()),
             ..plain("mimir.specificLocationsUnmarshaler", "map")
         });
-        let spec_cv_ptr = t.add(TypeInfo { elem: Some(spec_cv), ..plain("*mimir.specificLocationsUnmarshaler", "ptr") });
+        let spec_cv_ptr = t.add(TypeInfo {
+            elem: Some(spec_cv),
+            ..plain("*mimir.specificLocationsUnmarshaler", "ptr")
+        });
         let common = t.add(TypeInfo {
             fields: vec![
-                FieldInfo { key: "storage".into(), ty: spec_storage_ptr, omitempty: false },
-                FieldInfo { key: "client_cluster_validation".into(), ty: spec_cv_ptr, omitempty: false },
+                FieldInfo {
+                    key: "storage".into(),
+                    ty: spec_storage_ptr,
+                    omitempty: false,
+                },
+                FieldInfo {
+                    key: "client_cluster_validation".into(),
+                    ty: spec_cv_ptr,
+                    omitempty: false,
+                },
             ],
             ..plain("mimir.commonConfigUnmarshaler", "struct")
         });
-        let common_ptr = t.add(TypeInfo { elem: Some(common), ..plain("*mimir.commonConfigUnmarshaler", "ptr") });
+        let common_ptr = t.add(TypeInfo {
+            elem: Some(common),
+            ..plain("*mimir.commonConfigUnmarshaler", "ptr")
+        });
         t.common_pass = t.add(TypeInfo {
-            fields: vec![FieldInfo { key: "common".into(), ty: common_ptr, omitempty: false }],
+            fields: vec![FieldInfo {
+                key: "common".into(),
+                ty: common_ptr,
+                omitempty: false,
+            }],
             inline_map: Some(t.iface),
             ..plain("mimir.configWithCustomCommonUnmarshaler", "struct")
         });
 
         // pkg/mimir/runtime_config.go: runtimeConfigValues
         let bool_ty = t.find("bool")?;
-        let bool_ptr = t.add(TypeInfo { elem: Some(bool_ty), ..plain("*bool", "ptr") });
+        let bool_ptr = t.add(TypeInfo {
+            elem: Some(bool_ty),
+            ..plain("*bool", "ptr")
+        });
         let multi_rt = t.add(TypeInfo {
             fields: vec![
-                FieldInfo { key: "primary".into(), ty: t.string, omitempty: false },
-                FieldInfo { key: "mirror_enabled".into(), ty: bool_ptr, omitempty: false },
+                FieldInfo {
+                    key: "primary".into(),
+                    ty: t.string,
+                    omitempty: false,
+                },
+                FieldInfo {
+                    key: "mirror_enabled".into(),
+                    ty: bool_ptr,
+                    omitempty: false,
+                },
             ],
             ..plain("kv.MultiRuntimeConfig", "struct")
         });
         let limits_ty = t.find("validation.Limits")?;
-        let limits_ptr = t.add(TypeInfo { elem: Some(limits_ty), ..plain("*validation.Limits", "ptr") });
+        let limits_ptr = t.add(TypeInfo {
+            elem: Some(limits_ty),
+            ..plain("*validation.Limits", "ptr")
+        });
         let overrides_map = t.add(TypeInfo {
             key: Some(t.string),
             elem: Some(limits_ptr),
             ..plain("map[string]*validation.Limits", "map")
         });
         let ing_limits = t.find("ingester.InstanceLimits")?;
-        let ing_limits_ptr = t.add(TypeInfo { elem: Some(ing_limits), ..plain("*ingester.InstanceLimits", "ptr") });
+        let ing_limits_ptr = t.add(TypeInfo {
+            elem: Some(ing_limits),
+            ..plain("*ingester.InstanceLimits", "ptr")
+        });
         let dist_limits = t.find("distributor.InstanceLimits")?;
-        let dist_limits_ptr = t.add(TypeInfo { elem: Some(dist_limits), ..plain("*distributor.InstanceLimits", "ptr") });
+        let dist_limits_ptr = t.add(TypeInfo {
+            elem: Some(dist_limits),
+            ..plain("*distributor.InstanceLimits", "ptr")
+        });
         t.runtime_config_values = t.add(TypeInfo {
             fields: vec![
-                FieldInfo { key: "overrides".into(), ty: overrides_map, omitempty: false },
-                FieldInfo { key: "multi_kv_config".into(), ty: multi_rt, omitempty: false },
-                FieldInfo { key: "ingester_limits".into(), ty: ing_limits_ptr, omitempty: false },
-                FieldInfo { key: "distributor_limits".into(), ty: dist_limits_ptr, omitempty: false },
+                FieldInfo {
+                    key: "overrides".into(),
+                    ty: overrides_map,
+                    omitempty: false,
+                },
+                FieldInfo {
+                    key: "multi_kv_config".into(),
+                    ty: multi_rt,
+                    omitempty: false,
+                },
+                FieldInfo {
+                    key: "ingester_limits".into(),
+                    ty: ing_limits_ptr,
+                    omitempty: false,
+                },
+                FieldInfo {
+                    key: "distributor_limits".into(),
+                    ty: dist_limits_ptr,
+                    omitempty: false,
+                },
             ],
             ..plain("mimir.runtimeConfigValues", "struct")
         });
@@ -927,7 +1091,9 @@ impl<'a> Decoder<'a> {
             && (self.alias_count as f64) / (self.decode_count as f64)
                 > allowed_alias_ratio(self.decode_count)
         {
-            return Err(Fail("yaml: document contains excessive aliasing".to_string()));
+            return Err(Fail(
+                "yaml: document contains excessive aliasing".to_string(),
+            ));
         }
         Ok(())
     }
@@ -947,7 +1113,11 @@ impl<'a> Decoder<'a> {
 
     fn terror(&mut self, n: usize, tag: &str, ty: usize) {
         let node = self.doc.node(n);
-        let tag = if node.tag.is_empty() { tag.to_string() } else { node.tag.clone() };
+        let tag = if node.tag.is_empty() {
+            tag.to_string()
+        } else {
+            node.tag.clone()
+        };
         let mut value = String::new();
         if tag != SEQ_TAG && tag != MAP_TAG {
             let v = node.value.as_bytes();
@@ -969,7 +1139,9 @@ impl<'a> Decoder<'a> {
 
     fn unmarshal(&mut self, n: usize, ty: usize) -> Result<bool, Fail> {
         if self.call_depth >= MAX_CALL_DEPTH {
-            return Err(Fail("yaml: document exceeds maximum nesting depth".to_string()));
+            return Err(Fail(
+                "yaml: document exceeds maximum nesting depth".to_string(),
+            ));
         }
         self.call_depth += 1;
         let res = self.unmarshal_inner(n, ty);
@@ -990,14 +1162,19 @@ impl<'a> Decoder<'a> {
             }
             Kind::Alias => {
                 if !self.aliases.insert(n) {
-                    return Err(Fail(format!("yaml: anchor '{}' value contains itself", node.value)));
+                    return Err(Fail(format!(
+                        "yaml: anchor '{}' value contains itself",
+                        node.value
+                    )));
                 }
                 let target = node.alias.ok_or_else(|| {
                     Fail(format!("yaml: unknown anchor '{}' referenced", node.value))
                 })?;
                 if self.alias_depth >= MAX_ALIAS_DEPTH {
                     self.aliases.remove(&n);
-                    return Err(Fail("yaml: document contains excessive alias nesting".to_string()));
+                    return Err(Fail(
+                        "yaml: document contains excessive alias nesting".to_string(),
+                    ));
                 }
                 self.alias_depth += 1;
                 let good = self.unmarshal(target, ty);
@@ -1072,11 +1249,16 @@ impl<'a> Decoder<'a> {
         }
         match name {
             // unmarshal(&s) with s string, then a custom parser.
-            "flagext.StringSliceCSV" | "flagext.Secret" | "log.Level"
-            | "flagext.CIDRSliceCSV" | "flagext.URLValue" | "model.ValidationScheme"
-            | "s3.BucketLookupType" | "model.LabelName" | "relabel.Action" | "relabel.Regexp" => {
-                self.unmarshal(n, self.types.string)
-            }
+            "flagext.StringSliceCSV"
+            | "flagext.Secret"
+            | "log.Level"
+            | "flagext.CIDRSliceCSV"
+            | "flagext.URLValue"
+            | "model.ValidationScheme"
+            | "s3.BucketLookupType"
+            | "model.LabelName"
+            | "relabel.Action"
+            | "relabel.Regexp" => self.unmarshal(n, self.types.string),
             "flagext.Bytes" => {
                 let before = self.terrors.len();
                 self.unmarshal(n, self.types.string)?;
@@ -1085,7 +1267,8 @@ impl<'a> Decoder<'a> {
                 }
                 let node = self.doc.node(self.deref_alias(n));
                 if node.kind == Kind::Scalar && self.doc.short_tag_of(n) != NULL_TAG {
-                    crate::types::HumanBytes::parse_str(&scalar_text(node).map_err(Fail)?).map_err(Fail)?;
+                    crate::types::HumanBytes::parse_str(&scalar_text(node).map_err(Fail)?)
+                        .map_err(Fail)?;
                 }
                 Ok(true)
             }
@@ -1097,12 +1280,14 @@ impl<'a> Decoder<'a> {
                 }
                 let node = self.doc.node(self.deref_alias(n));
                 if node.kind == Kind::Scalar && self.doc.short_tag_of(n) != NULL_TAG {
-                    crate::duration::parse_model_duration(&scalar_text(node).map_err(Fail)?).map_err(|e| Fail(e.to_string()))?;
+                    crate::duration::parse_model_duration(&scalar_text(node).map_err(Fail)?)
+                        .map_err(|e| Fail(e.to_string()))?;
                 }
                 Ok(true)
             }
             // value.Decode(&repr) with repr string (new decoder).
-            "validation.LabelValueLengthOverLimitStrategy" | "validation.OTelTranslationStrategyValue" => {
+            "validation.LabelValueLengthOverLimitStrategy"
+            | "validation.OTelTranslationStrategyValue" => {
                 self.sub_decode(n, self.types.string, false)
             }
             // prometheus/common/config.Secret: `type plain Secret; unmarshal((*plain)(s))`.
@@ -1116,7 +1301,9 @@ impl<'a> Decoder<'a> {
                 self.terrors.truncate(before);
                 self.unmarshal(n, self.types.string_slice)
             }
-            "activeseriesmodel.CustomTrackersConfig" => self.sub_decode(n, self.types.string_map, true),
+            "activeseriesmodel.CustomTrackersConfig" => {
+                self.sub_decode(n, self.types.string_map, true)
+            }
             _ if name.starts_with("flagext.LimitsMap[") => {
                 // `value.Decode(newMap)` into map[string]T (new decoder, no KnownFields).
                 let elem = &name["flagext.LimitsMap[".len()..name.len() - 1];
@@ -1172,7 +1359,11 @@ impl<'a> Decoder<'a> {
 
     fn terror_named(&mut self, n: usize, tag: &str, name: &str) {
         let node = self.doc.node(n);
-        let tag = if node.tag.is_empty() { tag.to_string() } else { node.tag.clone() };
+        let tag = if node.tag.is_empty() {
+            tag.to_string()
+        } else {
+            node.tag.clone()
+        };
         let mut value = String::new();
         if tag != SEQ_TAG && tag != MAP_TAG {
             let v = node.value.as_bytes();
@@ -1182,8 +1373,13 @@ impl<'a> Decoder<'a> {
                 format!(" `{}`", node.value)
             };
         }
-        self.terrors
-            .push(format!("line {}: cannot unmarshal {}{} into {}", node.line, short_tag(&tag), value, name));
+        self.terrors.push(format!(
+            "line {}: cannot unmarshal {}{} into {}",
+            node.line,
+            short_tag(&tag),
+            value,
+            name
+        ));
     }
 
     fn scalar(&mut self, n: usize, ty: usize) -> Result<bool, Fail> {
@@ -1212,7 +1408,9 @@ impl<'a> Decoder<'a> {
                     v >= min && v <= max
                 };
                 match &resolved {
-                    Resolved::Int(v) => (!is_duration && fits(*v as i128)) || (is_duration && *v == 0),
+                    Resolved::Int(v) => {
+                        (!is_duration && fits(*v as i128)) || (is_duration && *v == 0)
+                    }
                     Resolved::Uint(v) => !is_duration && *v <= i64::MAX as u64 && fits(*v as i128),
                     Resolved::Float(f) => {
                         !is_duration
@@ -1221,7 +1419,9 @@ impl<'a> Decoder<'a> {
                             && *f <= i64::MAX as f64
                             && fits((*f as i64) as i128)
                     }
-                    Resolved::Str(s) => is_duration && crate::duration::parse_go_duration(s).is_ok(),
+                    Resolved::Str(s) => {
+                        is_duration && crate::duration::parse_go_duration(s).is_ok()
+                    }
                     _ => false,
                 }
             }
@@ -1231,7 +1431,10 @@ impl<'a> Decoder<'a> {
                     Resolved::Int(v) => *v >= 0 && (*v as u128) <= max,
                     Resolved::Uint(v) => (*v as u128) <= max,
                     Resolved::Float(f) => {
-                        !f.is_nan() && *f >= 0.0 && *f <= u64::MAX as f64 && ((*f as u64) as u128) <= max
+                        !f.is_nan()
+                            && *f >= 0.0
+                            && *f <= u64::MAX as f64
+                            && ((*f as u64) as u128) <= max
                     }
                     _ => false,
                 }
@@ -1240,8 +1443,21 @@ impl<'a> Decoder<'a> {
                 Resolved::Bool(_) => true,
                 Resolved::Str(s) => matches!(
                     s.as_str(),
-                    "y" | "Y" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" | "n" | "N" | "no" | "No" | "NO"
-                        | "off" | "Off" | "OFF"
+                    "y" | "Y"
+                        | "yes"
+                        | "Yes"
+                        | "YES"
+                        | "on"
+                        | "On"
+                        | "ON"
+                        | "n"
+                        | "N"
+                        | "no"
+                        | "No"
+                        | "NO"
+                        | "off"
+                        | "Off"
+                        | "OFF"
                 ),
                 _ => false,
             },
@@ -1299,7 +1515,9 @@ impl<'a> Decoder<'a> {
 
     fn is_merge(&self, k: usize) -> bool {
         let n = self.doc.node(k);
-        n.kind == Kind::Scalar && n.value == "<<" && (n.tag.is_empty() || n.tag == "!" || short_tag(&n.tag) == MERGE_TAG)
+        n.kind == Kind::Scalar
+            && n.value == "<<"
+            && (n.tag.is_empty() || n.tag == "!" || short_tag(&n.tag) == MERGE_TAG)
     }
 
     fn mapping(&mut self, n: usize, ty: usize, struct_name: Option<&str>) -> Result<bool, Fail> {
@@ -1325,7 +1543,13 @@ impl<'a> Decoder<'a> {
     }
 
     /// Mapping decode into a synthetic `map[K]E` type named `map_name`.
-    fn mapping_typed(&mut self, n: usize, map_name: &str, key: usize, elem: usize) -> Result<bool, Fail> {
+    fn mapping_typed(
+        &mut self,
+        n: usize,
+        map_name: &str,
+        key: usize,
+        elem: usize,
+    ) -> Result<bool, Fail> {
         let node = self.doc.node(self.deref_alias(n));
         if self.doc.short_tag_of(n) == NULL_TAG {
             return Ok(false);
@@ -1396,7 +1620,9 @@ impl<'a> Decoder<'a> {
             let fields = &self.types.get(ty).fields;
             if let Some(idx) = fields.iter().position(|f| f.key == sname) {
                 if !done.insert(idx) {
-                    self.terrors.push(format!("line {line}: field {sname} already set in type {name}"));
+                    self.terrors.push(format!(
+                        "line {line}: field {sname} already set in type {name}"
+                    ));
                     continue;
                 }
                 let fty = fields[idx].ty;
@@ -1404,7 +1630,9 @@ impl<'a> Decoder<'a> {
             } else if let Some(e) = inline_map {
                 self.unmarshal(v, e)?;
             } else if self.known_fields {
-                self.terrors.push(format!("line {line}: field {sname} not found in type {name}"));
+                self.terrors.push(format!(
+                    "line {line}: field {sname} not found in type {name}"
+                ));
             }
         }
         self.merged_fields = merged;
@@ -1430,7 +1658,8 @@ impl<'a> Decoder<'a> {
             }
             self.merged_fields = Some(set);
         }
-        let want_map = || Fail("yaml: map merge requires map or sequence of maps as the value".to_string());
+        let want_map =
+            || Fail("yaml: map merge requires map or sequence of maps as the value".to_string());
         let mut targets = Vec::new();
         let m = self.doc.node(merge);
         match m.kind {
@@ -1494,7 +1723,9 @@ impl<'a> Decoder<'a> {
                 if self.alias_depth >= MAX_ALIAS_DEPTH {
                     self.aliases.remove(&tgt);
                     self.merged_fields = saved;
-                    return Err(Fail("yaml: document contains excessive alias nesting".to_string()));
+                    return Err(Fail(
+                        "yaml: document contains excessive alias nesting".to_string(),
+                    ));
                 }
                 self.alias_depth += 1;
             }
@@ -1540,12 +1771,18 @@ fn decode_binary_text(s: &str) -> Result<String, String> {
         general_purpose::PAD.with_decode_allow_trailing_bits(true),
     );
     let clean: Vec<u8> = s.bytes().filter(|b| !matches!(*b, b'\r' | b'\n')).collect();
-    let bytes = ENGINE.decode(clean).map_err(|_| "yaml: !!binary value contains invalid base64 data".to_owned())?;
+    let bytes = ENGINE
+        .decode(clean)
+        .map_err(|_| "yaml: !!binary value contains invalid base64 data".to_owned())?;
     String::from_utf8(bytes).map_err(|_| "yaml: !!binary value is not UTF-8 text".to_owned())
 }
 
 fn scalar_text(node: &Node) -> Result<String, String> {
-    if node.tag == BINARY_TAG { decode_binary_text(&node.value) } else { Ok(node.value.clone()) }
+    if node.tag == BINARY_TAG {
+        decode_binary_text(&node.value)
+    } else {
+        Ok(node.value.clone())
+    }
 }
 
 /// Reproduces `LoadConfig`'s decode of `(*mimir.ConfigWithCommon)(cfg)` with
@@ -1596,13 +1833,15 @@ fn is_zero(t: &Types, ty: usize, value: &serde_yaml::Value) -> bool {
         Value::Bool(b) => !*b,
         Value::Number(n) => n.as_f64() == Some(0.0),
         Value::String(s) => {
-            s.is_empty() || (s == "0s" && matches!(info.name.as_str(), "time.Duration" | "model.Duration"))
+            s.is_empty()
+                || (s == "0s" && matches!(info.name.as_str(), "time.Duration" | "model.Duration"))
         }
         Value::Sequence(items) => items.is_empty(),
         Value::Mapping(m) => match info.kind.as_str() {
-            "struct" if !info.fields.is_empty() => info.fields.iter().all(|f| {
-                m.get(f.key.as_str()).is_none_or(|v| is_zero(t, f.ty, v))
-            }),
+            "struct" if !info.fields.is_empty() => info
+                .fields
+                .iter()
+                .all(|f| m.get(f.key.as_str()).is_none_or(|v| is_zero(t, f.ty, v))),
             _ => m.is_empty(),
         },
         Value::Tagged(tagged) => is_zero(t, ty, &tagged.value),
@@ -1615,7 +1854,10 @@ fn order_value(t: &Types, ty: usize, value: &mut serde_yaml::Value) -> Result<()
     // Go types with a `MarshalYAML` that changes the shape of the value.
     match (info.name.as_str(), &*value) {
         // `strings.Join(v, ",")`.
-        ("flagext.StringSliceCSV" | "flagext.StringSliceCSVMulti" | "flagext.CIDRSliceCSV", Value::Sequence(items)) => {
+        (
+            "flagext.StringSliceCSV" | "flagext.StringSliceCSVMulti" | "flagext.CIDRSliceCSV",
+            Value::Sequence(items),
+        ) => {
             let joined: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
             if joined.len() == items.len() {
                 *value = Value::String(joined.join(","));
@@ -1637,7 +1879,9 @@ fn order_value(t: &Types, ty: usize, value: &mut serde_yaml::Value) -> Result<()
             None => Ok(()),
         },
         ("slice", Value::Sequence(items)) => match info.elem {
-            Some(elem) => items.iter_mut().try_for_each(|item| order_value(t, elem, item)),
+            Some(elem) => items
+                .iter_mut()
+                .try_for_each(|item| order_value(t, elem, item)),
             None => Ok(()),
         },
         ("struct", Value::Mapping(m)) if !info.fields.is_empty() => {
@@ -1673,8 +1917,21 @@ fn is_yaml11_true(s: &str) -> bool {
 fn is_yaml11_bool(s: &str) -> bool {
     matches!(
         s,
-        "y" | "Y" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" | "n" | "N" | "no" | "No" | "NO"
-            | "off" | "Off" | "OFF"
+        "y" | "Y"
+            | "yes"
+            | "Yes"
+            | "YES"
+            | "on"
+            | "On"
+            | "ON"
+            | "n"
+            | "N"
+            | "no"
+            | "No"
+            | "NO"
+            | "off"
+            | "Off"
+            | "OFF"
     )
 }
 
@@ -1731,7 +1988,12 @@ fn doc_is_merge(doc: &Document, k: usize) -> bool {
         && (n.tag.is_empty() || n.tag == "!" || short_tag(&n.tag) == MERGE_TAG)
 }
 
-fn doc_scalar_to_yaml(doc: &Document, t: &Types, n: usize, ty: usize) -> Result<serde_yaml::Value, String> {
+fn doc_scalar_to_yaml(
+    doc: &Document,
+    t: &Types,
+    n: usize,
+    ty: usize,
+) -> Result<serde_yaml::Value, String> {
     use serde_yaml::Value;
     let n = doc_deref(doc, n);
     let node = doc.node(n);
@@ -1961,7 +2223,10 @@ fn doc_node_to_yaml_inner(
             return Err("yaml: document contains excessive alias nesting".to_string());
         }
         if !budget.active_aliases.insert(n) {
-            return Err(format!("yaml: anchor '{}' value contains itself", node.value));
+            return Err(format!(
+                "yaml: anchor '{}' value contains itself",
+                node.value
+            ));
         }
         budget.alias_depth += 1;
         let res = match node.alias {
@@ -2146,7 +2411,10 @@ fn generic_node_to_yaml_inner(
             return Err("yaml: document contains excessive alias nesting".to_string());
         }
         if !budget.active_aliases.insert(n) {
-            return Err(format!("yaml: anchor '{}' value contains itself", node.value));
+            return Err(format!(
+                "yaml: anchor '{}' value contains itself",
+                node.value
+            ));
         }
         budget.alias_depth += 1;
         let res = match node.alias {
@@ -2167,7 +2435,9 @@ fn generic_node_to_yaml_inner(
         return Ok(Value::Null);
     }
     match node.kind {
-        Kind::Scalar if node.tag == BINARY_TAG => decode_binary_text(&node.value).map(Value::String),
+        Kind::Scalar if node.tag == BINARY_TAG => {
+            decode_binary_text(&node.value).map(Value::String)
+        }
         Kind::Scalar => Ok(generic_scalar_to_yaml(doc, n)),
         Kind::Sequence => {
             let mut seq = Vec::with_capacity(node.content.len());
@@ -2184,7 +2454,9 @@ fn generic_node_to_yaml_inner(
             for (k, v) in pairs {
                 let kv = generic_node_to_yaml(doc, k, budget)?;
                 if matches!(kv, Value::Sequence(_) | Value::Mapping(_)) {
-                    return Err("yaml: unmarshal errors:\n  invalid map key: non-scalar key".to_string());
+                    return Err(
+                        "yaml: unmarshal errors:\n  invalid map key: non-scalar key".to_string()
+                    );
                 }
                 let vv = generic_node_to_yaml(doc, v, budget)?;
                 out.insert(kv, vv);
@@ -2397,7 +2669,12 @@ fn normalize_serde_value(t: &Types, val: &mut serde_yaml::Value, ty: usize) {
 /// Normalizes an already-parsed [`serde_yaml::Value`] (e.g. merged `runtime_config` maps)
 /// according to Go `yaml.v3` scalar coercions for the named Go type (such as
 /// `"mimir.runtimeConfigValues"` or `"mimir.Config"`).
-fn zero_null_fields_walk(t: &Types, val: &mut serde_yaml::Value, ty: usize, preserve_cost_tracker_nulls: bool) {
+fn zero_null_fields_walk(
+    t: &Types,
+    val: &mut serde_yaml::Value,
+    ty: usize,
+    preserve_cost_tracker_nulls: bool,
+) {
     use serde_yaml::{Mapping, Value};
     let ty_deref = deref_ptr(t, ty);
     let info = t.get(ty_deref);
@@ -2443,8 +2720,7 @@ fn zero_null_fields_walk(t: &Types, val: &mut serde_yaml::Value, ty: usize, pres
                                 // Keep explicit null so runtime_config overlay clears base map
                                 // (distinguishing `null` from `{}` overlay).
                             }
-                            Some(fi) if fi.kind == "map" =>
-                            {
+                            Some(fi) if fi.kind == "map" => {
                                 *v = Value::Mapping(Mapping::new());
                             }
                             Some(fi) if fi.name == "relabel.Regexp" => {
@@ -2464,9 +2740,7 @@ fn zero_null_fields_walk(t: &Types, val: &mut serde_yaml::Value, ty: usize, pres
                     }
                 }
             } else {
-                let elem_ty = info
-                    .elem
-                    .or_else(|| limits_map_elem_ty(t, &info.name));
+                let elem_ty = info.elem.or_else(|| limits_map_elem_ty(t, &info.name));
                 if let Some(elem) = elem_ty {
                     for (_, v) in map.iter_mut() {
                         if !v.is_null() {
@@ -2507,7 +2781,11 @@ pub(crate) fn validate_runtime_map_nulls(root: &serde_yaml::Value) -> Result<(),
                         walk(t, elem, child, &format!("{path}[{name}]"))?;
                     }
                 } else if let Some(f) = field.fields.iter().find(|f| f.key == name) {
-                    let next = if path.is_empty() { name.to_owned() } else { format!("{path}.{name}") };
+                    let next = if path.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{path}.{name}")
+                    };
                     walk(t, f.ty, child, &next)?;
                 }
             }
@@ -2522,7 +2800,10 @@ pub(crate) fn validate_runtime_map_nulls(root: &serde_yaml::Value) -> Result<(),
     walk(t, t.runtime_config_values, root, "")
 }
 
-pub fn normalize_value_for_type(type_name: &str, val: &mut serde_yaml::Value) -> Result<(), String> {
+pub fn normalize_value_for_type(
+    type_name: &str,
+    val: &mut serde_yaml::Value,
+) -> Result<(), String> {
     let t = types()?;
     let ty = t.find(type_name)?;
     normalize_serde_value(t, val, ty);
@@ -2569,10 +2850,17 @@ mod tests {
 
     #[test]
     fn binary_config_scalars_decode_to_text() {
-        let doc = check_config_document(b"memberlist: {node_name: !!binary bm9kZQ==}").unwrap().unwrap();
-        assert_eq!(doc_to_serde_value(&doc).unwrap()["memberlist"]["node_name"].as_str(), Some("node"));
+        let doc = check_config_document(b"memberlist: {node_name: !!binary bm9kZQ==}")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            doc_to_serde_value(&doc).unwrap()["memberlist"]["node_name"].as_str(),
+            Some("node")
+        );
         assert_eq!(decode_binary_text("bm9k\r\nZS==").unwrap(), "node");
-        assert!(check("memberlist: {node_name: !!binary Zg=A}").unwrap_err().contains("invalid base64 data"));
+        assert!(check("memberlist: {node_name: !!binary Zg=A}")
+            .unwrap_err()
+            .contains("invalid base64 data"));
     }
 
     #[test]
@@ -2649,7 +2937,10 @@ mod tests {
         assert_eq!(resolve("", "yes").unwrap().1, Resolved::Str("yes".into()));
         assert_eq!(resolve("", "~").unwrap().1, Resolved::Null);
         assert_eq!(resolve("", "2001-12-14").unwrap().1, Resolved::Timestamp);
-        assert_eq!(resolve("", "18446744073709551615").unwrap().1, Resolved::Uint(u64::MAX));
+        assert_eq!(
+            resolve("", "18446744073709551615").unwrap().1,
+            Resolved::Uint(u64::MAX)
+        );
         assert!(resolve("!!int", "abc").is_err());
     }
 

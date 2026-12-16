@@ -1332,9 +1332,9 @@ pub fn merge_responses_owned(responses: Vec<Response>) -> Result<Response, Middl
     }
     let result = if parts.len() == 1 {
         let streams = parts.pop().map(|(_, streams)| streams).unwrap_or_default();
-        let ordered = streams.windows(2).all(|w| {
-            mimir_proto::compat::compare_label_adapters(&w[0].labels, &w[1].labels) < 0
-        });
+        let ordered = streams
+            .windows(2)
+            .all(|w| mimir_proto::compat::compare_label_adapters(&w[0].labels, &w[1].labels) < 0);
         if ordered {
             streams
         } else {
@@ -1526,7 +1526,10 @@ fn parse_duration_ms(value: &str) -> Result<i64, String> {
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
         let (number, tail) = rest.split_at(digits);
         let amount: i64 = number.parse().map_err(|_| invalid())?;
-        let (unit, tail) = tail.split_at(tail.find(|c: char| c.is_ascii_digit()).unwrap_or(tail.len()));
+        let (unit, tail) = tail.split_at(
+            tail.find(|c: char| c.is_ascii_digit())
+                .unwrap_or(tail.len()),
+        );
         let multiplier = match unit {
             "y" => 31_536_000_000,
             "w" => 604_800_000,
@@ -1541,7 +1544,9 @@ fn parse_duration_ms(value: &str) -> Result<i64, String> {
             return Err(invalid());
         }
         previous_unit = multiplier;
-        millis = millis.checked_add(amount.checked_mul(multiplier).ok_or_else(invalid)?).ok_or_else(invalid)?;
+        millis = millis
+            .checked_add(amount.checked_mul(multiplier).ok_or_else(invalid)?)
+            .ok_or_else(invalid)?;
         // model.ParseDuration is bounded by Go's signed nanosecond duration.
         if millis > i64::MAX / 1_000_000 {
             return Err(invalid());
@@ -1874,11 +1879,17 @@ mod tests {
             vec![Response::Prometheus(failed)],
             vec![vector],
             vec![no_data],
-            vec![matrix(Vec::new()), Response::Labels(PrometheusLabelsResponse::default())],
+            vec![
+                matrix(Vec::new()),
+                Response::Labels(PrometheusLabelsResponse::default()),
+            ],
         ] {
             let owned = merge_responses_owned(responses.clone());
             assert!(owned.is_err());
-            assert_eq!(format!("{owned:?}"), format!("{:?}", merge_response(&responses)));
+            assert_eq!(
+                format!("{owned:?}"),
+                format!("{:?}", merge_response(&responses))
+            );
         }
     }
 
@@ -1902,8 +1913,9 @@ mod tests {
             explain: vec!["a b".to_string(), "ü/é".to_string()],
             ..Default::default()
         };
-        let encoded = encode_metrics_query_request(&MetricsQueryRequest::Range(range.clone()), "json")
-            .unwrap();
+        let encoded =
+            encode_metrics_query_request(&MetricsQueryRequest::Range(range.clone()), "json")
+                .unwrap();
         let mut params = BTreeMap::<String, Vec<String>>::new();
         params.insert("start".to_string(), vec![encode_time(range.start)]);
         params.insert("end".to_string(), vec![encode_time(range.end)]);
@@ -1938,14 +1950,19 @@ mod tests {
                 explain: explain.clone(),
                 ..Default::default()
             };
-            let encoded =
-                encode_metrics_query_request(&MetricsQueryRequest::Instant(instant.clone()), "json")
-                    .unwrap();
+            let encoded = encode_metrics_query_request(
+                &MetricsQueryRequest::Instant(instant.clone()),
+                "json",
+            )
+            .unwrap();
             let mut params = BTreeMap::<String, Vec<String>>::new();
             params.insert("time".to_string(), vec![encode_time(instant.time)]);
             params.insert("query".to_string(), vec![instant.get_query()]);
             if lookback != Duration::ZERO {
-                params.insert("lookback_delta".to_string(), vec![encode_duration(lookback)]);
+                params.insert(
+                    "lookback_delta".to_string(),
+                    vec![encode_duration(lookback)],
+                );
             }
             if !stats.is_empty() {
                 params.insert("stats".to_string(), vec![stats.to_string()]);
@@ -1953,8 +1970,7 @@ mod tests {
             if !explain.is_empty() {
                 params.insert("explain".to_string(), explain.clone());
             }
-            let (builder, body) =
-                query_request_builder("/api/v1/query", &old_query_string(params));
+            let (builder, body) = query_request_builder("/api/v1/query", &old_query_string(params));
             let expected = builder.body(body).unwrap();
             assert_eq!(request_target(&encoded), request_target(&expected));
         }
@@ -1983,11 +1999,15 @@ mod tests {
             "héllo wörld ✓ \u{1F600} +&=%".to_string(),
         ];
         for _ in 0..500 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let len = (seed >> 60) as usize;
             let text: String = (0..len)
                 .map(|i| {
-                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(i as u64 + 1);
+                    seed = seed
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(i as u64 + 1);
                     char::from_u32(((seed >> 40) % 0x3000) as u32).unwrap_or('x')
                 })
                 .collect();

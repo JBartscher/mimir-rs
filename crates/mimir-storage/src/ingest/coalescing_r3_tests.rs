@@ -317,7 +317,11 @@ async fn multi_permit_fifo_and_held_leader_refresh_never_overtakes_retrying_coal
         },
     )
     .unwrap();
-    client.inner().refresh_metadata(&["fifo-multi"]).await.unwrap();
+    client
+        .inner()
+        .refresh_metadata(&["fifo-multi"])
+        .await
+        .unwrap();
 
     let meta_wait = meta_refresh_started.notified();
     tokio::pin!(meta_wait);
@@ -883,10 +887,15 @@ async fn stalled_broker_never_exhausts_sibling_brokers_retry_budget() {
         )
         .await;
     assert_eq!(
-        outcomes[0].as_ref().expect("p0 must retry and succeed despite stalled Broker 1"),
+        outcomes[0]
+            .as_ref()
+            .expect("p0 must retry and succeed despite stalled Broker 1"),
         &999
     );
-    assert!(matches!(outcomes[1], Err(KafkaClientError::RequestTimeout(_))));
+    assert!(matches!(
+        outcomes[1],
+        Err(KafkaClientError::RequestTimeout(_))
+    ));
     client.close().await;
 
     // Part 2: IngestWriter::multi_write_sync — Broker 2 returns RequestTimedOut once (requiring
@@ -1140,7 +1149,11 @@ async fn cold_singleton_close_wakes_immediately_and_cold_metadata_never_holds_se
     // NOT waiting for the 10s write_timeout)!
     let close_started = Instant::now();
     client.close();
-    for (name, rx) in [("cold-multi-0", c0_rx), ("cold-multi-1", c1_rx), ("cold-singleton", cs_rx)] {
+    for (name, rx) in [
+        ("cold-multi-0", c0_rx),
+        ("cold-multi-1", c1_rx),
+        ("cold-singleton", cs_rx),
+    ] {
         let res = tokio::time::timeout(Duration::from_millis(500), rx)
             .await
             .unwrap_or_else(|_| panic!("{name} did not wake on close() (F19)"))
@@ -1315,7 +1328,11 @@ async fn retry_fanout_respects_per_broker_max_inflight() {
         },
     )
     .unwrap();
-    client.inner().refresh_metadata(&["fanout-cap"]).await.unwrap();
+    client
+        .inner()
+        .refresh_metadata(&["fanout-cap"])
+        .await
+        .unwrap();
 
     let mut rxs = Vec::new();
     let mut batch = Vec::new();
@@ -1495,7 +1512,11 @@ async fn r4_split_batch_retry_never_duplicates_acked_prefix_and_reports_true_chu
         },
     )
     .unwrap();
-    client.inner().refresh_metadata(&["split-r4"]).await.unwrap();
+    client
+        .inner()
+        .refresh_metadata(&["split-r4"])
+        .await
+        .unwrap();
     // Force 3 x 800B records in a single batch to split across 2 wire chunks!
     client.inner().set_max_broker_write_bytes(2048);
 
@@ -1686,7 +1707,11 @@ async fn r4_same_partition_fifo_never_releases_on_flush_before_response() {
     )
     .unwrap();
     client.set_batch_max_bytes(96);
-    client.inner().refresh_metadata(&["fifo-ner"]).await.unwrap();
+    client
+        .inner()
+        .refresh_metadata(&["fifo-ner"])
+        .await
+        .unwrap();
 
     let (tx_a, rx_a) = tokio::sync::oneshot::channel();
     let (tx_b, rx_b) = tokio::sync::oneshot::channel();
@@ -1859,7 +1884,11 @@ async fn r4_timeout_cleanup_never_orphans_partition_worker() {
         },
     )
     .unwrap();
-    client.inner().refresh_metadata(&["orphan-r4"]).await.unwrap();
+    client
+        .inner()
+        .refresh_metadata(&["orphan-r4"])
+        .await
+        .unwrap();
 
     let notified = first_seen.notified();
     tokio::pin!(notified);
@@ -2198,7 +2227,11 @@ async fn r4_leader_change_transfers_permit_to_new_broker_before_sending() {
         },
     )
     .unwrap();
-    client.inner().refresh_metadata(&["move-perm"]).await.unwrap();
+    client
+        .inner()
+        .refresh_metadata(&["move-perm"])
+        .await
+        .unwrap();
 
     // Occupy Broker A's single permit (p2) AND Broker B's single permit (p1).
     let a_wait = a_entered.notified();
@@ -2259,7 +2292,11 @@ async fn r4_leader_change_transfers_permit_to_new_broker_before_sending() {
 
     // Now move p0's metadata to Broker B while Broker B's single permit is STILL occupied!
     p0_on_b1.store(true, Ordering::SeqCst);
-    client.inner().refresh_metadata(&["move-perm"]).await.unwrap();
+    client
+        .inner()
+        .refresh_metadata(&["move-perm"])
+        .await
+        .unwrap();
 
     // Release Broker A's permit -> p0 MUST drop A's permit and wait for B's permit!
     release_a_tx.send(true).unwrap();
@@ -2297,7 +2334,10 @@ async fn r4_leader_change_transfers_permit_to_new_broker_before_sending() {
             .unwrap(),
         200
     );
-    assert!(b_seen_p0.load(Ordering::SeqCst), "p0 must have landed on Broker B");
+    assert!(
+        b_seen_p0.load(Ordering::SeqCst),
+        "p0 must have landed on Broker B"
+    );
     assert_eq!(
         b_max_concurrent.load(Ordering::SeqCst),
         1,

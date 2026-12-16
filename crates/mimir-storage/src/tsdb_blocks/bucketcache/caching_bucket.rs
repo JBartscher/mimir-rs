@@ -14,7 +14,9 @@ use chrono::{DateTime, Utc};
 use prometheus::{CounterVec, Opts, Registry};
 use serde::{Deserialize, Serialize};
 
-use crate::bucket::{BucketClient, BucketError, ObjectAttributes, ObjectUploadOptions, ObjectVersion};
+use crate::bucket::{
+    BucketClient, BucketError, ObjectAttributes, ObjectUploadOptions, ObjectVersion,
+};
 use crate::tsdb_blocks::bucketcache::blake2b;
 use crate::tsdb_blocks::bucketcache::cache::{CacheError, CacheHandle};
 use crate::tsdb_blocks::bucketcache::caching_bucket_config::{
@@ -76,7 +78,9 @@ impl BucketRangeData {
                         )));
                     }
                     let to_copy = (subrange.len() - offset_in_subrange).min(remaining as usize);
-                    result.extend_from_slice(&subrange[offset_in_subrange..offset_in_subrange + to_copy]);
+                    result.extend_from_slice(
+                        &subrange[offset_in_subrange..offset_in_subrange + to_copy],
+                    );
                     read_offset += to_copy as u64;
                     remaining -= to_copy as u64;
                 }
@@ -419,7 +423,12 @@ impl CachingBucket {
         }
         let prefix = format!("{}/", self.key_prefix);
         list.into_iter()
-            .map(|entry| entry.strip_prefix(&prefix).map(str::to_string).unwrap_or(entry))
+            .map(|entry| {
+                entry
+                    .strip_prefix(&prefix)
+                    .map(str::to_string)
+                    .unwrap_or(entry)
+            })
             .collect()
     }
 
@@ -805,7 +814,9 @@ impl CachingBucket {
             return Ok(attrs);
         }
         // Go's JSON string format cannot represent arbitrary filesystem checksum bytes.
-        let Some(cached) = CachedAttributes::from_attributes(&attrs) else { return Ok(attrs); };
+        let Some(cached) = CachedAttributes::from_attributes(&attrs) else {
+            return Ok(attrs);
+        };
         if let Ok(raw) = serde_json::to_vec(&cached) {
             if cfg
                 .operation
@@ -1023,8 +1034,14 @@ impl CachingBucket {
             .cfg
             .find_attributes_config(&self.key_name(name))
             .map(|(_, config)| config);
-        let mut exist_cfg = self.cfg.find_exist_config(&self.key_name(name)).map(|(_, config)| config);
-        let get_cfg = self.cfg.find_get_config(&self.key_name(name)).map(|(_, config)| config);
+        let mut exist_cfg = self
+            .cfg
+            .find_exist_config(&self.key_name(name))
+            .map(|(_, config)| config);
+        let get_cfg = self
+            .cfg
+            .find_get_config(&self.key_name(name))
+            .map(|(_, config)| config);
         if exist_cfg.is_none() {
             if let Some(config) = get_cfg {
                 exist_cfg = Some(&config.exists);
@@ -1083,8 +1100,14 @@ impl CachingBucket {
             .cfg
             .find_attributes_config(&self.key_name(name))
             .map(|(_, config)| config);
-        let mut exist_cfg = self.cfg.find_exist_config(&self.key_name(name)).map(|(_, config)| config);
-        let get_cfg = self.cfg.find_get_config(&self.key_name(name)).map(|(_, config)| config);
+        let mut exist_cfg = self
+            .cfg
+            .find_exist_config(&self.key_name(name))
+            .map(|(_, config)| config);
+        let get_cfg = self
+            .cfg
+            .find_get_config(&self.key_name(name))
+            .map(|(_, config)| config);
         if exist_cfg.is_none() {
             if let Some(config) = get_cfg {
                 exist_cfg = Some(&config.exists);
@@ -1199,11 +1222,20 @@ impl CachedAttributes {
     fn from_attributes(attrs: &ObjectAttributes) -> Option<Self> {
         let version = match attrs.version.as_ref() {
             None => None,
-            Some(ObjectVersion::Generation(g)) => Some(CachedVersion { kind: 0, value: g.clone() }),
-            Some(ObjectVersion::ETag(e)) => Some(CachedVersion { kind: 1, value: std::str::from_utf8(e).ok()?.into() }),
+            Some(ObjectVersion::Generation(g)) => Some(CachedVersion {
+                kind: 0,
+                value: g.clone(),
+            }),
+            Some(ObjectVersion::ETag(e)) => Some(CachedVersion {
+                kind: 1,
+                value: std::str::from_utf8(e).ok()?.into(),
+            }),
         };
-        let last_modified = DateTime::<Utc>::from_timestamp(attrs.last_modified_unix_secs, attrs.last_modified_subsec_nanos)
-            .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
+        let last_modified = DateTime::<Utc>::from_timestamp(
+            attrs.last_modified_unix_secs,
+            attrs.last_modified_subsec_nanos,
+        )
+        .unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
         Some(Self {
             size: attrs.size as i64,
             last_modified,

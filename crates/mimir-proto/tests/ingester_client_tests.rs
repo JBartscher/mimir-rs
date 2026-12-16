@@ -17,25 +17,26 @@ use mimir_proto::client::buffering_client::{
     BufferingIngesterClient, FastReleasingSlabPool, TrackedPool, WrappedRequest,
 };
 use mimir_proto::client::compat::{
-    from_label_names_request, from_query_request, to_label_names_request, to_label_values_request, to_query_request,
-    LabelHints, PromLabelMatcher, PromMatchType,
+    from_label_names_request, from_query_request, to_label_names_request, to_label_values_request,
+    to_query_request, LabelHints, PromLabelMatcher, PromMatchType,
 };
-use mimir_proto::client::custom::{chunk_from_meta, ChunkMeta, MimirChunkEncoding, TsdbChunkEncoding};
+use mimir_proto::client::custom::{
+    chunk_from_meta, ChunkMeta, MimirChunkEncoding, TsdbChunkEncoding,
+};
 use mimir_proto::client::mimir_util::{
     parse_proto_reader, send_query_stream, serialize_proto_response, CompressionType,
 };
 use mimir_proto::client::only_replica::{
     is_only_replica_context, is_only_replica_in_metadata, only_replica_client_interceptor,
-    only_replica_server_interceptor, with_available_replicas, with_only_replica,
-    OnlyReplicaMarker,
+    only_replica_server_interceptor, with_available_replicas, with_only_replica, OnlyReplicaMarker,
 };
 use mimir_proto::client::streaming::{
     merge_histogram_sets, merge_sample_sets, MemoryConsumptionTracker, QueryLimiter,
     QueryStreamClient, SamplePair, SeriesChunksStreamReader, StreamError,
 };
 use mimir_proto::compat::{
-    from_float_histogram_to_histogram_proto, from_histogram_to_histogram_proto,
-    PromFloatHistogram, PromHistogram, PromSpan,
+    from_float_histogram_to_histogram_proto, from_histogram_to_histogram_proto, PromFloatHistogram,
+    PromHistogram, PromSpan,
 };
 use mimir_proto::cortexpb;
 use mimir_proto::ingesterpb;
@@ -121,15 +122,21 @@ impl Ingester for MockServer {
             let mut map = self.samples_per_series.lock();
             for ts in &r.timeseries {
                 let ser = format_labels(&ts.labels);
-                map.entry(ser).or_default().extend(ts.samples.iter().copied());
+                map.entry(ser)
+                    .or_default()
+                    .extend(ts.samples.iter().copied());
             }
         }
         self.reqs.lock().push(r);
         Ok(tonic::Response::new(cortexpb::WriteResponse {}))
     }
 
-    type QueryStreamStream =
-        Pin<Box<dyn tokio_stream::Stream<Item = Result<ingesterpb::QueryStreamResponse, tonic::Status>> + Send>>;
+    type QueryStreamStream = Pin<
+        Box<
+            dyn tokio_stream::Stream<Item = Result<ingesterpb::QueryStreamResponse, tonic::Status>>
+                + Send,
+        >,
+    >;
 
     async fn query_stream(
         &self,
@@ -143,12 +150,8 @@ impl Ingester for MockServer {
         tokio::spawn(async move {
             let (_cancel_tx, cancel_rx) = watch::channel(false);
             tokio::time::sleep(Duration::from_millis(200)).await;
-            let _ = send_query_stream(
-                &tx,
-                ingesterpb::QueryStreamResponse::default(),
-                &cancel_rx,
-            )
-            .await;
+            let _ = send_query_stream(&tx, ingesterpb::QueryStreamResponse::default(), &cancel_rx)
+                .await;
         });
         let stream: Self::QueryStreamStream = Box::pin(ReceiverStream::new(rx));
         Ok(tonic::Response::new(stream))
@@ -205,8 +208,9 @@ impl Ingester for MockServer {
 
     type LabelNamesAndValuesStream = Pin<
         Box<
-            dyn tokio_stream::Stream<Item = Result<ingesterpb::LabelNamesAndValuesResponse, tonic::Status>>
-                + Send,
+            dyn tokio_stream::Stream<
+                    Item = Result<ingesterpb::LabelNamesAndValuesResponse, tonic::Status>,
+                > + Send,
         >,
     >;
 
@@ -233,7 +237,10 @@ impl Ingester for MockServer {
     }
 
     type ActiveSeriesStream = Pin<
-        Box<dyn tokio_stream::Stream<Item = Result<ingesterpb::ActiveSeriesResponse, tonic::Status>> + Send>,
+        Box<
+            dyn tokio_stream::Stream<Item = Result<ingesterpb::ActiveSeriesResponse, tonic::Status>>
+                + Send,
+        >,
     >;
 
     async fn active_series(
@@ -244,7 +251,10 @@ impl Ingester for MockServer {
     }
 
     type SearchLabelNamesStream = Pin<
-        Box<dyn tokio_stream::Stream<Item = Result<ingesterpb::SearchResultBatch, tonic::Status>> + Send>,
+        Box<
+            dyn tokio_stream::Stream<Item = Result<ingesterpb::SearchResultBatch, tonic::Status>>
+                + Send,
+        >,
     >;
 
     async fn search_label_names(
@@ -255,7 +265,10 @@ impl Ingester for MockServer {
     }
 
     type SearchLabelValuesStream = Pin<
-        Box<dyn tokio_stream::Stream<Item = Result<ingesterpb::SearchResultBatch, tonic::Status>> + Send>,
+        Box<
+            dyn tokio_stream::Stream<Item = Result<ingesterpb::SearchResultBatch, tonic::Status>>
+                + Send,
+        >,
     >;
 
     async fn search_label_values(
@@ -266,7 +279,9 @@ impl Ingester for MockServer {
     }
 }
 
-async fn setup_grpc(track_samples: bool) -> (Arc<MockServer>, Channel, tokio::task::JoinHandle<()>) {
+async fn setup_grpc(
+    track_samples: bool,
+) -> (Arc<MockServer>, Channel, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let incoming = unfold(listener, |l| async move {
@@ -302,8 +317,9 @@ async fn test_write_request_buffering_client_push() {
     let (serv, channel, handle) = setup_grpc(false).await;
     let mut client = BufferingIngesterClient::new(channel);
 
-    let requests_to_send: Vec<cortexpb::WriteRequest> =
-        (0..10).map(|i| create_request("test", 100 + 10 * i)).collect();
+    let requests_to_send: Vec<cortexpb::WriteRequest> = (0..10)
+        .map(|i| create_request("test", 100 + 10 * i))
+        .collect();
 
     // push without pooling
     serv.clear_requests();
@@ -317,7 +333,10 @@ async fn test_write_request_buffering_client_push() {
     let pool = Arc::new(TrackedPool::new());
     let slab_pool = Arc::new(FastReleasingSlabPool::new(pool.clone(), 512 * 1024));
     for r in &requests_to_send {
-        client.push(r.clone(), Some(slab_pool.clone())).await.unwrap();
+        client
+            .push(r.clone(), Some(slab_pool.clone()))
+            .await
+            .unwrap();
     }
     assert_eq!(serv.requests(), requests_to_send);
     assert!(pool.gets.load(Ordering::SeqCst) > 0);
@@ -332,8 +351,9 @@ async fn test_write_request_buffering_client_push_with_cancel_context() {
     let (_serv, channel, handle) = setup_grpc(false).await;
     let mut client = BufferingIngesterClient::new(channel);
 
-    let requests_to_send: Vec<cortexpb::WriteRequest> =
-        (0..30).map(|i| create_request("test", 100 + 10 * i)).collect();
+    let requests_to_send: Vec<cortexpb::WriteRequest> = (0..30)
+        .map(|i| create_request("test", 100 + 10 * i))
+        .collect();
 
     let pool = Arc::new(TrackedPool::new());
     let slab_pool = Arc::new(FastReleasingSlabPool::new(pool.clone(), 512 * 1024));
@@ -486,11 +506,15 @@ fn test_query_request() {
 
 #[test]
 fn label_values_forwards_validated_re2_matcher_verbatim() {
-    let matcher = PromLabelMatcher::from_validated(PromMatchType::MatchRegexp, "job", r"\Qapi.prod\E");
+    let matcher =
+        PromLabelMatcher::from_validated(PromMatchType::MatchRegexp, "job", r"\Qapi.prod\E");
     let req = to_label_values_request("instance", 0, 10, None, &[matcher]).unwrap();
     let matchers = req.matchers.unwrap().matchers;
     assert_eq!(matchers.len(), 1);
-    assert_eq!(matchers[0].r#type, mimir_proto::ingesterpb::MatchType::RegexMatch as i32);
+    assert_eq!(
+        matchers[0].r#type,
+        mimir_proto::ingesterpb::MatchType::RegexMatch as i32
+    );
     assert_eq!(matchers[0].name, "job");
     assert_eq!(matchers[0].value, r"\Qapi.prod\E");
 }
@@ -500,7 +524,11 @@ fn label_values_forwards_validated_re2_matcher_verbatim() {
 fn test_label_names_request() {
     let (mint, maxt) = (0i64, 10i64);
     let hints = LabelHints { limit: 10 };
-    let matchers = vec![PromLabelMatcher::must_new(PromMatchType::MatchEqual, "foo", "bar")];
+    let matchers = vec![PromLabelMatcher::must_new(
+        PromMatchType::MatchEqual,
+        "foo",
+        "bar",
+    )];
 
     let req = to_label_names_request(mint, maxt, Some(&hints), &matchers).unwrap();
     let (actual_min_t, actual_max_t, actual_hints, actual_matchers) =
@@ -516,9 +544,21 @@ fn test_label_names_request() {
 #[test]
 fn test_chunk_from_meta() {
     let cases = [
-        ("XOR", TsdbChunkEncoding::Xor, MimirChunkEncoding::PrometheusXorChunk),
-        ("XOR2", TsdbChunkEncoding::Xor2, MimirChunkEncoding::PrometheusXor2Chunk),
-        ("Histogram", TsdbChunkEncoding::Histogram, MimirChunkEncoding::PrometheusHistogramChunk),
+        (
+            "XOR",
+            TsdbChunkEncoding::Xor,
+            MimirChunkEncoding::PrometheusXorChunk,
+        ),
+        (
+            "XOR2",
+            TsdbChunkEncoding::Xor2,
+            MimirChunkEncoding::PrometheusXor2Chunk,
+        ),
+        (
+            "Histogram",
+            TsdbChunkEncoding::Histogram,
+            MimirChunkEncoding::PrometheusHistogramChunk,
+        ),
         (
             "FloatHistogram",
             TsdbChunkEncoding::FloatHistogram,
@@ -557,7 +597,10 @@ fn test_chunk_from_meta() {
         data: Vec::new(),
     };
     let err = chunk_from_meta(&bad).unwrap_err();
-    assert!(err.contains("unknown chunk encoding from TSDB chunk querier"), "{err}");
+    assert!(
+        err.contains("unknown chunk encoding from TSDB chunk querier"),
+        "{err}"
+    );
 }
 
 // Upstream: pkg/ingester/client/mimir_util_test.go::TestSendQueryStream
@@ -589,8 +632,9 @@ async fn test_send_query_stream() {
 
         type QueryStreamStream = Pin<
             Box<
-                dyn tokio_stream::Stream<Item = Result<ingesterpb::QueryStreamResponse, tonic::Status>>
-                    + Send,
+                dyn tokio_stream::Stream<
+                        Item = Result<ingesterpb::QueryStreamResponse, tonic::Status>,
+                    > + Send,
             >,
         >;
 
@@ -658,7 +702,8 @@ async fn test_send_query_stream() {
         async fn metrics_for_label_matchers(
             &self,
             _r: tonic::Request<ingesterpb::MetricsForLabelMatchersRequest>,
-        ) -> Result<tonic::Response<ingesterpb::MetricsForLabelMatchersResponse>, tonic::Status> {
+        ) -> Result<tonic::Response<ingesterpb::MetricsForLabelMatchersResponse>, tonic::Status>
+        {
             Err(tonic::Status::unimplemented(""))
         }
         async fn metrics_metadata(
@@ -669,8 +714,9 @@ async fn test_send_query_stream() {
         }
         type LabelNamesAndValuesStream = Pin<
             Box<
-                dyn tokio_stream::Stream<Item = Result<ingesterpb::LabelNamesAndValuesResponse, tonic::Status>>
-                    + Send,
+                dyn tokio_stream::Stream<
+                        Item = Result<ingesterpb::LabelNamesAndValuesResponse, tonic::Status>,
+                    > + Send,
             >,
         >;
         async fn label_names_and_values(
@@ -693,7 +739,11 @@ async fn test_send_query_stream() {
             Err(tonic::Status::unimplemented(""))
         }
         type ActiveSeriesStream = Pin<
-            Box<dyn tokio_stream::Stream<Item = Result<ingesterpb::ActiveSeriesResponse, tonic::Status>> + Send>,
+            Box<
+                dyn tokio_stream::Stream<
+                        Item = Result<ingesterpb::ActiveSeriesResponse, tonic::Status>,
+                    > + Send,
+            >,
         >;
         async fn active_series(
             &self,
@@ -702,7 +752,11 @@ async fn test_send_query_stream() {
             Err(tonic::Status::unimplemented(""))
         }
         type SearchLabelNamesStream = Pin<
-            Box<dyn tokio_stream::Stream<Item = Result<ingesterpb::SearchResultBatch, tonic::Status>> + Send>,
+            Box<
+                dyn tokio_stream::Stream<
+                        Item = Result<ingesterpb::SearchResultBatch, tonic::Status>,
+                    > + Send,
+            >,
         >;
         async fn search_label_names(
             &self,
@@ -711,7 +765,11 @@ async fn test_send_query_stream() {
             Err(tonic::Status::unimplemented(""))
         }
         type SearchLabelValuesStream = Pin<
-            Box<dyn tokio_stream::Stream<Item = Result<ingesterpb::SearchResultBatch, tonic::Status>> + Send>,
+            Box<
+                dyn tokio_stream::Stream<
+                        Item = Result<ingesterpb::SearchResultBatch, tonic::Status>,
+                    > + Send,
+            >,
         >;
         async fn search_label_values(
             &self,
@@ -859,24 +917,54 @@ async fn test_series_chunks_stream_reader_happy_paths() {
         (
             "single series per batch",
             vec![
-                vec![ingesterpb::QueryStreamSeriesChunks { series_index: 0, chunks: series0.clone() }],
-                vec![ingesterpb::QueryStreamSeriesChunks { series_index: 1, chunks: series1.clone() }],
-                vec![ingesterpb::QueryStreamSeriesChunks { series_index: 2, chunks: series2.clone() }],
-                vec![ingesterpb::QueryStreamSeriesChunks { series_index: 3, chunks: series3.clone() }],
-                vec![ingesterpb::QueryStreamSeriesChunks { series_index: 4, chunks: series4.clone() }],
+                vec![ingesterpb::QueryStreamSeriesChunks {
+                    series_index: 0,
+                    chunks: series0.clone(),
+                }],
+                vec![ingesterpb::QueryStreamSeriesChunks {
+                    series_index: 1,
+                    chunks: series1.clone(),
+                }],
+                vec![ingesterpb::QueryStreamSeriesChunks {
+                    series_index: 2,
+                    chunks: series2.clone(),
+                }],
+                vec![ingesterpb::QueryStreamSeriesChunks {
+                    series_index: 3,
+                    chunks: series3.clone(),
+                }],
+                vec![ingesterpb::QueryStreamSeriesChunks {
+                    series_index: 4,
+                    chunks: series4.clone(),
+                }],
             ],
         ),
         (
             "multiple series per batch",
             vec![
                 vec![
-                    ingesterpb::QueryStreamSeriesChunks { series_index: 0, chunks: series0.clone() },
-                    ingesterpb::QueryStreamSeriesChunks { series_index: 1, chunks: series1.clone() },
-                    ingesterpb::QueryStreamSeriesChunks { series_index: 2, chunks: series2.clone() },
+                    ingesterpb::QueryStreamSeriesChunks {
+                        series_index: 0,
+                        chunks: series0.clone(),
+                    },
+                    ingesterpb::QueryStreamSeriesChunks {
+                        series_index: 1,
+                        chunks: series1.clone(),
+                    },
+                    ingesterpb::QueryStreamSeriesChunks {
+                        series_index: 2,
+                        chunks: series2.clone(),
+                    },
                 ],
                 vec![
-                    ingesterpb::QueryStreamSeriesChunks { series_index: 3, chunks: series3.clone() },
-                    ingesterpb::QueryStreamSeriesChunks { series_index: 4, chunks: series4.clone() },
+                    ingesterpb::QueryStreamSeriesChunks {
+                        series_index: 3,
+                        chunks: series3.clone(),
+                    },
+                    ingesterpb::QueryStreamSeriesChunks {
+                        series_index: 4,
+                        chunks: series4.clone(),
+                    },
                 ],
             ],
         ),
@@ -884,14 +972,29 @@ async fn test_series_chunks_stream_reader_happy_paths() {
             "empty batches",
             vec![
                 vec![
-                    ingesterpb::QueryStreamSeriesChunks { series_index: 0, chunks: series0.clone() },
-                    ingesterpb::QueryStreamSeriesChunks { series_index: 1, chunks: series1.clone() },
-                    ingesterpb::QueryStreamSeriesChunks { series_index: 2, chunks: series2.clone() },
+                    ingesterpb::QueryStreamSeriesChunks {
+                        series_index: 0,
+                        chunks: series0.clone(),
+                    },
+                    ingesterpb::QueryStreamSeriesChunks {
+                        series_index: 1,
+                        chunks: series1.clone(),
+                    },
+                    ingesterpb::QueryStreamSeriesChunks {
+                        series_index: 2,
+                        chunks: series2.clone(),
+                    },
                 ],
                 vec![],
                 vec![
-                    ingesterpb::QueryStreamSeriesChunks { series_index: 3, chunks: series3.clone() },
-                    ingesterpb::QueryStreamSeriesChunks { series_index: 4, chunks: series4.clone() },
+                    ingesterpb::QueryStreamSeriesChunks {
+                        series_index: 3,
+                        chunks: series3.clone(),
+                    },
+                    ingesterpb::QueryStreamSeriesChunks {
+                        series_index: 4,
+                        chunks: series4.clone(),
+                    },
                 ],
                 vec![],
             ],
@@ -1104,9 +1207,15 @@ async fn test_series_chunks_stream_reader_drop_while_recv_pending_releases_clien
 
     drop(reader);
 
-    assert!(wait_for_flag(&dropped, Duration::from_millis(200)).await, "client not dropped");
+    assert!(
+        wait_for_flag(&dropped, Duration::from_millis(200)).await,
+        "client not dropped"
+    );
     assert!(closed_send.load(Ordering::SeqCst));
-    assert!(wait_for_flag(&cleaned_up, Duration::from_millis(200)).await, "cleanup not run");
+    assert!(
+        wait_for_flag(&cleaned_up, Duration::from_millis(200)).await,
+        "cleanup not run"
+    );
 }
 
 #[tokio::test]
@@ -1280,15 +1389,33 @@ async fn test_series_chunks_stream_reader_received_fewer_series_than_expected() 
 async fn test_series_chunks_stream_reader_received_more_series_than_expected() {
     let cases = [
         vec![vec![
-            ingesterpb::QueryStreamSeriesChunks { series_index: 0, chunks: vec![create_test_chunk(1000, 1.23)] },
-            ingesterpb::QueryStreamSeriesChunks { series_index: 1, chunks: vec![create_test_chunk(1000, 4.56)] },
-            ingesterpb::QueryStreamSeriesChunks { series_index: 2, chunks: vec![create_test_chunk(1000, 7.89)] },
+            ingesterpb::QueryStreamSeriesChunks {
+                series_index: 0,
+                chunks: vec![create_test_chunk(1000, 1.23)],
+            },
+            ingesterpb::QueryStreamSeriesChunks {
+                series_index: 1,
+                chunks: vec![create_test_chunk(1000, 4.56)],
+            },
+            ingesterpb::QueryStreamSeriesChunks {
+                series_index: 2,
+                chunks: vec![create_test_chunk(1000, 7.89)],
+            },
         ]],
         vec![
-            vec![ingesterpb::QueryStreamSeriesChunks { series_index: 0, chunks: vec![create_test_chunk(1000, 1.23)] }],
+            vec![ingesterpb::QueryStreamSeriesChunks {
+                series_index: 0,
+                chunks: vec![create_test_chunk(1000, 1.23)],
+            }],
             vec![
-                ingesterpb::QueryStreamSeriesChunks { series_index: 1, chunks: vec![create_test_chunk(1000, 4.56)] },
-                ingesterpb::QueryStreamSeriesChunks { series_index: 2, chunks: vec![create_test_chunk(1000, 7.89)] },
+                ingesterpb::QueryStreamSeriesChunks {
+                    series_index: 1,
+                    chunks: vec![create_test_chunk(1000, 4.56)],
+                },
+                ingesterpb::QueryStreamSeriesChunks {
+                    series_index: 2,
+                    chunks: vec![create_test_chunk(1000, 7.89)],
+                },
             ],
         ],
     ];
@@ -1415,7 +1542,10 @@ async fn test_series_chunks_stream_reader_query_and_chunks_limits() {
         assert!(cleaned_up.load(Ordering::SeqCst), "{name}");
 
         reader.free_buffer();
-        assert_eq!(memory_tracker.current_estimated_memory_consumption_bytes(), 0);
+        assert_eq!(
+            memory_tracker.current_estimated_memory_consumption_bytes(),
+            0
+        );
     }
 }
 
@@ -1423,10 +1553,22 @@ async fn test_series_chunks_stream_reader_query_and_chunks_limits() {
 #[test]
 fn test_merge_sample_sets() {
     let now = 1_700_000_000_000i64;
-    let s1 = SamplePair { timestamp: now, value: 1.0 };
-    let s2 = SamplePair { timestamp: now + 1000, value: 2.0 };
-    let s3 = SamplePair { timestamp: now + 4000, value: 3.0 };
-    let s4 = SamplePair { timestamp: now + 8000, value: 7.0 };
+    let s1 = SamplePair {
+        timestamp: now,
+        value: 1.0,
+    };
+    let s2 = SamplePair {
+        timestamp: now + 1000,
+        value: 2.0,
+    };
+    let s3 = SamplePair {
+        timestamp: now + 4000,
+        value: 3.0,
+    };
+    let s4 = SamplePair {
+        timestamp: now + 8000,
+        value: 7.0,
+    };
 
     let cases = [
         (vec![], vec![], vec![]),
@@ -1448,13 +1590,25 @@ fn gen_test_hist(i: i64) -> PromHistogram {
         sum: 18.4 * ((i + 1) as f64),
         schema: 1,
         positive_spans: vec![
-            PromSpan { offset: 0, length: 2 },
-            PromSpan { offset: 1, length: 2 },
+            PromSpan {
+                offset: 0,
+                length: 2,
+            },
+            PromSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         positive_buckets: vec![i + 1, 1, -1, 0],
         negative_spans: vec![
-            PromSpan { offset: 0, length: 2 },
-            PromSpan { offset: 1, length: 2 },
+            PromSpan {
+                offset: 0,
+                length: 2,
+            },
+            PromSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
         negative_buckets: vec![i + 1, 1, -1, 0],
         custom_values: Vec::new(),
@@ -1470,15 +1624,37 @@ fn gen_test_float_hist(i: i64) -> PromFloatHistogram {
         sum: 18.4 * ((i + 1) as f64),
         schema: 1,
         positive_spans: vec![
-            PromSpan { offset: 0, length: 2 },
-            PromSpan { offset: 1, length: 2 },
+            PromSpan {
+                offset: 0,
+                length: 2,
+            },
+            PromSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
-        positive_buckets: vec![(i + 1) as f64, (i + 2) as f64, (i + 1) as f64, (i + 1) as f64],
+        positive_buckets: vec![
+            (i + 1) as f64,
+            (i + 2) as f64,
+            (i + 1) as f64,
+            (i + 1) as f64,
+        ],
         negative_spans: vec![
-            PromSpan { offset: 0, length: 2 },
-            PromSpan { offset: 1, length: 2 },
+            PromSpan {
+                offset: 0,
+                length: 2,
+            },
+            PromSpan {
+                offset: 1,
+                length: 2,
+            },
         ],
-        negative_buckets: vec![(i + 1) as f64, (i + 2) as f64, (i + 1) as f64, (i + 1) as f64],
+        negative_buckets: vec![
+            (i + 1) as f64,
+            (i + 2) as f64,
+            (i + 1) as f64,
+            (i + 1) as f64,
+        ],
         custom_values: Vec::new(),
         counter_reset_hint: 0,
     }
@@ -1529,9 +1705,11 @@ async fn w18_wpe_11_final_series_limit_error_is_wrapped() {
                     ..Default::default()
                 }))
             } else {
-                Err(StreamError::Limit(mimir_proto::client::streaming::LimitError(
-                    "the query hit the max number of chunks limit".to_string(),
-                )))
+                Err(StreamError::Limit(
+                    mimir_proto::client::streaming::LimitError(
+                        "the query hit the max number of chunks limit".to_string(),
+                    ),
+                ))
             }
         }
 
@@ -1562,7 +1740,10 @@ async fn w18_wpe_11_final_series_limit_error_is_wrapped() {
         ),
         "expected wrapped final-series limit error message, got: {msg}"
     );
-    assert!(msg.contains("the query hit the max number of chunks limit"), "{msg}");
+    assert!(
+        msg.contains("the query hit the max number of chunks limit"),
+        "{msg}"
+    );
 }
 
 #[tokio::test]

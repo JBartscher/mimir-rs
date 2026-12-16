@@ -43,14 +43,48 @@ impl TLSConfig {
     ) {
         // dskit server/server.go usage strings.
         let (cert, key, auth, ca) = if prefix == "server.http-tls-" {
-            ("HTTP server cert path.", "HTTP server key path.", "HTTP TLS Client Auth type.", "HTTP TLS Client CA path.")
+            (
+                "HTTP server cert path.",
+                "HTTP server key path.",
+                "HTTP TLS Client Auth type.",
+                "HTTP TLS Client CA path.",
+            )
         } else {
-            ("GRPC TLS server cert path.", "GRPC TLS server key path.", "GRPC TLS Client Auth type.", "GRPC TLS Client CA path.")
+            (
+                "GRPC TLS server cert path.",
+                "GRPC TLS server key path.",
+                "GRPC TLS Client Auth type.",
+                "GRPC TLS Client CA path.",
+            )
         };
-        f.string_var(&format!("{prefix}cert-path"), &self.cert_file, cert, move |t| &get(t).cert_file, move |t| &mut get_mut(t).cert_file);
-        f.string_var(&format!("{prefix}key-path"), &self.key_file, key, move |t| &get(t).key_file, move |t| &mut get_mut(t).key_file);
-        f.string_var(&format!("{prefix}client-auth"), &self.client_auth_type, auth, move |t| &get(t).client_auth_type, move |t| &mut get_mut(t).client_auth_type);
-        f.string_var(&format!("{prefix}ca-path"), &self.client_ca_file, ca, move |t| &get(t).client_ca_file, move |t| &mut get_mut(t).client_ca_file);
+        f.string_var(
+            &format!("{prefix}cert-path"),
+            &self.cert_file,
+            cert,
+            move |t| &get(t).cert_file,
+            move |t| &mut get_mut(t).cert_file,
+        );
+        f.string_var(
+            &format!("{prefix}key-path"),
+            &self.key_file,
+            key,
+            move |t| &get(t).key_file,
+            move |t| &mut get_mut(t).key_file,
+        );
+        f.string_var(
+            &format!("{prefix}client-auth"),
+            &self.client_auth_type,
+            auth,
+            move |t| &get(t).client_auth_type,
+            move |t| &mut get_mut(t).client_auth_type,
+        );
+        f.string_var(
+            &format!("{prefix}ca-path"),
+            &self.client_ca_file,
+            ca,
+            move |t| &get(t).client_ca_file,
+            move |t| &mut get_mut(t).client_ca_file,
+        );
     }
 }
 
@@ -70,7 +104,13 @@ impl ClusterValidationProtocolConfig {
         get_mut: impl Fn(&mut T) -> &mut Self + Copy + 'static,
     ) {
         let soft_usage = format!("When enabled, soft cluster label validation is executed. Can be enabled only together with {prefix}enabled");
-        f.bool_var(&format!("{prefix}soft-validation"), self.soft_validation, &soft_usage, move |t| &get(t).soft_validation, move |t| &mut get_mut(t).soft_validation);
+        f.bool_var(
+            &format!("{prefix}soft-validation"),
+            self.soft_validation,
+            &soft_usage,
+            move |t| &get(t).soft_validation,
+            move |t| &mut get_mut(t).soft_validation,
+        );
         f.bool_var(&format!("{prefix}enabled"), self.enabled, "When enabled, cluster label validation is executed: configured cluster validation label is compared with the cluster validation label received through the requests.", move |t| &get(t).enabled, move |t| &mut get_mut(t).enabled);
     }
 
@@ -109,7 +149,12 @@ impl ClusterValidationProtocolConfigForHTTP {
         get: impl Fn(&T) -> &Self + Copy + 'static,
         get_mut: impl Fn(&mut T) -> &mut Self + Copy + 'static,
     ) {
-        self.protocol.register_flags_into(prefix, f, move |t| &get(t).protocol, move |t| &mut get_mut(t).protocol);
+        self.protocol.register_flags_into(
+            prefix,
+            f,
+            move |t| &get(t).protocol,
+            move |t| &mut get_mut(t).protocol,
+        );
         f.string_slice_csv_var(&format!("{prefix}excluded-paths"), &self.excluded_paths, "Comma-separated list of url paths that are excluded from the cluster validation check.", move |t| &get(t).excluded_paths, move |t| &mut get_mut(t).excluded_paths);
         f.string_slice_csv_var(&format!("{prefix}excluded-user-agents"), &self.excluded_user_agents, "Comma-separated list of user agents that are excluded from the cluster validation check.", move |t| &get(t).excluded_user_agents, move |t| &mut get_mut(t).excluded_user_agents);
     }
@@ -132,12 +177,26 @@ impl ServerClusterValidationConfig {
         get: impl Fn(&T) -> &Self + Copy + 'static,
         get_mut: impl Fn(&mut T) -> &mut Self + Copy + 'static,
     ) {
-        f.string_var(&format!("{prefix}label"), &self.label, "Primary cluster validation label.", move |t| &get(t).label, move |t| &mut get_mut(t).label);
+        f.string_var(
+            &format!("{prefix}label"),
+            &self.label,
+            "Primary cluster validation label.",
+            move |t| &get(t).label,
+            move |t| &mut get_mut(t).label,
+        );
         f.string_slice_csv_var(&format!("{prefix}additional-labels"), &self.additional_labels, "Comma-separated list of additional cluster validation labels that the server will accept from incoming requests.", move |t| &get(t).additional_labels, move |t| &mut get_mut(t).additional_labels);
-        self.grpc
-            .register_flags_into(&format!("{prefix}grpc."), f, move |t| &get(t).grpc, move |t| &mut get_mut(t).grpc);
-        self.http
-            .register_flags_into(&format!("{prefix}http."), f, move |t| &get(t).http, move |t| &mut get_mut(t).http);
+        self.grpc.register_flags_into(
+            &format!("{prefix}grpc."),
+            f,
+            move |t| &get(t).grpc,
+            move |t| &mut get_mut(t).grpc,
+        );
+        self.http.register_flags_into(
+            &format!("{prefix}http."),
+            f,
+            move |t| &get(t).http,
+            move |t| &mut get_mut(t).http,
+        );
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -291,36 +350,152 @@ impl ServerConfig {
         get: impl Fn(&T) -> &Self + Copy + 'static,
         get_mut: impl Fn(&mut T) -> &mut Self + Copy + 'static,
     ) {
-        f.string_var("server.http-listen-address", &self.http_listen_address, "HTTP server listen address.", move |t| &get(t).http_listen_address, move |t| &mut get_mut(t).http_listen_address);
-        f.string_var("server.http-listen-network", &self.http_listen_network, "HTTP server listen network, default tcp", move |t| &get(t).http_listen_network, move |t| &mut get_mut(t).http_listen_network);
+        f.string_var(
+            "server.http-listen-address",
+            &self.http_listen_address,
+            "HTTP server listen address.",
+            move |t| &get(t).http_listen_address,
+            move |t| &mut get_mut(t).http_listen_address,
+        );
+        f.string_var(
+            "server.http-listen-network",
+            &self.http_listen_network,
+            "HTTP server listen network, default tcp",
+            move |t| &get(t).http_listen_network,
+            move |t| &mut get_mut(t).http_listen_network,
+        );
         f.string_var("server.tls-cipher-suites", &self.tls_cipher_suites, "Comma-separated list of cipher suites to use. If blank, the default Go cipher suites is used.", move |t| &get(t).tls_cipher_suites, move |t| &mut get_mut(t).tls_cipher_suites);
         f.string_var("server.tls-min-version", &self.tls_min_version, "Minimum TLS version to use. Allowed values: VersionTLS10, VersionTLS11, VersionTLS12, VersionTLS13. If blank, the Go TLS minimum version is used.", move |t| &get(t).tls_min_version, move |t| &mut get_mut(t).tls_min_version);
         f.string_var("server.tls-curve-preferences", &self.tls_curve_preferences, "Comma-separated list of TLS curve/group preferences for key exchange. Allowed values: CurveP256, CurveP384, CurveP521, X25519, X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024. If blank, the default Go curve preferences are used.", move |t| &get(t).tls_curve_preferences, move |t| &mut get_mut(t).tls_curve_preferences);
-        self.http_tls_config
-            .register_flags_into("server.http-tls-", f, move |t| &get(t).http_tls_config, move |t| &mut get_mut(t).http_tls_config);
-        self.grpc_tls_config
-            .register_flags_into("server.grpc-tls-", f, move |t| &get(t).grpc_tls_config, move |t| &mut get_mut(t).grpc_tls_config);
-        f.i64_var("server.http-listen-port", self.http_listen_port, "HTTP server listen port.", move |t| &get(t).http_listen_port, move |t| &mut get_mut(t).http_listen_port);
-        f.i64_var("server.http-conn-limit", self.http_listen_conn_limit, "Maximum number of simultaneous http connections, <=0 to disable", move |t| &get(t).http_listen_conn_limit, move |t| &mut get_mut(t).http_listen_conn_limit);
-        f.string_var("server.grpc-listen-network", &self.grpc_listen_network, "gRPC server listen network", move |t| &get(t).grpc_listen_network, move |t| &mut get_mut(t).grpc_listen_network);
-        f.string_var("server.grpc-listen-address", &self.grpc_listen_address, "gRPC server listen address.", move |t| &get(t).grpc_listen_address, move |t| &mut get_mut(t).grpc_listen_address);
-        f.i64_var("server.grpc-listen-port", self.grpc_listen_port, "gRPC server listen port.", move |t| &get(t).grpc_listen_port, move |t| &mut get_mut(t).grpc_listen_port);
-        f.i64_var("server.grpc-conn-limit", self.grpc_listen_conn_limit, "Maximum number of simultaneous grpc connections, <=0 to disable", move |t| &get(t).grpc_listen_conn_limit, move |t| &mut get_mut(t).grpc_listen_conn_limit);
-        f.bool_var("server.grpc-collect-max-streams-by-conn", self.grpc_collect_max_streams_by_conn, "If true, the max streams by connection gauge will be collected.", move |t| &get(t).grpc_collect_max_streams_by_conn, move |t| &mut get_mut(t).grpc_collect_max_streams_by_conn);
-        f.bool_var("server.proxy-protocol-enabled", self.proxy_protocol_enabled, "Enables PROXY protocol.", move |t| &get(t).proxy_protocol_enabled, move |t| &mut get_mut(t).proxy_protocol_enabled);
-        f.bool_var("server.register-instrumentation", self.register_instrumentation, "Register the intrumentation handlers (/metrics etc).", move |t| &get(t).register_instrumentation, move |t| &mut get_mut(t).register_instrumentation);
+        self.http_tls_config.register_flags_into(
+            "server.http-tls-",
+            f,
+            move |t| &get(t).http_tls_config,
+            move |t| &mut get_mut(t).http_tls_config,
+        );
+        self.grpc_tls_config.register_flags_into(
+            "server.grpc-tls-",
+            f,
+            move |t| &get(t).grpc_tls_config,
+            move |t| &mut get_mut(t).grpc_tls_config,
+        );
+        f.i64_var(
+            "server.http-listen-port",
+            self.http_listen_port,
+            "HTTP server listen port.",
+            move |t| &get(t).http_listen_port,
+            move |t| &mut get_mut(t).http_listen_port,
+        );
+        f.i64_var(
+            "server.http-conn-limit",
+            self.http_listen_conn_limit,
+            "Maximum number of simultaneous http connections, <=0 to disable",
+            move |t| &get(t).http_listen_conn_limit,
+            move |t| &mut get_mut(t).http_listen_conn_limit,
+        );
+        f.string_var(
+            "server.grpc-listen-network",
+            &self.grpc_listen_network,
+            "gRPC server listen network",
+            move |t| &get(t).grpc_listen_network,
+            move |t| &mut get_mut(t).grpc_listen_network,
+        );
+        f.string_var(
+            "server.grpc-listen-address",
+            &self.grpc_listen_address,
+            "gRPC server listen address.",
+            move |t| &get(t).grpc_listen_address,
+            move |t| &mut get_mut(t).grpc_listen_address,
+        );
+        f.i64_var(
+            "server.grpc-listen-port",
+            self.grpc_listen_port,
+            "gRPC server listen port.",
+            move |t| &get(t).grpc_listen_port,
+            move |t| &mut get_mut(t).grpc_listen_port,
+        );
+        f.i64_var(
+            "server.grpc-conn-limit",
+            self.grpc_listen_conn_limit,
+            "Maximum number of simultaneous grpc connections, <=0 to disable",
+            move |t| &get(t).grpc_listen_conn_limit,
+            move |t| &mut get_mut(t).grpc_listen_conn_limit,
+        );
+        f.bool_var(
+            "server.grpc-collect-max-streams-by-conn",
+            self.grpc_collect_max_streams_by_conn,
+            "If true, the max streams by connection gauge will be collected.",
+            move |t| &get(t).grpc_collect_max_streams_by_conn,
+            move |t| &mut get_mut(t).grpc_collect_max_streams_by_conn,
+        );
+        f.bool_var(
+            "server.proxy-protocol-enabled",
+            self.proxy_protocol_enabled,
+            "Enables PROXY protocol.",
+            move |t| &get(t).proxy_protocol_enabled,
+            move |t| &mut get_mut(t).proxy_protocol_enabled,
+        );
+        f.bool_var(
+            "server.register-instrumentation",
+            self.register_instrumentation,
+            "Register the intrumentation handlers (/metrics etc).",
+            move |t| &get(t).register_instrumentation,
+            move |t| &mut get_mut(t).register_instrumentation,
+        );
         f.go_duration_var("server.metrics-cache-duration", self.metrics_cache_duration, "Cache successful /metrics responses for this duration. Zero disables caching. Cached metrics may lag behind live values by up to this duration; consider scrape intervals and alerts. Only applies when -server.register-instrumentation is true.", move |t| &get(t).metrics_cache_duration, move |t| &mut get_mut(t).metrics_cache_duration);
         f.bool_var("server.report-grpc-codes-in-instrumentation-label-enabled", self.report_grpc_codes_in_instrumentation_label_enabled, "If set to true, gRPC statuses will be reported in instrumentation labels with their string representations. Otherwise, they will be reported as \"error\".", move |t| &get(t).report_grpc_codes_in_instrumentation_label_enabled, move |t| &mut get_mut(t).report_grpc_codes_in_instrumentation_label_enabled);
-        f.go_duration_var("server.graceful-shutdown-timeout", self.graceful_shutdown_timeout, "Timeout for graceful shutdowns", move |t| &get(t).graceful_shutdown_timeout, move |t| &mut get_mut(t).graceful_shutdown_timeout);
-        f.go_duration_var("server.http-read-timeout", self.http_server_read_timeout, "Read timeout for entire HTTP request, including headers and body.", move |t| &get(t).http_server_read_timeout, move |t| &mut get_mut(t).http_server_read_timeout);
+        f.go_duration_var(
+            "server.graceful-shutdown-timeout",
+            self.graceful_shutdown_timeout,
+            "Timeout for graceful shutdowns",
+            move |t| &get(t).graceful_shutdown_timeout,
+            move |t| &mut get_mut(t).graceful_shutdown_timeout,
+        );
+        f.go_duration_var(
+            "server.http-read-timeout",
+            self.http_server_read_timeout,
+            "Read timeout for entire HTTP request, including headers and body.",
+            move |t| &get(t).http_server_read_timeout,
+            move |t| &mut get_mut(t).http_server_read_timeout,
+        );
         f.go_duration_var("server.http-read-header-timeout", self.http_server_read_header_timeout, "Read timeout for HTTP request headers. If set to 0, value of -server.http-read-timeout is used.", move |t| &get(t).http_server_read_header_timeout, move |t| &mut get_mut(t).http_server_read_header_timeout);
-        f.go_duration_var("server.http-write-timeout", self.http_server_write_timeout, "Write timeout for HTTP server", move |t| &get(t).http_server_write_timeout, move |t| &mut get_mut(t).http_server_write_timeout);
-        f.go_duration_var("server.http-idle-timeout", self.http_server_idle_timeout, "Idle timeout for HTTP server", move |t| &get(t).http_server_idle_timeout, move |t| &mut get_mut(t).http_server_idle_timeout);
+        f.go_duration_var(
+            "server.http-write-timeout",
+            self.http_server_write_timeout,
+            "Write timeout for HTTP server",
+            move |t| &get(t).http_server_write_timeout,
+            move |t| &mut get_mut(t).http_server_write_timeout,
+        );
+        f.go_duration_var(
+            "server.http-idle-timeout",
+            self.http_server_idle_timeout,
+            "Idle timeout for HTTP server",
+            move |t| &get(t).http_server_idle_timeout,
+            move |t| &mut get_mut(t).http_server_idle_timeout,
+        );
         f.bool_var("server.http-log-closed-connections-without-response-enabled", self.http_log_closed_connections_without_response_enabled, "Log closed connections that did not receive any response, most likely because client didn't send any request within timeout.", move |t| &get(t).http_log_closed_connections_without_response_enabled, move |t| &mut get_mut(t).http_log_closed_connections_without_response_enabled);
-        f.i64_var("server.grpc-max-recv-msg-size-bytes", self.grpc_server_max_recv_msg_size, "Limit on the size of a gRPC message this server can receive (bytes).", move |t| &get(t).grpc_server_max_recv_msg_size, move |t| &mut get_mut(t).grpc_server_max_recv_msg_size);
-        f.i64_var("server.grpc-max-send-msg-size-bytes", self.grpc_server_max_send_msg_size, "Limit on the size of a gRPC message this server can send (bytes).", move |t| &get(t).grpc_server_max_send_msg_size, move |t| &mut get_mut(t).grpc_server_max_send_msg_size);
+        f.i64_var(
+            "server.grpc-max-recv-msg-size-bytes",
+            self.grpc_server_max_recv_msg_size,
+            "Limit on the size of a gRPC message this server can receive (bytes).",
+            move |t| &get(t).grpc_server_max_recv_msg_size,
+            move |t| &mut get_mut(t).grpc_server_max_recv_msg_size,
+        );
+        f.i64_var(
+            "server.grpc-max-send-msg-size-bytes",
+            self.grpc_server_max_send_msg_size,
+            "Limit on the size of a gRPC message this server can send (bytes).",
+            move |t| &get(t).grpc_server_max_send_msg_size,
+            move |t| &mut get_mut(t).grpc_server_max_send_msg_size,
+        );
         f.u64_var("server.grpc-max-concurrent-streams", self.grpc_server_max_concurrent_streams, "Limit on the number of concurrent streams for gRPC calls per client connection (0 = unlimited)", move |t| &get(t).grpc_server_max_concurrent_streams, move |t| &mut get_mut(t).grpc_server_max_concurrent_streams);
-        f.go_duration_var("server.grpc.keepalive.max-connection-idle", self.grpc_server_max_connection_idle, "The duration after which an idle connection should be closed. Default: infinity", move |t| &get(t).grpc_server_max_connection_idle, move |t| &mut get_mut(t).grpc_server_max_connection_idle);
+        f.go_duration_var(
+            "server.grpc.keepalive.max-connection-idle",
+            self.grpc_server_max_connection_idle,
+            "The duration after which an idle connection should be closed. Default: infinity",
+            move |t| &get(t).grpc_server_max_connection_idle,
+            move |t| &mut get_mut(t).grpc_server_max_connection_idle,
+        );
         f.go_duration_var("server.grpc.keepalive.max-connection-age", self.grpc_server_max_connection_age, "The duration for the maximum amount of time a connection may exist before it will be closed. Default: infinity", move |t| &get(t).grpc_server_max_connection_age, move |t| &mut get_mut(t).grpc_server_max_connection_age);
         f.go_duration_var("server.grpc.keepalive.max-connection-age-grace", self.grpc_server_max_connection_age_grace, "An additive period after max-connection-age after which the connection will be forcibly closed. Default: infinity", move |t| &get(t).grpc_server_max_connection_age_grace, move |t| &mut get_mut(t).grpc_server_max_connection_age_grace);
         f.go_duration_var("server.grpc.keepalive.time", self.grpc_server_keepalive_time, "Duration after which a keepalive probe is sent in case of no activity over the connection., Default: 2h", move |t| &get(t).grpc_server_keepalive_time, move |t| &mut get_mut(t).grpc_server_keepalive_time);
@@ -328,24 +503,70 @@ impl ServerConfig {
         f.go_duration_var("server.grpc.keepalive.min-time-between-pings", self.grpc_server_min_time_between_pings, "Minimum amount of time a client should wait before sending a keepalive ping. If client sends keepalive ping more often, server will send GOAWAY and close the connection.", move |t| &get(t).grpc_server_min_time_between_pings, move |t| &mut get_mut(t).grpc_server_min_time_between_pings);
         f.bool_var("server.grpc.keepalive.ping-without-stream-allowed", self.grpc_server_ping_without_stream_allowed, "If true, server allows keepalive pings even when there are no active streams(RPCs). If false, and client sends ping when there are no active streams, server will send GOAWAY and close the connection.", move |t| &get(t).grpc_server_ping_without_stream_allowed, move |t| &mut get_mut(t).grpc_server_ping_without_stream_allowed);
         f.bool_var("server.grpc.stats-tracking-enabled", self.grpc_server_stats_tracking_enabled, "If true, the request_message_bytes, response_message_bytes, and inflight_requests metrics will be tracked. Enabling this option prevents the use of memory pools for parsing gRPC request bodies and may lead to more memory allocations.", move |t| &get(t).grpc_server_stats_tracking_enabled, move |t| &mut get_mut(t).grpc_server_stats_tracking_enabled);
-        f.bool_var("server.grpc.recv-buffer-pools-enabled", self.grpc_server_recv_buffer_pools_enabled, "Deprecated option, has no effect and will be removed in a future version.", move |t| &get(t).grpc_server_recv_buffer_pools_enabled, move |t| &mut get_mut(t).grpc_server_recv_buffer_pools_enabled);
-        f.i64_var("server.grpc.num-workers", self.grpc_server_num_workers, "If non-zero, configures the amount of GRPC server workers used to serve the requests.", move |t| &get(t).grpc_server_num_workers, move |t| &mut get_mut(t).grpc_server_num_workers);
+        f.bool_var(
+            "server.grpc.recv-buffer-pools-enabled",
+            self.grpc_server_recv_buffer_pools_enabled,
+            "Deprecated option, has no effect and will be removed in a future version.",
+            move |t| &get(t).grpc_server_recv_buffer_pools_enabled,
+            move |t| &mut get_mut(t).grpc_server_recv_buffer_pools_enabled,
+        );
+        f.i64_var(
+            "server.grpc.num-workers",
+            self.grpc_server_num_workers,
+            "If non-zero, configures the amount of GRPC server workers used to serve the requests.",
+            move |t| &get(t).grpc_server_num_workers,
+            move |t| &mut get_mut(t).grpc_server_num_workers,
+        );
         f.i64_var("server.grpc.read-buffer-size-bytes", self.grpc_server_read_buffer_size, "Size of the read buffer for each gRPC connection (bytes). A smaller buffer may reduce memory usage but may lead to more system calls.", move |t| &get(t).grpc_server_read_buffer_size, move |t| &mut get_mut(t).grpc_server_read_buffer_size);
         f.i64_var("server.grpc.write-buffer-size-bytes", self.grpc_server_write_buffer_size, "Size of the write buffer for each gRPC connection (bytes). A smaller buffer may reduce memory usage but may lead to more system calls.", move |t| &get(t).grpc_server_write_buffer_size, move |t| &mut get_mut(t).grpc_server_write_buffer_size);
-        f.string_var("server.path-prefix", &self.http_path_prefix, "Base path to serve all API routes from (e.g. /v1/)", move |t| &get(t).http_path_prefix, move |t| &mut get_mut(t).http_path_prefix);
-        f.string_var("log.format", &self.log_format, "Output log messages in the given format. Valid formats: [logfmt, json]", move |t| &get(t).log_format, move |t| &mut get_mut(t).log_format);
+        f.string_var(
+            "server.path-prefix",
+            &self.http_path_prefix,
+            "Base path to serve all API routes from (e.g. /v1/)",
+            move |t| &get(t).http_path_prefix,
+            move |t| &mut get_mut(t).http_path_prefix,
+        );
+        f.string_var(
+            "log.format",
+            &self.log_format,
+            "Output log messages in the given format. Valid formats: [logfmt, json]",
+            move |t| &get(t).log_format,
+            move |t| &mut get_mut(t).log_format,
+        );
         f.log_level_var("log.level", self.log_level, "Only log messages with the given severity or above. Valid levels: [debug, info, warn, error]", move |t| &get(t).log_level, move |t| &mut get_mut(t).log_level);
-        f.bool_var("server.log-source-ips-enabled", self.log_source_ips_enabled, "Optionally log the source IPs.", move |t| &get(t).log_source_ips_enabled, move |t| &mut get_mut(t).log_source_ips_enabled);
+        f.bool_var(
+            "server.log-source-ips-enabled",
+            self.log_source_ips_enabled,
+            "Optionally log the source IPs.",
+            move |t| &get(t).log_source_ips_enabled,
+            move |t| &mut get_mut(t).log_source_ips_enabled,
+        );
         f.bool_var("server.log-source-ips-full", self.log_source_ips_full, "Log all source IPs instead of only the originating one. Only used if server.log-source-ips-enabled is true", move |t| &get(t).log_source_ips_full, move |t| &mut get_mut(t).log_source_ips_full);
         f.string_var("server.log-source-ips-header", &self.log_source_ips_header, "Header field storing the source IPs. Only used if server.log-source-ips-enabled is true. If not set the default Forwarded, X-Real-IP and X-Forwarded-For headers are used", move |t| &get(t).log_source_ips_header, move |t| &mut get_mut(t).log_source_ips_header);
         f.string_var("server.log-source-ips-regex", &self.log_source_ips_regex, "Regex for matching the source IPs. Only used if server.log-source-ips-enabled is true. If not set the default Forwarded, X-Real-IP and X-Forwarded-For headers are used", move |t| &get(t).log_source_ips_regex, move |t| &mut get_mut(t).log_source_ips_regex);
-        f.bool_var("server.log-request-headers", self.log_request_headers, "Optionally log request headers.", move |t| &get(t).log_request_headers, move |t| &mut get_mut(t).log_request_headers);
+        f.bool_var(
+            "server.log-request-headers",
+            self.log_request_headers,
+            "Optionally log request headers.",
+            move |t| &get(t).log_request_headers,
+            move |t| &mut get_mut(t).log_request_headers,
+        );
         f.bool_var("server.log-request-at-info-level-enabled", self.log_request_at_info_level_enabled, "Optionally log requests at info level instead of debug level. Applies to request headers as well if server.log-request-headers is enabled.", move |t| &get(t).log_request_at_info_level_enabled, move |t| &mut get_mut(t).log_request_at_info_level_enabled);
         f.string_var("server.log-request-headers-exclude-list", &self.log_request_exclude_headers_list, "Comma separated list of headers to exclude from loggin. Only used if server.log-request-headers is true.", move |t| &get(t).log_request_exclude_headers_list, move |t| &mut get_mut(t).log_request_exclude_headers_list);
-        f.bool_var("server.trace-request-headers", self.trace_request_headers, "Optionally add request headers to tracing spans.", move |t| &get(t).trace_request_headers, move |t| &mut get_mut(t).trace_request_headers);
+        f.bool_var(
+            "server.trace-request-headers",
+            self.trace_request_headers,
+            "Optionally add request headers to tracing spans.",
+            move |t| &get(t).trace_request_headers,
+            move |t| &mut get_mut(t).trace_request_headers,
+        );
         f.string_var("server.trace-request-headers-exclude-list", &self.trace_request_exclude_headers_list, "Comma separated list of headers to exclude from tracing spans. Only used if server.trace-request-headers is true. The following headers are always excluded: Authorization, Cookie, X-Access-Token, X-Csrf-Token, X-Grafana-Id.", move |t| &get(t).trace_request_exclude_headers_list, move |t| &mut get_mut(t).trace_request_exclude_headers_list);
-        self.cluster_validation
-            .register_flags_into("server.cluster-validation.", f, move |t| &get(t).cluster_validation, move |t| &mut get_mut(t).cluster_validation);
+        self.cluster_validation.register_flags_into(
+            "server.cluster-validation.",
+            f,
+            move |t| &get(t).cluster_validation,
+            move |t| &mut get_mut(t).cluster_validation,
+        );
         f.bool_var("server.create-new-traces", self.create_new_traces, "Creates new traces for each call rather than continuing the existing trace. A span link is used to allow navigation to the parent trace. Only works when using Open-Telemetry tracing.", move |t| &get(t).create_new_traces, move |t| &mut get_mut(t).create_new_traces);
         f.bool_var("server.enable-open-metrics-text-created-samples", self.enable_open_metrics_text_created_samples, "Specifies if this handler should emit start timestamps for counters, histograms and summaries over OpenMetrics 1.0, which are defined as extra series with the same name and \"_created\" suffix. Only applies if -server.register-instrumentation is set to true.", move |t| &get(t).enable_open_metrics_text_created_samples, move |t| &mut get_mut(t).enable_open_metrics_text_created_samples);
         f.go_duration_var("server.throughput.latency-cutoff", self.throughput_latency_cutoff, "Requests taking over the cutoff are be observed to measure throughput. Server-Timing header is used with specified unit as the indicator, for example 'Server-Timing: unit;val=8.2'. If set to 0, the throughput is not calculated.", move |t| &get(t).throughput_latency_cutoff, move |t| &mut get_mut(t).throughput_latency_cutoff);
@@ -393,9 +614,27 @@ impl ZoneAwareRoutingConfig {
         get: impl Fn(&T) -> &Self + Copy + 'static,
         get_mut: impl Fn(&mut T) -> &mut Self + Copy + 'static,
     ) {
-        f.bool_var(&format!("{prefix}enabled"), self.enabled, "Enable zone-aware routing for memberlist gossip.", move |t| &get(t).enabled, move |t| &mut get_mut(t).enabled);
-        f.string_var(&format!("{prefix}instance-availability-zone"), &self.instance_availability_zone, "Availability zone where this node is running.", move |t| &get(t).instance_availability_zone, move |t| &mut get_mut(t).instance_availability_zone);
-        f.string_var(&format!("{prefix}role"), &self.role, "Role of this node in the cluster. Valid values: member, bridge.", move |t| &get(t).role, move |t| &mut get_mut(t).role);
+        f.bool_var(
+            &format!("{prefix}enabled"),
+            self.enabled,
+            "Enable zone-aware routing for memberlist gossip.",
+            move |t| &get(t).enabled,
+            move |t| &mut get_mut(t).enabled,
+        );
+        f.string_var(
+            &format!("{prefix}instance-availability-zone"),
+            &self.instance_availability_zone,
+            "Availability zone where this node is running.",
+            move |t| &get(t).instance_availability_zone,
+            move |t| &mut get_mut(t).instance_availability_zone,
+        );
+        f.string_var(
+            &format!("{prefix}role"),
+            &self.role,
+            "Role of this node in the cluster. Valid values: member, bridge.",
+            move |t| &get(t).role,
+            move |t| &mut get_mut(t).role,
+        );
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -451,10 +690,34 @@ impl PropagationDelayTrackerConfig {
         get: impl Fn(&T) -> &Self + Copy + 'static,
         get_mut: impl Fn(&mut T) -> &mut Self + Copy + 'static,
     ) {
-        f.bool_var(&format!("{prefix}enabled"), self.enabled, "Enable the propagation delay tracker.", move |t| &get(t).enabled, move |t| &mut get_mut(t).enabled);
-        f.go_duration_var(&format!("{prefix}beacon-interval"), self.beacon_interval, "How often to publish beacons for propagation tracking.", move |t| &get(t).beacon_interval, move |t| &mut get_mut(t).beacon_interval);
-        f.go_duration_var(&format!("{prefix}beacon-lifetime"), self.beacon_lifetime, "How long a beacon lives before being garbage collected.", move |t| &get(t).beacon_lifetime, move |t| &mut get_mut(t).beacon_lifetime);
-        f.go_duration_var(&format!("{prefix}log-beacons-latency-longer-than"), self.log_beacons_latency_longer_than, "Log warning when beacon propagation delay exceeds this threshold.", move |t| &get(t).log_beacons_latency_longer_than, move |t| &mut get_mut(t).log_beacons_latency_longer_than);
+        f.bool_var(
+            &format!("{prefix}enabled"),
+            self.enabled,
+            "Enable the propagation delay tracker.",
+            move |t| &get(t).enabled,
+            move |t| &mut get_mut(t).enabled,
+        );
+        f.go_duration_var(
+            &format!("{prefix}beacon-interval"),
+            self.beacon_interval,
+            "How often to publish beacons for propagation tracking.",
+            move |t| &get(t).beacon_interval,
+            move |t| &mut get_mut(t).beacon_interval,
+        );
+        f.go_duration_var(
+            &format!("{prefix}beacon-lifetime"),
+            self.beacon_lifetime,
+            "How long a beacon lives before being garbage collected.",
+            move |t| &get(t).beacon_lifetime,
+            move |t| &mut get_mut(t).beacon_lifetime,
+        );
+        f.go_duration_var(
+            &format!("{prefix}log-beacons-latency-longer-than"),
+            self.log_beacons_latency_longer_than,
+            "Log warning when beacon propagation delay exceeds this threshold.",
+            move |t| &get(t).log_beacons_latency_longer_than,
+            move |t| &mut get_mut(t).log_beacons_latency_longer_than,
+        );
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -599,61 +862,373 @@ impl MemberlistConfig {
         get: impl Fn(&T) -> &Self + Copy + 'static,
         get_mut: impl Fn(&mut T) -> &mut Self + Copy + 'static,
     ) {
-        f.string_var("memberlist.nodename", &self.node_name, "Name of the node in memberlist cluster. Defaults to hostname.", move |t| &get(t).node_name, move |t| &mut get_mut(t).node_name);
-        f.bool_var("memberlist.randomize-node-name", self.randomize_node_name, "Add random suffix to the node name.", move |t| &get(t).randomize_node_name, move |t| &mut get_mut(t).randomize_node_name);
-        f.go_duration_var("memberlist.stream-timeout", self.stream_timeout, "The timeout for establishing a connection with a remote node.", move |t| &get(t).stream_timeout, move |t| &mut get_mut(t).stream_timeout);
-        f.i64_var("memberlist.retransmit-factor", self.retransmit_factor, "Multiplication factor used when sending out messages.", move |t| &get(t).retransmit_factor, move |t| &mut get_mut(t).retransmit_factor);
-        f.string_slice_csv_multi_var("memberlist.join", &self.join_members, "Other cluster members to join.", move |t| &get(t).join_members, move |t| &mut get_mut(t).join_members);
-        f.go_duration_var("memberlist.min-join-backoff", self.min_join_backoff, "Min backoff duration to join other cluster members.", move |t| &get(t).min_join_backoff, move |t| &mut get_mut(t).min_join_backoff);
-        f.go_duration_var("memberlist.max-join-backoff", self.max_join_backoff, "Max backoff duration to join other cluster members.", move |t| &get(t).max_join_backoff, move |t| &mut get_mut(t).max_join_backoff);
-        f.i64_var("memberlist.max-join-retries", self.max_join_retries, "Max number of retries to join other cluster members.", move |t| &get(t).max_join_retries, move |t| &mut get_mut(t).max_join_retries);
-        f.bool_var("memberlist.abort-if-fast-join-fails", self.abort_if_cluster_fast_join_fails, "Abort if this node fails the fast memberlist cluster joining procedure at startup.", move |t| &get(t).abort_if_cluster_fast_join_fails, move |t| &mut get_mut(t).abort_if_cluster_fast_join_fails);
-        f.i64_var("memberlist.abort-if-fast-join-fails-min-nodes", self.abort_if_cluster_fast_join_fails_min_nodes, "Minimum number of seed nodes that must be successfully joined during fast-join.", move |t| &get(t).abort_if_cluster_fast_join_fails_min_nodes, move |t| &mut get_mut(t).abort_if_cluster_fast_join_fails_min_nodes);
-        f.bool_var("memberlist.abort-if-join-fails", self.abort_if_cluster_join_fails, "Abort if this node fails to join memberlist cluster at startup.", move |t| &get(t).abort_if_cluster_join_fails, move |t| &mut get_mut(t).abort_if_cluster_join_fails);
-        f.go_duration_var("memberlist.rejoin-interval", self.rejoin_interval, "If not 0, how often to rejoin the cluster.", move |t| &get(t).rejoin_interval, move |t| &mut get_mut(t).rejoin_interval);
-        f.string_slice_csv_multi_var("memberlist.rejoin-seed-nodes", &self.rejoin_seed_nodes, "Seed nodes to use for periodic rejoin.", move |t| &get(t).rejoin_seed_nodes, move |t| &mut get_mut(t).rejoin_seed_nodes);
-        f.go_duration_var("memberlist.left-ingesters-timeout", self.left_ingesters_timeout, "How long to keep LEFT ingesters in the ring.", move |t| &get(t).left_ingesters_timeout, move |t| &mut get_mut(t).left_ingesters_timeout);
-        f.go_duration_var("memberlist.obsolete-entries-timeout", self.obsolete_entries_timeout, "How long to keep obsolete entries in the KV store.", move |t| &get(t).obsolete_entries_timeout, move |t| &mut get_mut(t).obsolete_entries_timeout);
-        f.go_duration_var("memberlist.leave-timeout", self.leave_timeout, "Timeout for leaving memberlist cluster.", move |t| &get(t).leave_timeout, move |t| &mut get_mut(t).leave_timeout);
-        f.go_duration_var("memberlist.gossip-interval", self.gossip_interval, "How often to gossip.", move |t| &get(t).gossip_interval, move |t| &mut get_mut(t).gossip_interval);
-        f.i64_var("memberlist.gossip-nodes", self.gossip_nodes, "How many nodes to gossip to.", move |t| &get(t).gossip_nodes, move |t| &mut get_mut(t).gossip_nodes);
-        f.go_duration_var("memberlist.pullpush-interval", self.pull_push_interval, "How often to use pull/push sync.", move |t| &get(t).pull_push_interval, move |t| &mut get_mut(t).pull_push_interval);
-        f.go_duration_var("memberlist.gossip-to-dead-nodes-time", self.gossip_to_dead_nodes_time, "How long to keep gossiping to dead nodes.", move |t| &get(t).gossip_to_dead_nodes_time, move |t| &mut get_mut(t).gossip_to_dead_nodes_time);
-        f.go_duration_var("memberlist.dead-node-reclaim-time", self.dead_node_reclaim_time, "How soon can dead node's name be reclaimed with new address.", move |t| &get(t).dead_node_reclaim_time, move |t| &mut get_mut(t).dead_node_reclaim_time);
-        f.i64_var("memberlist.message-history-buffer-bytes", self.message_history_buffer_bytes, "Space used for keeping received and sent messages in memory.", move |t| &get(t).message_history_buffer_bytes, move |t| &mut get_mut(t).message_history_buffer_bytes);
-        f.bool_var("memberlist.local-state-cache-enabled", self.local_state_cache_enabled, "Cache the serialized form of each key.", move |t| &get(t).local_state_cache_enabled, move |t| &mut get_mut(t).local_state_cache_enabled);
-        f.bool_var("memberlist.compression-enabled", self.compression_enabled, "Enable message compression.", move |t| &get(t).compression_enabled, move |t| &mut get_mut(t).compression_enabled);
-        f.string_var("memberlist.compression-algorithm", &self.compression_algorithm, "Compression algorithm used for outgoing messages.", move |t| &get(t).compression_algorithm, move |t| &mut get_mut(t).compression_algorithm);
-        f.go_duration_var("memberlist.notify-interval", self.notify_interval, "How frequently to notify watchers when a key changes.", move |t| &get(t).notify_interval, move |t| &mut get_mut(t).notify_interval);
-        f.i64_var("memberlist.received-messages-queue-size", self.received_messages_queue_size, "Size of the internal queue for messages received from other nodes.", move |t| &get(t).received_messages_queue_size, move |t| &mut get_mut(t).received_messages_queue_size);
-        f.i64_var("memberlist.processed-messages-queue-size", self.processed_messages_queue_size, "Size of the per-key internal queue for processing messages.", move |t| &get(t).processed_messages_queue_size, move |t| &mut get_mut(t).processed_messages_queue_size);
-        f.string_var("memberlist.advertise-addr", &self.advertise_addr, "Gossip address to advertise to other members in the cluster.", move |t| &get(t).advertise_addr, move |t| &mut get_mut(t).advertise_addr);
-        f.i64_var("memberlist.advertise-port", self.advertise_port, "Gossip port to advertise to other members in the cluster.", move |t| &get(t).advertise_port, move |t| &mut get_mut(t).advertise_port);
-        f.string_var("memberlist.cluster-label", &self.cluster_label, "Optional cluster label string to include in outbound packets.", move |t| &get(t).cluster_label, move |t| &mut get_mut(t).cluster_label);
-        f.bool_var("memberlist.cluster-label-verification-disabled", self.cluster_label_verification_disabled, "Disable verification of inbound cluster label.", move |t| &get(t).cluster_label_verification_disabled, move |t| &mut get_mut(t).cluster_label_verification_disabled);
-        f.go_duration_var("memberlist.broadcast-timeout-for-local-updates-on-shutdown", self.broadcast_timeout_for_local_updates_on_shutdown, "Timeout for broadcasting local updates when shutting down.", move |t| &get(t).broadcast_timeout_for_local_updates_on_shutdown, move |t| &mut get_mut(t).broadcast_timeout_for_local_updates_on_shutdown);
-        f.i64_var("memberlist.watch-prefix-buffer-size", self.watch_prefix_buffer_size, "Size of the buffered channel for WatchPrefix.", move |t| &get(t).watch_prefix_buffer_size, move |t| &mut get_mut(t).watch_prefix_buffer_size);
-        f.go_duration_var("memberlist.cas-retry-min-backoff", self.cas_retry_min_backoff, "Minimum delay between CAS retries after a version mismatch.", move |t| &get(t).cas_retry_min_backoff, move |t| &mut get_mut(t).cas_retry_min_backoff);
-        f.go_duration_var("memberlist.cas-retry-max-backoff", self.cas_retry_max_backoff, "Maximum delay between CAS retries after a version mismatch.", move |t| &get(t).cas_retry_max_backoff, move |t| &mut get_mut(t).cas_retry_max_backoff);
-        f.string_slice_var("memberlist.bind-addr", &self.bind_addr, "IP address to listen on for gossip messages.", move |t| &get(t).bind_addr, move |t| &mut get_mut(t).bind_addr);
-        f.i64_var("memberlist.bind-port", self.bind_port, "Port to listen on for gossip messages.", move |t| &get(t).bind_port, move |t| &mut get_mut(t).bind_port);
-        f.go_duration_var("memberlist.packet-dial-timeout", self.packet_dial_timeout, "Timeout used when connecting to other nodes to send packet.", move |t| &get(t).packet_dial_timeout, move |t| &mut get_mut(t).packet_dial_timeout);
-        f.go_duration_var("memberlist.packet-write-timeout", self.packet_write_timeout, "Timeout for writing 'packet' data.", move |t| &get(t).packet_write_timeout, move |t| &mut get_mut(t).packet_write_timeout);
-        f.i64_var("memberlist.max-concurrent-writes", self.max_concurrent_writes, "Maximum number of concurrent writes to other nodes.", move |t| &get(t).max_concurrent_writes, move |t| &mut get_mut(t).max_concurrent_writes);
-        f.go_duration_var("memberlist.acquire-writer-timeout", self.acquire_writer_timeout, "Timeout for acquiring one of the concurrent write slots.", move |t| &get(t).acquire_writer_timeout, move |t| &mut get_mut(t).acquire_writer_timeout);
-        f.bool_var("memberlist.tls-enabled", self.tls_enabled, "Enable TLS on the memberlist transport layer.", move |t| &get(t).tls_enabled, move |t| &mut get_mut(t).tls_enabled);
-        f.string_var("memberlist.tls-cert-path", &self.tls_cert_path, "Path to TLS client certificate.", move |t| &get(t).tls_cert_path, move |t| &mut get_mut(t).tls_cert_path);
-        f.string_var("memberlist.tls-key-path", &self.tls_key_path, "Path to TLS client key.", move |t| &get(t).tls_key_path, move |t| &mut get_mut(t).tls_key_path);
-        f.string_var("memberlist.tls-ca-path", &self.tls_ca_path, "Path to TLS CA certificate.", move |t| &get(t).tls_ca_path, move |t| &mut get_mut(t).tls_ca_path);
-        f.string_var("memberlist.tls-server-name", &self.tls_server_name, "TLS server name.", move |t| &get(t).tls_server_name, move |t| &mut get_mut(t).tls_server_name);
-        f.bool_var("memberlist.tls-insecure-skip-verify", self.tls_insecure_skip_verify, "Skip TLS certificate verification.", move |t| &get(t).tls_insecure_skip_verify, move |t| &mut get_mut(t).tls_insecure_skip_verify);
-        f.string_var("memberlist.tls-cipher-suites", &self.tls_cipher_suites, "TLS cipher suites.", move |t| &get(t).tls_cipher_suites, move |t| &mut get_mut(t).tls_cipher_suites);
-        f.string_var("memberlist.tls-min-version", &self.tls_min_version, "Minimum TLS version.", move |t| &get(t).tls_min_version, move |t| &mut get_mut(t).tls_min_version);
-        f.ignored_flag("memberlist.transport-debug", true, "Log debug transport messages.");
-        self.zone_aware_routing
-            .register_flags_into("memberlist.zone-aware-routing.", f, move |t| &get(t).zone_aware_routing, move |t| &mut get_mut(t).zone_aware_routing);
-        self.propagation_delay_tracker
-            .register_flags_into("memberlist.propagation-delay-tracker.", f, move |t| &get(t).propagation_delay_tracker, move |t| &mut get_mut(t).propagation_delay_tracker);
+        f.string_var(
+            "memberlist.nodename",
+            &self.node_name,
+            "Name of the node in memberlist cluster. Defaults to hostname.",
+            move |t| &get(t).node_name,
+            move |t| &mut get_mut(t).node_name,
+        );
+        f.bool_var(
+            "memberlist.randomize-node-name",
+            self.randomize_node_name,
+            "Add random suffix to the node name.",
+            move |t| &get(t).randomize_node_name,
+            move |t| &mut get_mut(t).randomize_node_name,
+        );
+        f.go_duration_var(
+            "memberlist.stream-timeout",
+            self.stream_timeout,
+            "The timeout for establishing a connection with a remote node.",
+            move |t| &get(t).stream_timeout,
+            move |t| &mut get_mut(t).stream_timeout,
+        );
+        f.i64_var(
+            "memberlist.retransmit-factor",
+            self.retransmit_factor,
+            "Multiplication factor used when sending out messages.",
+            move |t| &get(t).retransmit_factor,
+            move |t| &mut get_mut(t).retransmit_factor,
+        );
+        f.string_slice_csv_multi_var(
+            "memberlist.join",
+            &self.join_members,
+            "Other cluster members to join.",
+            move |t| &get(t).join_members,
+            move |t| &mut get_mut(t).join_members,
+        );
+        f.go_duration_var(
+            "memberlist.min-join-backoff",
+            self.min_join_backoff,
+            "Min backoff duration to join other cluster members.",
+            move |t| &get(t).min_join_backoff,
+            move |t| &mut get_mut(t).min_join_backoff,
+        );
+        f.go_duration_var(
+            "memberlist.max-join-backoff",
+            self.max_join_backoff,
+            "Max backoff duration to join other cluster members.",
+            move |t| &get(t).max_join_backoff,
+            move |t| &mut get_mut(t).max_join_backoff,
+        );
+        f.i64_var(
+            "memberlist.max-join-retries",
+            self.max_join_retries,
+            "Max number of retries to join other cluster members.",
+            move |t| &get(t).max_join_retries,
+            move |t| &mut get_mut(t).max_join_retries,
+        );
+        f.bool_var(
+            "memberlist.abort-if-fast-join-fails",
+            self.abort_if_cluster_fast_join_fails,
+            "Abort if this node fails the fast memberlist cluster joining procedure at startup.",
+            move |t| &get(t).abort_if_cluster_fast_join_fails,
+            move |t| &mut get_mut(t).abort_if_cluster_fast_join_fails,
+        );
+        f.i64_var(
+            "memberlist.abort-if-fast-join-fails-min-nodes",
+            self.abort_if_cluster_fast_join_fails_min_nodes,
+            "Minimum number of seed nodes that must be successfully joined during fast-join.",
+            move |t| &get(t).abort_if_cluster_fast_join_fails_min_nodes,
+            move |t| &mut get_mut(t).abort_if_cluster_fast_join_fails_min_nodes,
+        );
+        f.bool_var(
+            "memberlist.abort-if-join-fails",
+            self.abort_if_cluster_join_fails,
+            "Abort if this node fails to join memberlist cluster at startup.",
+            move |t| &get(t).abort_if_cluster_join_fails,
+            move |t| &mut get_mut(t).abort_if_cluster_join_fails,
+        );
+        f.go_duration_var(
+            "memberlist.rejoin-interval",
+            self.rejoin_interval,
+            "If not 0, how often to rejoin the cluster.",
+            move |t| &get(t).rejoin_interval,
+            move |t| &mut get_mut(t).rejoin_interval,
+        );
+        f.string_slice_csv_multi_var(
+            "memberlist.rejoin-seed-nodes",
+            &self.rejoin_seed_nodes,
+            "Seed nodes to use for periodic rejoin.",
+            move |t| &get(t).rejoin_seed_nodes,
+            move |t| &mut get_mut(t).rejoin_seed_nodes,
+        );
+        f.go_duration_var(
+            "memberlist.left-ingesters-timeout",
+            self.left_ingesters_timeout,
+            "How long to keep LEFT ingesters in the ring.",
+            move |t| &get(t).left_ingesters_timeout,
+            move |t| &mut get_mut(t).left_ingesters_timeout,
+        );
+        f.go_duration_var(
+            "memberlist.obsolete-entries-timeout",
+            self.obsolete_entries_timeout,
+            "How long to keep obsolete entries in the KV store.",
+            move |t| &get(t).obsolete_entries_timeout,
+            move |t| &mut get_mut(t).obsolete_entries_timeout,
+        );
+        f.go_duration_var(
+            "memberlist.leave-timeout",
+            self.leave_timeout,
+            "Timeout for leaving memberlist cluster.",
+            move |t| &get(t).leave_timeout,
+            move |t| &mut get_mut(t).leave_timeout,
+        );
+        f.go_duration_var(
+            "memberlist.gossip-interval",
+            self.gossip_interval,
+            "How often to gossip.",
+            move |t| &get(t).gossip_interval,
+            move |t| &mut get_mut(t).gossip_interval,
+        );
+        f.i64_var(
+            "memberlist.gossip-nodes",
+            self.gossip_nodes,
+            "How many nodes to gossip to.",
+            move |t| &get(t).gossip_nodes,
+            move |t| &mut get_mut(t).gossip_nodes,
+        );
+        f.go_duration_var(
+            "memberlist.pullpush-interval",
+            self.pull_push_interval,
+            "How often to use pull/push sync.",
+            move |t| &get(t).pull_push_interval,
+            move |t| &mut get_mut(t).pull_push_interval,
+        );
+        f.go_duration_var(
+            "memberlist.gossip-to-dead-nodes-time",
+            self.gossip_to_dead_nodes_time,
+            "How long to keep gossiping to dead nodes.",
+            move |t| &get(t).gossip_to_dead_nodes_time,
+            move |t| &mut get_mut(t).gossip_to_dead_nodes_time,
+        );
+        f.go_duration_var(
+            "memberlist.dead-node-reclaim-time",
+            self.dead_node_reclaim_time,
+            "How soon can dead node's name be reclaimed with new address.",
+            move |t| &get(t).dead_node_reclaim_time,
+            move |t| &mut get_mut(t).dead_node_reclaim_time,
+        );
+        f.i64_var(
+            "memberlist.message-history-buffer-bytes",
+            self.message_history_buffer_bytes,
+            "Space used for keeping received and sent messages in memory.",
+            move |t| &get(t).message_history_buffer_bytes,
+            move |t| &mut get_mut(t).message_history_buffer_bytes,
+        );
+        f.bool_var(
+            "memberlist.local-state-cache-enabled",
+            self.local_state_cache_enabled,
+            "Cache the serialized form of each key.",
+            move |t| &get(t).local_state_cache_enabled,
+            move |t| &mut get_mut(t).local_state_cache_enabled,
+        );
+        f.bool_var(
+            "memberlist.compression-enabled",
+            self.compression_enabled,
+            "Enable message compression.",
+            move |t| &get(t).compression_enabled,
+            move |t| &mut get_mut(t).compression_enabled,
+        );
+        f.string_var(
+            "memberlist.compression-algorithm",
+            &self.compression_algorithm,
+            "Compression algorithm used for outgoing messages.",
+            move |t| &get(t).compression_algorithm,
+            move |t| &mut get_mut(t).compression_algorithm,
+        );
+        f.go_duration_var(
+            "memberlist.notify-interval",
+            self.notify_interval,
+            "How frequently to notify watchers when a key changes.",
+            move |t| &get(t).notify_interval,
+            move |t| &mut get_mut(t).notify_interval,
+        );
+        f.i64_var(
+            "memberlist.received-messages-queue-size",
+            self.received_messages_queue_size,
+            "Size of the internal queue for messages received from other nodes.",
+            move |t| &get(t).received_messages_queue_size,
+            move |t| &mut get_mut(t).received_messages_queue_size,
+        );
+        f.i64_var(
+            "memberlist.processed-messages-queue-size",
+            self.processed_messages_queue_size,
+            "Size of the per-key internal queue for processing messages.",
+            move |t| &get(t).processed_messages_queue_size,
+            move |t| &mut get_mut(t).processed_messages_queue_size,
+        );
+        f.string_var(
+            "memberlist.advertise-addr",
+            &self.advertise_addr,
+            "Gossip address to advertise to other members in the cluster.",
+            move |t| &get(t).advertise_addr,
+            move |t| &mut get_mut(t).advertise_addr,
+        );
+        f.i64_var(
+            "memberlist.advertise-port",
+            self.advertise_port,
+            "Gossip port to advertise to other members in the cluster.",
+            move |t| &get(t).advertise_port,
+            move |t| &mut get_mut(t).advertise_port,
+        );
+        f.string_var(
+            "memberlist.cluster-label",
+            &self.cluster_label,
+            "Optional cluster label string to include in outbound packets.",
+            move |t| &get(t).cluster_label,
+            move |t| &mut get_mut(t).cluster_label,
+        );
+        f.bool_var(
+            "memberlist.cluster-label-verification-disabled",
+            self.cluster_label_verification_disabled,
+            "Disable verification of inbound cluster label.",
+            move |t| &get(t).cluster_label_verification_disabled,
+            move |t| &mut get_mut(t).cluster_label_verification_disabled,
+        );
+        f.go_duration_var(
+            "memberlist.broadcast-timeout-for-local-updates-on-shutdown",
+            self.broadcast_timeout_for_local_updates_on_shutdown,
+            "Timeout for broadcasting local updates when shutting down.",
+            move |t| &get(t).broadcast_timeout_for_local_updates_on_shutdown,
+            move |t| &mut get_mut(t).broadcast_timeout_for_local_updates_on_shutdown,
+        );
+        f.i64_var(
+            "memberlist.watch-prefix-buffer-size",
+            self.watch_prefix_buffer_size,
+            "Size of the buffered channel for WatchPrefix.",
+            move |t| &get(t).watch_prefix_buffer_size,
+            move |t| &mut get_mut(t).watch_prefix_buffer_size,
+        );
+        f.go_duration_var(
+            "memberlist.cas-retry-min-backoff",
+            self.cas_retry_min_backoff,
+            "Minimum delay between CAS retries after a version mismatch.",
+            move |t| &get(t).cas_retry_min_backoff,
+            move |t| &mut get_mut(t).cas_retry_min_backoff,
+        );
+        f.go_duration_var(
+            "memberlist.cas-retry-max-backoff",
+            self.cas_retry_max_backoff,
+            "Maximum delay between CAS retries after a version mismatch.",
+            move |t| &get(t).cas_retry_max_backoff,
+            move |t| &mut get_mut(t).cas_retry_max_backoff,
+        );
+        f.string_slice_var(
+            "memberlist.bind-addr",
+            &self.bind_addr,
+            "IP address to listen on for gossip messages.",
+            move |t| &get(t).bind_addr,
+            move |t| &mut get_mut(t).bind_addr,
+        );
+        f.i64_var(
+            "memberlist.bind-port",
+            self.bind_port,
+            "Port to listen on for gossip messages.",
+            move |t| &get(t).bind_port,
+            move |t| &mut get_mut(t).bind_port,
+        );
+        f.go_duration_var(
+            "memberlist.packet-dial-timeout",
+            self.packet_dial_timeout,
+            "Timeout used when connecting to other nodes to send packet.",
+            move |t| &get(t).packet_dial_timeout,
+            move |t| &mut get_mut(t).packet_dial_timeout,
+        );
+        f.go_duration_var(
+            "memberlist.packet-write-timeout",
+            self.packet_write_timeout,
+            "Timeout for writing 'packet' data.",
+            move |t| &get(t).packet_write_timeout,
+            move |t| &mut get_mut(t).packet_write_timeout,
+        );
+        f.i64_var(
+            "memberlist.max-concurrent-writes",
+            self.max_concurrent_writes,
+            "Maximum number of concurrent writes to other nodes.",
+            move |t| &get(t).max_concurrent_writes,
+            move |t| &mut get_mut(t).max_concurrent_writes,
+        );
+        f.go_duration_var(
+            "memberlist.acquire-writer-timeout",
+            self.acquire_writer_timeout,
+            "Timeout for acquiring one of the concurrent write slots.",
+            move |t| &get(t).acquire_writer_timeout,
+            move |t| &mut get_mut(t).acquire_writer_timeout,
+        );
+        f.bool_var(
+            "memberlist.tls-enabled",
+            self.tls_enabled,
+            "Enable TLS on the memberlist transport layer.",
+            move |t| &get(t).tls_enabled,
+            move |t| &mut get_mut(t).tls_enabled,
+        );
+        f.string_var(
+            "memberlist.tls-cert-path",
+            &self.tls_cert_path,
+            "Path to TLS client certificate.",
+            move |t| &get(t).tls_cert_path,
+            move |t| &mut get_mut(t).tls_cert_path,
+        );
+        f.string_var(
+            "memberlist.tls-key-path",
+            &self.tls_key_path,
+            "Path to TLS client key.",
+            move |t| &get(t).tls_key_path,
+            move |t| &mut get_mut(t).tls_key_path,
+        );
+        f.string_var(
+            "memberlist.tls-ca-path",
+            &self.tls_ca_path,
+            "Path to TLS CA certificate.",
+            move |t| &get(t).tls_ca_path,
+            move |t| &mut get_mut(t).tls_ca_path,
+        );
+        f.string_var(
+            "memberlist.tls-server-name",
+            &self.tls_server_name,
+            "TLS server name.",
+            move |t| &get(t).tls_server_name,
+            move |t| &mut get_mut(t).tls_server_name,
+        );
+        f.bool_var(
+            "memberlist.tls-insecure-skip-verify",
+            self.tls_insecure_skip_verify,
+            "Skip TLS certificate verification.",
+            move |t| &get(t).tls_insecure_skip_verify,
+            move |t| &mut get_mut(t).tls_insecure_skip_verify,
+        );
+        f.string_var(
+            "memberlist.tls-cipher-suites",
+            &self.tls_cipher_suites,
+            "TLS cipher suites.",
+            move |t| &get(t).tls_cipher_suites,
+            move |t| &mut get_mut(t).tls_cipher_suites,
+        );
+        f.string_var(
+            "memberlist.tls-min-version",
+            &self.tls_min_version,
+            "Minimum TLS version.",
+            move |t| &get(t).tls_min_version,
+            move |t| &mut get_mut(t).tls_min_version,
+        );
+        f.ignored_flag(
+            "memberlist.transport-debug",
+            true,
+            "Log debug transport messages.",
+        );
+        self.zone_aware_routing.register_flags_into(
+            "memberlist.zone-aware-routing.",
+            f,
+            move |t| &get(t).zone_aware_routing,
+            move |t| &mut get_mut(t).zone_aware_routing,
+        );
+        self.propagation_delay_tracker.register_flags_into(
+            "memberlist.propagation-delay-tracker.",
+            f,
+            move |t| &get(t).propagation_delay_tracker,
+            move |t| &mut get_mut(t).propagation_delay_tracker,
+        );
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -723,11 +1298,33 @@ impl RuntimeConfigConfig {
         get_mut: impl Fn(&mut T) -> &mut Self + Copy + 'static,
     ) {
         f.string_slice_csv_var(&format!("{prefix}file"), &self.file, "Comma separated list of yaml files or URLs with the configuration that can be updated at runtime.", move |t| &get(t).file, move |t| &mut get_mut(t).file);
-        f.go_duration_var(&format!("{prefix}reload-period"), self.period, "How often to check runtime config files.", move |t| &get(t).period, move |t| &mut get_mut(t).period);
-        f.go_duration_var(&format!("{prefix}http-client-timeout"), self.http_client_timeout, "HTTP client timeout when fetching runtime config from URLs.", move |t| &get(t).http_client_timeout, move |t| &mut get_mut(t).http_client_timeout);
-        f.bool_var(&format!("{prefix}http-client-disable-keep-alives"), self.http_client_disable_keep_alives, "Disable HTTP keep-alives for the runtime config HTTP client.", move |t| &get(t).http_client_disable_keep_alives, move |t| &mut get_mut(t).http_client_disable_keep_alives);
-        self.http_client_cluster_validation
-            .register_flags_into(&format!("{prefix}http-client-cluster-validation."), f, move |t| &get(t).http_client_cluster_validation, move |t| &mut get_mut(t).http_client_cluster_validation);
+        f.go_duration_var(
+            &format!("{prefix}reload-period"),
+            self.period,
+            "How often to check runtime config files.",
+            move |t| &get(t).period,
+            move |t| &mut get_mut(t).period,
+        );
+        f.go_duration_var(
+            &format!("{prefix}http-client-timeout"),
+            self.http_client_timeout,
+            "HTTP client timeout when fetching runtime config from URLs.",
+            move |t| &get(t).http_client_timeout,
+            move |t| &mut get_mut(t).http_client_timeout,
+        );
+        f.bool_var(
+            &format!("{prefix}http-client-disable-keep-alives"),
+            self.http_client_disable_keep_alives,
+            "Disable HTTP keep-alives for the runtime config HTTP client.",
+            move |t| &get(t).http_client_disable_keep_alives,
+            move |t| &mut get_mut(t).http_client_disable_keep_alives,
+        );
+        self.http_client_cluster_validation.register_flags_into(
+            &format!("{prefix}http-client-cluster-validation."),
+            f,
+            move |t| &get(t).http_client_cluster_validation,
+            move |t| &mut get_mut(t).http_client_cluster_validation,
+        );
         f.string_var(&format!("{prefix}loader"), &self.loader, "Method used to decode the runtime configuration files. Supported values are: \"map\" and \"yaml\".", move |t| &get(t).loader, move |t| &mut get_mut(t).loader);
     }
 }
@@ -755,8 +1352,20 @@ impl ActivityTrackerConfig {
         get: impl Fn(&T) -> &Self + Copy + 'static,
         get_mut: impl Fn(&mut T) -> &mut Self + Copy + 'static,
     ) {
-        f.string_var("activity-tracker.filepath", &self.filepath, "File where ongoing activities are stored. If empty, activity tracking is disabled.", move |t| &get(t).filepath, move |t| &mut get_mut(t).filepath);
-        f.i64_var("activity-tracker.max-entries", self.max_entries, "Max number of concurrent activities that can be tracked.", move |t| &get(t).max_entries, move |t| &mut get_mut(t).max_entries);
+        f.string_var(
+            "activity-tracker.filepath",
+            &self.filepath,
+            "File where ongoing activities are stored. If empty, activity tracking is disabled.",
+            move |t| &get(t).filepath,
+            move |t| &mut get_mut(t).filepath,
+        );
+        f.i64_var(
+            "activity-tracker.max-entries",
+            self.max_entries,
+            "Max number of concurrent activities that can be tracked.",
+            move |t| &get(t).max_entries,
+            move |t| &mut get_mut(t).max_entries,
+        );
     }
 }
 
@@ -783,8 +1392,20 @@ impl UsageStatsConfig {
         get: impl Fn(&T) -> &Self + Copy + 'static,
         get_mut: impl Fn(&mut T) -> &mut Self + Copy + 'static,
     ) {
-        f.bool_var("usage-stats.enabled", self.enabled, "Enable anonymous usage reporting.", move |t| &get(t).enabled, move |t| &mut get_mut(t).enabled);
-        f.string_var("usage-stats.installation-mode", &self.installation_mode, "Installation mode. Supported values: custom, helm, jsonnet.", move |t| &get(t).installation_mode, move |t| &mut get_mut(t).installation_mode);
+        f.bool_var(
+            "usage-stats.enabled",
+            self.enabled,
+            "Enable anonymous usage reporting.",
+            move |t| &get(t).enabled,
+            move |t| &mut get_mut(t).enabled,
+        );
+        f.string_var(
+            "usage-stats.installation-mode",
+            &self.installation_mode,
+            "Installation mode. Supported values: custom, helm, jsonnet.",
+            move |t| &get(t).installation_mode,
+            move |t| &mut get_mut(t).installation_mode,
+        );
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -828,9 +1449,27 @@ impl CompartmentsConfig {
         get: impl Fn(&T) -> &Self + Copy + 'static,
         get_mut: impl Fn(&mut T) -> &mut Self + Copy + 'static,
     ) {
-        f.bool_var("compartments.enabled", self.enabled, "Whether the compartments architecture is enabled.", move |t| &get(t).enabled, move |t| &mut get_mut(t).enabled);
-        f.i64_var("compartments.read.num-compartments", self.read.num_compartments, "The number of read compartments.", move |t| &get(t).read.num_compartments, move |t| &mut get_mut(t).read.num_compartments);
-        f.i64_var("compartments.write.num-compartments", self.write.num_compartments, "The number of write compartments.", move |t| &get(t).write.num_compartments, move |t| &mut get_mut(t).write.num_compartments);
+        f.bool_var(
+            "compartments.enabled",
+            self.enabled,
+            "Whether the compartments architecture is enabled.",
+            move |t| &get(t).enabled,
+            move |t| &mut get_mut(t).enabled,
+        );
+        f.i64_var(
+            "compartments.read.num-compartments",
+            self.read.num_compartments,
+            "The number of read compartments.",
+            move |t| &get(t).read.num_compartments,
+            move |t| &mut get_mut(t).read.num_compartments,
+        );
+        f.i64_var(
+            "compartments.write.num-compartments",
+            self.write.num_compartments,
+            "The number of write compartments.",
+            move |t| &get(t).write.num_compartments,
+            move |t| &mut get_mut(t).write.num_compartments,
+        );
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {

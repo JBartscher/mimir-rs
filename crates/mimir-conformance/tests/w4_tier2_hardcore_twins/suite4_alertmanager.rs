@@ -176,11 +176,7 @@ async fn post_silence(client: &reqwest::Client, http: u16, silence: Value) -> (u
     (code, json)
 }
 
-async fn wait_alert_active(
-    client: &reqwest::Client,
-    http: u16,
-    alertname: &str,
-) -> Value {
+async fn wait_alert_active(client: &reqwest::Client, http: u16, alertname: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let (code, body) = api_get(client, http, "/alertmanager/api/v2/alerts").await;
@@ -193,22 +189,25 @@ async fn wait_alert_active(
         }) {
             return alert.clone();
         }
-        assert!(Instant::now() < deadline, "alert {alertname} never appeared: {body}");
+        assert!(
+            Instant::now() < deadline,
+            "alert {alertname} never appeared: {body}"
+        );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
 
-async fn wait_webhook(
-    capture: &WebhookCapture,
-    predicate: impl Fn(&Value) -> bool,
-) -> Value {
+async fn wait_webhook(capture: &WebhookCapture, predicate: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let hooks = capture.snapshot().await;
         if let Some(hook) = hooks.iter().find(|hook| predicate(&hook.body)) {
             return hook.body.clone();
         }
-        assert!(Instant::now() < deadline, "webhook never delivered: {hooks:?}");
+        assert!(
+            Instant::now() < deadline,
+            "webhook never delivered: {hooks:?}"
+        );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
@@ -219,7 +218,15 @@ async fn check_alertmanager(which: Impl, dir: &std::path::Path) {
     let grpc = free_test_port();
     let ml = free_test_port();
     let yaml = alertmanager_yaml(http, grpc, ml, dir);
-    let (proc, client) = boot(which, "alertmanager", dir, &yaml, http, Duration::from_secs(60)).await;
+    let (proc, client) = boot(
+        which,
+        "alertmanager",
+        dir,
+        &yaml,
+        http,
+        Duration::from_secs(60),
+    )
+    .await;
 
     upload_config(
         &client,
@@ -256,9 +263,11 @@ async fn check_alertmanager(which: Impl, dir: &std::path::Path) {
 
     let firing = wait_webhook(&capture, |body| {
         body["status"] == "firing"
-            && body["alerts"]
-                .as_array()
-                .is_some_and(|alerts| alerts.iter().any(|a| a["labels"]["alertname"] == "HardcoreAlert"))
+            && body["alerts"].as_array().is_some_and(|alerts| {
+                alerts
+                    .iter()
+                    .any(|a| a["labels"]["alertname"] == "HardcoreAlert")
+            })
     })
     .await;
     assert_eq!(firing["version"], "4", "{}", firing);

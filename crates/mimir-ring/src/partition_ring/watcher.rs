@@ -16,11 +16,7 @@ use super::ring::{PartitionRing, PartitionRingOptions};
 use crate::kv::{AsRegisterer, KvClient, Registerer};
 
 pub trait PartitionRingWatcherDelegate: Send + Sync {
-    fn on_partition_ring_changed(
-        &self,
-        old_ring: &PartitionRingDesc,
-        new_ring: &PartitionRingDesc,
-    );
+    fn on_partition_ring_changed(&self, old_ring: &PartitionRingDesc, new_ring: &PartitionRingDesc);
 }
 
 struct WatcherMetrics {
@@ -126,10 +122,7 @@ impl PartitionRingWatcher {
         self.ring.lock().clone()
     }
 
-    pub fn update_partition_ring(
-        &self,
-        desc: PartitionRingDesc,
-    ) -> Result<(), PartitionRingError> {
+    pub fn update_partition_ring(&self, desc: PartitionRingDesc) -> Result<(), PartitionRingError> {
         let mut new_ring = PartitionRing::with_options(desc.clone(), self.opts.clone())?;
         let old_ring = {
             let mut guard = self.ring.lock();
@@ -217,25 +210,24 @@ impl PartitionRingWatcher {
                     let watch_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
                     let w_cb = w.clone();
                     let err_cb = watch_err.clone();
-                    w.kv
-                        .watch_key(
-                            &w.key,
-                            ctx,
-                            Box::new(move |any| {
-                                if any.is::<crate::kv::KeyDeleted>() {
-                                    info!("partition ring doesn't exist in KV store yet");
-                                    return true;
+                    w.kv.watch_key(
+                        &w.key,
+                        ctx,
+                        Box::new(move |any| {
+                            if any.is::<crate::kv::KeyDeleted>() {
+                                info!("partition ring doesn't exist in KV store yet");
+                                return true;
+                            }
+                            if let Ok(desc) = any.downcast::<PartitionRingDesc>() {
+                                if let Err(e) = w_cb.update_partition_ring(*desc) {
+                                    *err_cb.lock() = Some(e.to_string());
+                                    return false;
                                 }
-                                if let Ok(desc) = any.downcast::<PartitionRingDesc>() {
-                                    if let Err(e) = w_cb.update_partition_ring(*desc) {
-                                        *err_cb.lock() = Some(e.to_string());
-                                        return false;
-                                    }
-                                }
-                                true
-                            }),
-                        )
-                        .await;
+                            }
+                            true
+                        }),
+                    )
+                    .await;
                     if let Some(err) = watch_err.lock().take() {
                         return Err(ServiceError::failure(err));
                     }

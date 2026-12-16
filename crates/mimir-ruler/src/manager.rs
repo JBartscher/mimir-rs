@@ -299,7 +299,8 @@ impl Collector for RuleSummary {
                 let value = if values.is_empty() {
                     f64::NAN
                 } else {
-                    let idx = ((q * (values.len() - 1) as f64).round() as usize).min(values.len() - 1);
+                    let idx =
+                        ((q * (values.len() - 1) as f64).round() as usize).min(values.len() - 1);
                     values[idx]
                 };
                 quantile(q, value)
@@ -479,7 +480,9 @@ impl GroupMetrics {
             eval_failures_operator: self.eval_failures.with_label_values(&[key, "operator"]),
             group_last_eval_time: self.group_last_eval_time.with_label_values(&[key]),
             group_last_duration: self.group_last_duration.with_label_values(&[key]),
-            group_last_rule_duration_sum: self.group_last_rule_duration_sum.with_label_values(&[key]),
+            group_last_rule_duration_sum: self
+                .group_last_rule_duration_sum
+                .with_label_values(&[key]),
             group_rules: self.group_rules.with_label_values(&[key]),
             group_samples: self.group_samples.with_label_values(&[key]),
             group_interval: self.group_interval.with_label_values(&[key]),
@@ -504,7 +507,9 @@ impl GroupMetrics {
         let _ = self.group_last_duration.remove_label_values(&[key]);
         let _ = self.group_rules.remove_label_values(&[key]);
         let _ = self.group_samples.remove_label_values(&[key]);
-        let _ = self.group_last_rule_duration_sum.remove_label_values(&[key]);
+        let _ = self
+            .group_last_rule_duration_sum
+            .remove_label_values(&[key]);
         let _ = self.group_last_restore_duration.remove_label_values(&[key]);
     }
 }
@@ -767,7 +772,10 @@ impl Collector for ManagerMetricsCollector {
                             sorted_labels(user, &[], &[]),
                             count,
                             sum,
-                            quantiles.into_values().map(|(q, v)| quantile(q, v)).collect(),
+                            quantiles
+                                .into_values()
+                                .map(|(q, v)| quantile(q, v))
+                                .collect(),
                         ));
                     }
                     AggregateKind::Counter | AggregateKind::Gauge => {
@@ -848,7 +856,9 @@ impl ManagerMetrics {
             let _ = registry.register(Box::new(metrics.last_reload_successful.clone()));
             let _ = registry.register(Box::new(metrics.last_reload_successful_timestamp.clone()));
             let _ = registry.register(Box::new(metrics.config_updates_total.clone()));
-            let _ = registry.register(Box::new(ManagerMetricsCollector::new(Arc::clone(&metrics.users))));
+            let _ = registry.register(Box::new(ManagerMetricsCollector::new(Arc::clone(
+                &metrics.users,
+            ))));
         }
         metrics
     }
@@ -957,13 +967,10 @@ impl Drop for InFlightTenantGuard<'_> {
     fn drop(&mut self) {
         let should_cleanup = {
             let mut coord = self.manager.coord.lock();
-            coord
-                .tenants
-                .get_mut(&self.user)
-                .is_some_and(|entry| {
-                    entry.in_flight = entry.in_flight.saturating_sub(1);
-                    entry.in_flight == 0 && entry.deferred_cleanup
-                })
+            coord.tenants.get_mut(&self.user).is_some_and(|entry| {
+                entry.in_flight = entry.in_flight.saturating_sub(1);
+                entry.in_flight == 0 && entry.deferred_cleanup
+            })
         };
         if should_cleanup {
             let _disk_guard = self.mapper_mu.lock();
@@ -1043,7 +1050,8 @@ impl DefaultMultiTenantManager {
             queryable,
             pusher: if cfg_write_enabled { pusher } else { None },
             query_stats,
-            eval_metrics: registry.map(|registry| crate::query::RuleEvalMetrics::new(Some(registry))),
+            eval_metrics: registry
+                .map(|registry| crate::query::RuleEvalMetrics::new(Some(registry))),
             user_managers: RwLock::new(HashMap::new()),
             coord: parking_lot::Mutex::new(CoordState::default()),
             stopped: std::sync::atomic::AtomicBool::new(false),
@@ -1130,7 +1138,9 @@ impl DefaultMultiTenantManager {
     }
 
     pub fn sync_full_rule_groups(&self, rule_groups: &RuleGroupsByUser) {
-        let start_lifecycle = self.lifecycle_gen.load(std::sync::atomic::Ordering::Acquire);
+        let start_lifecycle = self
+            .lifecycle_gen
+            .load(std::sync::atomic::Ordering::Acquire);
         if self.is_stopped() {
             return;
         }
@@ -1149,7 +1159,10 @@ impl DefaultMultiTenantManager {
             let mut coord = self.coord.lock();
             let mut managers = self.user_managers.write();
             if self.is_stopped()
-                || self.lifecycle_gen.load(std::sync::atomic::Ordering::Acquire) != start_lifecycle
+                || self
+                    .lifecycle_gen
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    != start_lifecycle
             {
                 return;
             }
@@ -1203,7 +1216,10 @@ impl DefaultMultiTenantManager {
 
         for guard in admitted {
             if self.is_stopped()
-                || self.lifecycle_gen.load(std::sync::atomic::Ordering::Acquire) != start_lifecycle
+                || self
+                    .lifecycle_gen
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    != start_lifecycle
             {
                 return;
             }
@@ -1220,7 +1236,9 @@ impl DefaultMultiTenantManager {
     }
 
     pub fn sync_partial_rule_groups(&self, rule_groups: &RuleGroupsByUser) {
-        let start_lifecycle = self.lifecycle_gen.load(std::sync::atomic::Ordering::Acquire);
+        let start_lifecycle = self
+            .lifecycle_gen
+            .load(std::sync::atomic::Ordering::Acquire);
         if self.is_stopped() {
             return;
         }
@@ -1238,7 +1256,10 @@ impl DefaultMultiTenantManager {
             let mut coord = self.coord.lock();
             let mut managers = self.user_managers.write();
             if self.is_stopped()
-                || self.lifecycle_gen.load(std::sync::atomic::Ordering::Acquire) != start_lifecycle
+                || self
+                    .lifecycle_gen
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    != start_lifecycle
             {
                 return;
             }
@@ -1283,7 +1304,10 @@ impl DefaultMultiTenantManager {
 
         for guard in admitted {
             if self.is_stopped()
-                || self.lifecycle_gen.load(std::sync::atomic::Ordering::Acquire) != start_lifecycle
+                || self
+                    .lifecycle_gen
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    != start_lifecycle
             {
                 return;
             }
@@ -1342,9 +1366,11 @@ impl DefaultMultiTenantManager {
                 }
             };
             handles.group_rules.set(group.rules.len() as f64);
-            handles
-                .group_interval
-                .set(group.effective_interval(self.evaluation_interval).as_secs_f64());
+            handles.group_interval.set(
+                group
+                    .effective_interval(self.evaluation_interval)
+                    .as_secs_f64(),
+            );
         }
         let now_ms = current_unix_millis();
         for (key, removed) in old {
@@ -1383,7 +1409,10 @@ impl DefaultMultiTenantManager {
     ) {
         let is_superseded = || -> bool {
             self.is_stopped()
-                || self.lifecycle_gen.load(std::sync::atomic::Ordering::Acquire) != start_lifecycle
+                || self
+                    .lifecycle_gen
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    != start_lifecycle
                 || self.coord.lock().latest_seq(user) != my_seq
         };
         if is_superseded() {
@@ -1420,7 +1449,9 @@ impl DefaultMultiTenantManager {
                             let mut coord = self.coord.lock();
                             let mut managers = self.user_managers.write();
                             let superseded = self.is_stopped()
-                                || self.lifecycle_gen.load(std::sync::atomic::Ordering::Acquire)
+                                || self
+                                    .lifecycle_gen
+                                    .load(std::sync::atomic::Ordering::Acquire)
                                     != start_lifecycle
                                 || coord.latest_seq(user) != my_seq;
                             if !superseded {
@@ -1456,7 +1487,9 @@ impl DefaultMultiTenantManager {
                     let mut coord = self.coord.lock();
                     let mut managers = self.user_managers.write();
                     let stopped = self.is_stopped()
-                        || self.lifecycle_gen.load(std::sync::atomic::Ordering::Acquire)
+                        || self
+                            .lifecycle_gen
+                            .load(std::sync::atomic::Ordering::Acquire)
                             != start_lifecycle;
                     let latest = coord.latest_seq(user);
                     if latest != my_seq {
@@ -1537,7 +1570,9 @@ impl DefaultMultiTenantManager {
                 let coord = self.coord.lock();
                 let mut managers = self.user_managers.write();
                 if self.is_stopped()
-                    || self.lifecycle_gen.load(std::sync::atomic::Ordering::Acquire)
+                    || self
+                        .lifecycle_gen
+                        .load(std::sync::atomic::Ordering::Acquire)
                         != start_lifecycle
                     || coord.latest_seq(user) != my_seq
                 {
@@ -1712,9 +1747,8 @@ impl DefaultMultiTenantManager {
                 let mut snap = group.snapshot();
                 let effective_interval = group.effective_interval(self.evaluation_interval);
                 snap.interval = effective_interval;
-                snap.desc.interval = mimir_proto::well_known::GoDuration(
-                    effective_interval.as_nanos() as i64,
-                );
+                snap.desc.interval =
+                    mimir_proto::well_known::GoDuration(effective_interval.as_nanos() as i64);
                 if snap.desc.user.is_empty() {
                     snap.desc.user = user.to_string();
                 }
@@ -1765,7 +1799,9 @@ impl DefaultMultiTenantManager {
                     name: group.name.clone(),
                     namespace: group.namespace.clone(),
                     interval: mimir_proto::well_known::GoDuration(
-                        group.effective_interval(self.evaluation_interval).as_nanos() as i64,
+                        group
+                            .effective_interval(self.evaluation_interval)
+                            .as_nanos() as i64,
                     ),
                     rules: state.rules.iter().filter_map(|r| r.rule.clone()).collect(),
                     user: user.to_string(),

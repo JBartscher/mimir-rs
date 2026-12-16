@@ -55,7 +55,11 @@ impl SortByLabel {
             }
         }
         let ord = Labels::compare(a, b).cmp(&0);
-        if self.descending { ord.reverse() } else { ord }
+        if self.descending {
+            ord.reverse()
+        } else {
+            ord
+        }
     }
 }
 
@@ -81,7 +85,10 @@ fn chunkify(s: &str) -> Vec<&str> {
 fn cmp_numeric_chunk(a: &str, b: &str) -> std::cmp::Ordering {
     let a_trim = a.trim_start_matches('0');
     let b_trim = b.trim_start_matches('0');
-    a_trim.len().cmp(&b_trim.len()).then_with(|| a_trim.cmp(b_trim))
+    a_trim
+        .len()
+        .cmp(&b_trim.len())
+        .then_with(|| a_trim.cmp(b_trim))
 }
 
 fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {

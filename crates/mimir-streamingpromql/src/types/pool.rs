@@ -258,10 +258,7 @@ pub fn get_quantile_group_slices(
     Ok(out)
 }
 
-pub fn put_quantile_group_slices(
-    slices: &mut Vec<Vec<f64>>,
-    tracker: &MemoryConsumptionTracker,
-) {
+pub fn put_quantile_group_slices(slices: &mut Vec<Vec<f64>>, tracker: &MemoryConsumptionTracker) {
     let mut owned = std::mem::take(slices);
     let capacity = owned.capacity();
     for group in &mut owned {

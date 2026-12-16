@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use mimir_proto::statspb::{SafeStats, Stats};
 use mimir_streamingpromql::optimize::plan::remoteexec::{
-    finished_reading, GroupEvaluator, InstantVectorRemoteExec, InstantVectorRemoteExecutionResponse,
-    RangeVectorRemoteExec, RangeVectorRemoteExecutionResponse, RemoteExecutionConsumer,
-    RemoteExecutionGroup, RemoteExecutionResponse, ScalarRemoteExec,
-    ScalarRemoteExecutionResponse,
+    finished_reading, GroupEvaluator, InstantVectorRemoteExec,
+    InstantVectorRemoteExecutionResponse, RangeVectorRemoteExec,
+    RangeVectorRemoteExecutionResponse, RemoteExecutionConsumer, RemoteExecutionGroup,
+    RemoteExecutionResponse, ScalarRemoteExec, ScalarRemoteExecutionResponse,
 };
 use mimir_streamingpromql::planning::core::{NumberLiteral, VectorSelector};
 use mimir_streamingpromql::planning::{

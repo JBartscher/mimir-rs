@@ -55,7 +55,11 @@ fn free_port() -> u16 {
 }
 
 fn http_get(port: u16, path: &str) -> Option<String> {
-    let mut s = TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().unwrap(), Duration::from_secs(2)).ok()?;
+    let mut s = TcpStream::connect_timeout(
+        &format!("127.0.0.1:{port}").parse().unwrap(),
+        Duration::from_secs(2),
+    )
+    .ok()?;
     s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     write!(s, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").ok()?;
     let mut buf = String::new();
@@ -149,7 +153,11 @@ activity_tracker:
     let cfg = ndir.join("mimir.yaml");
     fs::write(&cfg, yaml).unwrap();
     let log = ndir.join("stderr.log");
-    let bin = if spec.go { go_mimir_bin() } else { rust_mimir_release_bin() };
+    let bin = if spec.go {
+        go_mimir_bin()
+    } else {
+        rust_mimir_release_bin()
+    };
     let child = Command::new(&bin)
         .arg(format!("-config.file={}", cfg.display()))
         .current_dir(&ndir)
@@ -192,21 +200,77 @@ fn mixed_go_rust_memberlist_kill9_failure_detection() {
     let tmp = tempfile::tempdir().unwrap();
     let (p_go1, p_rs, p_go2) = (free_port(), free_port(), free_port());
     let seed = vec![format!("127.0.0.1:{p_go1}")];
-    let go1 = spawn(tmp.path(), NodeSpec { go: true, name: "go-1", ml_port: p_go1, join: vec![format!("127.0.0.1:{p_rs}")], extra_memberlist: "" });
-    let rs = spawn(tmp.path(), NodeSpec { go: false, name: "rust-1", ml_port: p_rs, join: seed.clone(), extra_memberlist: "" });
-    let mut go2 = spawn(tmp.path(), NodeSpec { go: true, name: "go-2", ml_port: p_go2, join: seed.clone(), extra_memberlist: "" });
-    assert_members(&[&go1, &rs, &go2], 3, Duration::from_secs(60), "converge to 3 members");
+    let go1 = spawn(
+        tmp.path(),
+        NodeSpec {
+            go: true,
+            name: "go-1",
+            ml_port: p_go1,
+            join: vec![format!("127.0.0.1:{p_rs}")],
+            extra_memberlist: "",
+        },
+    );
+    let rs = spawn(
+        tmp.path(),
+        NodeSpec {
+            go: false,
+            name: "rust-1",
+            ml_port: p_rs,
+            join: seed.clone(),
+            extra_memberlist: "",
+        },
+    );
+    let mut go2 = spawn(
+        tmp.path(),
+        NodeSpec {
+            go: true,
+            name: "go-2",
+            ml_port: p_go2,
+            join: seed.clone(),
+            extra_memberlist: "",
+        },
+    );
+    assert_members(
+        &[&go1, &rs, &go2],
+        3,
+        Duration::from_secs(60),
+        "converge to 3 members",
+    );
 
     // A Go node crashes: both the remaining Go node and the Rust node detect it.
     go2.kill9();
-    assert_members(&[&go1, &rs], 2, Duration::from_secs(90), "after kill -9 of go-2");
+    assert_members(
+        &[&go1, &rs],
+        2,
+        Duration::from_secs(90),
+        "after kill -9 of go-2",
+    );
 
     // A Rust node crashes: Go and Rust detect it as well.
     let p_rs2 = free_port();
-    let mut rs2 = spawn(tmp.path(), NodeSpec { go: false, name: "rust-2", ml_port: p_rs2, join: seed, extra_memberlist: "" });
-    assert_members(&[&go1, &rs, &rs2], 3, Duration::from_secs(60), "rust-2 joined");
+    let mut rs2 = spawn(
+        tmp.path(),
+        NodeSpec {
+            go: false,
+            name: "rust-2",
+            ml_port: p_rs2,
+            join: seed,
+            extra_memberlist: "",
+        },
+    );
+    assert_members(
+        &[&go1, &rs, &rs2],
+        3,
+        Duration::from_secs(60),
+        "rust-2 joined",
+    );
     rs2.kill9();
-    assert_members(&[&go1, &rs], 2, Duration::from_secs(90), "after kill -9 of rust-2");
+    assert_members(
+        &[&go1, &rs],
+        2,
+        Duration::from_secs(90),
+        "after kill -9 of rust-2",
+    );
 }
 
 #[test]
@@ -221,8 +285,26 @@ fn mixed_go_rust_memberlist_tls_gossip() {
         fx.join("ca.crt").display()
     );
     let (p_go, p_rs) = (free_port(), free_port());
-    let go = spawn(tmp.path(), NodeSpec { go: true, name: "go-tls", ml_port: p_go, join: vec![format!("127.0.0.1:{p_rs}")], extra_memberlist: &tls });
-    let rs = spawn(tmp.path(), NodeSpec { go: false, name: "rust-tls", ml_port: p_rs, join: vec![format!("127.0.0.1:{p_go}")], extra_memberlist: &tls });
+    let go = spawn(
+        tmp.path(),
+        NodeSpec {
+            go: true,
+            name: "go-tls",
+            ml_port: p_go,
+            join: vec![format!("127.0.0.1:{p_rs}")],
+            extra_memberlist: &tls,
+        },
+    );
+    let rs = spawn(
+        tmp.path(),
+        NodeSpec {
+            go: false,
+            name: "rust-tls",
+            ml_port: p_rs,
+            join: vec![format!("127.0.0.1:{p_go}")],
+            extra_memberlist: &tls,
+        },
+    );
     assert_members(&[&go, &rs], 2, Duration::from_secs(60), "TLS gossip");
     // Both rings see both ingesters (KV gossip over TLS works, not only membership).
     for p in [&go, &rs] {
@@ -230,14 +312,32 @@ fn mixed_go_rust_memberlist_tls_gossip() {
             http_get(p.http_port, "/ingester/ring")
                 .is_some_and(|b| b.contains("go-tls") && b.contains("rust-tls"))
         });
-        assert!(ok, "{} ring page does not list both ingesters\n{}", p.name, p.log_tail());
+        assert!(
+            ok,
+            "{} ring page does not list both ingesters\n{}",
+            p.name,
+            p.log_tail()
+        );
     }
 
     // A plaintext Rust node cannot join the TLS cluster.
     let p_plain = free_port();
-    let plain = spawn(tmp.path(), NodeSpec { go: false, name: "rust-plain", ml_port: p_plain, join: vec![format!("127.0.0.1:{p_go}")], extra_memberlist: "" });
+    let plain = spawn(
+        tmp.path(),
+        NodeSpec {
+            go: false,
+            name: "rust-plain",
+            ml_port: p_plain,
+            join: vec![format!("127.0.0.1:{p_go}")],
+            extra_memberlist: "",
+        },
+    );
     std::thread::sleep(Duration::from_secs(5));
-    assert_eq!(members_count(&plain), Some(1), "plaintext node must not join a TLS cluster");
+    assert_eq!(
+        members_count(&plain),
+        Some(1),
+        "plaintext node must not join a TLS cluster"
+    );
     assert_eq!(members_count(&go), Some(2));
 }
 
@@ -248,7 +348,16 @@ fn mixed_go_rust_memberlist_tls_invalid_cert_fails_startup_like_go() {
     let tls = "  tls_enabled: true\n  tls_cert_path: /nonexistent/cert.pem\n  tls_key_path: /nonexistent/key.pem\n";
     for go in [true, false] {
         let name = if go { "go-badtls" } else { "rust-badtls" };
-        let mut p = spawn(tmp.path(), NodeSpec { go, name, ml_port: free_port(), join: vec![], extra_memberlist: tls });
+        let mut p = spawn(
+            tmp.path(),
+            NodeSpec {
+                go,
+                name,
+                ml_port: free_port(),
+                join: vec![],
+                extra_memberlist: tls,
+            },
+        );
         let mut child = p.child.take().unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
         let status = loop {
@@ -261,9 +370,18 @@ fn mixed_go_rust_memberlist_tls_invalid_cert_fails_startup_like_go() {
             }
             std::thread::sleep(Duration::from_millis(100));
         };
-        let status = status.unwrap_or_else(|| panic!("{name} kept running with an invalid memberlist TLS cert\n{}", p.log_tail()));
+        let status = status.unwrap_or_else(|| {
+            panic!(
+                "{name} kept running with an invalid memberlist TLS cert\n{}",
+                p.log_tail()
+            )
+        });
         assert!(!status.success(), "{name} must exit with an error");
-        assert!(p.log_tail().contains("memberlist-kv"), "{name} log:\n{}", p.log_tail());
+        assert!(
+            p.log_tail().contains("memberlist-kv"),
+            "{name} log:\n{}",
+            p.log_tail()
+        );
     }
 }
 
@@ -273,8 +391,26 @@ fn mixed_go_rust_memberlist_dns_plus_join() {
     let tmp = tempfile::tempdir().unwrap();
     let (p_go, p_rs) = (free_port(), free_port());
     // Helm default form: dns+<headless service>:<port>.
-    let go = spawn(tmp.path(), NodeSpec { go: true, name: "go-dns", ml_port: p_go, join: vec![format!("dns+localhost:{p_rs}")], extra_memberlist: "" });
-    let rs = spawn(tmp.path(), NodeSpec { go: false, name: "rust-dns", ml_port: p_rs, join: vec![format!("dns+localhost:{p_go}")], extra_memberlist: "" });
+    let go = spawn(
+        tmp.path(),
+        NodeSpec {
+            go: true,
+            name: "go-dns",
+            ml_port: p_go,
+            join: vec![format!("dns+localhost:{p_rs}")],
+            extra_memberlist: "",
+        },
+    );
+    let rs = spawn(
+        tmp.path(),
+        NodeSpec {
+            go: false,
+            name: "rust-dns",
+            ml_port: p_rs,
+            join: vec![format!("dns+localhost:{p_go}")],
+            extra_memberlist: "",
+        },
+    );
     assert_members(&[&go, &rs], 2, Duration::from_secs(60), "dns+ join");
     let body = http_get(rs.http_port, "/metrics").unwrap_or_default();
     assert!(

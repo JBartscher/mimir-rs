@@ -141,9 +141,14 @@ fn test_subquery_spin_off_should_return_error_on_downstream_handler_failure() {
 
         let result = handler.do_req(&Context::background().with_tenant("test"), &req.into());
 
-        let err = result.expect_err(&format!("{query}: the downstream error must not be swallowed"));
+        let err = result.expect_err(&format!(
+            "{query}: the downstream error must not be swallowed"
+        ));
         assert!(err.to_string().contains(DOWNSTREAM_ERR), "{query}: {err}");
-        assert!(calls.load(Ordering::SeqCst) >= 1, "{query}: the downstream handler must have been called");
+        assert!(
+            calls.load(Ordering::SeqCst) >= 1,
+            "{query}: the downstream handler must have been called"
+        );
     }
 }
 

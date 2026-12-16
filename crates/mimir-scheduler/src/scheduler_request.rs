@@ -9,7 +9,9 @@ use std::time::SystemTime;
 
 use mimir_common::queue::Reservation;
 use mimir_common::rootqueryid;
-use mimir_common::tracing::{self, ExportedSpan, SpanAttrValue, SpanAttribute, SpanEvent, TraceContext, TracingRuntime};
+use mimir_common::tracing::{
+    self, ExportedSpan, SpanAttrValue, SpanAttribute, SpanEvent, TraceContext, TracingRuntime,
+};
 use mimir_proto::httpgrpcpb::HttpRequest;
 use mimir_proto::schedulerpb::ProtobufRequest;
 use parking_lot::Mutex;
@@ -232,8 +234,14 @@ pub struct QueueSpan {
 }
 
 impl QueueSpan {
-    pub(crate) fn start(runtime: &TracingRuntime, name: &str, parent: &TraceContext, attrs: impl FnOnce() -> Vec<SpanAttribute>) -> Self {
-        let (context, parent_span_id) = tracing::start_server_span_context_with_runtime(runtime, parent, false);
+    pub(crate) fn start(
+        runtime: &TracingRuntime,
+        name: &str,
+        parent: &TraceContext,
+        attrs: impl FnOnce() -> Vec<SpanAttribute>,
+    ) -> Self {
+        let (context, parent_span_id) =
+            tracing::start_server_span_context_with_runtime(runtime, parent, false);
         let recording = (context.sampled && runtime.exporter.is_some()).then(|| ExportedSpan {
             service_name: runtime.service_name.clone(),
             trace_id: context.trace_id,
@@ -250,15 +258,23 @@ impl QueueSpan {
     }
 
     pub(crate) fn record_error(&mut self, message: &str, forward_send: bool) {
-        let Some(span) = &mut self.recording else { return };
+        let Some(span) = &mut self.recording else {
+            return;
+        };
         let now = tracing::now_unix_nanos();
         if forward_send {
-            span.push_event(SpanEvent { name: "log".into(), time_unix_nano: now,
-                attributes: vec![string_attr("msg", "sending query to querier failed")], });
+            span.push_event(SpanEvent {
+                name: "log".into(),
+                time_unix_nano: now,
+                attributes: vec![string_attr("msg", "sending query to querier failed")],
+            });
             span.status_error = true;
         }
-        span.push_event(SpanEvent {name: "exception".into(), time_unix_nano: now,
-            attributes: vec![string_attr("exception.message", message)], });
+        span.push_event(SpanEvent {
+            name: "exception".into(),
+            time_unix_nano: now,
+            attributes: vec![string_attr("exception.message", message)],
+        });
     }
 
     pub(crate) fn end(mut self, runtime: &TracingRuntime) -> TraceContext {
@@ -271,7 +287,10 @@ impl QueueSpan {
 }
 
 pub(crate) fn string_attr(key: &str, value: &str) -> SpanAttribute {
-    SpanAttribute { key: key.to_owned(), value: SpanAttrValue::String(value.to_owned()) }
+    SpanAttribute {
+        key: key.to_owned(),
+        value: SpanAttrValue::String(value.to_owned()),
+    }
 }
 
 #[derive(Clone, Debug)]
