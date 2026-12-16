@@ -132,7 +132,7 @@ fn multi_cycle_compaction_retention_and_churn_working_set_plateaus() {
     const STEP_MS: i64 = (TWO_HOURS_MS - 120_000) / STEPS_PER_CYCLE;
 
     #[cfg(target_os = "linux")]
-    let mut snapshots  = Vec::new();
+    let mut snapshots = Vec::new();
     let mut symbol_counts = Vec::new();
     let mut block_counts = Vec::new();
 

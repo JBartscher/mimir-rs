@@ -2545,9 +2545,14 @@ impl Parser {
                             nodes.extend(self.parse_control(keyword, rest, rest_line, line)?);
                         }
                         "with" => nodes.push(self.parse_with_clause(rest, rest_line, line)?),
-                        _ => nodes.extend(
-                            self.parse_action(&text, keyword, rest, rest_line, line, allow_define)?,
-                        ),
+                        _ => nodes.extend(self.parse_action(
+                            &text,
+                            keyword,
+                            rest,
+                            rest_line,
+                            line,
+                            allow_define,
+                        )?),
                     }
                 }
             }
